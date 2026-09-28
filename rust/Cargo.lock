@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "dxf-codec"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dxf-math"
 version = "0.1.0"
 dependencies = [

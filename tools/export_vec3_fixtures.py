@@ -51,6 +51,14 @@ CASES_MAT4 = [
     {"id": "chain", "ty": "mat4", "op": "chain", "a": T1, "b": T2},
 ]
 
+CASES_TAG = [
+    {"id": "make-str", "ty": "tag", "op": "make", "code": 1, "value": "text"},
+    {"id": "dxfstr-str", "ty": "tag", "op": "dxfstr", "code": 1, "value": "text"},
+    {"id": "cast-int", "ty": "tag", "op": "cast", "code": 70, "raw": "5"},
+    {"id": "vertex", "ty": "tag", "op": "vertex", "code": 10, "seq": [1, 2, 3]},
+    {"id": "binary", "ty": "tag", "op": "binary", "code": 310, "hex": "0a0b"},
+]
+
 
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
@@ -59,7 +67,8 @@ def main() -> None:
     (fixtures / "vec3.json").write_text(json.dumps({"cases": CASES}, indent=2) + "\n")
     (fixtures / "vec2.json").write_text(json.dumps({"cases": CASES_VEC2}, indent=2) + "\n")
     (fixtures / "mat4.json").write_text(json.dumps({"cases": CASES_MAT4}, indent=2) + "\n")
-    print(f"wrote vec3.json, vec2.json and mat4.json into {fixtures}")
+    (fixtures / "tag.json").write_text(json.dumps({"cases": CASES_TAG}, indent=2) + "\n")
+    print(f"wrote vec3.json, vec2.json, mat4.json and tag.json into {fixtures}")
 
 
 if __name__ == "__main__":

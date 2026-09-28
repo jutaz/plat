@@ -1,0 +1,43 @@
+{
+  "cases": [
+    {
+      "id": "make-str",
+      "ty": "tag",
+      "op": "make",
+      "code": 1,
+      "value": "text"
+    },
+    {
+      "id": "dxfstr-str",
+      "ty": "tag",
+      "op": "dxfstr",
+      "code": 1,
+      "value": "text"
+    },
+    {
+      "id": "cast-int",
+      "ty": "tag",
+      "op": "cast",
+      "code": 70,
+      "raw": "5"
+    },
+    {
+      "id": "vertex",
+      "ty": "tag",
+      "op": "vertex",
+      "code": 10,
+      "seq": [
+        1,
+        2,
+        3
+      ]
+    },
+    {
+      "id": "binary",
+      "ty": "tag",
+      "op": "binary",
+      "code": 310,
+      "hex": "0a0b"
+    }
+  ]
+}
