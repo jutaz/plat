@@ -15,9 +15,10 @@ same cases; pytest asserts equality. No test logic is ever forked.
 ## PoC status
 
 - `crates/dxf-math` implements `Vec3` + `Vec2` constructors, arithmetic,
-  indexing (`Vec2`), and the `vec3` conversion.
+  indexing (`Vec2`), and the `vec3` conversion; plus `Matrix44` construction,
+  get/set, multiply, `chain`, and point/direction transforms.
 - `cargo test -p dxf-math` runs the Rust-native mirror of the `test_602` /
-  `test_603` subsets (17 tests).
+  `test_603` / `test_605` subsets (22 tests).
 - `pytest tests/test_rust_backend/` runs the same assertions through the
   JSON ABI (`vec3_fixture_runner`, `ty`-dispatched), Python live as oracle.
   Error values are Python exception type names so error *kinds* are compared.

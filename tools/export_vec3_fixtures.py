@@ -40,6 +40,17 @@ CASES_VEC2 = [
     {"id": "vec3", "ty": "vec2", "op": "vec3", "a": [1, 2]},
 ]
 
+T1 = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 2.0, 3.0, 1.0]
+T2 = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 4.0, 5.0, 6.0, 1.0]
+
+CASES_MAT4 = [
+    {"id": "new", "ty": "mat4", "op": "new"},
+    {"id": "from16", "ty": "mat4", "op": "from16", "a": T1},
+    {"id": "mul", "ty": "mat4", "op": "mul", "a": T1, "b": T2},
+    {"id": "transform", "ty": "mat4", "op": "transform", "a": T1, "v": [10, 20, 30]},
+    {"id": "chain", "ty": "mat4", "op": "chain", "a": T1, "b": T2},
+]
+
 
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
@@ -47,7 +58,8 @@ def main() -> None:
     fixtures.mkdir(parents=True, exist_ok=True)
     (fixtures / "vec3.json").write_text(json.dumps({"cases": CASES}, indent=2) + "\n")
     (fixtures / "vec2.json").write_text(json.dumps({"cases": CASES_VEC2}, indent=2) + "\n")
-    print(f"wrote {fixtures / 'vec3.json'} and {fixtures / 'vec2.json'}")
+    (fixtures / "mat4.json").write_text(json.dumps({"cases": CASES_MAT4}, indent=2) + "\n")
+    print(f"wrote vec3.json, vec2.json and mat4.json into {fixtures}")
 
 
 if __name__ == "__main__":

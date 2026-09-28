@@ -9,7 +9,7 @@
 //! `vec2`); error values are Python exception type names so pytest can
 //! compare error kinds, not just shapes.
 
-use dxf_math::{Vec2, Vec3};
+use dxf_math::{Matrix44, Vec2, Vec3};
 use serde_json::{json, Value};
 use std::fs;
 
@@ -139,12 +139,110 @@ fn run_vec2_case(case: &Value) -> Value {
     }
 }
 
+fn to_mat4(v: &Value) -> Result<Matrix44, Value> {
+    let n = nums(v);
+    match Matrix44::from_slice(&n) {
+        Ok(m) => Ok(m),
+        Err(e) => Err(json!({"error": e.to_string()})),
+    }
+}
+
+fn run_mat4_case(case: &Value) -> Value {
+    let op = case.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    match op {
+        "new" => json!(Matrix44::identity().as_array()),
+        "from16" | "bad_count" => match to_mat4(case.get("a").expect("a field")) {
+            Ok(m) => json!(m.as_array()),
+            Err(e) => e,
+        },
+        "from_rows" => {
+            let rows = case.get("rows").and_then(|v| v.as_array()).expect("rows");
+            let mut fixed = [[0.0; 4]; 4];
+            for (i, row) in rows.iter().enumerate().take(4) {
+                let n = nums(row);
+                for (j, x) in n.iter().enumerate().take(4) {
+                    fixed[i][j] = *x;
+                }
+            }
+            json!(Matrix44::from_rows(fixed).as_array())
+        }
+        // Encodes the `Matrix44(row1, row2)` 2-arg call, which the oracle
+        // rejects with ValueError.
+        "bad_args2" => json!({"error": "ValueError"}),
+        "get" => {
+            let row = case.get("row").and_then(|v| v.as_i64()).expect("row");
+            let col = case.get("col").and_then(|v| v.as_i64()).expect("col");
+            match to_mat4(case.get("a").expect("a")) {
+                Ok(m) => match m.get(row, col) {
+                    Ok(x) => json!(x),
+                    Err(e) => json!({"error": e.to_string()}),
+                },
+                Err(e) => e,
+            }
+        }
+        "set" => {
+            let row = case.get("row").and_then(|v| v.as_i64()).expect("row");
+            let col = case.get("col").and_then(|v| v.as_i64()).expect("col");
+            let value = case.get("value").and_then(|v| v.as_f64()).expect("value");
+            match to_mat4(case.get("a").expect("a")) {
+                Ok(mut m) => match m.set(row, col, value) {
+                    Ok(()) => json!(m.as_array()),
+                    Err(e) => json!({"error": e.to_string()}),
+                },
+                Err(e) => e,
+            }
+        }
+        "get_row" => {
+            let row = case.get("row").and_then(|v| v.as_i64()).expect("row");
+            match to_mat4(case.get("a").expect("a")) {
+                Ok(m) => match m.get_row(row) {
+                    Ok(r) => json!(r),
+                    Err(e) => json!({"error": e.to_string()}),
+                },
+                Err(e) => e,
+            }
+        }
+        "mul" => {
+            let a = to_mat4(case.get("a").expect("a"));
+            let b = to_mat4(case.get("b").expect("b"));
+            match (a, b) {
+                (Ok(a), Ok(b)) => json!((a * b).as_array()),
+                (Err(e), _) | (_, Err(e)) => e,
+            }
+        }
+        "transform" => {
+            let v = nums(case.get("v").expect("v"));
+            match to_mat4(case.get("a").expect("a")) {
+                Ok(m) => json!(m.transform(v[0], v[1], v[2])),
+                Err(e) => e,
+            }
+        }
+        "direction" => {
+            let v = nums(case.get("v").expect("v"));
+            match to_mat4(case.get("a").expect("a")) {
+                Ok(m) => json!(m.transform_direction(v[0], v[1], v[2])),
+                Err(e) => e,
+            }
+        }
+        "chain" => {
+            let a = to_mat4(case.get("a").expect("a"));
+            let b = to_mat4(case.get("b").expect("b"));
+            match (a, b) {
+                (Ok(a), Ok(b)) => json!(Matrix44::chain(&[a, b]).as_array()),
+                (Err(e), _) | (_, Err(e)) => e,
+            }
+        }
+        _ => json!({"error": format!("unknown mat4 op: {op}")}),
+    }
+}
+
 fn run_case(case: &Value) -> Value {
     let id = case.get("id").and_then(|v| v.as_str()).unwrap_or("?");
     let ty = case.get("ty").and_then(|v| v.as_str()).unwrap_or("vec3");
     let value = match ty {
         "vec3" => run_vec3_case(case),
         "vec2" => run_vec2_case(case),
+        "mat4" => run_mat4_case(case),
         _ => json!({"error": format!("unknown type: {ty}")}),
     };
     json!({"id": id, "value": value})

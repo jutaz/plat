@@ -1,0 +1,203 @@
+//! Minimal Matrix44 PoC mirroring `src/ezdxf/math/_matrix44.py`.
+//!
+//! Storage is a flat 16-element array in row-major order, same as the
+//! oracle. Row vectors transform left to right (`vAB` applies A then B).
+//! Parity cases use integer-valued matrices so naive and BLAS summation
+//! orders agree bit-for-bit.
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Matrix44 {
+    m: [f64; 16],
+}
+
+/// Python exception type name the matching failure would raise.
+/// The JSON bridge compares these names, see `tests/test_rust_backend/`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mat4Error {
+    ValueError,
+    IndexError,
+}
+
+impl std::fmt::Display for Mat4Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ValueError => write!(f, "ValueError"),
+            Self::IndexError => write!(f, "IndexError"),
+        }
+    }
+}
+
+impl std::error::Error for Mat4Error {}
+
+impl Matrix44 {
+    pub fn identity() -> Self {
+        Self {
+            m: [
+                1.0, 0.0, 0.0, 0.0, //
+                0.0, 1.0, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, //
+                0.0, 0.0, 0.0, 1.0,
+            ],
+        }
+    }
+
+    /// Mirrors `Matrix44(values)` with 16 components.
+    pub fn from_slice(values: &[f64]) -> Result<Self, Mat4Error> {
+        if values.len() != 16 {
+            return Err(Mat4Error::ValueError);
+        }
+        let mut m = [0.0; 16];
+        m.copy_from_slice(values);
+        Ok(Self { m })
+    }
+
+    /// Mirrors `Matrix44(row1, row2, row3, row4)`.
+    pub fn from_rows(rows: [[f64; 4]; 4]) -> Self {
+        let mut m = [0.0; 16];
+        for (i, row) in rows.iter().enumerate() {
+            m[i * 4..i * 4 + 4].copy_from_slice(row);
+        }
+        Self { m }
+    }
+
+    pub fn as_array(&self) -> [f64; 16] {
+        self.m
+    }
+
+    fn check(row: i64, col: i64) -> Result<(usize, usize), Mat4Error> {
+        if (0..4).contains(&row) && (0..4).contains(&col) {
+            Ok((row as usize, col as usize))
+        } else {
+            Err(Mat4Error::IndexError)
+        }
+    }
+
+    pub fn get(&self, row: i64, col: i64) -> Result<f64, Mat4Error> {
+        let (r, c) = Self::check(row, col)?;
+        Ok(self.m[r * 4 + c])
+    }
+
+    pub fn set(&mut self, row: i64, col: i64, value: f64) -> Result<(), Mat4Error> {
+        let (r, c) = Self::check(row, col)?;
+        self.m[r * 4 + c] = value;
+        Ok(())
+    }
+
+    pub fn get_row(&self, row: i64) -> Result<[f64; 4], Mat4Error> {
+        if !(0..4).contains(&row) {
+            return Err(Mat4Error::IndexError);
+        }
+        let i = row as usize * 4;
+        Ok([self.m[i], self.m[i + 1], self.m[i + 2], self.m[i + 3]])
+    }
+
+    pub fn mul(self, other: Self) -> Self {
+        let mut m = [0.0; 16];
+        for i in 0..4 {
+            for j in 0..4 {
+                let mut acc = 0.0;
+                for k in 0..4 {
+                    acc += self.m[i * 4 + k] * other.m[k * 4 + j];
+                }
+                m[i * 4 + j] = acc;
+            }
+        }
+        Self { m }
+    }
+
+    /// Mirrors `Matrix44.chain(*matrices)`.
+    pub fn chain(matrices: &[Self]) -> Self {
+        let mut acc = Self::identity();
+        for m in matrices {
+            acc = acc.mul(*m);
+        }
+        acc
+    }
+
+    pub fn transform(&self, x: f64, y: f64, z: f64) -> [f64; 3] {
+        let m = &self.m;
+        [
+            x * m[0] + y * m[4] + z * m[8] + m[12],
+            x * m[1] + y * m[5] + z * m[9] + m[13],
+            x * m[2] + y * m[6] + z * m[10] + m[14],
+        ]
+    }
+
+    pub fn transform_direction(&self, x: f64, y: f64, z: f64) -> [f64; 3] {
+        let m = &self.m;
+        [
+            x * m[0] + y * m[4] + z * m[8],
+            x * m[1] + y * m[5] + z * m[9],
+            x * m[2] + y * m[6] + z * m[10],
+        ]
+    }
+}
+
+impl Default for Matrix44 {
+    fn default() -> Self {
+        Self::identity()
+    }
+}
+
+impl std::ops::Mul for Matrix44 {
+    type Output = Self;
+    fn mul(self, rhs: Self) -> Self {
+        self.mul(rhs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Mirrors tests/test_06_math/test_605_matrix44.py (PoC subset).
+    const T1: [f64; 16] = [
+        1.0, 0.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, 0.0, //
+        0.0, 0.0, 1.0, 0.0, //
+        1.0, 2.0, 3.0, 1.0,
+    ];
+
+    #[test]
+    fn identity() {
+        assert_eq!(Matrix44::identity().as_array()[0], 1.0);
+        assert_eq!(Matrix44::identity().as_array()[15], 1.0);
+        assert_eq!(Matrix44::identity().as_array()[12], 0.0);
+    }
+
+    #[test]
+    fn bad_count_is_value_error() {
+        assert_eq!(Matrix44::from_slice(&[0.0; 15]), Err(Mat4Error::ValueError));
+        assert_eq!(Matrix44::from_slice(&[0.0; 17]), Err(Mat4Error::ValueError));
+    }
+
+    #[test]
+    fn get_set() {
+        let mut m = Matrix44::from_slice(&T1).unwrap();
+        assert_eq!(m.get(3, 1), Ok(2.0));
+        assert_eq!(m.get(0, 4), Err(Mat4Error::IndexError));
+        m.set(0, 0, 5.0).unwrap();
+        assert_eq!(m.get(0, 0), Ok(5.0));
+        assert_eq!(m.set(4, 4, 0.0), Err(Mat4Error::IndexError));
+    }
+
+    #[test]
+    fn translate_composes_by_addition() {
+        let t2 = Matrix44::from_slice(&[
+            1.0, 0.0, 0.0, 0.0, //
+            0.0, 1.0, 0.0, 0.0, //
+            0.0, 0.0, 1.0, 0.0, //
+            4.0, 5.0, 6.0, 1.0,
+        ])
+        .unwrap();
+        let composed = Matrix44::from_slice(&T1).unwrap() * t2;
+        assert_eq!(composed.get_row(3), Ok([5.0, 7.0, 9.0, 1.0]));
+    }
+
+    #[test]
+    fn transform_applies_translation() {
+        let m = Matrix44::from_slice(&T1).unwrap();
+        assert_eq!(m.transform(10.0, 20.0, 30.0), [11.0, 22.0, 33.0]);
+        assert_eq!(m.transform_direction(1.0, 0.0, 0.0), [1.0, 0.0, 0.0]);
+    }
+}
