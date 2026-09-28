@@ -83,6 +83,17 @@ pub fn is_binary_data(code: i32) -> bool {
     (310..320).contains(&code) || code == 1004
 }
 
+/// Mirrors `VALID_XDATA_GROUP_CODES` from lldxf/types.py.
+pub fn is_valid_xdata_code(code: i32) -> bool {
+    matches!(
+        code,
+        1000 | 1001 | 1002 | 1003 | 1004 | 1005
+            | 1010 | 1011 | 1012 | 1013
+            | 1040 | 1041 | 1042
+            | 1070 | 1071
+    )
+}
+
 fn is_hex_handle(code: i32) -> bool {
     code == 5
         || code == 105

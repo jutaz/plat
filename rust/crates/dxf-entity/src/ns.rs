@@ -59,6 +59,19 @@ impl Namespace {
         self.values.insert(key.to_string(), value);
     }
 
+    /// Clears all values (destroy path).
+    pub fn clear(&mut self) {
+        self.values.clear();
+    }
+
+    pub fn schema_clone(&self) -> Schema {
+        self.schema.clone()
+    }
+
+    pub fn values_clone(&self) -> Map<String, Value> {
+        self.values.clone()
+    }
+
     pub fn hasattr(&self, key: &str) -> bool {
         self.values.contains_key(key)
     }

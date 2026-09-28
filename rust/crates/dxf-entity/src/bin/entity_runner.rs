@@ -5,6 +5,7 @@
 //! Usage: entity_runner <input.json> <output.json>
 
 use dxf_entity::{pipeline, Namespace, Schema};
+use dxf_entity::entity::EntityDef;
 use dxf_entity::pipeline::{export_attribs, fast_load, is_r12, parse_mapping, triples_to_items};
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -88,9 +89,136 @@ fn run_case(case: &Value) -> Value {
         "load" => run_load_case(case),
         "export" => run_export_case(case),
         "is_r12" => run_is_r12_case(case),
+        "entity" => run_entity_case(case),
         _ => run_ns_case(case),
     };
     json!({"id": id, "value": value})
+}
+
+fn run_entity_case(case: &Value) -> Value {
+    use dxf_entity::entity::Entity;
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    let text = case.get("text").and_then(|v| v.as_str()).expect("text");
+    let structure = match dxf_codec::text::compile_text(text)
+        .map_err(|e| e.to_string())
+        .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+    {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e}),
+    };
+    let mut entity = Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure);
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    steps.iter().map(|s| run_entity_step(&mut entity, &def, s)).collect()
+}
+
+fn run_entity_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    use std::collections::HashSet;
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "dxftype" => Ok(json!(entity.dxftype.clone())),
+            "str" => entity.display().map(|s| json!(s)),
+            "attr" => {
+                let key = step.get("key").and_then(|v| v.as_str()).expect("key");
+                entity.ns_attr(key)
+            }
+            "set" => {
+                let key = step.get("key").and_then(|v| v.as_str()).expect("key");
+                let value = step.get("value").cloned().unwrap_or(Value::Null);
+                entity.ns_set(key, value).map(|_| Value::Null)
+            }
+            "dxfattribs" => {
+                let drop: HashSet<String> = step
+                    .get("drop")
+                    .and_then(|v| v.as_array())
+                    .map(|names| {
+                        names.iter().filter_map(|n| n.as_str().map(|s| s.to_string())).collect()
+                    })
+                    .unwrap_or_default();
+                entity.dxfattribs(&drop).map(Value::Object).map_err(|e| e.to_string())
+            }
+            "has_app_data" => {
+                let appid = step.get("appid").and_then(|v| v.as_str()).expect("appid");
+                entity.has_app_data(appid).map(|b| json!(b))
+            }
+            "get_app_data" => {
+                let appid = step.get("appid").and_then(|v| v.as_str()).expect("appid");
+                entity.get_app_data(appid).map(Value::Array)
+            }
+            "discard_app_data" => {
+                let appid = step.get("appid").and_then(|v| v.as_str()).expect("appid");
+                entity.discard_app_data(appid).map(|_| Value::Null)
+            }
+            "has_xdata" => {
+                let appid = step.get("appid").and_then(|v| v.as_str()).expect("appid");
+                entity.has_xdata(appid).map(|b| json!(b))
+            }
+            "get_xdata" => {
+                let appid = step.get("appid").and_then(|v| v.as_str()).expect("appid");
+                entity.get_xdata(appid).map(Value::Array)
+            }
+            "set_xdata" => {
+                let appid = step.get("appid").and_then(|v| v.as_str()).expect("appid");
+                entity
+                    .set_xdata(appid, step.get("tags").expect("tags"))
+                    .map(|_| Value::Null)
+            }
+            "discard_xdata" => {
+                let appid = step.get("appid").and_then(|v| v.as_str()).expect("appid");
+                entity.discard_xdata(appid).map(|_| Value::Null)
+            }
+            "has_reactors" => entity.has_reactors().map(|b| json!(b)),
+            "get_reactors" => entity.get_reactors().map(|h| json!(h)),
+            "set_reactors" => {
+                let handles: Vec<String> = step
+                    .get("handles")
+                    .and_then(|v| v.as_array())
+                    .expect("handles")
+                    .iter()
+                    .filter_map(|h| h.as_str().map(|s| s.to_string()))
+                    .collect();
+                entity.set_reactors(handles).map(|_| Value::Null)
+            }
+            "append_reactor" => {
+                let handle = step.get("handle").and_then(|v| v.as_str()).expect("handle");
+                entity.append_reactor(handle).map(|_| Value::Null)
+            }
+            "discard_reactor" => {
+                let handle = step.get("handle").and_then(|v| v.as_str()).expect("handle");
+                entity.discard_reactor(handle).map(|_| Value::Null)
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let write_handles = step
+                    .get("write_handles")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(true);
+                entity
+                    .export(&def.subclasses, writer_version, write_handles)
+                    .map(Value::Array)
+            }
+            "destroy" => {
+                entity.destroy();
+                Ok(Value::Null)
+            }
+            "alive" => Ok(json!(entity.alive)),
+            _ => Err(format!("unknown entity op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
 }
 
 fn run_ns_case(case: &Value) -> Value {

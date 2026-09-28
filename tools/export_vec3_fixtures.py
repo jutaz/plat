@@ -128,6 +128,31 @@ CASES_PIPELINE = [
 ]
 
 
+CASES_ENTITY = [
+    {
+        "id": "line",
+        "ty": "entity",
+        "op": "entity",
+        "dxftype": "LINE",
+        "schema": {
+            "handle": {"code": 5, "default": None, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "layer": {"code": 8, "default": "0", "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "color": {"code": 62, "default": 256, "optional": True, "xtype": None, "dxfversion": "AC1009"},
+        },
+        "mapping": {"0": "dxftype", "8": "layer", "62": "color"},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": ["layer", "color"]},
+        ],
+        "text": "  0\nLINE\n  5\nAB\n330\nCD\n100\nAcDbEntity\n  8\nWalls\n 62\n7\n",
+        "steps": [
+            {"op": "attr", "key": "layer"},
+            {"op": "export", "writer_version": "AC1032"},
+        ],
+    },
+]
+
+
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
     fixtures = root / "rust" / "fixtures"
@@ -141,6 +166,7 @@ def main() -> None:
     (fixtures / "validate.json").write_text(json.dumps({"cases": CASES_VALIDATE}, indent=2) + "\n")
     (fixtures / "ns.json").write_text(json.dumps({"cases": CASES_NS}, indent=2) + "\n")
     (fixtures / "pipeline.json").write_text(json.dumps({"cases": CASES_PIPELINE}, indent=2) + "\n")
+    (fixtures / "entity.json").write_text(json.dumps({"cases": CASES_ENTITY}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

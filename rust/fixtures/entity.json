@@ -1,0 +1,62 @@
+{
+  "cases": [
+    {
+      "id": "line",
+      "ty": "entity",
+      "op": "entity",
+      "dxftype": "LINE",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "layer": {
+          "code": 8,
+          "default": "0",
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "color": {
+          "code": 62,
+          "default": 256,
+          "optional": true,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "0": "dxftype",
+        "8": "layer",
+        "62": "color"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbEntity",
+          "attrs": [
+            "layer",
+            "color"
+          ]
+        }
+      ],
+      "text": "  0\nLINE\n  5\nAB\n330\nCD\n100\nAcDbEntity\n  8\nWalls\n 62\n7\n",
+      "steps": [
+        {
+          "op": "attr",
+          "key": "layer"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1032"
+        }
+      ]
+    }
+  ]
+}

@@ -23,17 +23,19 @@ same cases; pytest asserts equality. No test logic is ever forked.
   (`TagWriter.write_tags`) with round-trip identity; plus extended tag
   structures (`ExtendedTags` split/flatten/access) with round-trip identity;
   plus entity structure validation (`entity_structure_validator`) with
-  `DXFAppDataError`/`DXFXDataError` kinds.
+  `DXFAppDataError`/`DXFXDataError` kinds; plus XDATA code filtering
+  (`VALID_XDATA_GROUP_CODES`).
 - `crates/dxf-entity` implements the attribute schema (`DXFAttr`,
   `group_code_mapping` inputs) and the namespace core (`DXFNamespace`
   get/set/del/defaults/update with casting, validation, fixers, and
   construction handle seeding); plus the load/export pipeline
   (`fast_load_dxfattribs` with duplicates/callbacks/unprocessed/R12 rules,
   R12 detection, `export_dxf_attribs` with optionality/defaults/version
-  gating/point expansion).
-  Callbacks, setter events and `simple_dxfattribs_loader` come with the
-  entity shell next.
-- `cargo test --workspace` runs the Rust-native mirrors (55 tests).
+  gating/point expansion); plus the generic entity shell (`DXFEntity`
+  load/export/destroy, appdata/xdata/reactor stores with sorted handles).
+  Callbacks, setter events and extension dictionaries need live document
+  objects and come with the entity shell next.
+- `cargo test --workspace` runs the Rust-native mirrors (60 tests).
 - `pytest tests/test_rust_backend/` runs the same assertions through the
   JSON ABI (`vec3_fixture_runner`, `ty`-dispatched), Python live as oracle.
   Error values are Python exception type names so error *kinds* are compared.
