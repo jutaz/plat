@@ -35,7 +35,11 @@ same cases; pytest asserts equality. No test logic is ever forked.
   load/export/destroy, appdata/xdata/reactor stores with sorted handles).
   Callbacks, setter events and extension dictionaries need live document
   objects and come with the entity shell next.
-- `cargo test --workspace` runs the Rust-native mirrors (60 tests).
+- `crates/dxf-entity::graphic` implements LINE-class transforms shared by
+  graphic entities: `transform_thickness_and_extrusion_without_ocs` (with
+  the `is_null` tolerance reset and ZeroDivisionError-to-Z_AXIS paths),
+  `Line.transform` endpoint handling, and `Line.translate`.
+- `cargo test --workspace` runs the Rust-native mirrors (70 tests).
 - `pytest tests/test_rust_backend/` runs the same assertions through the
   JSON ABI (`vec3_fixture_runner`, `ty`-dispatched), Python live as oracle.
   Error values are Python exception type names so error *kinds* are compared.

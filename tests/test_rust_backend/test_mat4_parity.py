@@ -55,6 +55,10 @@ CASES = [
     {"id": "transform-scale", "ty": "mat4", "op": "transform", "a": S2, "v": [1, 2, 3]},
     {"id": "direction", "ty": "mat4", "op": "direction", "a": T1, "v": [1, 0, 0]},
     {"id": "chain", "ty": "mat4", "op": "chain", "a": T1, "b": T2},
+    # Constructors used by entity transforms:
+    {"id": "translate", "ty": "mat4", "op": "translate", "v": [1, 2, 3]},
+    {"id": "scale", "ty": "mat4", "op": "scale", "v": [2, 2], "sy": 2.0},
+    {"id": "z-rotate", "ty": "mat4", "op": "z_rotate", "angle": 0.7853981633974483},
 ]
 
 
@@ -110,6 +114,15 @@ def python_expected(case: dict) -> object:
         return [v.x, v.y, v.z]
     if op == "chain":
         return as_floats(Matrix44.chain(Matrix44(case["a"]), Matrix44(case["b"])))
+    if op == "translate":
+        return as_floats(Matrix44.translate(*case["v"]))
+    if op == "scale":
+        sx = case["v"][0]
+        sy = case.get("sy")
+        sz = case.get("sz")
+        return as_floats(Matrix44.scale(sx, sy, sz))
+    if op == "z_rotate":
+        return as_floats(Matrix44.z_rotate(case["angle"]))
     raise AssertionError(f"unknown op: {op}")
 
 

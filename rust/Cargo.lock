@@ -15,6 +15,7 @@ name = "dxf-entity"
 version = "0.1.0"
 dependencies = [
  "dxf-codec",
+ "dxf-math",
  "serde",
  "serde_json",
 ]

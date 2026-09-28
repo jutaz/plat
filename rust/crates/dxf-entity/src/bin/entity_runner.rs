@@ -4,9 +4,10 @@
 //!
 //! Usage: entity_runner <input.json> <output.json>
 
-use dxf_entity::{pipeline, Namespace, Schema};
+use dxf_entity::{graphic, pipeline, Namespace, Schema};
 use dxf_entity::entity::EntityDef;
 use dxf_entity::pipeline::{export_attribs, fast_load, is_r12, parse_mapping, triples_to_items};
+use dxf_math::{Matrix44, Vec3};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::fs;
@@ -90,9 +91,199 @@ fn run_case(case: &Value) -> Value {
         "export" => run_export_case(case),
         "is_r12" => run_is_r12_case(case),
         "entity" => run_entity_case(case),
+        "line" => run_line_case(case),
         _ => run_ns_case(case),
     };
     json!({"id": id, "value": value})
+}
+
+fn json_vec(v: &Value) -> Vec3 {
+    let n: Vec<f64> = v
+        .as_array()
+        .expect("vec")
+        .iter()
+        .map(|x| x.as_f64().expect("number"))
+        .collect();
+    match n.len() {
+        2 => Vec3::from_xy(n[0], n[1]),
+        _ => Vec3::from_xyz(n[0], n[1], n[2]),
+    }
+}
+
+fn opt_f64(v: &Value) -> Option<f64> {
+    v.as_f64()
+}
+
+fn run_line_case(case: &Value) -> Value {
+    use dxf_entity::entity::Entity;
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    let report = |results: Vec<Value>| json!(results);
+    // Build the entity the same way as run_entity_case: from text when
+    // present, else fresh with validated attrs like Line.new() (which
+    // writes every given attribute, including extrusion).
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            // Line.new() stores through update_dxf_attribs -> validated set,
+            // then post_new_hook; every given attribute exists afterwards.
+            for (key, value) in attrs {
+                let point = def
+                    .schema
+                    .get(key)
+                    .map(|d| (d.code, d.is_point))
+                    .unwrap_or((0, false));
+                let cast = if point.1 {
+                    let n: Vec<f64> = value
+                        .as_array()
+                        .expect("point")
+                        .iter()
+                        .map(|x| x.as_f64().expect("number"))
+                        .collect();
+                    let mut xyz = n.clone();
+                    while xyz.len() < 3 {
+                        xyz.push(0.0);
+                    }
+                    serde_json::json!(xyz)
+                } else {
+                    value.clone()
+                };
+                entity.ns.unprotected_set(key, cast);
+            }
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps.iter().map(|s| run_line_step(&mut entity, &def, s)).collect();
+    report(results)
+}
+
+fn line_state(entity: &dxf_entity::entity::Entity) -> graphic::LineState {
+    // Reads mirror the oracle: hasattr-gated for thickness/extrusion
+    // (defaults do NOT mark the attribute present), direct for start/end
+    // which Line.new() always stores.
+    let num = |key: &str| {
+        let v = entity.ns.attr(key).unwrap_or(serde_json::Value::Null);
+        json_vec(&v)
+    };
+    let thickness = if entity.ns.hasattr("thickness") {
+        entity.ns.attr("thickness").ok().and_then(|v| opt_f64(&v))
+    } else {
+        None
+    };
+    let extrusion = if entity.ns.hasattr("extrusion") {
+        Some(num("extrusion"))
+    } else {
+        None
+    };
+    graphic::LineState {
+        start: num("start"),
+        end: num("end"),
+        thickness,
+        extrusion,
+    }
+}
+
+fn apply_line_state(entity: &mut dxf_entity::entity::Entity, state: graphic::LineState) {
+    entity.ns.unprotected_set("start", serde_json::json!([state.start.x, state.start.y, state.start.z]));
+    entity.ns.unprotected_set("end", serde_json::json!([state.end.x, state.end.y, state.end.z]));
+    match state.thickness {
+        Some(t) => entity.ns.unprotected_set("thickness", serde_json::json!(t)),
+        None => entity.ns.discard("thickness"),
+    }
+    // The oracle always writes extrusion back on transform.
+    entity.ns.unprotected_set(
+        "extrusion",
+        serde_json::json!([state.extrusion.unwrap().x, state.extrusion.unwrap().y, state.extrusion.unwrap().z]),
+    );
+}
+
+fn run_line_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "layer": get("layer")?,
+                    "color": get("color")?,
+                    "start": get("start")?,
+                    "end": get("end")?,
+                    "thickness": get("thickness")?,
+                    "extrusion": get("extrusion")?,
+                    "has_extrusion": entity.ns.hasattr("extrusion"),
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            "roundtrip_text" => {
+                // The oracle compares re-export against basic_tags_from_text;
+                // the bridge returns the export and lets pytest compare.
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                let out = graphic::transform_line(line_state(entity), &m);
+                apply_line_state(entity, out);
+                Ok(graphic::state_json(&out))
+            }
+            "translate" => {
+                let args = step.get("args").and_then(|v| v.as_array()).expect("args");
+                let d: Vec<f64> = args.iter().map(|x| x.as_f64().expect("number")).collect();
+                let out = graphic::translate_line(line_state(entity), d[0], d[1], d[2]);
+                apply_line_state(entity, out);
+                // translate() does not touch extrusion/thickness on either side.
+                Ok(json!({
+                    "start": [out.start.x, out.start.y, out.start.z],
+                    "end": [out.end.x, out.end.y, out.end.z],
+                }))
+            }
+            _ => Err(format!("unknown line op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
 }
 
 fn run_entity_case(case: &Value) -> Value {

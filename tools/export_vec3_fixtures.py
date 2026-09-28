@@ -164,6 +164,32 @@ CASES_ENTITY = [
 ]
 
 
+CASES_LINE = [
+    {
+        "id": "load-r2000",
+        "ty": "line",
+        "dxftype": "LINE",
+        "schema": {
+            "handle": {"code": 5, "default": None, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "layer": {"code": 8, "default": "0", "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "start": {"code": 10, "default": [0.0, 0.0, 0.0], "optional": False, "xtype": "point3d", "dxfversion": "AC1009"},
+            "end": {"code": 11, "default": [0.0, 0.0, 0.0], "optional": False, "xtype": "point3d", "dxfversion": "AC1009"},
+        },
+        "mapping": {"10": "start", "11": "end", "8": "layer"},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": ["layer"]},
+            {"marker": "AcDbLine", "attrs": ["start", "end"]},
+        ],
+        "text": "  0\nLINE\n  5\n0\n330\n0\n100\nAcDbEntity\n  8\n0\n100\nAcDbLine\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 11\n1.0\n 21\n1.0\n 31\n1.0\n",
+        "steps": [
+            {"op": "attrs"},
+            {"op": "transform", "matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 1, 2, 3, 1]},
+        ],
+    },
+]
+
+
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
     fixtures = root / "rust" / "fixtures"
@@ -178,6 +204,7 @@ def main() -> None:
     (fixtures / "ns.json").write_text(json.dumps({"cases": CASES_NS}, indent=2) + "\n")
     (fixtures / "pipeline.json").write_text(json.dumps({"cases": CASES_PIPELINE}, indent=2) + "\n")
     (fixtures / "entity.json").write_text(json.dumps({"cases": CASES_ENTITY}, indent=2) + "\n")
+    (fixtures / "line.json").write_text(json.dumps({"cases": CASES_LINE}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

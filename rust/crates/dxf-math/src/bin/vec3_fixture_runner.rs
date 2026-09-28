@@ -256,6 +256,22 @@ fn run_mat4_case(case: &Value) -> Value {
                 Err(e) => e,
             }
         }
+        "translate" => {
+            let v = nums(case.get("v").expect("v"));
+            json!(Matrix44::translate(v[0], v[1], v[2]).as_array())
+        }
+        "scale" => {
+            let v = nums(case.get("v").expect("v"));
+            // The bridge omits sz to mirror scale(sx, sy, None): sz falls
+            // back to sx, matching the test_200 scaling case.
+            let opt = |key: &str| case.get(key).and_then(|x| x.as_f64());
+            let has_sz = case.get("sz").is_some();
+            json!(Matrix44::scale(v[0], opt("sy"), if has_sz { opt("sz") } else { None }).as_array())
+        }
+        "z_rotate" => {
+            let angle = case.get("angle").and_then(|v| v.as_f64()).expect("angle");
+            json!(Matrix44::z_rotate(angle).as_array())
+        }
         "chain" => {
             let a = to_mat4(case.get("a").expect("a"));
             let b = to_mat4(case.get("b").expect("b"));

@@ -131,6 +131,45 @@ impl Matrix44 {
             x * m[2] + y * m[6] + z * m[10],
         ]
     }
+
+    /// Mirrors `Matrix44.translate(dx, dy, dz)`.
+    pub fn translate(dx: f64, dy: f64, dz: f64) -> Self {
+        Self {
+            m: [
+                1.0, 0.0, 0.0, 0.0, //
+                0.0, 1.0, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, //
+                dx, dy, dz, 1.0,
+            ],
+        }
+    }
+
+    /// Mirrors `Matrix44.scale(sx[, sy[, sz]])`, `None` repeats `sx`.
+    pub fn scale(sx: f64, sy: Option<f64>, sz: Option<f64>) -> Self {
+        let sy = sy.unwrap_or(sx);
+        let sz = sz.unwrap_or(sx);
+        Self {
+            m: [
+                sx, 0.0, 0.0, 0.0, //
+                0.0, sy, 0.0, 0.0, //
+                0.0, 0.0, sz, 0.0, //
+                0.0, 0.0, 0.0, 1.0,
+            ],
+        }
+    }
+
+    /// Mirrors `Matrix44.z_rotate(angle)` (radians).
+    pub fn z_rotate(angle: f64) -> Self {
+        let (sin_a, cos_a) = angle.sin_cos();
+        Self {
+            m: [
+                cos_a, sin_a, 0.0, 0.0, //
+                -sin_a, cos_a, 0.0, 0.0, //
+                0.0, 0.0, 1.0, 0.0, //
+                0.0, 0.0, 0.0, 1.0,
+            ],
+        }
+    }
 }
 
 impl Default for Matrix44 {
@@ -199,5 +238,23 @@ mod tests {
         let m = Matrix44::from_slice(&T1).unwrap();
         assert_eq!(m.transform(10.0, 20.0, 30.0), [11.0, 22.0, 33.0]);
         assert_eq!(m.transform_direction(1.0, 0.0, 0.0), [1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn constructors_match_oracle_layout() {
+        let t = Matrix44::translate(1.0, 2.0, 3.0);
+        assert_eq!(t.get_row(3), Ok([1.0, 2.0, 3.0, 1.0]));
+        let s = Matrix44::scale(2.0, None, Some(0.0));
+        assert_eq!(s.as_array()[0], 2.0);
+        assert_eq!(s.as_array()[5], 2.0);
+        assert_eq!(s.as_array()[10], 0.0);
+        // z_rotate(pi/4): cos on the diagonal, sin off-diagonal.
+        let r = Matrix44::z_rotate(std::f64::consts::FRAC_PI_4);
+        let c = std::f64::consts::FRAC_PI_4.cos();
+        let s_ = std::f64::consts::FRAC_PI_4.sin();
+        assert_eq!(r.as_array()[0], c);
+        assert_eq!(r.as_array()[1], s_);
+        assert_eq!(r.as_array()[4], -s_);
+        assert_eq!(r.as_array()[5], c);
     }
 }

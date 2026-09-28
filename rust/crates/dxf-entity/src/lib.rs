@@ -1,5 +1,6 @@
 pub mod attr;
 pub mod entity;
+pub mod graphic;
 pub mod ns;
 pub mod pipeline;
 

@@ -51,8 +51,9 @@ impl Vec2 {
         })
     }
 
+    /// Mirrors `is_null` (abs <= 1e-12 per axis).
     pub fn is_null(self) -> bool {
-        self.x == 0.0 && self.y == 0.0
+        self.x.abs() <= 1e-12 && self.y.abs() <= 1e-12
     }
 
     pub fn as_tuple(self) -> (f64, f64) {

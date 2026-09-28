@@ -62,7 +62,13 @@ impl Vec3 {
         }
     }
 
+    /// Mirrors `is_null` (abs <= 1e-12 per axis, the `__bool__` path).
     pub fn is_null(self) -> bool {
+        self.x.abs() <= 1e-12 && self.y.abs() <= 1e-12 && self.z.abs() <= 1e-12
+    }
+
+    /// Exact zero check (structural, not the oracle `is_null`).
+    pub fn is_exact_zero(self) -> bool {
         self.x == 0.0 && self.y == 0.0 && self.z == 0.0
     }
 
@@ -256,6 +262,9 @@ mod tests {
     fn bool_semantics() {
         assert!(Vec3::from_xyz(1.0, 2.0, 3.0).is_null() == false);
         assert!(Vec3::new().is_null());
+        // Tolerance path mirrors abs <= 1e-12 per axis:
+        assert!(Vec3::from_xyz(1e-13, 0.0, 0.0).is_null());
+        assert!(!Vec3::from_xyz(1e-11, 0.0, 0.0).is_null());
     }
 
     #[test]

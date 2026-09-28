@@ -1,0 +1,98 @@
+{
+  "cases": [
+    {
+      "id": "load-r2000",
+      "ty": "line",
+      "dxftype": "LINE",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "layer": {
+          "code": 8,
+          "default": "0",
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "start": {
+          "code": 10,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "dxfversion": "AC1009"
+        },
+        "end": {
+          "code": 11,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "10": "start",
+        "11": "end",
+        "8": "layer"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbEntity",
+          "attrs": [
+            "layer"
+          ]
+        },
+        {
+          "marker": "AcDbLine",
+          "attrs": [
+            "start",
+            "end"
+          ]
+        }
+      ],
+      "text": "  0\nLINE\n  5\n0\n330\n0\n100\nAcDbEntity\n  8\n0\n100\nAcDbLine\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 11\n1.0\n 21\n1.0\n 31\n1.0\n",
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "transform",
+          "matrix": [
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            1,
+            2,
+            3,
+            1
+          ]
+        }
+      ]
+    }
+  ]
+}
