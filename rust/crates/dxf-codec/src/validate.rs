@@ -254,6 +254,18 @@ pub fn is_valid_layer_name(value: &Value) -> Result<bool, ()> {
     }
 }
 
+pub fn is_valid_block_name(value: &Value) -> Result<bool, ()> {
+    match value {
+        Value::String(name) => {
+            // Anonymous/anonymous-ref blocks start with an otherwise
+            // invalid '*'; strip exactly one like the oracle.
+            let inner = name.strip_prefix('*').unwrap_or(name);
+            is_valid_table_name(&Value::String(inner.to_string()))
+        }
+        _ => Err(()),
+    }
+}
+
 pub fn is_valid_aci_color(value: &Value) -> Result<bool, ()> {
     match value {
         Value::Number(n) => n.as_i64().map(|aci| (0..=257).contains(&aci)).ok_or(()),

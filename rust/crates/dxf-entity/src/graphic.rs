@@ -495,6 +495,82 @@ pub fn elevation_to_z_axis(z: &mut [f64; 4], present: [bool; 4], elevation: Opti
     }
 }
 
+/// INSERT state: placement plus per-axis scale factors.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InsertState {
+    pub insert: Vec3,
+    pub scale: [f64; 3],
+    pub rotation: f64,
+    pub extrusion: Vec3,
+}
+
+/// Mirrors `InsertCoordinateSystem.transform(m)`: source OCS axes through
+/// the matrix, per-axis scale from the axis magnitudes, orthogonality
+/// check (tol 1e-9) with `InsertTransformationError`, y-axis reflection
+/// sign, and the old-to-new OCS remap of insert + rotation.
+///
+/// The new OCS is built from the normalized transformed extrusion exactly
+/// like the oracle (`OCS(uz)`), not from the cross-product path.
+pub fn transform_insert(state: InsertState, m: &Matrix44) -> Result<InsertState, String> {
+    use dxf_math::{Ocs, OcsTransform};
+    const TOL: f64 = 1e-9;
+    let ocs = Ocs::new(state.extrusion);
+    let axis = |v: Vec3| {
+        let t = m.transform_direction(v.x, v.y, v.z);
+        Vec3::from_xyz(t[0], t[1], t[2])
+    };
+    let (ux, uy, uz) = (axis(ocs.ux()), axis(ocs.uy()), axis(ocs.uz()));
+    let scale = [
+        ux.magnitude() * state.scale[0],
+        uy.magnitude() * state.scale[1],
+        uz.magnitude() * state.scale[2],
+    ];
+    let (ux, uy, uz) = (
+        ux.normalize(1.0),
+        uy.normalize(1.0),
+        uz.normalize(1.0),
+    );
+    if ux.dot(uz).abs() > TOL || ux.dot(uy).abs() > TOL || uz.dot(uy).abs() > TOL {
+        return Err("InsertTransformationError".to_string());
+    }
+    let mut y_scale = scale[1];
+    let expected_uy = uz.cross(ux);
+    if !expected_uy.isclose(uy, TOL, TOL) {
+        y_scale = -y_scale;
+    }
+    let ocs_t = OcsTransform {
+        old_ocs: ocs,
+        new_ocs: Ocs::new(uz),
+        m: *m,
+        scale_uniform: true,
+    };
+    Ok(InsertState {
+        insert: ocs_t.transform_vertex(state.insert),
+        scale: [scale[0], y_scale, scale[2]],
+        rotation: ocs_t.transform_deg_angle(state.rotation),
+        extrusion: uz,
+    })
+}
+
+/// Mirrors `Insert.translate(dx, dy, dz)` in OCS space.
+pub fn translate_insert(state: InsertState, dx: f64, dy: f64, dz: f64) -> InsertState {
+    let ocs = dxf_math::Ocs::new(state.extrusion);
+    let w = ocs.to_wcs(state.insert);
+    let shifted = ocs.from_wcs(Vec3::from_xyz(w.x + dx, w.y + dy, w.z + dz));
+    InsertState { insert: shifted, ..state }
+}
+
+pub fn insert_state_json(state: &InsertState) -> serde_json::Value {
+    serde_json::json!({
+        "insert": tuple(state.insert),
+        "xscale": state.scale[0],
+        "yscale": state.scale[1],
+        "zscale": state.scale[2],
+        "rotation": state.rotation,
+        "extrusion": tuple(state.extrusion),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

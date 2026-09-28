@@ -101,6 +101,7 @@ fn run_case(case: &Value) -> Value {
         "solid" => run_line_case(case, run_solid_step),
         "shape" => run_line_case(case, run_shape_step),
         "lwpolyline" => run_lwpolyline_case(case),
+        "insert" => run_line_case(case, run_insert_step),
         _ => run_ns_case(case),
     };
     json!({"id": id, "value": value})
@@ -947,6 +948,113 @@ fn apply_text_state(entity: &mut dxf_entity::entity::Entity, state: graphic::Tex
         "extrusion",
         json!([state.extrusion.x, state.extrusion.y, state.extrusion.z]),
     );
+}
+
+fn insert_state(entity: &dxf_entity::entity::Entity) -> Result<graphic::InsertState, String> {
+    // A missing insert is None on the oracle side and Vec3(None) raises
+    // TypeError inside transform — mirror that as an error, not a panic.
+    let num = |key: &str| {
+        let v = entity.ns.attr(key).map_err(|e| e.to_string())?;
+        if v.is_null() {
+            return Err("TypeError".to_string());
+        }
+        Ok(json_vec(&v))
+    };
+    let f = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string())?.as_f64().ok_or_else(|| format!("bad {key}"));
+    Ok(graphic::InsertState {
+        insert: num("insert")?,
+        scale: [f("xscale")?, f("yscale")?, f("zscale")?],
+        rotation: f("rotation")?,
+        extrusion: num("extrusion")?,
+    })
+}
+
+fn apply_insert_state(entity: &mut dxf_entity::entity::Entity, state: graphic::InsertState) {
+    entity.ns.unprotected_set("insert", json!([state.insert.x, state.insert.y, state.insert.z]));
+    entity.ns.unprotected_set("xscale", json!(state.scale[0]));
+    entity.ns.unprotected_set("yscale", json!(state.scale[1]));
+    entity.ns.unprotected_set("zscale", json!(state.scale[2]));
+    entity.ns.unprotected_set("rotation", json!(state.rotation));
+    entity.ns.unprotected_set(
+        "extrusion",
+        json!([state.extrusion.x, state.extrusion.y, state.extrusion.z]),
+    );
+}
+
+fn run_insert_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                let scaled = |key: &str| entity.ns.hasattr(key) && get(key).ok().and_then(|v| v.as_f64()) != Some(1.0);
+                let f = |key: &str| get(key)?.as_f64().ok_or_else(|| format!("bad {key}"));
+                Ok(json!({
+                    "name": get("name")?,
+                    "insert": get("insert")?,
+                    "xscale": get("xscale")?,
+                    "yscale": get("yscale")?,
+                    "zscale": get("zscale")?,
+                    "rotation": get("rotation")?,
+                    "column_count": get("column_count")?,
+                    "row_count": get("row_count")?,
+                    "column_spacing": get("column_spacing")?,
+                    "row_spacing": get("row_spacing")?,
+                    "extrusion": get("extrusion")?,
+                    "has_scaling": scaled("xscale") || scaled("yscale") || scaled("zscale"),
+                    "has_uniform_scaling": f("xscale")?.abs() == f("yscale")?.abs()
+                        && f("yscale")?.abs() == f("zscale")?.abs(),
+                }))
+            }
+            "export" => {
+                // Oracle export_entity writes AcDbMInsertBlock when the
+                // grid is multi-cell, else AcDbBlockReference.
+                let multi = [entity.ns.attr("column_count"), entity.ns.attr("row_count")]
+                    .iter()
+                    .any(|r| r.as_ref().ok().and_then(|v| v.as_i64()).unwrap_or(1) > 1);
+                let mut subclasses = def.subclasses.clone();
+                for sub in &mut subclasses {
+                    if sub.marker.as_deref() == Some("AcDbBlockReference") && multi {
+                        sub.marker = Some("AcDbMInsertBlock".to_string());
+                    }
+                }
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                let out = graphic::transform_insert(insert_state(entity)?, &m)
+                    .map_err(|e| e)?;
+                apply_insert_state(entity, out);
+                Ok(graphic::insert_state_json(&out))
+            }
+            "translate" => {
+                let args = step.get("args").and_then(|v| v.as_array()).expect("args");
+                let d: Vec<f64> = args.iter().map(|x| x.as_f64().expect("number")).collect();
+                let out = graphic::translate_insert(insert_state(entity)?, d[0], d[1], d[2]);
+                apply_insert_state(entity, out);
+                Ok(json!({"insert": [out.insert.x, out.insert.y, out.insert.z]}))
+            }
+            _ => Err(format!("unknown insert op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
 }
 
 fn run_ellipse_step(

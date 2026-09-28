@@ -458,6 +458,90 @@ def _solid_schema() -> dict:
 _SOLID_SCHEMA, _SOLID_MAPPING, _SOLID_ENTITY_ATTRS, _SOLID_TRACE_ATTRS = _solid_schema()
 
 
+def _insert_schema() -> dict:
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dxfgfx import acdb_entity
+    from ezdxf.entities.insert import acdb_block_reference, merged_insert_group_codes
+
+    names = [
+        "handle", "owner", "layer", "color", "linetype", "paperspace",
+        "material_handle", "lineweight", "ltscale", "invisible", "true_color",
+        "color_name", "transparency", "plotstyle_enum", "plotstyle_handle",
+        "shadow_mode", "visualstyle_handle", "attribs_follow", "name", "insert",
+        "elevation", "xscale", "yscale", "zscale", "rotation", "column_count",
+        "row_count", "column_spacing", "row_spacing", "extrusion",
+    ]
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    ref_attrs = [
+        "name", "insert", "xscale", "yscale",
+        "zscale", "rotation", "column_count", "row_count", "column_spacing",
+        "row_spacing", "extrusion",
+    ]
+    defs = DXFAttributes(base_class, acdb_entity, acdb_block_reference)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": (
+                [dxfattrib.default.x, dxfattrib.default.y, dxfattrib.default.z]
+                if hasattr(dxfattrib.default, "x")
+                else dxfattrib.default
+            ),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    return schema, dict(merged_insert_group_codes), entity_attrs, ref_attrs
+
+
+_INSERT_SCHEMA, _INSERT_MAPPING, _INSERT_ENTITY_ATTRS, _INSERT_REF_ATTRS = _insert_schema()
+
+
+def _insert_case(id, text, dxfattribs, steps):
+    return {
+        "id": id,
+        "ty": "insert",
+        "dxftype": "INSERT",
+        "schema": _INSERT_SCHEMA,
+        "mapping": {str(k): v for k, v in _INSERT_MAPPING.items()},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": _INSERT_ENTITY_ATTRS},
+            {"marker": "AcDbBlockReference", "attrs": _INSERT_REF_ATTRS},
+        ],
+        "text": text,
+        "dxfattribs": dxfattribs,
+        "steps": steps,
+    }
+
+
+CASES_INSERT = [
+    _insert_case(
+        "load-r2000", None, {"name": "BLK", "insert": [1, 2, 3]},
+        [{"op": "attrs"}, {"op": "export", "writer_version": "AC1015"}],
+    ),
+    _insert_case(
+        "transform-scale", None, {"name": "BLK", "insert": [1, 2, 3]},
+        [{"op": "transform", "matrix": [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]}],
+    ),
+]
+
+
 def _solid_case(id, dxftype, text, dxfattribs, steps):
     return {
         "id": id,
@@ -569,6 +653,7 @@ def main() -> None:
     (fixtures / "textent.json").write_text(json.dumps({"cases": CASES_TEXTENT}, indent=2) + "\n")
     (fixtures / "shape.json").write_text(json.dumps({"cases": CASES_SHAPE}, indent=2) + "\n")
     (fixtures / "solid.json").write_text(json.dumps({"cases": CASES_SOLID}, indent=2) + "\n")
+    (fixtures / "insert.json").write_text(json.dumps({"cases": CASES_INSERT}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

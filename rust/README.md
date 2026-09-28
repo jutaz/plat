@@ -66,6 +66,11 @@ same cases; pytest asserts equality. No test logic is ever forked.
   empty-export skip, and `transform_lwpolyline` (bulge-gated uniform
   check, OCS vertex remap, width/elevation/thickness/extrusion update).
 - `dxf-math::ocs` grew `transform_width` (max-axis remap, 1e-12 floor).
+- `crates/dxf-entity::graphic` implements INSERT (`transform_insert`
+  mirroring `InsertCoordinateSystem.transform` with the 1e-9 orthogonality
+  check, y-reflection sign, and OCS(uz) remap; `translate_insert` in OCS
+  space), the AcDbMInsertBlock marker switch, and `is_valid_block_name`
+  wired as `BlockName`.
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT
