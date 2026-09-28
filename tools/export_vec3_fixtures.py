@@ -77,6 +77,12 @@ CASES_XTAGS = [
     {"id": "roundtrip", "ty": "xtags", "op": "roundtrip", "text": XTAGS_ENTITY},
 ]
 
+VALIDATE_ENTITY = "0\nLINE\n102\n{APP\n40\n1\n102\n}\n1001\nTEST\n1000\nSTRING\n"
+
+CASES_VALIDATE = [
+    {"id": "valid", "ty": "validate", "op": "check", "text": VALIDATE_ENTITY},
+]
+
 
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
@@ -88,7 +94,8 @@ def main() -> None:
     (fixtures / "tag.json").write_text(json.dumps({"cases": CASES_TAG}, indent=2) + "\n")
     (fixtures / "text.json").write_text(json.dumps({"cases": CASES_TEXT}, indent=2) + "\n")
     (fixtures / "xtags.json").write_text(json.dumps({"cases": CASES_XTAGS}, indent=2) + "\n")
-    print("wrote vec3.json, vec2.json, mat4.json, tag.json, text.json and xtags.json into", fixtures)
+    (fixtures / "validate.json").write_text(json.dumps({"cases": CASES_VALIDATE}, indent=2) + "\n")
+    print("wrote vec3.json, vec2.json, mat4.json, tag.json, text.json, xtags.json and validate.json into", fixtures)
 
 
 if __name__ == "__main__":

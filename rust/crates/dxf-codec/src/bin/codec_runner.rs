@@ -7,6 +7,7 @@
 use dxf_codec::{DxfBinaryTag, DxfTag, DxfVertex, TagValue, XTags};
 use dxf_codec::tag::{cast_tag_value, get_xcode_for, is_valid_handle};
 use dxf_codec::text::{compile_text, items_from_json, write_items};
+use dxf_codec::validate::validate_entity;
 use serde_json::{json, Value};
 use std::fs;
 
@@ -16,9 +17,21 @@ fn run_case(case: &Value) -> Value {
     let value = match ty {
         "text" => run_text_case(case),
         "xtags" => run_xtags_case(case),
+        "validate" => run_validate_case(case),
         _ => run_tag_case(case),
     };
     json!({"id": id, "value": value})
+}
+
+fn run_validate_case(case: &Value) -> Value {
+    let text = case.get("text").and_then(|v| v.as_str()).expect("text");
+    match compile_text(text) {
+        Ok(items) => match validate_entity(items) {
+            Ok(valid) => valid.iter().map(|t| t.to_json()).collect(),
+            Err(e) => json!({"error": e.to_string()}),
+        },
+        Err(e) => json!({"error": e.to_string()}),
+    }
 }
 
 fn triples(items: &[dxf_codec::text::CompiledItem]) -> Value {

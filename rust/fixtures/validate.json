@@ -1,0 +1,10 @@
+{
+  "cases": [
+    {
+      "id": "valid",
+      "ty": "validate",
+      "op": "check",
+      "text": "0\nLINE\n102\n{APP\n40\n1\n102\n}\n1001\nTEST\n1000\nSTRING\n"
+    }
+  ]
+}
