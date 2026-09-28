@@ -4,7 +4,7 @@
 //!
 //! Usage: codec_runner <input.json> <output.json>
 
-use dxf_codec::{DxfBinaryTag, DxfTag, DxfVertex, TagValue};
+use dxf_codec::{DxfBinaryTag, DxfTag, DxfVertex, TagValue, XTags};
 use dxf_codec::tag::{cast_tag_value, get_xcode_for, is_valid_handle};
 use dxf_codec::text::{compile_text, items_from_json, write_items};
 use serde_json::{json, Value};
@@ -15,9 +15,79 @@ fn run_case(case: &Value) -> Value {
     let ty = case.get("ty").and_then(|v| v.as_str()).unwrap_or("tag");
     let value = match ty {
         "text" => run_text_case(case),
+        "xtags" => run_xtags_case(case),
         _ => run_tag_case(case),
     };
     json!({"id": id, "value": value})
+}
+
+fn triples(items: &[dxf_codec::text::CompiledItem]) -> Value {
+    json!(items.iter().map(|t| t.to_json()).collect::<Vec<_>>())
+}
+
+fn run_xtags_case(case: &Value) -> Value {
+    let op = case.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let build = || -> Result<XTags, Value> {
+        XTags::from_text(case.get("text").and_then(|v| v.as_str()).expect("text"))
+    };
+    match op {
+        "split" => match build() {
+            Ok(xt) => xt.to_json(),
+            Err(e) => e,
+        },
+        "flatten" => match build() {
+            Ok(xt) => match xt.flatten() {
+                Ok(items) => triples(&items),
+                Err(e) => json!({"error": e.to_string()}),
+            },
+            Err(e) => e,
+        },
+        "roundtrip" => match build() {
+            Ok(xt) => match xt.flatten() {
+                Ok(items) => json!(write_items(&items)),
+                Err(e) => json!({"error": e.to_string()}),
+            },
+            Err(e) => e,
+        },
+        "get_subclass" => {
+            let name = case.get("name").and_then(|v| v.as_str()).expect("name");
+            match build() {
+                Ok(xt) => match xt.get_subclass(name, 0) {
+                    Ok(group) => triples(group),
+                    Err(e) => json!({"error": e.to_string()}),
+                },
+                Err(e) => e,
+            }
+        }
+        "get_xdata" => {
+            let appid = case.get("appid").and_then(|v| v.as_str()).expect("appid");
+            match build() {
+                Ok(xt) => match xt.get_xdata(appid) {
+                    Ok(group) => triples(group),
+                    Err(e) => json!({"error": e.to_string()}),
+                },
+                Err(e) => e,
+            }
+        }
+        "has_xdata" => {
+            let appid = case.get("appid").and_then(|v| v.as_str()).expect("appid");
+            match build() {
+                Ok(xt) => json!(xt.has_xdata(appid)),
+                Err(e) => e,
+            }
+        }
+        "get_app_data" => {
+            let appid = case.get("appid").and_then(|v| v.as_str()).expect("appid");
+            match build() {
+                Ok(xt) => match xt.get_app_data(appid) {
+                    Ok(group) => triples(group),
+                    Err(e) => json!({"error": e.to_string()}),
+                },
+                Err(e) => e,
+            }
+        }
+        _ => json!({"error": format!("unknown xtags op: {op}")}),
+    }
 }
 
 fn run_text_case(case: &Value) -> Value {

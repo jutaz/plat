@@ -66,6 +66,17 @@ CASES_TEXT = [
     {"id": "roundtrip-section", "ty": "text", "op": "roundtrip", "text": SECTION},
 ]
 
+XTAGS_ENTITY = (
+    "  0\nLINE\n  5\nAB\n102\n{A\n330\n1A\n102\n}\n"
+    "100\nAcDbLine\n 10\n1.0\n 20\n2.0\n 30\n3.0\n"
+    "1001\nTESTAPP\n1000\nhello\n"
+)
+
+CASES_XTAGS = [
+    {"id": "split", "ty": "xtags", "op": "split", "text": XTAGS_ENTITY},
+    {"id": "roundtrip", "ty": "xtags", "op": "roundtrip", "text": XTAGS_ENTITY},
+]
+
 
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
@@ -76,7 +87,8 @@ def main() -> None:
     (fixtures / "mat4.json").write_text(json.dumps({"cases": CASES_MAT4}, indent=2) + "\n")
     (fixtures / "tag.json").write_text(json.dumps({"cases": CASES_TAG}, indent=2) + "\n")
     (fixtures / "text.json").write_text(json.dumps({"cases": CASES_TEXT}, indent=2) + "\n")
-    print(f"wrote vec3.json, vec2.json, mat4.json, tag.json and text.json into {fixtures}")
+    (fixtures / "xtags.json").write_text(json.dumps({"cases": CASES_XTAGS}, indent=2) + "\n")
+    print("wrote vec3.json, vec2.json, mat4.json, tag.json, text.json and xtags.json into", fixtures)
 
 
 if __name__ == "__main__":

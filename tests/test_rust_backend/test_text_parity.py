@@ -10,13 +10,10 @@ through the JSON bridge. Compiled items cross the bridge as
 
 from __future__ import annotations
 
-from io import StringIO
-
-from ezdxf.lldxf import types
 from ezdxf.lldxf.tags import Tags
-from ezdxf.lldxf.tagwriter import TagWriter
 
 from ._bridge import assert_parity
+from ._tags import freeze_tags, thaw_all, write_all
 
 SECTION = "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1018\n  0\nENDSEC\n  0\nEOF\n"
 COMMENTS = "999\nComment0\n  0\nSECTION\n999\nComment1\n  0\nEOF\n"
@@ -57,52 +54,18 @@ PKG = "dxf-codec"
 BIN = "codec_runner"
 
 
-def freeze(tags: Tags) -> list:
-    """Tags -> JSON-safe [kind, code, value] triples."""
-    items = []
-    for tag in tags:
-        if isinstance(tag, types.DXFBinaryTag):
-            items.append(["binary", tag.code, tag.tostring()])
-        elif isinstance(tag, types.DXFVertex):
-            items.append(["vertex", tag.code, list(tag.value)])
-        else:
-            items.append(["tag", tag.code, tag.value])
-    return items
-
-
-def thaw(items: list) -> list:
-    """[kind, code, value] triples -> tag objects."""
-    tags = []
-    for kind, code, value in items:
-        if kind == "vertex":
-            tags.append(types.DXFVertex(code, value))
-        elif kind == "binary":
-            tags.append(types.DXFBinaryTag.from_string(code, value))
-        else:
-            tags.append(types.DXFTag(code, value))
-    return tags
-
-
-def write_all(tags: list) -> str:
-    stream = StringIO()
-    TagWriter(stream).write_tags(tags)
-    result = stream.getvalue()
-    stream.close()
-    return result
-
-
 def python_expected(case: dict) -> object:
     """Evaluate one case with the Python oracle (mirrors test_040)."""
     op = case["op"]
     if op == "compile":
         try:
-            return freeze(Tags.from_text(case["text"]))
+            return freeze_tags(Tags.from_text(case["text"]))
         except (ValueError, IndexError) as e:
             return {"error": type(e).__name__}
     if op == "roundtrip":
         return write_all(Tags.from_text(case["text"]))
     if op == "write":
-        return write_all(thaw(case["items"]))
+        return write_all(thaw_all(case["items"]))
     raise AssertionError(f"unknown op: {op}")
 
 

@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "id": "split",
+      "ty": "xtags",
+      "op": "split",
+      "text": "  0\nLINE\n  5\nAB\n102\n{A\n330\n1A\n102\n}\n100\nAcDbLine\n 10\n1.0\n 20\n2.0\n 30\n3.0\n1001\nTESTAPP\n1000\nhello\n"
+    },
+    {
+      "id": "roundtrip",
+      "ty": "xtags",
+      "op": "roundtrip",
+      "text": "  0\nLINE\n  5\nAB\n102\n{A\n330\n1A\n102\n}\n100\nAcDbLine\n 10\n1.0\n 20\n2.0\n 30\n3.0\n1001\nTESTAPP\n1000\nhello\n"
+    }
+  ]
+}
