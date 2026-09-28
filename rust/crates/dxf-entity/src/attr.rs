@@ -86,6 +86,8 @@ pub struct DxfAttrDef {
     pub is_point: bool,
     pub validator: Option<ValidatorKind>,
     pub fixer: Option<FixerKind>,
+    /// Minimal DXF version, defaults to R12 ("AC1009") like the oracle.
+    pub dxfversion: String,
 }
 
 impl DxfAttrDef {
@@ -98,19 +100,24 @@ impl DxfAttrDef {
         };
         let optional = get("optional")?.as_bool().ok_or("attr optional not bool")?;
         let is_point = matches!(get("xtype")?.as_str(), Some("point2d" | "point3d" | "any_point"));
-        let validator = match get("validator")? {
-            Value::Null => None,
-            Value::String(name) => Some(
+        let validator = match value.get("validator") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(name)) => Some(
                 ValidatorKind::from_name(name).ok_or_else(|| format!("unknown validator {name}"))?,
             ),
             _ => return Err("attr validator not str|null".into()),
         };
-        let fixer = match get("fixer")? {
-            Value::Null => None,
-            Value::String(name) => Some(
+        let fixer = match value.get("fixer") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(name)) => Some(
                 FixerKind::from_name(name).ok_or_else(|| format!("unknown fixer {name}"))?,
             ),
             _ => return Err("attr fixer not str|null".into()),
+        };
+        let dxfversion = match value.get("dxfversion") {
+            None | Some(Value::Null) => crate::pipeline::DXF12.to_string(),
+            Some(Value::String(v)) => v.clone(),
+            _ => return Err("attr dxfversion not str".into()),
         };
         Ok(Self {
             code,
@@ -119,6 +126,7 @@ impl DxfAttrDef {
             is_point,
             validator,
             fixer,
+            dxfversion,
         })
     }
 }

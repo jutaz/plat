@@ -1,5 +1,6 @@
 pub mod attr;
 pub mod ns;
+pub mod pipeline;
 
 pub use attr::Schema;
 pub use ns::Namespace;

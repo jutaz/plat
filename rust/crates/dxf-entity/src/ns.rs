@@ -47,10 +47,11 @@ pub struct Namespace {
 
 impl Namespace {
     pub fn new(schema: Schema) -> Self {
-        Self {
-            schema,
-            values: Map::new(),
-        }
+        // Mirrors construction: reset_handles() always seeds both keys.
+        let mut values = Map::new();
+        values.insert("handle".to_string(), Value::Null);
+        values.insert("owner".to_string(), Value::Null);
+        Self { schema, values }
     }
 
     /// Mirrors `unprotected_set`: stores without any checks (loading path).
@@ -253,6 +254,8 @@ mod tests {
         values.insert("handle".into(), json!("BAAB"));
         ns.update(values, None, false).unwrap();
         assert_eq!(ns.attr("color"), Ok(json!(1)));
-        assert!(!ns.hasattr("handle")); // protected by default excludes
+        // handle/owner are seeded to null at construction (reset_handles)
+        // and protected from default updates:
+        assert_eq!(ns.attr("handle"), Ok(Value::Null));
     }
 }

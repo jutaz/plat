@@ -102,6 +102,31 @@ CASES_NS = [
     },
 ]
 
+CASES_PIPELINE = [
+    {
+        "id": "load",
+        "ty": "load",
+        "op": "load",
+        "mapping": {"0": "dxftype", "8": "layer"},
+        "subclasses": [[["tag", 0, "LINE"], ["tag", 8, "Walls"]]],
+        "selector": 0,
+        "r12": False,
+    },
+    {
+        "id": "export",
+        "ty": "export",
+        "op": "export",
+        "schema": {
+            "handle": {"code": 5, "default": None, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "layer": {"code": 8, "default": "0", "optional": False, "xtype": None, "dxfversion": "AC1009"},
+        },
+        "values": {"handle": "AB", "layer": "Walls"},
+        "names": ["handle", "layer"],
+        "writer_version": "AC1032",
+        "force_optional": False,
+    },
+]
+
 
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
@@ -115,6 +140,7 @@ def main() -> None:
     (fixtures / "xtags.json").write_text(json.dumps({"cases": CASES_XTAGS}, indent=2) + "\n")
     (fixtures / "validate.json").write_text(json.dumps({"cases": CASES_VALIDATE}, indent=2) + "\n")
     (fixtures / "ns.json").write_text(json.dumps({"cases": CASES_NS}, indent=2) + "\n")
+    (fixtures / "pipeline.json").write_text(json.dumps({"cases": CASES_PIPELINE}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

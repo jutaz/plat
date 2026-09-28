@@ -1,0 +1,60 @@
+{
+  "cases": [
+    {
+      "id": "load",
+      "ty": "load",
+      "op": "load",
+      "mapping": {
+        "0": "dxftype",
+        "8": "layer"
+      },
+      "subclasses": [
+        [
+          [
+            "tag",
+            0,
+            "LINE"
+          ],
+          [
+            "tag",
+            8,
+            "Walls"
+          ]
+        ]
+      ],
+      "selector": 0,
+      "r12": false
+    },
+    {
+      "id": "export",
+      "ty": "export",
+      "op": "export",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "layer": {
+          "code": 8,
+          "default": "0",
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "values": {
+        "handle": "AB",
+        "layer": "Walls"
+      },
+      "names": [
+        "handle",
+        "layer"
+      ],
+      "writer_version": "AC1032",
+      "force_optional": false
+    }
+  ]
+}

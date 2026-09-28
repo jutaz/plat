@@ -26,10 +26,14 @@ same cases; pytest asserts equality. No test logic is ever forked.
   `DXFAppDataError`/`DXFXDataError` kinds.
 - `crates/dxf-entity` implements the attribute schema (`DXFAttr`,
   `group_code_mapping` inputs) and the namespace core (`DXFNamespace`
-  get/set/del/defaults/update with casting, validation, fixers).
-  Callbacks, setter events and version-gated export need a live entity
-  and come with the entity shell next.
-- `cargo test --workspace` runs the Rust-native mirrors (50 tests).
+  get/set/del/defaults/update with casting, validation, fixers, and
+  construction handle seeding); plus the load/export pipeline
+  (`fast_load_dxfattribs` with duplicates/callbacks/unprocessed/R12 rules,
+  R12 detection, `export_dxf_attribs` with optionality/defaults/version
+  gating/point expansion).
+  Callbacks, setter events and `simple_dxfattribs_loader` come with the
+  entity shell next.
+- `cargo test --workspace` runs the Rust-native mirrors (55 tests).
 - `pytest tests/test_rust_backend/` runs the same assertions through the
   JSON ABI (`vec3_fixture_runner`, `ty`-dispatched), Python live as oracle.
   Error values are Python exception type names so error *kinds* are compared.
