@@ -1,0 +1,26 @@
+name: rust-parity
+
+on:
+  push:
+    paths:
+      - "rust/**"
+      - "tests/test_rust_backend/**"
+      - "tools/export_vec3_fixtures.py"
+  pull_request:
+    paths:
+      - "rust/**"
+      - "tests/test_rust_backend/**"
+
+jobs:
+  parity:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: cargo test -p dxf-math
+        working-directory: rust
+      - run: pip install -e ".[dev]" --quiet
+      - run: python -m pytest tests/test_rust_backend/ tests/test_06_math/test_602_vec3.py -q
