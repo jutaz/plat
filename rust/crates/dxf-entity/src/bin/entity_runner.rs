@@ -98,6 +98,8 @@ fn run_case(case: &Value) -> Value {
         "textent" => run_line_case(case, run_textent_step),
         "ellipse" => run_line_case(case, run_ellipse_step),
         "xline" => run_line_case(case, run_xline_step),
+        "solid" => run_line_case(case, run_solid_step),
+        "shape" => run_line_case(case, run_shape_step),
         _ => run_ns_case(case),
     };
     json!({"id": id, "value": value})
@@ -852,6 +854,229 @@ fn run_xline_step(
                 Ok(json!({"start": t}))
             }
             _ => Err(format!("unknown xline op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+const VTX_NAMES: [&str; 4] = ["vtx0", "vtx1", "vtx2", "vtx3"];
+
+fn solid_state(entity: &dxf_entity::entity::Entity) -> graphic::SolidState {
+    let num = |key: &str| json_vec(&entity.ns.attr(key).unwrap_or(Value::Null));
+    let mut vtx = [Vec3::from_xyz(0.0, 0.0, 0.0); 4];
+    let mut present = [false; 4];
+    for (i, key) in VTX_NAMES.iter().enumerate() {
+        if entity.ns.hasattr(key) {
+            vtx[i] = num(key);
+            present[i] = true;
+        }
+    }
+    graphic::SolidState {
+        vtx,
+        present,
+        thickness: entity.ns.hasattr("thickness").then(|| {
+            entity.ns.attr("thickness").ok().and_then(|v| v.as_f64())
+        }).flatten(),
+        extrusion: entity.ns.hasattr("extrusion").then(|| num("extrusion")),
+    }
+}
+
+fn apply_solid_state(entity: &mut dxf_entity::entity::Entity, state: graphic::SolidState) {
+    for (i, key) in VTX_NAMES.iter().enumerate() {
+        if state.present[i] {
+            let v = state.vtx[i];
+            entity.ns.unprotected_set(key, json!([v.x, v.y, v.z]));
+        } else {
+            entity.ns.discard(key);
+        }
+    }
+    match state.thickness {
+        Some(t) => entity.ns.unprotected_set("thickness", json!(t)),
+        None => entity.ns.discard("thickness"),
+    }
+    // transform() always writes extrusion back; translate() preserves it.
+    if let Some(e) = state.extrusion {
+        entity.ns.unprotected_set("extrusion", json!([e.x, e.y, e.z]));
+    }
+}
+
+fn run_solid_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "vtx0": get("vtx0")?,
+                    "vtx1": get("vtx1")?,
+                    "vtx2": get("vtx2")?,
+                    "vtx3": if entity.ns.hasattr("vtx3") { get("vtx3")? } else { Value::Null },
+                    "thickness": opt_attr(entity, "thickness"),
+                    "extrusion": get("extrusion")?,
+                    "has_vtx3": entity.ns.hasattr("vtx3"),
+                }))
+            }
+            "export" => {
+                // Oracle export fills missing vtx3 from vtx2 AND writes it
+                // back before the ordered export.
+                if !entity.ns.hasattr("vtx3") {
+                    let vtx2 = entity.ns.attr("vtx2").map_err(|e| e.to_string())?;
+                    entity.ns.unprotected_set("vtx3", vtx2);
+                }
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                // Null extrusion raises ZeroDivisionError in the oracle
+                // (OCS() normalize); mirror the error kind explicitly.
+                if let Some(e) = solid_state(entity).extrusion {
+                    if e.x.abs() <= 1e-12 && e.y.abs() <= 1e-12 && e.z.abs() <= 1e-12 {
+                        return Err("ZeroDivisionError".to_string());
+                    }
+                }
+                let out = graphic::transform_solid(solid_state(entity), &m);
+                apply_solid_state(entity, out);
+                Ok(graphic::solid_state_json(&out))
+            }
+            "translate" => {
+                let args = step.get("args").and_then(|v| v.as_array()).expect("args");
+                let d: Vec<f64> = args.iter().map(|x| x.as_f64().expect("number")).collect();
+                let out = graphic::translate_solid(solid_state(entity), d[0], d[1], d[2]);
+                // translate() preserves extrusion/thickness on both sides,
+                // so restore the pre-state extras after the move.
+                let before = solid_state(entity);
+                let mut out = out;
+                out.extrusion = before.extrusion;
+                out.thickness = before.thickness;
+                apply_solid_state(entity, out);
+                let verts: Vec<Value> = [0, 1, 2, 3]
+                    .iter()
+                    .filter(|&&i| out.present[i])
+                    .map(|&i| json!([out.vtx[i].x, out.vtx[i].y, out.vtx[i].z]))
+                    .collect();
+                Ok(json!({"vtx": verts}))
+            }
+            "vertices" => {
+                let close = step.get("close").and_then(|v| v.as_bool()).unwrap_or(false);
+                let verts = graphic::solid_vertices(&solid_state(entity), close);
+                Ok(Value::Array(verts.iter().map(|v| json!([v.x, v.y, v.z])).collect()))
+            }
+            "r12_load" => {
+                // R12 elevation folding is a load-time behavior; the runner
+                // reproduces it as an explicit step for parity.
+                let elevation = step.get("elevation").and_then(|v| v.as_f64());
+                let mut z = [0.0; 4];
+                let state = solid_state(entity);
+                for (i, key) in VTX_NAMES.iter().enumerate() {
+                    if state.present[i] {
+                        z[i] = state.vtx[i].z;
+                    }
+                }
+                let folded = graphic::elevation_to_z_axis(&mut z, state.present, elevation);
+                for (i, key) in VTX_NAMES.iter().enumerate() {
+                    if state.present[i] {
+                        let v = state.vtx[i];
+                        entity.ns.unprotected_set(key, json!([v.x, v.y, z[i]]));
+                    }
+                }
+                entity.ns.discard("elevation");
+                Ok(json!({"folded": folded}))
+            }
+            _ => Err(format!("unknown solid op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_shape_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "insert": get("insert")?,
+                    "size": get("size")?,
+                    "name": get("name")?,
+                    "rotation": opt_attr(entity, "rotation"),
+                    "xscale": opt_attr(entity, "xscale"),
+                    "oblique": opt_attr(entity, "oblique"),
+                    "thickness": opt_attr(entity, "thickness"),
+                    "extrusion": get("extrusion")?,
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                // Mirrors Shape.transform: insert through the matrix, OCS
+                // rotation/size/xscale remap, thickness/extrusion update.
+                let insert = json_vec(&entity.ns.attr("insert").map_err(|e| e.to_string())?);
+                let extrusion = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
+                let ocs = dxf_math::OcsTransform::new(dxf_math::Ocs::new(extrusion), &m);
+                let new_insert = ocs.transform_vertex(insert);
+                let rotation: f64 = entity.ns.attr("rotation").ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let new_rotation = ocs.transform_deg_angle(rotation);
+                let size: f64 = entity.ns.attr("size").map_err(|e| e.to_string())?.as_f64().expect("size");
+                let new_size = ocs.transform_length(Vec3::from_xyz(0.0, size, 0.0), 1.0);
+                let xscale: f64 = entity.ns.attr("xscale").ok().and_then(|v| v.as_f64()).unwrap_or(1.0);
+                let new_xscale = ocs.transform_length(Vec3::from_xyz(xscale, 0.0, 0.0), xscale);
+                entity.ns.unprotected_set("insert", json!([new_insert.x, new_insert.y, new_insert.z]));
+                entity.ns.unprotected_set("rotation", json!(new_rotation));
+                entity.ns.unprotected_set("size", json!(new_size));
+                entity.ns.unprotected_set("xscale", json!(new_xscale));
+                if entity.ns.hasattr("thickness") {
+                    let th: f64 = entity.ns.attr("thickness").ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    entity.ns.unprotected_set("thickness", json!(ocs.transform_thickness(th)));
+                }
+                entity.ns.unprotected_set(
+                    "extrusion",
+                    json!([ocs.new_extrusion().x, ocs.new_extrusion().y, ocs.new_extrusion().z]),
+                );
+                Ok(json!({
+                    "insert": [new_insert.x, new_insert.y, new_insert.z],
+                    "rotation": new_rotation,
+                    "size": new_size,
+                    "xscale": new_xscale,
+                    "extrusion": [ocs.new_extrusion().x, ocs.new_extrusion().y, ocs.new_extrusion().z],
+                }))
+            }
+            _ => Err(format!("unknown shape op: {op}")),
         }
     })();
     match outcome {

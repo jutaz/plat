@@ -342,8 +342,8 @@ pub fn transform_text(state: TextState, m: &Matrix44) -> TextState {
     let align_point = Some(ocs.transform_vertex(align));
     let old_rotation = state.rotation;
     let new_rotation = ocs.transform_deg_angle(old_rotation);
-    let x_scale = ocs.transform_length(Vec3::from_deg_angle(old_rotation, 1.0));
-    let y_scale = ocs.transform_length(Vec3::from_deg_angle(old_rotation + 90.0, 1.0));
+    let x_scale = ocs.transform_length(Vec3::from_deg_angle(old_rotation, 1.0), 1.0);
+    let y_scale = ocs.transform_length(Vec3::from_deg_angle(old_rotation + 90.0, 1.0), 1.0);
     let (mut oblique, mut width, mut height) = (state.oblique, state.width, state.height);
     if !ocs.scale_uniform {
         let oblique_vec = Vec3::from_deg_angle(old_rotation + 90.0 - state.oblique, 1.0);
@@ -394,6 +394,105 @@ pub fn text_state_json(state: &TextState) -> serde_json::Value {
         "extrusion": tuple(state.extrusion),
         "thickness": state.thickness,
     })
+}
+
+/// SOLID/TRACE/3DFACE state: four vertices + shared extrusion/thickness.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SolidState {
+    pub vtx: [Vec3; 4],
+    /// `None` per vertex mirrors a missing attribute (defaults apply on
+    /// read, but the oracle only writes back what it computes).
+    pub present: [bool; 4],
+    pub thickness: Option<f64>,
+    pub extrusion: Option<Vec3>,
+}
+
+/// Mirrors `Solid.transform` / `Face3d.transform`: OCS vertex remap plus
+/// the shared thickness/extrusion handling. Always writes extrusion back.
+pub fn transform_solid(state: SolidState, m: &Matrix44) -> SolidState {
+    use dxf_math::OcsTransform;
+    let extrusion = state.extrusion.unwrap_or(Vec3::from_xyz(0.0, 0.0, 1.0));
+    let ocs = OcsTransform::new(dxf_math::Ocs::new(extrusion), m);
+    let mut vtx = state.vtx;
+    for i in 0..4 {
+        if state.present[i] {
+            vtx[i] = ocs.transform_vertex(state.vtx[i]);
+        }
+    }
+    let (thickness, new_extrusion) =
+        transform_thickness_and_extrusion(state.thickness, state.extrusion, m);
+    SolidState {
+        vtx,
+        present: state.present,
+        thickness,
+        extrusion: Some(new_extrusion),
+    }
+}
+
+/// Mirrors `Solid.translate` / `Face3d.translate`: plain vertex addition.
+pub fn translate_solid(state: SolidState, dx: f64, dy: f64, dz: f64) -> SolidState {
+    let d = Vec3::from_xyz(dx, dy, dz);
+    let mut vtx = state.vtx;
+    for i in 0..4 {
+        if state.present[i] {
+            vtx[i] = vtx[i] + d;
+        }
+    }
+    state.with_vtx(vtx)
+}
+
+impl SolidState {
+    fn with_vtx(mut self, vtx: [Vec3; 4]) -> Self {
+        self.vtx = vtx;
+        self
+    }
+}
+
+pub fn solid_state_json(state: &SolidState) -> serde_json::Value {
+    serde_json::json!({
+        "vtx0": tuple(state.vtx[0]),
+        "vtx1": tuple(state.vtx[1]),
+        "vtx2": tuple(state.vtx[2]),
+        "vtx3": state.present[3].then(|| tuple(state.vtx[3])),
+        "thickness": state.thickness,
+        "extrusion": state.extrusion.map(tuple),
+    })
+}
+
+/// Mirrors `Solid.vertices(close)`: order 0,1,3,2 with triangle collapse
+/// when vtx3 is missing or equals vtx2; `close` appends the first vertex.
+pub fn solid_vertices(state: &SolidState, close: bool) -> Vec<Vec3> {
+    let indexed = [0, 1, 3, 2];
+    let mut out: Vec<Vec3> = indexed
+        .iter()
+        .filter(|&&i| state.present[i])
+        .map(|&i| state.vtx[i])
+        .collect();
+    // Triangle collapse: drop vtx3 when it duplicates vtx2.
+    if out.len() == 4 && out[2] == out[3] {
+        out.pop();
+    }
+    if close && !out.is_empty() {
+        let first = out[0];
+        out.push(first);
+    }
+    out
+}
+
+/// Mirrors `elevation_to_z_axis(dxf, names)`: folds group-38 elevation into
+/// the z-axis of the named vertices and reports whether elevation was set.
+pub fn elevation_to_z_axis(z: &mut [f64; 4], present: [bool; 4], elevation: Option<f64>) -> bool {
+    match elevation {
+        Some(e) if e != 0.0 => {
+            for i in 0..4 {
+                if present[i] && z[i] == 0.0 {
+                    z[i] = e;
+                }
+            }
+            true
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

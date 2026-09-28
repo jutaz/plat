@@ -97,7 +97,7 @@ class Shape(DXFGraphic):
             processor.simple_dxfattribs_loader(dxf, merged_shape_group_codes)
             if processor.r12:
                 # Transform elevation attribute from R11 to z-axis values:
-                elevation_to_z_axis(dxf, ("center",))
+                elevation_to_z_axis(dxf, ("insert",))
         return dxf
 
     def export_entity(self, tagwriter: AbstractTagWriter) -> None:
@@ -127,8 +127,8 @@ class Shape(DXFGraphic):
 
         dxf.rotation = ocs.transform_deg_angle(dxf.rotation)
         dxf.size = ocs.transform_length((0, dxf.size, 0))
-        dxf.x_scale = ocs.transform_length(
-            (dxf.x_scale, 0, 0), reflection=dxf.x_scale
+        dxf.xscale = ocs.transform_length(
+            (dxf.xscale, 0, 0), reflection=dxf.xscale
         )
         if dxf.hasattr("thickness"):
             dxf.thickness = ocs.transform_thickness(dxf.thickness)

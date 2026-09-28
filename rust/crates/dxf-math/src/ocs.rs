@@ -5,6 +5,15 @@
 
 use crate::{Matrix44, Vec3};
 
+/// Mirrors `sign()` in `construct2d.py`: -1 only for negative, else +1.
+pub fn sign(f: f64) -> f64 {
+    if f < 0.0 {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
 const ONE_OVER_64: f64 = 1.0 / 64.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -125,11 +134,12 @@ impl OcsTransform {
         self.new_ocs.from_wcs(Vec3::from_xyz(t[0], t[1], t[2]))
     }
 
-    /// Mirrors `transform_length`: magnitude of the direction remap.
-    pub fn transform_length(&self, v: Vec3) -> f64 {
+    /// Mirrors `transform_length`: magnitude of the direction remap,
+    /// times the sign of `reflection`.
+    pub fn transform_length(&self, v: Vec3, reflection: f64) -> f64 {
         let w = self.old_ocs.to_wcs(v);
         let t = self.m.transform_direction(w.x, w.y, w.z);
-        Vec3::from_xyz(t[0], t[1], t[2]).magnitude()
+        Vec3::from_xyz(t[0], t[1], t[2]).magnitude() * sign(reflection)
     }
 
     /// Mirrors `transform_angle` (radians): angle of the remapped direction.

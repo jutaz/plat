@@ -20,6 +20,7 @@ pub enum ValidatorKind {
     Positive,
     Transparency,
     NotNullVector,
+    NotZero,
     ValidRatio,
     GreaterZero,
     Halignment,
@@ -39,6 +40,7 @@ impl ValidatorKind {
             "is_positive" => Some(Self::Positive),
             "is_transparency" => Some(Self::Transparency),
             "is_not_null_vector" => Some(Self::NotNullVector),
+            "is_not_zero" => Some(Self::NotZero),
             "is_valid_ratio" => Some(Self::ValidRatio),
             "is_greater_zero" => Some(Self::GreaterZero),
             "halign:0:6" => Some(Self::Halignment),
@@ -69,6 +71,7 @@ impl ValidatorKind {
             // is_one_of({0, 2, 4, 6}) for text_generation_flag.
             Self::TextGenFlag => Ok(v::is_one_of(value, &[0, 2, 4, 6])),
             Self::OneLineText => v::is_valid_one_line_text(value),
+            Self::NotZero => v::is_not_zero(value),
             Self::NotNullVector => match value {
                 Value::Array(coords) if coords.len() == 3 => {
                     let mut xyz = [0.0; 3];

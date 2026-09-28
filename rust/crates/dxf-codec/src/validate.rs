@@ -328,6 +328,15 @@ pub fn is_not_null_vector(coords: &[f64; 3]) -> bool {
     !(math_isclose(coords[0], 0.0) && math_isclose(coords[1], 0.0) && math_isclose(coords[2], 0.0))
 }
 
+/// Mirrors `is_not_zero`: not close to 0.0 with abs_tol=1e-12.
+pub fn is_not_zero(value: &Value) -> Result<bool, ()> {
+    match value {
+        Value::Number(n) => n.as_f64().map(|x| x.abs() > 1e-12).ok_or(()),
+        Value::Bool(b) => Ok(*b),
+        _ => Err(()),
+    }
+}
+
 /// Mirrors `is_greater_zero` / `is_positive`: strictly greater than zero.
 /// (TypeError on non-numeric input, like the oracle comparison.)
 pub fn is_greater_zero(value: &Value) -> Result<bool, ()> {
