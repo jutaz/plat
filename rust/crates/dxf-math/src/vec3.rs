@@ -165,6 +165,11 @@ impl Vec3 {
         }
     }
 
+    /// Angle between the vector and the x-axis in the xy-plane (radians).
+    pub fn angle(self) -> f64 {
+        self.y.atan2(self.x)
+    }
+
     /// Mirrors `Vec3.from_deg_angle(angle, length)`.
     pub fn from_deg_angle(angle: f64, length: f64) -> Self {
         Self::from_angle(angle.to_radians(), length)

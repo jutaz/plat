@@ -85,8 +85,7 @@ impl Ocs {
 }
 
 /// Mirrors `arc_segment_count(radius, angle, sagitta)` in `math/arc.py`.
-pub fn arc_segment_count(radius: f64, angle: f64, sagitta: f64) -> i64 {
-    let chord = arc_chord_length(radius, sagitta);
+pub fn arc_segment_count(radius: f64, angle: f64, sagitta: f64) -> i64 {    let chord = arc_chord_length(radius, sagitta);
     let ratio = chord / 2.0 / radius;
     if !ratio.is_finite() || ratio.abs() > 1.0 || radius == 0.0 {
         return 1;
@@ -132,4 +131,66 @@ mod tests {
         assert_eq!(arc_segment_count(1.0, std::f64::consts::TAU, 0.1), 7);
         assert_eq!(arc_segment_count(0.0, std::f64::consts::TAU, 0.1), 1);
     }
+
+    #[test]
+    fn angle_spans_match_oracle() {
+        // (30, 60) -> 30; (0, 360) -> 360; (0, 0) -> 0; (270, 90) -> 180.
+        assert_eq!(arc_angle_span_deg(30.0, 60.0), 30.0);
+        assert_eq!(arc_angle_span_deg(0.0, 360.0), 360.0);
+        assert_eq!(arc_angle_span_deg(0.0, 0.0), 0.0);
+        assert_eq!(arc_angle_span_deg(270.0, 90.0), 180.0);
+        assert_eq!(arc_angle_span_rad(0.0, std::f64::consts::TAU), std::f64::consts::TAU);
+    }
+}
+
+/// Degrees tolerance mirror for angle-span code (`DEG_ABS_TOL = 1e-13`).
+pub const DEG_ABS_TOL: f64 = 1e-13;
+
+/// Mirrors `arc_angle_span_deg` in `math/_construct.py`: counter-clockwise
+/// span in [0, 360], with the full-circle and equal-input special cases.
+pub fn arc_angle_span_deg(start: f64, end: f64) -> f64 {
+    if (start - end).abs() <= DEG_ABS_TOL {
+        return 0.0;
+    }
+    let start_n = start % 360.0;
+    if (start_n - end % 360.0).abs() <= DEG_ABS_TOL {
+        return 360.0;
+    }
+    let mut end_n = end;
+    if (end - 360.0).abs() > DEG_ABS_TOL {
+        end_n = end % 360.0;
+    }
+    let start_n = start % 360.0;
+    if (start_n - end % 360.0).abs() <= DEG_ABS_TOL {
+        return 360.0;
+    }
+    let mut end_n = end;
+    if (end - 360.0).abs() > DEG_ABS_TOL {
+        end_n = end % 360.0;
+    }
+    if end_n < start_n {
+        end_n += 360.0;
+    }
+    end_n - start_n
+}
+
+/// Mirrors `arc_angle_span_rad` (same shape, radians, `RAD_ABS_TOL=1e-15`).
+pub fn arc_angle_span_rad(start: f64, end: f64) -> f64 {
+    const TAU: f64 = std::f64::consts::TAU;
+    const RAD_ABS_TOL: f64 = 1e-15;
+    if (start - end).abs() <= RAD_ABS_TOL {
+        return 0.0;
+    }
+    let start_n = start % TAU;
+    if (start_n - end % TAU).abs() <= RAD_ABS_TOL {
+        return TAU;
+    }
+    let mut end_n = end;
+    if (end - TAU).abs() > RAD_ABS_TOL {
+        end_n = end % TAU;
+    }
+    if end_n < start_n {
+        end_n += TAU;
+    }
+    end_n - start_n
 }

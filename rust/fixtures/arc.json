@@ -1,0 +1,83 @@
+{
+  "cases": [
+    {
+      "id": "load-r2000",
+      "ty": "arc",
+      "dxftype": "ARC",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "center": {
+          "code": 10,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "dxfversion": "AC1009"
+        },
+        "radius": {
+          "code": 40,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "start_angle": {
+          "code": 50,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "end_angle": {
+          "code": 51,
+          "default": 360,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "10": "center",
+        "40": "radius",
+        "50": "start_angle",
+        "51": "end_angle"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbCircle",
+          "attrs": [
+            "center",
+            "radius"
+          ]
+        },
+        {
+          "marker": "AcDbArc",
+          "attrs": [
+            "start_angle",
+            "end_angle"
+          ]
+        }
+      ],
+      "text": "  0\nARC\n  5\n0\n100\nAcDbCircle\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 40\n1.0\n100\nAcDbArc\n 50\n0\n 51\n360\n",
+      "dxfattribs": null,
+      "steps": [
+        {
+          "op": "attrs"
+        }
+      ]
+    }
+  ]
+}

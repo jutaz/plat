@@ -42,8 +42,13 @@ same cases; pytest asserts equality. No test logic is ever forked.
 - `crates/dxf-math::ocs` implements the OCS (`OCS(extrusion)`, `to_wcs`,
   `from_wcs`), `Vec3::from_deg_angle`, `arc_segment_count`, and the
   `Circle._transform` uniform-scale path (`transform_extrusion` +
-  vertex/radius/thickness remap, `NonUniformScalingError` otherwise).
-- `cargo test --workspace` runs the Rust-native mirrors (73 tests).
+  vertex/radius/thickness remap, `NonUniformScalingError` otherwise);
+  plus `Vec3::angle`, `arc_angle_span_deg/rad`, `Arc.angles` linspace,
+  and the `Arc.transform` ccw angle remap (full-circle skip, semicircle
+  probe, orientation swap).
+- `crates/dxf-entity::graphic` implements POINT (`transform`/`translate`)
+  and ARC (`transform` with angle remap, OCS vertices) alongside LINE.
+- `cargo test --workspace` runs the Rust-native mirrors (74 tests).
 - `pytest tests/test_rust_backend/` runs the same assertions through the
   JSON ABI (`vec3_fixture_runner`, `ty`-dispatched), Python live as oracle.
   Error values are Python exception type names so error *kinds* are compared.

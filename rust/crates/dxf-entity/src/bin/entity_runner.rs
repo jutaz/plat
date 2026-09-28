@@ -93,6 +93,8 @@ fn run_case(case: &Value) -> Value {
         "entity" => run_entity_case(case),
         "line" => run_line_case(case, run_line_step),
         "circle" => run_line_case(case, run_circle_step),
+        "point" => run_line_case(case, run_point_step),
+        "arc" => run_line_case(case, run_arc_step),
         _ => run_ns_case(case),
     };
     json!({"id": id, "value": value})
@@ -314,6 +316,188 @@ fn run_circle_step(
         Ok(v) => json!({"ok": v}),
         Err(e) => json!({"error": e}),
     }
+}
+
+fn opt_attr(entity: &dxf_entity::entity::Entity, key: &str) -> Value {
+    if entity.ns.hasattr(key) {
+        entity.ns.attr(key).unwrap_or(Value::Null)
+    } else {
+        Value::Null
+    }
+}
+
+fn run_point_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "layer": get("layer")?,
+                    "color": get("color")?,
+                    "location": get("location")?,
+                    "thickness": opt_attr(entity, "thickness"),
+                    "extrusion": get("extrusion")?,
+                    "angle": opt_attr(entity, "angle"),
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                let out = graphic::transform_point(point_state(entity), &m);
+                apply_point_state(entity, out);
+                Ok(graphic::point_state_json(&out))
+            }
+            "translate" => {
+                let args = step.get("args").and_then(|v| v.as_array()).expect("args");
+                let d: Vec<f64> = args.iter().map(|x| x.as_f64().expect("number")).collect();
+                let out = graphic::translate_point(point_state(entity), d[0], d[1], d[2]);
+                apply_point_state(entity, out);
+                Ok(json!({"location": [out.location.x, out.location.y, out.location.z]}))
+            }
+            _ => Err(format!("unknown point op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn point_state(entity: &dxf_entity::entity::Entity) -> graphic::PointState {
+    let num = |key: &str| {
+        let v = entity.ns.attr(key).unwrap_or(Value::Null);
+        json_vec(&v)
+    };
+    graphic::PointState {
+        location: num("location"),
+        thickness: entity.ns.hasattr("thickness").then(|| {
+            entity.ns.attr("thickness").ok().and_then(|v| v.as_f64())
+        }).flatten(),
+        extrusion: entity.ns.hasattr("extrusion").then(|| num("extrusion")),
+    }
+}
+
+fn apply_point_state(entity: &mut dxf_entity::entity::Entity, state: graphic::PointState) {
+    entity.ns.unprotected_set("location", json!([state.location.x, state.location.y, state.location.z]));
+    match state.thickness {
+        Some(t) => entity.ns.unprotected_set("thickness", json!(t)),
+        None => entity.ns.discard("thickness"),
+    }
+    // transform() always writes extrusion back; translate() preserves it.
+    if let Some(e) = state.extrusion {
+        entity.ns.unprotected_set("extrusion", json!([e.x, e.y, e.z]));
+    }
+}
+
+fn run_arc_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "center": get("center")?,
+                    "radius": get("radius")?,
+                    "start_angle": get("start_angle")?,
+                    "end_angle": get("end_angle")?,
+                    "extrusion": get("extrusion")?,
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            "vertices" => {
+                let angles = step.get("angles").and_then(|v| v.as_array()).expect("angles");
+                let center = json_vec(&entity.ns.attr("center").map_err(|e| e.to_string())?);
+                let radius: f64 = entity.ns.attr("radius").map_err(|e| e.to_string())?
+                    .as_f64().expect("radius").abs();
+                let extrusion = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
+                let ocs = dxf_math::Ocs::new(extrusion);
+                let out: Vec<Value> = angles
+                    .iter()
+                    .map(|a| {
+                        let deg = a.as_f64().expect("angle");
+                        let p = Vec3::from_deg_angle(deg, radius) + center;
+                        let w = ocs.to_wcs(p);
+                        json!([w.x, w.y, w.z])
+                    })
+                    .collect();
+                Ok(Value::Array(out))
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                let out = graphic::transform_arc(arc_state(entity)?, &m)
+                    .map_err(|e| e)?;
+                apply_arc_state(entity, out);
+                Ok(graphic::arc_state_json(&out))
+            }
+            _ => Err(format!("unknown arc op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn arc_state(entity: &dxf_entity::entity::Entity) -> Result<graphic::ArcState, String> {
+    let num = |key: &str| json_vec(&entity.ns.attr(key).unwrap_or(Value::Null));
+    Ok(graphic::ArcState {
+        center: num("center"),
+        radius: entity.ns.attr("radius").map_err(|e| e.to_string())?.as_f64().expect("radius"),
+        extrusion: num("extrusion"),
+        thickness: entity.ns.hasattr("thickness").then(|| {
+            entity.ns.attr("thickness").ok().and_then(|v| v.as_f64())
+        }).flatten(),
+        start_angle: entity.ns.attr("start_angle").map_err(|e| e.to_string())?.as_f64().expect("start"),
+        end_angle: entity.ns.attr("end_angle").map_err(|e| e.to_string())?.as_f64().expect("end"),
+    })
+}
+
+fn apply_arc_state(entity: &mut dxf_entity::entity::Entity, state: graphic::ArcState) {
+    entity.ns.unprotected_set("center", json!([state.center.x, state.center.y, state.center.z]));
+    entity.ns.unprotected_set("radius", json!(state.radius));
+    entity.ns.unprotected_set("start_angle", json!(state.start_angle));
+    entity.ns.unprotected_set("end_angle", json!(state.end_angle));
+    match state.thickness {
+        Some(t) => entity.ns.unprotected_set("thickness", json!(t)),
+        None => entity.ns.discard("thickness"),
+    }
+    entity.ns.unprotected_set(
+        "extrusion",
+        json!([state.extrusion.x, state.extrusion.y, state.extrusion.z]),
+    );
 }
 
 fn run_entity_case(case: &Value) -> Value {

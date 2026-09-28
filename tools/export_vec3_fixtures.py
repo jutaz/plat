@@ -164,11 +164,61 @@ CASES_ENTITY = [
 ]
 
 
+CASES_POINT_ARC_MATH = [
+    {"id": "arc-angles", "ty": "arc", "op": "angles", "start": 30, "end": 60, "num": 3},
+    {"id": "arc-span", "ty": "arc", "op": "span", "pairs": [[30, 60], [0, 360], [0, 0], [270, 90]]},
+]
+
+CASES_POINT = [
+    {
+        "id": "load-r2000",
+        "ty": "point",
+        "dxftype": "POINT",
+        "schema": {
+            "handle": {"code": 5, "default": None, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "layer": {"code": 8, "default": "0", "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "location": {"code": 10, "default": [0.0, 0.0, 0.0], "optional": False, "xtype": "point3d", "dxfversion": "AC1009"},
+        },
+        "mapping": {"8": "layer", "10": "location"},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": ["layer"]},
+            {"marker": "AcDbPoint", "attrs": ["location"]},
+        ],
+        "text": "  0\nPOINT\n  5\n0\n330\n0\n100\nAcDbEntity\n  8\n0\n100\nAcDbPoint\n 10\n1.0\n 20\n2.0\n 30\n3.0\n",
+        "dxfattribs": None,
+        "steps": [{"op": "attrs"}],
+    },
+]
+
+CASES_ARC = [
+    {
+        "id": "load-r2000",
+        "ty": "arc",
+        "dxftype": "ARC",
+        "schema": {
+            "handle": {"code": 5, "default": None, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "center": {"code": 10, "default": [0.0, 0.0, 0.0], "optional": False, "xtype": "point3d", "dxfversion": "AC1009"},
+            "radius": {"code": 40, "default": 1, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "start_angle": {"code": 50, "default": 0, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "end_angle": {"code": 51, "default": 360, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+        },
+        "mapping": {"10": "center", "40": "radius", "50": "start_angle", "51": "end_angle"},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbCircle", "attrs": ["center", "radius"]},
+            {"marker": "AcDbArc", "attrs": ["start_angle", "end_angle"]},
+        ],
+        "text": "  0\nARC\n  5\n0\n100\nAcDbCircle\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 40\n1.0\n100\nAcDbArc\n 50\n0\n 51\n360\n",
+        "dxfattribs": None,
+        "steps": [{"op": "attrs"}],
+    },
+]
+
 CASES_LINE = [
     {
         "id": "load-r2000",
         "ty": "line",
-        "dxftype": "LINE",
         "schema": {
             "handle": {"code": 5, "default": None, "optional": False, "xtype": None, "dxfversion": "AC1009"},
             "layer": {"code": 8, "default": "0", "optional": False, "xtype": None, "dxfversion": "AC1009"},
@@ -252,6 +302,9 @@ def main() -> None:
     (fixtures / "pipeline.json").write_text(json.dumps({"cases": CASES_PIPELINE}, indent=2) + "\n")
     (fixtures / "entity.json").write_text(json.dumps({"cases": CASES_ENTITY}, indent=2) + "\n")
     (fixtures / "line.json").write_text(json.dumps({"cases": CASES_LINE}, indent=2) + "\n")
+    (fixtures / "point_arc_math.json").write_text(json.dumps({"cases": CASES_POINT_ARC_MATH}, indent=2) + "\n")
+    (fixtures / "point.json").write_text(json.dumps({"cases": CASES_POINT}, indent=2) + "\n")
+    (fixtures / "arc.json").write_text(json.dumps({"cases": CASES_ARC}, indent=2) + "\n")
     (fixtures / "circle_math.json").write_text(json.dumps({"cases": CASES_CIRCLE_MATH}, indent=2) + "\n")
     (fixtures / "circle.json").write_text(json.dumps({"cases": CASES_CIRCLE}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)

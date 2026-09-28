@@ -10,7 +10,7 @@
 //! compare error kinds, not just shapes.
 
 use dxf_math::{Matrix44, Ocs, Vec2, Vec3};
-use dxf_math::ocs::arc_segment_count;
+use dxf_math::ocs::{arc_angle_span_deg, arc_angle_span_rad, arc_segment_count};
 use serde_json::{json, Value};
 use std::fs;
 
@@ -337,7 +337,139 @@ fn run_arc_case(case: &Value) -> Value {
             let sagitta = case.get("sagitta").and_then(|v| v.as_f64()).expect("sagitta");
             json!(arc_segment_count(radius, std::f64::consts::TAU, sagitta))
         }
+        "angles" => {
+            // Mirrors Arc.angles(num): normalized linspace with wrap.
+            let start = case.get("start").and_then(|v| v.as_f64()).expect("start");
+            let end = case.get("end").and_then(|v| v.as_f64()).expect("end");
+            let num = case.get("num").and_then(|v| v.as_u64()).expect("num") as usize;
+            if num < 2 {
+                return json!({"error": "ValueError"});
+            }
+            let norm = |a: f64| ((a % 360.0) + 360.0) % 360.0;
+            let s = norm(start);
+            let mut e = norm(end);
+            if e <= s {
+                e += 360.0;
+            }
+            let out: Vec<f64> = (0..num)
+                .map(|i| (s + (e - s) * i as f64 / (num - 1) as f64) % 360.0)
+                .collect();
+            Value::Array(out.into_iter().map(|a| json!(a)).collect())
+        }
+        "span" => {
+            let pairs = case.get("pairs").and_then(|v| v.as_array()).expect("pairs");
+            let out: Vec<Value> = pairs
+                .iter()
+                .map(|p| {
+                    let a = p.as_array().expect("pair");
+                    json!(arc_angle_span_deg(
+                        a[0].as_f64().expect("start"),
+                        a[1].as_f64().expect("end"),
+                    ))
+                })
+                .collect();
+            Value::Array(out)
+        }
+        "transform_angles" => {
+            run_arc_angle_transform(case)
+        }
         _ => json!({"error": format!("unknown arc op: {op}")}),
+    }
+}
+
+/// Mirrors `Arc.transform` angle half: uniform OCS-circle remap via the
+/// shared circle path, then ccw angle remap (or span-preserving skip for
+/// full circles).
+fn run_arc_angle_transform(case: &Value) -> Value {
+    let ocs = Ocs::new(to_vec3(case.get("extrusion").expect("extrusion")));
+    let center = match case.get("center") {
+        Some(v) => to_vec3(v),
+        None => Vec3::new(),
+    };
+    let start = case.get("start").and_then(|v| v.as_f64()).expect("start");
+    let end = case.get("end").and_then(|v| v.as_f64()).expect("end");
+    let m = match to_mat4(case.get("matrix").expect("matrix")) {
+        Ok(m) => m,
+        Err(e) => return e,
+    };
+    // Reuse the circle geometry: uniform check + new OCS.
+    let x_axis = {
+        let w = m.transform_direction(ocs.ux().x, ocs.ux().y, ocs.ux().z);
+        Vec3::from_xyz(w[0], w[1], w[2])
+    };
+    let y_axis = {
+        let w = m.transform_direction(ocs.uy().x, ocs.uy().y, ocs.uy().z);
+        Vec3::from_xyz(w[0], w[1], w[2])
+    };
+    let uniform = (x_axis.magnitude_square() - y_axis.magnitude_square()).abs() <= 1e-9;
+    if !uniform {
+        return json!({"error": "NonUniformScalingError"});
+    }
+    let cross = x_axis.cross(y_axis);
+    let new_extrusion = cross.normalize(1.0);
+    if !new_extrusion.x.is_finite() {
+        return json!({"error": "NonUniformScalingError"});
+    }
+    let new_ocs = Ocs::new(new_extrusion);
+    let wcs = ocs.to_wcs(center);
+    let t = m.transform(wcs.x, wcs.y, wcs.z);
+    let new_center = new_ocs.from_wcs(Vec3::from_xyz(t[0], t[1], t[2]));
+    // Full-circle spans keep angles untouched apart from _transform.
+    if arc_angle_span_deg(start, end) == 360.0 {
+        return json!({
+            "center": [new_center.x, new_center.y, new_center.z],
+            "start_angle": start,
+            "end_angle": end,
+            "extrusion": [new_extrusion.x, new_extrusion.y, new_extrusion.z],
+        });
+    }
+    let (ns, ne) = transform_ccw_arc_angles_deg(&ocs, &new_ocs, &m, start, end);
+    json!({
+        "center": [new_center.x, new_center.y, new_center.z],
+        "start_angle": ns,
+        "end_angle": ne,
+        "extrusion": [new_extrusion.x, new_extrusion.y, new_extrusion.z],
+    })
+}
+
+fn transform_angle(ocs: &Ocs, new_ocs: &Ocs, m: &Matrix44, angle_deg: f64) -> f64 {
+    // transform_angle: new OCS angle of the old-Ocs direction at angle.
+    let dir = Vec3::from_deg_angle(angle_deg, 1.0);
+    let wcs = ocs.to_wcs(dir);
+    let t = m.transform_direction(wcs.x, wcs.y, wcs.z);
+    let back = new_ocs.from_wcs(Vec3::from_xyz(t[0], t[1], t[2]));
+    back.y.atan2(back.x).to_degrees()
+}
+
+fn transform_ccw_arc_angles_deg(ocs: &Ocs, new_ocs: &Ocs, m: &Matrix44, start: f64, end: f64) -> (f64, f64) {
+    const TAU: f64 = std::f64::consts::TAU;
+    const PI: f64 = std::f64::consts::PI;
+    let to_rad = |d: f64| d.to_radians();
+    let to_deg = |r: f64| r.to_degrees();
+    let old_span = arc_angle_span_rad(to_rad(start), to_rad(end));
+    let new_start = transform_angle(ocs, new_ocs, m, start);
+    let new_end = transform_angle(ocs, new_ocs, m, end);
+    // math.isclose(a, b) defaults: rel_tol=1e-9, abs_tol=0.0.
+    let close = |a: f64, b: f64, rel: f64| (a - b).abs() <= f64::max(a.abs(), b.abs()) * rel;
+    if close(old_span, PI, 1e-9) {
+        // Semicircle: probe direction with an arbitrary +1 rad offset.
+        let check = transform_angle(ocs, new_ocs, m, to_deg(to_rad(start) + 1.0));
+        let new_span = arc_angle_span_rad(to_rad(new_start), to_rad(check));
+        if close(old_span, new_span, 1e-8) {
+            return (new_start, new_end);
+        } else {
+            return (new_end, new_start);
+        }
+    } else if close(old_span, TAU, 1e-9) {
+        // Preserve full circle span (unreachable here: caller skips 360).
+        return (new_start, new_start + 360.0);
+    }
+    let new_span = arc_angle_span_rad(to_rad(new_start), to_rad(new_end));
+    // 2022-07-07: relative tolerance 1e-8 for issue #702.
+    if close(old_span, new_span, 1e-8) {
+        (new_start, new_end)
+    } else {
+        (new_end, new_start)
     }
 }
 

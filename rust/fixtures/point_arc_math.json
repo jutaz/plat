@@ -1,0 +1,35 @@
+{
+  "cases": [
+    {
+      "id": "arc-angles",
+      "ty": "arc",
+      "op": "angles",
+      "start": 30,
+      "end": 60,
+      "num": 3
+    },
+    {
+      "id": "arc-span",
+      "ty": "arc",
+      "op": "span",
+      "pairs": [
+        [
+          30,
+          60
+        ],
+        [
+          0,
+          360
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          270,
+          90
+        ]
+      ]
+    }
+  ]
+}

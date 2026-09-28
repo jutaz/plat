@@ -1,0 +1,65 @@
+{
+  "cases": [
+    {
+      "id": "load-r2000",
+      "ty": "point",
+      "dxftype": "POINT",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "layer": {
+          "code": 8,
+          "default": "0",
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "location": {
+          "code": 10,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "8": "layer",
+        "10": "location"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbEntity",
+          "attrs": [
+            "layer"
+          ]
+        },
+        {
+          "marker": "AcDbPoint",
+          "attrs": [
+            "location"
+          ]
+        }
+      ],
+      "text": "  0\nPOINT\n  5\n0\n330\n0\n100\nAcDbEntity\n  8\n0\n100\nAcDbPoint\n 10\n1.0\n 20\n2.0\n 30\n3.0\n",
+      "dxfattribs": null,
+      "steps": [
+        {
+          "op": "attrs"
+        }
+      ]
+    }
+  ]
+}

@@ -99,6 +99,180 @@ pub fn state_json(state: &LineState) -> serde_json::Value {
     })
 }
 
+/// POINT state: location + optional thickness/extrusion like LINE.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PointState {
+    pub location: Vec3,
+    pub thickness: Option<f64>,
+    pub extrusion: Option<Vec3>,
+}
+
+/// Mirrors `Point.transform(m)`: location through the matrix, then the
+/// shared thickness/extrusion handling. Always writes extrusion back.
+pub fn transform_point(state: PointState, m: &Matrix44) -> PointState {
+    let loc = m.transform(state.location.x, state.location.y, state.location.z);
+    let (thickness, extrusion) =
+        transform_thickness_and_extrusion(state.thickness, state.extrusion, m);
+    PointState {
+        location: Vec3::from_xyz(loc[0], loc[1], loc[2]),
+        thickness,
+        extrusion: Some(extrusion),
+    }
+}
+
+/// Mirrors `Point.translate(dx, dy, dz)`: plain location addition,
+/// extrusion/thickness untouched.
+pub fn translate_point(state: PointState, dx: f64, dy: f64, dz: f64) -> PointState {
+    let d = Vec3::from_xyz(dx, dy, dz);
+    PointState {
+        location: state.location + d,
+        thickness: state.thickness,
+        extrusion: state.extrusion,
+    }
+}
+
+pub fn point_state_json(state: &PointState) -> serde_json::Value {
+    serde_json::json!({
+        "location": tuple(state.location),
+        "thickness": state.thickness,
+        "extrusion": state.extrusion.map(tuple),
+    })
+}
+
+/// ARC/CIRCLE state for the uniform OCS-circle transform.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArcState {
+    pub center: Vec3,
+    pub radius: f64,
+    pub extrusion: Vec3,
+    pub thickness: Option<f64>,
+    pub start_angle: f64,
+    pub end_angle: f64,
+}
+
+/// Mirrors `Circle._transform(OCSTransform(extrusion, m))`: uniform-scale
+/// check, center/radius/thickness remap, else `NonUniformScalingError`.
+/// Angles are NOT remapped here; ARC adds them via `transform_arc`.
+pub fn transform_circle(
+    center: Vec3,
+    radius: f64,
+    extrusion: Vec3,
+    thickness: Option<f64>,
+    m: &Matrix44,
+) -> Result<(Vec3, f64, Vec3, Option<f64>), String> {
+    use dxf_math::Ocs;
+    let ocs = Ocs::new(extrusion);
+    let x_axis = {
+        let w = m.transform_direction(ocs.ux().x, ocs.ux().y, ocs.ux().z);
+        Vec3::from_xyz(w[0], w[1], w[2])
+    };
+    let y_axis = {
+        let w = m.transform_direction(ocs.uy().x, ocs.uy().y, ocs.uy().z);
+        Vec3::from_xyz(w[0], w[1], w[2])
+    };
+    if (x_axis.magnitude_square() - y_axis.magnitude_square()).abs() > 1e-9 {
+        return Err("NonUniformScalingError".to_string());
+    }
+    let cross = x_axis.cross(y_axis);
+    let new_extrusion = cross.normalize(1.0);
+    if !new_extrusion.x.is_finite() {
+        return Err("NonUniformScalingError".to_string());
+    }
+    let new_ocs = Ocs::new(new_extrusion);
+    let wcs = ocs.to_wcs(center);
+    let t = m.transform(wcs.x, wcs.y, wcs.z);
+    let new_center = new_ocs.from_wcs(Vec3::from_xyz(t[0], t[1], t[2]));
+    let rv = ocs.to_wcs(Vec3::from_xyz(radius, 0.0, 0.0));
+    let tr = m.transform_direction(rv.x, rv.y, rv.z);
+    let new_radius = Vec3::from_xyz(tr[0], tr[1], tr[2]).magnitude();
+    let new_thickness = thickness.map(|th| {
+        let tv = ocs.to_wcs(Vec3::from_xyz(0.0, 0.0, th));
+        let tw = m.transform_direction(tv.x, tv.y, tv.z);
+        new_ocs.from_wcs(Vec3::from_xyz(tw[0], tw[1], tw[2])).z
+    });
+    Ok((new_center, new_radius, new_extrusion, new_thickness))
+}
+
+/// Mirrors `Arc.transform(m)`: circle remap plus ccw angle remap, skipped
+/// for full-circle spans.
+pub fn transform_arc(state: ArcState, m: &Matrix44) -> Result<ArcState, String> {
+    use dxf_math::ocs::arc_angle_span_deg;
+    use dxf_math::Ocs;
+    let (center, radius, extrusion, thickness) =
+        transform_circle(state.center, state.radius, state.extrusion, state.thickness, m)?;
+    let (start_angle, end_angle) = if arc_angle_span_deg(state.start_angle, state.end_angle) == 360.0 {
+        (state.start_angle, state.end_angle)
+    } else {
+        let ocs = Ocs::new(state.extrusion);
+        let new_ocs = Ocs::new(extrusion);
+        transform_ccw_arc_angles_deg(&ocs, &new_ocs, m, state.start_angle, state.end_angle)
+    };
+    Ok(ArcState {
+        center,
+        radius,
+        extrusion,
+        thickness,
+        start_angle,
+        end_angle,
+    })
+}
+
+fn transform_angle(ocs: &dxf_math::Ocs, new_ocs: &dxf_math::Ocs, m: &Matrix44, angle_deg: f64) -> f64 {
+    let dir = Vec3::from_deg_angle(angle_deg, 1.0);
+    let wcs = ocs.to_wcs(dir);
+    let t = m.transform_direction(wcs.x, wcs.y, wcs.z);
+    let back = new_ocs.from_wcs(Vec3::from_xyz(t[0], t[1], t[2]));
+    back.y.atan2(back.x).to_degrees()
+}
+
+/// Mirrors `OCSTransform.transform_ccw_arc_angles_deg`.
+pub fn transform_ccw_arc_angles_deg(
+    ocs: &dxf_math::Ocs,
+    new_ocs: &dxf_math::Ocs,
+    m: &Matrix44,
+    start: f64,
+    end: f64,
+) -> (f64, f64) {
+    use dxf_math::ocs::arc_angle_span_rad;
+    const TAU: f64 = std::f64::consts::TAU;
+    const PI: f64 = std::f64::consts::PI;
+    let to_rad = |d: f64| d.to_radians();
+    let old_span = arc_angle_span_rad(to_rad(start), to_rad(end));
+    let new_start = transform_angle(ocs, new_ocs, m, start);
+    let new_end = transform_angle(ocs, new_ocs, m, end);
+    let close = |a: f64, b: f64, rel: f64| (a - b).abs() <= f64::max(a.abs(), b.abs()) * rel;
+    if close(old_span, PI, 1e-9) {
+        // Probe with +1 rad like the oracle (`start + 1.0` in radians,
+        // converted back to degrees for transform_angle).
+        let probe = transform_angle(ocs, new_ocs, m, (to_rad(start) + 1.0).to_degrees());
+        let new_span = arc_angle_span_rad(to_rad(new_start), to_rad(probe));
+        if close(old_span, new_span, 1e-8) {
+            return (new_start, new_end);
+        } else {
+            return (new_end, new_start);
+        }
+    } else if close(old_span, TAU, 1e-9) {
+        return (new_start, new_start + 360.0);
+    }
+    let new_span = arc_angle_span_rad(to_rad(new_start), to_rad(new_end));
+    if close(old_span, new_span, 1e-8) {
+        (new_start, new_end)
+    } else {
+        (new_end, new_start)
+    }
+}
+
+pub fn arc_state_json(state: &ArcState) -> serde_json::Value {
+    serde_json::json!({
+        "center": tuple(state.center),
+        "radius": state.radius,
+        "start_angle": state.start_angle,
+        "end_angle": state.end_angle,
+        "extrusion": tuple(state.extrusion),
+        "thickness": state.thickness,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
