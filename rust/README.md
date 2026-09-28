@@ -39,7 +39,11 @@ same cases; pytest asserts equality. No test logic is ever forked.
   graphic entities: `transform_thickness_and_extrusion_without_ocs` (with
   the `is_null` tolerance reset and ZeroDivisionError-to-Z_AXIS paths),
   `Line.transform` endpoint handling, and `Line.translate`.
-- `cargo test --workspace` runs the Rust-native mirrors (70 tests).
+- `crates/dxf-math::ocs` implements the OCS (`OCS(extrusion)`, `to_wcs`,
+  `from_wcs`), `Vec3::from_deg_angle`, `arc_segment_count`, and the
+  `Circle._transform` uniform-scale path (`transform_extrusion` +
+  vertex/radius/thickness remap, `NonUniformScalingError` otherwise).
+- `cargo test --workspace` runs the Rust-native mirrors (73 tests).
 - `pytest tests/test_rust_backend/` runs the same assertions through the
   JSON ABI (`vec3_fixture_runner`, `ty`-dispatched), Python live as oracle.
   Error values are Python exception type names so error *kinds* are compared.

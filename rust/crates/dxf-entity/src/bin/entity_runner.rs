@@ -91,7 +91,8 @@ fn run_case(case: &Value) -> Value {
         "export" => run_export_case(case),
         "is_r12" => run_is_r12_case(case),
         "entity" => run_entity_case(case),
-        "line" => run_line_case(case),
+        "line" => run_line_case(case, run_line_step),
+        "circle" => run_line_case(case, run_circle_step),
         _ => run_ns_case(case),
     };
     json!({"id": id, "value": value})
@@ -114,7 +115,10 @@ fn opt_f64(v: &Value) -> Option<f64> {
     v.as_f64()
 }
 
-fn run_line_case(case: &Value) -> Value {
+fn run_line_case(
+    case: &Value,
+    step_fn: fn(&mut dxf_entity::entity::Entity, &dxf_entity::entity::EntityDef, &Value) -> Value,
+) -> Value {
     use dxf_entity::entity::Entity;
     let def = match EntityDef::from_case(case) {
         Ok(d) => d,
@@ -143,36 +147,19 @@ fn run_line_case(case: &Value) -> Value {
         entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
         entity.ns.unprotected_set("owner", serde_json::json!("0"));
         if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
-            // Line.new() stores through update_dxf_attribs -> validated set,
-            // then post_new_hook; every given attribute exists afterwards.
+            // Entity.new() stores through update_dxf_attribs -> validated
+            // set, then post_new_hook; every given attribute exists
+            // afterwards, with fixers applied (e.g. null extrusion).
             for (key, value) in attrs {
-                let point = def
-                    .schema
-                    .get(key)
-                    .map(|d| (d.code, d.is_point))
-                    .unwrap_or((0, false));
-                let cast = if point.1 {
-                    let n: Vec<f64> = value
-                        .as_array()
-                        .expect("point")
-                        .iter()
-                        .map(|x| x.as_f64().expect("number"))
-                        .collect();
-                    let mut xyz = n.clone();
-                    while xyz.len() < 3 {
-                        xyz.push(0.0);
-                    }
-                    serde_json::json!(xyz)
-                } else {
-                    value.clone()
-                };
-                entity.ns.unprotected_set(key, cast);
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
             }
         }
         entity
     };
     let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
-    let results: Vec<Value> = steps.iter().map(|s| run_line_step(&mut entity, &def, s)).collect();
+    let results: Vec<Value> = steps.iter().map(|s| step_fn(&mut entity, &def, s)).collect();
     report(results)
 }
 
@@ -278,6 +265,49 @@ fn run_line_step(
                 }))
             }
             _ => Err(format!("unknown line op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_circle_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                let thickness = if entity.ns.hasattr("thickness") {
+                    entity.ns.attr("thickness").map_err(|e| e.to_string())?
+                } else {
+                    Value::Null
+                };
+                Ok(json!({
+                    "layer": get("layer")?,
+                    "color": get("color")?,
+                    "center": get("center")?,
+                    "radius": get("radius")?,
+                    "thickness": thickness,
+                    "extrusion": get("extrusion")?,
+                    "has_extrusion": entity.ns.hasattr("extrusion"),
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown circle op: {op}")),
         }
     })();
     match outcome {

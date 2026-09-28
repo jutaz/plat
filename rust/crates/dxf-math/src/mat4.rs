@@ -170,6 +170,41 @@ impl Matrix44 {
             ],
         }
     }
+
+    /// Row slices like the oracle's `ux`/`uy`/`uz` properties.
+    pub fn ux(&self) -> [f64; 3] {
+        [self.m[0], self.m[1], self.m[2]]
+    }
+
+    pub fn uy(&self) -> [f64; 3] {
+        [self.m[4], self.m[5], self.m[6]]
+    }
+
+    pub fn uz(&self) -> [f64; 3] {
+        [self.m[8], self.m[9], self.m[10]]
+    }
+
+    /// Mirrors `Matrix44.ucs(ux, uy, uz, origin)`: rows are the axes.
+    pub fn ucs(ux: [f64; 3], uy: [f64; 3], uz: [f64; 3], origin: [f64; 3]) -> Self {
+        Self {
+            m: [
+                ux[0], ux[1], ux[2], 0.0, //
+                uy[0], uy[1], uy[2], 0.0, //
+                uz[0], uz[1], uz[2], 0.0, //
+                origin[0], origin[1], origin[2], 1.0,
+            ],
+        }
+    }
+
+    /// Mirrors `ucs_direction_from_wcs`: dot with the matrix rows.
+    pub fn ucs_direction_from_wcs(&self, x: f64, y: f64, z: f64) -> [f64; 3] {
+        let m = &self.m;
+        [
+            x * m[0] + y * m[1] + z * m[2],
+            x * m[4] + y * m[5] + z * m[6],
+            x * m[8] + y * m[9] + z * m[10],
+        ]
+    }
 }
 
 impl Default for Matrix44 {

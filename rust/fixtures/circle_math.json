@@ -1,0 +1,68 @@
+{
+  "cases": [
+    {
+      "id": "ocs-z",
+      "ty": "ocs",
+      "op": "describe",
+      "extrusion": [
+        0,
+        0,
+        1
+      ]
+    },
+    {
+      "id": "circle-vertex",
+      "ty": "circle",
+      "op": "vertices",
+      "center": [
+        1,
+        2,
+        3
+      ],
+      "radius": 2.5,
+      "extrusion": [
+        0,
+        0,
+        1
+      ],
+      "angles": [
+        90
+      ]
+    },
+    {
+      "id": "circle-xform",
+      "ty": "circle",
+      "op": "transform",
+      "center": [
+        2,
+        3,
+        4
+      ],
+      "radius": 1,
+      "extrusion": [
+        0,
+        0,
+        1
+      ],
+      "thickness": 2,
+      "matrix": [
+        2,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        0,
+        3,
+        0,
+        1,
+        1,
+        1,
+        1
+      ]
+    }
+  ]
+}

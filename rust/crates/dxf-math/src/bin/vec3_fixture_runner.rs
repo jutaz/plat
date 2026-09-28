@@ -9,7 +9,8 @@
 //! `vec2`); error values are Python exception type names so pytest can
 //! compare error kinds, not just shapes.
 
-use dxf_math::{Matrix44, Vec2, Vec3};
+use dxf_math::{Matrix44, Ocs, Vec2, Vec3};
+use dxf_math::ocs::arc_segment_count;
 use serde_json::{json, Value};
 use std::fs;
 
@@ -75,6 +76,12 @@ fn run_vec3_case(case: &Value) -> Value {
         }
         "neg" => {
             let v = -to_vec3(case.get("a").expect("a"));
+            json!([v.x, v.y, v.z])
+        }
+        "from_deg_angle" => {
+            let angle = case.get("angle").and_then(|v| v.as_f64()).expect("angle");
+            let length = case.get("length").and_then(|v| v.as_f64()).unwrap_or(1.0);
+            let v = Vec3::from_deg_angle(angle, length);
             json!([v.x, v.y, v.z])
         }
         "eq" => json!(to_vec3(case.get("a").expect("a")) == to_vec3(case.get("b").expect("b"))),
@@ -291,9 +298,121 @@ fn run_case(case: &Value) -> Value {
         "vec3" => run_vec3_case(case),
         "vec2" => run_vec2_case(case),
         "mat4" => run_mat4_case(case),
+        "ocs" => run_ocs_case(case),
+        "arc" => run_arc_case(case),
+        "circle" => run_circle_case(case),
         _ => json!({"error": format!("unknown type: {ty}")}),
     };
     json!({"id": id, "value": value})
+}
+
+fn vec_json(v: Vec3) -> Value {
+    json!([v.x, v.y, v.z])
+}
+
+fn run_ocs_case(case: &Value) -> Value {
+    let op = case.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let ocs = Ocs::new(to_vec3(case.get("extrusion").expect("extrusion")));
+    match op {
+        "describe" => json!({
+            "transform": ocs.transform,
+            "ux": vec_json(ocs.ux()),
+            "uy": vec_json(ocs.uy()),
+            "uz": vec_json(ocs.uz()),
+        }),
+        "roundtrip" => {
+            let wcs = ocs.to_wcs(to_vec3(case.get("point").expect("point")));
+            let back = ocs.from_wcs(wcs);
+            json!({"wcs": vec_json(wcs), "back": vec_json(back)})
+        }
+        _ => json!({"error": format!("unknown ocs op: {op}")}),
+    }
+}
+
+fn run_arc_case(case: &Value) -> Value {
+    let op = case.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    match op {
+        "segment_count" => {
+            let radius = case.get("radius").and_then(|v| v.as_f64()).expect("radius");
+            let sagitta = case.get("sagitta").and_then(|v| v.as_f64()).expect("sagitta");
+            json!(arc_segment_count(radius, std::f64::consts::TAU, sagitta))
+        }
+        _ => json!({"error": format!("unknown arc op: {op}")}),
+    }
+}
+
+fn run_circle_case(case: &Value) -> Value {
+    let op = case.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let ocs = Ocs::new(to_vec3(case.get("extrusion").expect("extrusion")));
+    let center = to_vec3(case.get("center").expect("center"));
+    let radius: f64 = case.get("radius").and_then(|v| v.as_f64()).expect("radius");
+    match op {
+        "vertices" => {
+            let angles = case.get("angles").and_then(|v| v.as_array()).expect("angles");
+            let r = radius.abs();
+            let out: Vec<Value> = angles
+                .iter()
+                .map(|a| {
+                    let deg = a.as_f64().expect("angle");
+                    let p = Vec3::from_deg_angle(deg, r) + center;
+                    vec_json(ocs.to_wcs(p))
+                })
+                .collect();
+            Value::Array(out)
+        }
+        "transform" => run_circle_transform(case, &ocs, center, radius),
+        _ => json!({"error": format!("unknown circle op: {op}")}),
+    }
+}
+
+/// Mirrors `Circle._transform(OCSTransform(extrusion, m))`: uniform-scale
+/// check via the transformed OCS axes, else NonUniformScalingError.
+fn run_circle_transform(case: &Value, ocs: &Ocs, center: Vec3, radius: f64) -> Value {
+    let m = to_mat4(case.get("matrix").expect("matrix"));
+    let m = match m {
+        Ok(m) => m,
+        Err(e) => return e,
+    };
+    let x_axis = {
+        let w = m.transform_direction(ocs.ux().x, ocs.ux().y, ocs.ux().z);
+        Vec3::from_xyz(w[0], w[1], w[2])
+    };
+    let y_axis = {
+        let w = m.transform_direction(ocs.uy().x, ocs.uy().y, ocs.uy().z);
+        Vec3::from_xyz(w[0], w[1], w[2])
+    };
+    // Oracle: math.isclose(x.mag2, y.mag2, abs_tol=1e-9).
+    let uniform = (x_axis.magnitude_square() - y_axis.magnitude_square()).abs() <= 1e-9;
+    if !uniform {
+        return json!({"error": "NonUniformScalingError"});
+    }
+    let cross = x_axis.cross(y_axis);
+    let new_extrusion = cross.normalize(1.0);
+    if !new_extrusion.x.is_finite() {
+        return json!({"error": "NonUniformScalingError"});
+    }
+    let new_ocs = Ocs::new(new_extrusion);
+    // center: new_ocs.from_wcs(m.transform(old_ocs.to_wcs(center)))
+    let wcs = ocs.to_wcs(center);
+    let t = m.transform(wcs.x, wcs.y, wcs.z);
+    let new_center = new_ocs.from_wcs(Vec3::from_xyz(t[0], t[1], t[2]));
+    // radius: |m.transform_direction(old_ocs.to_wcs((radius, 0, 0)))|
+    let rv = ocs.to_wcs(Vec3::from_xyz(radius, 0.0, 0.0));
+    let tr = m.transform_direction(rv.x, rv.y, rv.z);
+    let new_radius = Vec3::from_xyz(tr[0], tr[1], tr[2]).magnitude();
+    // thickness: z of thickness vector in the new OCS (may go negative).
+    let thickness = case.get("thickness").and_then(|v| v.as_f64());
+    let new_thickness = thickness.map(|t| {
+        let tv = ocs.to_wcs(Vec3::from_xyz(0.0, 0.0, t));
+        let tw = m.transform_direction(tv.x, tv.y, tv.z);
+        new_ocs.from_wcs(Vec3::from_xyz(tw[0], tw[1], tw[2])).z
+    });
+    json!({
+        "center": vec_json(new_center),
+        "radius": new_radius,
+        "extrusion": vec_json(new_extrusion),
+        "thickness": new_thickness,
+    })
 }
 
 fn main() {

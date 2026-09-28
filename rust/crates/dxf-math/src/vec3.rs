@@ -156,6 +156,20 @@ impl Vec3 {
         self.mul(length / self.magnitude())
     }
 
+    /// Mirrors `Vec3.from_angle(angle, length)`.
+    pub fn from_angle(angle: f64, length: f64) -> Self {
+        Self {
+            x: angle.cos() * length,
+            y: angle.sin() * length,
+            z: 0.0,
+        }
+    }
+
+    /// Mirrors `Vec3.from_deg_angle(angle, length)`.
+    pub fn from_deg_angle(angle: f64, length: f64) -> Self {
+        Self::from_angle(angle.to_radians(), length)
+    }
+
     pub fn distance(self, other: Self) -> f64 {
         (other - self).magnitude()
     }

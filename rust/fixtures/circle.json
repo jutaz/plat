@@ -1,0 +1,78 @@
+{
+  "cases": [
+    {
+      "id": "load-r2000",
+      "ty": "circle",
+      "dxftype": "CIRCLE",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "layer": {
+          "code": 8,
+          "default": "0",
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "center": {
+          "code": 10,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "dxfversion": "AC1009"
+        },
+        "radius": {
+          "code": 40,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "8": "layer",
+        "10": "center",
+        "40": "radius"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbEntity",
+          "attrs": [
+            "layer"
+          ]
+        },
+        {
+          "marker": "AcDbCircle",
+          "attrs": [
+            "center",
+            "radius"
+          ]
+        }
+      ],
+      "text": "  0\nCIRCLE\n  5\n0\n330\n0\n100\nAcDbEntity\n  8\n0\n100\nAcDbCircle\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 40\n1.0\n",
+      "dxfattribs": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1015"
+        }
+      ]
+    }
+  ]
+}

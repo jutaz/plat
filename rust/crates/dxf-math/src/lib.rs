@@ -1,7 +1,9 @@
 pub mod mat4;
+pub mod ocs;
 pub mod vec2;
 pub mod vec3;
 
 pub use mat4::Matrix44;
+pub use ocs::Ocs;
 pub use vec2::Vec2;
 pub use vec3::Vec3;

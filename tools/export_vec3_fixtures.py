@@ -190,6 +190,53 @@ CASES_LINE = [
 ]
 
 
+CASES_CIRCLE_MATH = [
+    {"id": "ocs-z", "ty": "ocs", "op": "describe", "extrusion": [0, 0, 1]},
+    {
+        "id": "circle-vertex",
+        "ty": "circle",
+        "op": "vertices",
+        "center": [1, 2, 3],
+        "radius": 2.5,
+        "extrusion": [0, 0, 1],
+        "angles": [90],
+    },
+    {
+        "id": "circle-xform",
+        "ty": "circle",
+        "op": "transform",
+        "center": [2, 3, 4],
+        "radius": 1,
+        "extrusion": [0, 0, 1],
+        "thickness": 2,
+        "matrix": [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 3, 0, 1, 1, 1, 1],
+    },
+]
+
+CASES_CIRCLE = [
+    {
+        "id": "load-r2000",
+        "ty": "circle",
+        "dxftype": "CIRCLE",
+        "schema": {
+            "handle": {"code": 5, "default": None, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "layer": {"code": 8, "default": "0", "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "center": {"code": 10, "default": [0.0, 0.0, 0.0], "optional": False, "xtype": "point3d", "dxfversion": "AC1009"},
+            "radius": {"code": 40, "default": 1, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+        },
+        "mapping": {"8": "layer", "10": "center", "40": "radius"},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": ["layer"]},
+            {"marker": "AcDbCircle", "attrs": ["center", "radius"]},
+        ],
+        "text": "  0\nCIRCLE\n  5\n0\n330\n0\n100\nAcDbEntity\n  8\n0\n100\nAcDbCircle\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 40\n1.0\n",
+        "dxfattribs": None,
+        "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1015"}],
+    },
+]
+
+
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
     fixtures = root / "rust" / "fixtures"
@@ -205,6 +252,8 @@ def main() -> None:
     (fixtures / "pipeline.json").write_text(json.dumps({"cases": CASES_PIPELINE}, indent=2) + "\n")
     (fixtures / "entity.json").write_text(json.dumps({"cases": CASES_ENTITY}, indent=2) + "\n")
     (fixtures / "line.json").write_text(json.dumps({"cases": CASES_LINE}, indent=2) + "\n")
+    (fixtures / "circle_math.json").write_text(json.dumps({"cases": CASES_CIRCLE_MATH}, indent=2) + "\n")
+    (fixtures / "circle.json").write_text(json.dumps({"cases": CASES_CIRCLE}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 
