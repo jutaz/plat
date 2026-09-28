@@ -350,6 +350,31 @@ CASES_CIRCLE = [
 
 
 
+CASES_SHAPE = [
+    {
+        "id": "load-r2000",
+        "ty": "shape",
+        "dxftype": "SHAPE",
+        "schema": {
+            "handle": {"code": 5, "default": None, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "insert": {"code": 10, "default": [0.0, 0.0, 0.0], "optional": False, "xtype": "point3d", "dxfversion": "AC1009"},
+            "size": {"code": 40, "default": 1, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "name": {"code": 2, "default": "", "optional": False, "xtype": None, "dxfversion": "AC1009"},
+        },
+        "mapping": {"10": "insert", "40": "size", "2": "name"},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbShape", "attrs": ["insert", "size", "name"]},
+        ],
+        "text": "  0\nSHAPE\n  5\n0\n330\n0\n100\nAcDbEntity\n  8\n0\n100\nAcDbShape\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 40\n1.0\n  2\nNAME\n",
+        "dxfattribs": None,
+        "steps": [{"op": "attrs"}],
+    },
+]
+
+
+
+
 CASES_TEXT_MATH = [
     {"id": "one-line-ok", "ty": "text", "op": "check_text", "text": "hello"},
     {"id": "one-line-nl", "ty": "text", "op": "check_text", "text": "a\nb"},
@@ -408,6 +433,7 @@ def main() -> None:
     (fixtures / "circle.json").write_text(json.dumps({"cases": CASES_CIRCLE}, indent=2) + "\n")
     (fixtures / "text_math.json").write_text(json.dumps({"cases": CASES_TEXT_MATH}, indent=2) + "\n")
     (fixtures / "textent.json").write_text(json.dumps({"cases": CASES_TEXTENT}, indent=2) + "\n")
+    (fixtures / "shape.json").write_text(json.dumps({"cases": CASES_SHAPE}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

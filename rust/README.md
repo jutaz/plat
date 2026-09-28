@@ -63,6 +63,11 @@ same cases; pytest asserts equality. No test logic is ever forked.
   (`is_greater_zero`, integer ranges, `is_one_of`, one-line-text check/fix)
   wired as `GreaterZero/Halignment/Valignment/TextGenFlag/OneLineText`
   plus the `FixText` fixer.
+- `dxf-codec::validate` grew the `is_not_zero` (abs>1e-12) check wired as
+  `NotZero` for SHAPE `xscale`; `graphic.rs` has no SHAPE helper — the
+  `shape` runner arm inlines `Shape.transform` (insert through the matrix,
+  OCS rotation/size/xscale remap with reflection, thickness/extrusion
+  update).
 - `cargo test --workspace` runs the Rust-native mirrors (74 tests).
 - `pytest tests/test_rust_backend/` runs the same assertions through the
   JSON ABI (`vec3_fixture_runner`, `ty`-dispatched), Python live as oracle.

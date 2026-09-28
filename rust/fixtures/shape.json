@@ -1,0 +1,69 @@
+{
+  "cases": [
+    {
+      "id": "load-r2000",
+      "ty": "shape",
+      "dxftype": "SHAPE",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "insert": {
+          "code": 10,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "dxfversion": "AC1009"
+        },
+        "size": {
+          "code": 40,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "name": {
+          "code": 2,
+          "default": "",
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "10": "insert",
+        "40": "size",
+        "2": "name"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbShape",
+          "attrs": [
+            "insert",
+            "size",
+            "name"
+          ]
+        }
+      ],
+      "text": "  0\nSHAPE\n  5\n0\n330\n0\n100\nAcDbEntity\n  8\n0\n100\nAcDbShape\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 40\n1.0\n  2\nNAME\n",
+      "dxfattribs": null,
+      "steps": [
+        {
+          "op": "attrs"
+        }
+      ]
+    }
+  ]
+}
