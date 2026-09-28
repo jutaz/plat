@@ -348,6 +348,42 @@ CASES_CIRCLE = [
 ]
 
 
+
+
+CASES_TEXT_MATH = [
+    {"id": "one-line-ok", "ty": "text", "op": "check_text", "text": "hello"},
+    {"id": "one-line-nl", "ty": "text", "op": "check_text", "text": "a\nb"},
+    {"id": "one-line-caret", "ty": "text", "op": "check_text", "text": "abc^"},
+    {"id": "one-line-fix", "ty": "text", "op": "fix_text", "text": "a\nb\rc^"},
+    {"id": "align-enum", "ty": "text", "op": "align_enum", "halign": 1, "valign": 3},
+    {"id": "align-enum-fit", "ty": "text", "op": "align_enum", "halign": 5, "valign": 0},
+    {"id": "align-flags", "ty": "text", "op": "align_flags", "align": "TOP_CENTER"},
+    {"id": "align-flags-left", "ty": "text", "op": "align_flags", "align": "LEFT"},
+]
+
+CASES_TEXTENT = [
+    {
+        "id": "load-r2000",
+        "ty": "textent",
+        "dxftype": "TEXT",
+        "schema": {
+            "handle": {"code": 5, "default": None, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "insert": {"code": 10, "default": [0.0, 0.0, 0.0], "optional": False, "xtype": "point3d", "dxfversion": "AC1009"},
+            "height": {"code": 40, "default": 2.5, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "text": {"code": 1, "default": "", "optional": False, "xtype": None, "dxfversion": "AC1009"},
+        },
+        "mapping": {"10": "insert", "40": "height", "1": "text"},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbText", "attrs": ["insert", "height", "text"]},
+        ],
+        "text": "  0\nTEXT\n  5\n0\n100\nAcDbText\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 40\n1.0\n  1\nTEXTCONTENT\n",
+        "dxfattribs": None,
+        "steps": [{"op": "attrs"}],
+    },
+]
+
+
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
     fixtures = root / "rust" / "fixtures"
@@ -370,6 +406,8 @@ def main() -> None:
     (fixtures / "xline.json").write_text(json.dumps({"cases": CASES_XLINE}, indent=2) + "\n")
     (fixtures / "circle_math.json").write_text(json.dumps({"cases": CASES_CIRCLE_MATH}, indent=2) + "\n")
     (fixtures / "circle.json").write_text(json.dumps({"cases": CASES_CIRCLE}, indent=2) + "\n")
+    (fixtures / "text_math.json").write_text(json.dumps({"cases": CASES_TEXT_MATH}, indent=2) + "\n")
+    (fixtures / "textent.json").write_text(json.dumps({"cases": CASES_TEXTENT}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

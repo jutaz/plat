@@ -82,6 +82,89 @@ impl Ocs {
             p
         }
     }
+
+    /// An OCSTransform over this OCS as the old system and a matrix.
+    pub fn ocs_transform(&self, m: &Matrix44) -> OcsTransform {
+        OcsTransform::new(*self, m)
+    }
+}
+
+/// Mirrors `OCSTransform(extrusion, m)` in `transformtools.py`: old/new OCS
+/// pair plus the matrix, with the uniform-scale flag from
+/// `transform_extrusion`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OcsTransform {
+    pub old_ocs: Ocs,
+    pub new_ocs: Ocs,
+    pub m: Matrix44,
+    pub scale_uniform: bool,
+}
+
+impl OcsTransform {
+    pub fn new(old_ocs: Ocs, m: &Matrix44) -> Self {
+        let (new_extrusion, scale_uniform) = transform_extrusion(old_ocs.uz(), m);
+        Self {
+            old_ocs,
+            new_ocs: Ocs::new(new_extrusion),
+            m: *m,
+            scale_uniform,
+        }
+    }
+
+    /// Mirrors `transform_vertex`: old-OCS to WCS, matrix, WCS to new OCS.
+    pub fn transform_vertex(&self, v: Vec3) -> Vec3 {
+        let wcs = self.old_ocs.to_wcs(v);
+        let t = self.m.transform(wcs.x, wcs.y, wcs.z);
+        self.new_ocs.from_wcs(Vec3::from_xyz(t[0], t[1], t[2]))
+    }
+
+    /// Mirrors `transform_direction` (aliased `transform_ocs_direction`).
+    pub fn transform_direction(&self, v: Vec3) -> Vec3 {
+        let wcs = self.old_ocs.to_wcs(v);
+        let t = self.m.transform_direction(wcs.x, wcs.y, wcs.z);
+        self.new_ocs.from_wcs(Vec3::from_xyz(t[0], t[1], t[2]))
+    }
+
+    /// Mirrors `transform_length`: magnitude of the direction remap.
+    pub fn transform_length(&self, v: Vec3) -> f64 {
+        let w = self.old_ocs.to_wcs(v);
+        let t = self.m.transform_direction(w.x, w.y, w.z);
+        Vec3::from_xyz(t[0], t[1], t[2]).magnitude()
+    }
+
+    /// Mirrors `transform_angle` (radians): angle of the remapped direction.
+    pub fn transform_angle(&self, angle: f64) -> f64 {
+        self.transform_direction(Vec3::from_angle(angle, 1.0)).angle()
+    }
+
+    /// Mirrors `transform_deg_angle`.
+    pub fn transform_deg_angle(&self, angle_deg: f64) -> f64 {
+        self.transform_angle(angle_deg.to_radians()).to_degrees()
+    }
+
+    /// Mirrors `transform_thickness`: z of the remapped (0,0,thickness).
+    pub fn transform_thickness(&self, thickness: f64) -> f64 {
+        self.transform_direction(Vec3::from_xyz(0.0, 0.0, thickness)).z
+    }
+
+    pub fn new_extrusion(&self) -> Vec3 {
+        self.new_ocs.uz()
+    }
+}
+
+/// Mirrors `transform_extrusion(extrusion, m)`: new extrusion from the
+/// transformed OCS axes plus the uniform-xy-scale flag.
+pub fn transform_extrusion(extrusion: Vec3, m: &Matrix44) -> (Vec3, bool) {
+    let ocs = Ocs::new(extrusion);
+    let xa = ocs.to_wcs(Vec3::from_xyz(1.0, 0.0, 0.0));
+    let ya = ocs.to_wcs(Vec3::from_xyz(0.0, 1.0, 0.0));
+    let xt = m.transform_direction(xa.x, xa.y, xa.z);
+    let yt = m.transform_direction(ya.x, ya.y, ya.z);
+    let x_axis = Vec3::from_xyz(xt[0], xt[1], xt[2]);
+    let y_axis = Vec3::from_xyz(yt[0], yt[1], yt[2]);
+    // math.isclose(x.mag2, y.mag2, abs_tol=1e-9).
+    let uniform = (x_axis.magnitude_square() - y_axis.magnitude_square()).abs() <= 1e-9;
+    (x_axis.cross(y_axis).normalize(1.0), uniform)
 }
 
 /// Mirrors `arc_segment_count(radius, angle, sagitta)` in `math/arc.py`.

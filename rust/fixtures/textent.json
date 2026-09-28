@@ -1,0 +1,69 @@
+{
+  "cases": [
+    {
+      "id": "load-r2000",
+      "ty": "textent",
+      "dxftype": "TEXT",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "insert": {
+          "code": 10,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "dxfversion": "AC1009"
+        },
+        "height": {
+          "code": 40,
+          "default": 2.5,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "text": {
+          "code": 1,
+          "default": "",
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "10": "insert",
+        "40": "height",
+        "1": "text"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbText",
+          "attrs": [
+            "insert",
+            "height",
+            "text"
+          ]
+        }
+      ],
+      "text": "  0\nTEXT\n  5\n0\n100\nAcDbText\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 40\n1.0\n  1\nTEXTCONTENT\n",
+      "dxfattribs": null,
+      "steps": [
+        {
+          "op": "attrs"
+        }
+      ]
+    }
+  ]
+}

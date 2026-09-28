@@ -1,0 +1,54 @@
+{
+  "cases": [
+    {
+      "id": "one-line-ok",
+      "ty": "text",
+      "op": "check_text",
+      "text": "hello"
+    },
+    {
+      "id": "one-line-nl",
+      "ty": "text",
+      "op": "check_text",
+      "text": "a\nb"
+    },
+    {
+      "id": "one-line-caret",
+      "ty": "text",
+      "op": "check_text",
+      "text": "abc^"
+    },
+    {
+      "id": "one-line-fix",
+      "ty": "text",
+      "op": "fix_text",
+      "text": "a\nb\rc^"
+    },
+    {
+      "id": "align-enum",
+      "ty": "text",
+      "op": "align_enum",
+      "halign": 1,
+      "valign": 3
+    },
+    {
+      "id": "align-enum-fit",
+      "ty": "text",
+      "op": "align_enum",
+      "halign": 5,
+      "valign": 0
+    },
+    {
+      "id": "align-flags",
+      "ty": "text",
+      "op": "align_flags",
+      "align": "TOP_CENTER"
+    },
+    {
+      "id": "align-flags-left",
+      "ty": "text",
+      "op": "align_flags",
+      "align": "LEFT"
+    }
+  ]
+}

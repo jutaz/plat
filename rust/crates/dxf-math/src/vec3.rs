@@ -170,6 +170,11 @@ impl Vec3 {
         self.y.atan2(self.x)
     }
 
+    /// Angle in degrees.
+    pub fn angle_deg(self) -> f64 {
+        self.angle().to_degrees()
+    }
+
     /// Mirrors `Vec3.from_deg_angle(angle, length)`.
     pub fn from_deg_angle(angle: f64, length: f64) -> Self {
         Self::from_angle(angle.to_radians(), length)

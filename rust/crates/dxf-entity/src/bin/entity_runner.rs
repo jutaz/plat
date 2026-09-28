@@ -95,6 +95,7 @@ fn run_case(case: &Value) -> Value {
         "circle" => run_line_case(case, run_circle_step),
         "point" => run_line_case(case, run_point_step),
         "arc" => run_line_case(case, run_arc_step),
+        "textent" => run_line_case(case, run_textent_step),
         "ellipse" => run_line_case(case, run_ellipse_step),
         "xline" => run_line_case(case, run_xline_step),
         _ => run_ns_case(case),
@@ -512,6 +513,208 @@ fn apply_arc_state(entity: &mut dxf_entity::entity::Entity, state: graphic::ArcS
     entity.ns.unprotected_set("radius", json!(state.radius));
     entity.ns.unprotected_set("start_angle", json!(state.start_angle));
     entity.ns.unprotected_set("end_angle", json!(state.end_angle));
+    match state.thickness {
+        Some(t) => entity.ns.unprotected_set("thickness", json!(t)),
+        None => entity.ns.discard("thickness"),
+    }
+    entity.ns.unprotected_set(
+        "extrusion",
+        json!([state.extrusion.x, state.extrusion.y, state.extrusion.z]),
+    );
+}
+
+fn run_textent_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "insert": get("insert")?,
+                    "height": get("height")?,
+                    "text": get("text")?,
+                    "rotation": get("rotation")?,
+                    "halign": get("halign")?,
+                    "valign": get("valign")?,
+                    "has_align": entity.ns.hasattr("align_point"),
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            "set_text" => {
+                let value = step.get("value").cloned().unwrap_or(Value::Null);
+                entity.ns_set("text", value).map(|_| entity.ns.attr("text").unwrap_or(Value::Null))
+            }
+            "placement" => {
+                // Mirrors set_placement(p1, p2, align): align flags first,
+                // then insert/align_point assignment with FIT rules.
+                let align = step.get("align").and_then(|v| v.as_str()).expect("align");
+                let (halign, valign) = text_align_flags(align).ok_or("ValueError")?;
+                entity.ns.unprotected_set("halign", json!(halign));
+                entity.ns.unprotected_set("valign", json!(valign));
+                let p1 = step.get("p1").and_then(|v| v.as_array()).expect("p1");
+                let p1: Vec<f64> = p1.iter().map(|x| x.as_f64().expect("number")).collect();
+                let mut p1 = vec![p1[0], p1[1], if p1.len() > 2 { p1[2] } else { 0.0 }];
+                let _ = &mut p1;
+                entity.ns.unprotected_set("insert", json!(p1));
+                if align == "FIT" || align == "ALIGNED" {
+                    let p2 = step.get("p2").and_then(|v| v.as_array()).ok_or("DXFValueError")?;
+                    let p2: Vec<f64> = p2.iter().map(|x| x.as_f64().expect("number")).collect();
+                    let p2 = vec![p2[0], p2[1], if p2.len() > 2 { p2[2] } else { 0.0 }];
+                    entity.ns.unprotected_set("align_point", json!(p2));
+                } else {
+                    entity.ns.unprotected_set("align_point", json!(p1));
+                }
+                Ok(json!({
+                    "halign": entity.ns.attr("halign").unwrap_or(Value::Null),
+                    "valign": entity.ns.attr("valign").unwrap_or(Value::Null),
+                    "insert": entity.ns.attr("insert").unwrap_or(Value::Null),
+                    "align_point": entity.ns.attr("align_point").unwrap_or(Value::Null),
+                }))
+            }
+            "get_placement" => {
+                // Mirrors get_placement: p1 = insert, p2 = align_point or
+                // insert, then the LEFT/FIT/ALIGNED dispatch.
+                let halign = entity.ns.attr("halign").ok().and_then(|v| v.as_i64()).unwrap_or(0);
+                let mut valign = entity.ns.attr("valign").ok().and_then(|v| v.as_i64()).unwrap_or(0);
+                if halign > 2 {
+                    valign = 0;
+                }
+                let align = text_align_name(halign, valign);
+                let p1 = entity.ns.attr("insert").map_err(|e| e.to_string())?;
+                let p2 = entity.ns.attr("align_point").unwrap_or_else(|_| p1.clone());
+                if align == "LEFT" {
+                    Ok(json!({"align": align, "p1": p1, "p2": Value::Null}))
+                } else if align == "FIT" || align == "ALIGNED" {
+                    Ok(json!({"align": align, "p1": p1, "p2": p2}))
+                } else {
+                    Ok(json!({"align": align, "p1": p2, "p2": Value::Null}))
+                }
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                let out = graphic::transform_text(text_state(entity)?, &m);
+                apply_text_state(entity, out);
+                Ok(graphic::text_state_json(&out))
+            }
+            "translate" => {
+                let args = step.get("args").and_then(|v| v.as_array()).expect("args");
+                let d: Vec<f64> = args.iter().map(|x| x.as_f64().expect("number")).collect();
+                let out = graphic::translate_text(text_state(entity)?, d[0], d[1], d[2]);
+                apply_text_state(entity, out);
+                Ok(json!({
+                    "insert": [out.insert.x, out.insert.y, out.insert.z],
+                    "align_point": out.align_point.map(|p| json!([p.x, p.y, p.z])).unwrap_or(Value::Null),
+                }))
+            }
+            "fit_length" => {
+                // Mirrors fit_length: distance when align_point present.
+                match entity.ns.attr("align_point") {
+                    Ok(a) => {
+                        let i = entity.ns.attr("insert").map_err(|e| e.to_string())?;
+                        let an = a.as_array().expect("align");
+                        let inn = i.as_array().expect("insert");
+                        let dx = an[0].as_f64().unwrap_or(0.0) - inn[0].as_f64().unwrap_or(0.0);
+                        let dy = an[1].as_f64().unwrap_or(0.0) - inn[1].as_f64().unwrap_or(0.0);
+                        let dz = an[2].as_f64().unwrap_or(0.0) - inn[2].as_f64().unwrap_or(0.0);
+                        Ok(json!((dx * dx + dy * dy + dz * dz).sqrt()))
+                    }
+                    Err(_) => Ok(json!(0)),
+                }
+            }
+            _ => Err(format!("unknown textent op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn text_align_flags(align: &str) -> Option<(i64, i64)> {
+    match align {
+        "LEFT" => Some((0, 0)),
+        "CENTER" => Some((1, 0)),
+        "RIGHT" => Some((2, 0)),
+        "ALIGNED" => Some((3, 0)),
+        "MIDDLE" => Some((4, 0)),
+        "FIT" => Some((5, 0)),
+        "BOTTOM_LEFT" => Some((0, 1)),
+        "BOTTOM_CENTER" => Some((1, 1)),
+        "BOTTOM_RIGHT" => Some((2, 1)),
+        "MIDDLE_LEFT" => Some((0, 2)),
+        "MIDDLE_CENTER" => Some((1, 2)),
+        "MIDDLE_RIGHT" => Some((2, 2)),
+        "TOP_LEFT" => Some((0, 3)),
+        "TOP_CENTER" => Some((1, 3)),
+        "TOP_RIGHT" => Some((2, 3)),
+        _ => None,
+    }
+}
+
+fn text_align_name(halign: i64, valign: i64) -> String {
+    match (halign, valign) {
+        (0, 0) => "LEFT",
+        (1, 0) => "CENTER",
+        (2, 0) => "RIGHT",
+        (3, 0) => "ALIGNED",
+        (4, 0) => "MIDDLE",
+        (5, 0) => "FIT",
+        (0, 1) => "BOTTOM_LEFT",
+        (1, 1) => "BOTTOM_CENTER",
+        (2, 1) => "BOTTOM_RIGHT",
+        (0, 2) => "MIDDLE_LEFT",
+        (1, 2) => "MIDDLE_CENTER",
+        (2, 2) => "MIDDLE_RIGHT",
+        (0, 3) => "TOP_LEFT",
+        (1, 3) => "TOP_CENTER",
+        (2, 3) => "TOP_RIGHT",
+        _ => "LEFT",
+    }
+    .to_string()
+}
+
+fn text_state(entity: &dxf_entity::entity::Entity) -> Result<graphic::TextState, String> {
+    let num = |key: &str| json_vec(&entity.ns.attr(key).unwrap_or(Value::Null));
+    Ok(graphic::TextState {
+        insert: num("insert"),
+        align_point: entity.ns.hasattr("align_point").then(|| num("align_point")),
+        rotation: entity.ns.attr("rotation").map_err(|e| e.to_string())?.as_f64().expect("rotation"),
+        oblique: entity.ns.attr("oblique").map_err(|e| e.to_string())?.as_f64().unwrap_or(0.0),
+        width: entity.ns.attr("width").map_err(|e| e.to_string())?.as_f64().expect("width"),
+        height: entity.ns.attr("height").map_err(|e| e.to_string())?.as_f64().expect("height"),
+        extrusion: num("extrusion"),
+        thickness: entity.ns.hasattr("thickness").then(|| {
+            entity.ns.attr("thickness").ok().and_then(|v| v.as_f64())
+        }).flatten(),
+    })
+}
+
+fn apply_text_state(entity: &mut dxf_entity::entity::Entity, state: graphic::TextState) {
+    entity.ns.unprotected_set("insert", json!([state.insert.x, state.insert.y, state.insert.z]));
+    match state.align_point {
+        Some(p) => entity.ns.unprotected_set("align_point", json!([p.x, p.y, p.z])),
+        None => entity.ns.discard("align_point"),
+    }
+    entity.ns.unprotected_set("rotation", json!(state.rotation));
+    entity.ns.unprotected_set("oblique", json!(state.oblique));
+    entity.ns.unprotected_set("width", json!(state.width));
+    entity.ns.unprotected_set("height", json!(state.height));
     match state.thickness {
         Some(t) => entity.ns.unprotected_set("thickness", json!(t)),
         None => entity.ns.discard("thickness"),

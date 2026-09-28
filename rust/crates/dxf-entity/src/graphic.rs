@@ -319,6 +319,83 @@ pub fn ellipse_state_json(state: &EllipseState) -> serde_json::Value {
     })
 }
 
+/// TEXT state for transform/translate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextState {
+    pub insert: Vec3,
+    pub align_point: Option<Vec3>,
+    pub rotation: f64,
+    pub oblique: f64,
+    pub width: f64,
+    pub height: f64,
+    pub extrusion: Vec3,
+    pub thickness: Option<f64>,
+}
+
+/// Mirrors `Text.transform(m)`: defaulted align_point, OCS vertex remap,
+/// rotation/oblique/width/height rescale, thickness + extrusion update.
+pub fn transform_text(state: TextState, m: &Matrix44) -> TextState {
+    use dxf_math::OcsTransform;
+    let align = state.align_point.unwrap_or(state.insert);
+    let ocs = OcsTransform::new(dxf_math::Ocs::new(state.extrusion), m);
+    let insert = ocs.transform_vertex(state.insert);
+    let align_point = Some(ocs.transform_vertex(align));
+    let old_rotation = state.rotation;
+    let new_rotation = ocs.transform_deg_angle(old_rotation);
+    let x_scale = ocs.transform_length(Vec3::from_deg_angle(old_rotation, 1.0));
+    let y_scale = ocs.transform_length(Vec3::from_deg_angle(old_rotation + 90.0, 1.0));
+    let (mut oblique, mut width, mut height) = (state.oblique, state.width, state.height);
+    if !ocs.scale_uniform {
+        let oblique_vec = Vec3::from_deg_angle(old_rotation + 90.0 - state.oblique, 1.0);
+        let new_oblique = new_rotation + 90.0 - ocs.transform_direction(oblique_vec).angle_deg();
+        oblique = new_oblique;
+        height *= y_scale * new_oblique.to_radians().cos();
+        width *= x_scale / y_scale;
+    } else {
+        width *= x_scale / y_scale;
+        height *= y_scale;
+    }
+    let thickness = state.thickness.map(|t| ocs.transform_thickness(t));
+    TextState {
+        insert,
+        align_point,
+        rotation: new_rotation,
+        oblique,
+        width,
+        height,
+        extrusion: ocs.new_extrusion(),
+        thickness,
+    }
+}
+
+/// Mirrors `Text.translate(dx, dy, dz)` in OCS space.
+pub fn translate_text(state: TextState, dx: f64, dy: f64, dz: f64) -> TextState {
+    let ocs = dxf_math::Ocs::new(state.extrusion);
+    let vec = Vec3::from_xyz(dx, dy, dz);
+    let shift = |p: Vec3| {
+        let w = ocs.to_wcs(p);
+        ocs.from_wcs(Vec3::from_xyz(w.x + vec.x, w.y + vec.y, w.z + vec.z))
+    };
+    TextState {
+        insert: shift(state.insert),
+        align_point: state.align_point.map(shift),
+        ..state
+    }
+}
+
+pub fn text_state_json(state: &TextState) -> serde_json::Value {
+    serde_json::json!({
+        "insert": tuple(state.insert),
+        "align_point": state.align_point.map(tuple),
+        "rotation": state.rotation,
+        "oblique": state.oblique,
+        "width": state.width,
+        "height": state.height,
+        "extrusion": tuple(state.extrusion),
+        "thickness": state.thickness,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

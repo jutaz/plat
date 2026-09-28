@@ -55,7 +55,15 @@ same cases; pytest asserts equality. No test logic is ever forked.
   matrix, normalized direction).
 - `crates/dxf-entity::graphic` implements ELLIPSE (`transform`/`translate`)
   and XLINE/RAY (`transform`/`translate`) alongside LINE/POINT/ARC.
-- `cargo test --workspace` runs the Rust-native mirrors (77 tests).
+- `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
+  uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
+  backing `Text.transform`; `graphic.rs` implements TEXT
+  (`transform` incl. the oblique path, OCS `translate`, placement ops).
+- `dxf-codec::validate` grew the TEXT scalar validators
+  (`is_greater_zero`, integer ranges, `is_one_of`, one-line-text check/fix)
+  wired as `GreaterZero/Halignment/Valignment/TextGenFlag/OneLineText`
+  plus the `FixText` fixer.
+- `cargo test --workspace` runs the Rust-native mirrors (74 tests).
 - `pytest tests/test_rust_backend/` runs the same assertions through the
   JSON ABI (`vec3_fixture_runner`, `ty`-dispatched), Python live as oracle.
   Error values are Python exception type names so error *kinds* are compared.

@@ -303,6 +303,7 @@ fn run_case(case: &Value) -> Value {
         "circle" => run_circle_case(case),
         "ellipse" => run_ellipse_case(case),
         "xline" => run_xline_case(case),
+        "text" => run_text_math_case(case),
         _ => json!({"error": format!("unknown type: {ty}")}),
     };
     json!({"id": id, "value": value})
@@ -310,6 +311,86 @@ fn run_case(case: &Value) -> Value {
 
 fn vec_json(v: Vec3) -> Value {
     json!([v.x, v.y, v.z])
+}
+
+fn run_text_math_case(case: &Value) -> Value {
+    use dxf_codec::validate as v;
+    let op = case.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    match op {
+        "check_text" => {
+            let text = case.get("text").and_then(|v| v.as_str()).expect("text");
+            match v::is_valid_one_line_text(&Value::String(text.to_string())) {
+                Ok(b) => json!(b),
+                Err(()) => json!({"error": "TypeError"}),
+            }
+        }
+        "fix_text" => {
+            let text = case.get("text").and_then(|v| v.as_str()).expect("text");
+            v::fix_one_line_text(&Value::String(text.to_string()))
+        }
+        "align_enum" => {
+            // Mirrors get_align_enum: halign > 2 forces valign 0, then map.
+            let halign = case.get("halign").and_then(|v| v.as_i64()).expect("halign");
+            let mut valign = case.get("valign").and_then(|v| v.as_i64()).expect("valign");
+            if halign > 2 {
+                valign = 0;
+            }
+            json!(align_name(halign, valign))
+        }
+        "align_flags" => {
+            let name = case.get("align").and_then(|v| v.as_str()).expect("align");
+            match align_flags(name) {
+                Some((h, vv)) => json!([h, vv]),
+                None => json!({"error": "KeyError"}),
+            }
+        }
+        _ => json!({"error": format!("unknown text op: {op}")}),
+    }
+}
+
+/// Mirrors MAP_TEXT_ALIGN_FLAGS_TO_ENUM with LEFT fallback.
+fn align_name(halign: i64, valign: i64) -> String {
+    match (halign, valign) {
+        (0, 0) => "LEFT",
+        (1, 0) => "CENTER",
+        (2, 0) => "RIGHT",
+        (3, 0) => "ALIGNED",
+        (4, 0) => "MIDDLE",
+        (5, 0) => "FIT",
+        (0, 1) => "BOTTOM_LEFT",
+        (1, 1) => "BOTTOM_CENTER",
+        (2, 1) => "BOTTOM_RIGHT",
+        (0, 2) => "MIDDLE_LEFT",
+        (1, 2) => "MIDDLE_CENTER",
+        (2, 2) => "MIDDLE_RIGHT",
+        (0, 3) => "TOP_LEFT",
+        (1, 3) => "TOP_CENTER",
+        (2, 3) => "TOP_RIGHT",
+        _ => "LEFT",
+    }
+    .to_string()
+}
+
+/// Mirrors MAP_TEXT_ENUM_TO_ALIGN_FLAGS.
+fn align_flags(name: &str) -> Option<(i64, i64)> {
+    match name {
+        "LEFT" => Some((0, 0)),
+        "CENTER" => Some((1, 0)),
+        "RIGHT" => Some((2, 0)),
+        "ALIGNED" => Some((3, 0)),
+        "MIDDLE" => Some((4, 0)),
+        "FIT" => Some((5, 0)),
+        "BOTTOM_LEFT" => Some((0, 1)),
+        "BOTTOM_CENTER" => Some((1, 1)),
+        "BOTTOM_RIGHT" => Some((2, 1)),
+        "MIDDLE_LEFT" => Some((0, 2)),
+        "MIDDLE_CENTER" => Some((1, 2)),
+        "MIDDLE_RIGHT" => Some((2, 2)),
+        "TOP_LEFT" => Some((0, 3)),
+        "TOP_CENTER" => Some((1, 3)),
+        "TOP_RIGHT" => Some((2, 3)),
+        _ => None,
+    }
 }
 
 fn run_ocs_case(case: &Value) -> Value {

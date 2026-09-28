@@ -21,6 +21,11 @@ pub enum ValidatorKind {
     Transparency,
     NotNullVector,
     ValidRatio,
+    GreaterZero,
+    Halignment,
+    Valignment,
+    TextGenFlag,
+    OneLineText,
 }
 
 impl ValidatorKind {
@@ -35,6 +40,11 @@ impl ValidatorKind {
             "is_transparency" => Some(Self::Transparency),
             "is_not_null_vector" => Some(Self::NotNullVector),
             "is_valid_ratio" => Some(Self::ValidRatio),
+            "is_greater_zero" => Some(Self::GreaterZero),
+            "halign:0:6" => Some(Self::Halignment),
+            "valign:0:4" => Some(Self::Valignment),
+            "textgen:0,2,4,6" => Some(Self::TextGenFlag),
+            "is_valid_one_line_text" => Some(Self::OneLineText),
             _ => None,
         }
     }
@@ -51,6 +61,14 @@ impl ValidatorKind {
             Self::Positive => v::is_positive(value),
             Self::Transparency => Ok(v::is_transparency(value)),
             Self::ValidRatio => value.as_f64().map(dxf_math::ellipse::is_valid_ratio).ok_or(()),
+            Self::GreaterZero => v::is_greater_zero(value),
+            // is_in_integer_range(0, 6) for halign.
+            Self::Halignment => v::is_in_integer_range(value, 0, 6),
+            // is_in_integer_range(0, 4) for valign.
+            Self::Valignment => v::is_in_integer_range(value, 0, 4),
+            // is_one_of({0, 2, 4, 6}) for text_generation_flag.
+            Self::TextGenFlag => Ok(v::is_one_of(value, &[0, 2, 4, 6])),
+            Self::OneLineText => v::is_valid_one_line_text(value),
             Self::NotNullVector => match value {
                 Value::Array(coords) if coords.len() == 3 => {
                     let mut xyz = [0.0; 3];
@@ -70,6 +88,7 @@ pub enum FixerKind {
     ReturnDefault,
     FixLineweight,
     ClampRatio,
+    FixText,
 }
 
 impl FixerKind {
@@ -78,6 +97,7 @@ impl FixerKind {
             "default" => Some(Self::ReturnDefault),
             "lineweight" => Some(Self::FixLineweight),
             "clamp_ratio" => Some(Self::ClampRatio),
+            "fix_text" => Some(Self::FixText),
             _ => None,
         }
     }

@@ -327,3 +327,49 @@ fn math_isclose(a: f64, b: f64) -> bool {
 pub fn is_not_null_vector(coords: &[f64; 3]) -> bool {
     !(math_isclose(coords[0], 0.0) && math_isclose(coords[1], 0.0) && math_isclose(coords[2], 0.0))
 }
+
+/// Mirrors `is_greater_zero` / `is_positive`: strictly greater than zero.
+/// (TypeError on non-numeric input, like the oracle comparison.)
+pub fn is_greater_zero(value: &Value) -> Result<bool, ()> {
+    match value {
+        Value::Number(n) => n.as_f64().map(|x| x > 0.0).ok_or(()),
+        Value::Bool(b) => Ok(*b),
+        _ => Err(()),
+    }
+}
+
+/// Mirrors `is_in_integer_range(start, end)`: start <= v < end.
+pub fn is_in_integer_range(value: &Value, start: i64, end: i64) -> Result<bool, ()> {
+    match value {
+        Value::Number(n) => n.as_i64().map(|v| start <= v && v < end).ok_or(()),
+        Value::Bool(b) => Ok(start <= (*b as i64) && (*b as i64) < end),
+        _ => Err(()),
+    }
+}
+
+/// Mirrors `is_one_of(values)`.
+pub fn is_one_of(value: &Value, allowed: &[i64]) -> bool {
+    match value {
+        Value::Number(n) => n.as_i64().is_some_and(|v| allowed.contains(&v)),
+        Value::Bool(b) => allowed.contains(&(*b as i64)),
+        _ => false,
+    }
+}
+
+/// Mirrors `is_valid_one_line_text`: no line breaks, no trailing caret.
+pub fn is_valid_one_line_text(value: &Value) -> Result<bool, ()> {
+    match value {
+        Value::String(s) => Ok(!s.contains('\n') && !s.contains('\r') && !s.ends_with('^')),
+        _ => Err(()),
+    }
+}
+
+/// Mirrors `fix_one_line_text`.
+pub fn fix_one_line_text(value: &Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(
+            s.replace('\n', "").replace('\r', "").trim_end_matches('^').to_string(),
+        ),
+        _ => value.clone(),
+    }
+}
