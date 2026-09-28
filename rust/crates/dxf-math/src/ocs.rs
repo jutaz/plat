@@ -157,6 +157,17 @@ impl OcsTransform {
         self.transform_direction(Vec3::from_xyz(0.0, 0.0, thickness)).z
     }
 
+    /// Mirrors `transform_width`: max of the two axis remaps for widths
+    /// above the 1e-12 noise floor, else 0.0.
+    pub fn transform_width(&self, width: f64) -> f64 {
+        if width.abs() <= 1e-12 {
+            return 0.0;
+        }
+        let ax = self.transform_length(Vec3::from_xyz(width.abs(), 0.0, 0.0), 1.0);
+        let ay = self.transform_length(Vec3::from_xyz(0.0, width.abs(), 0.0), 1.0);
+        ax.max(ay)
+    }
+
     pub fn new_extrusion(&self) -> Vec3 {
         self.new_ocs.uz()
     }
@@ -233,6 +244,18 @@ mod tests {
         assert_eq!(arc_angle_span_deg(0.0, 0.0), 0.0);
         assert_eq!(arc_angle_span_deg(270.0, 90.0), 180.0);
         assert_eq!(arc_angle_span_rad(0.0, std::f64::consts::TAU), std::f64::consts::TAU);
+    }
+
+    #[test]
+    fn width_remap_matches_oracle() {
+        use crate::Matrix44;
+        // Uniform scale(2,2,2): width 3 -> 6 on both axes.
+        let ocs = OcsTransform::new(Ocs::new(Vec3::from_xyz(0.0, 0.0, 1.0)), &Matrix44::scale(2.0, Some(2.0), Some(2.0)));
+        assert_eq!(ocs.transform_width(3.0), 6.0);
+        assert_eq!(ocs.transform_width(0.0), 0.0);
+        // Non-uniform scale(2,4,1): max axis wins.
+        let ocs2 = OcsTransform::new(Ocs::new(Vec3::from_xyz(0.0, 0.0, 1.0)), &Matrix44::scale(2.0, Some(4.0), Some(1.0)));
+        assert_eq!(ocs2.transform_width(1.0), 4.0);
     }
 }
 

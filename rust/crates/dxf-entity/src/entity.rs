@@ -174,13 +174,66 @@ impl Entity {
     }
 
     /// Mirrors `export_dxf` without extension dictionaries.
+    /// Payload order is authoritative (oracle export_entity order);
+    /// canonicalize only strips the schemaless count callback (the
+    /// lwpolyline runner splices count_tag explicitly).
     pub fn export(
         &self,
         defs: &[SubDef],
         writer_version: &str,
         write_handles: bool,
     ) -> Result<Vec<Value>, String> {
+        let defs = Self::canonicalize(defs);
+        self.export_filtered(&defs, &[], writer_version, write_handles)
+    }
+
+    fn canonicalize(defs: &[SubDef]) -> Vec<SubDef> {
+        defs.iter().map(|sub| {
+            let mut attrs = sub.attrs.clone();
+            // Strip the schemaless count callback (the lwpolyline
+            // runner writes count_tag from storage and splices it after
+            // the AcDbPolyline marker); payload order is authoritative
+            // for the rest.
+            attrs.retain(|a| a != "count");
+            SubDef { marker: sub.marker.clone(), attrs }
+        }).collect()
+    }
+
+    /// Minimum DXF version gate per entity type (mirrors
+    /// `MIN_DXF_VERSION_FOR_EXPORT`; LWPOLYLINE needs R2000+).
+    fn min_version(&self) -> &str {
+        match self.dxftype.as_str() {
+            "LWPOLYLINE" => "AC1015",
+            "ELLIPSE" | "XLINE" | "RAY" => "AC1015",
+            _ => DXF12,
+        }
+    }
+
+    /// Export skipping the named attributes (e.g. callbacks the generic
+    /// path cannot resolve; the caller writes them explicitly).
+    pub fn export_without(
+        &self,
+        defs: &[SubDef],
+        skip: &[&str],
+        writer_version: &str,
+        write_handles: bool,
+    ) -> Result<Vec<Value>, String> {
+        self.export_filtered(defs, skip, writer_version, write_handles)
+    }
+
+    fn export_filtered(
+        &self,
+        defs: &[SubDef],
+        skip: &[&str],
+        writer_version: &str,
+        write_handles: bool,
+    ) -> Result<Vec<Value>, String> {
         self.check_alive()?;
+        // Entities below their minimum export version export nothing
+        // (mirrors the MIN_DXF_VERSION_FOR_EXPORT gate in export_dxf).
+        if writer_version < self.min_version() {
+            return Ok(Vec::new());
+        }
         let modern = writer_version > DXF12;
         let mut out = Vec::new();
         out.push(json!(["tag", 0, self.dxftype]));
@@ -213,10 +266,11 @@ impl Entity {
                     out.push(json!(["tag", 100, marker]));
                 }
             }
+            let attrs: Vec<String> = sub.attrs.iter().filter(|a| !skip.contains(&a.as_str())).cloned().collect();
             out.extend(crate::pipeline::export_attribs(
                 &self.ns_schema(defs),
                 &self.ns_values(),
-                &sub.attrs,
+                &attrs,
                 writer_version,
                 true,
             )?);

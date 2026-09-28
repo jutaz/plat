@@ -1,0 +1,144 @@
+{
+  "cases": [
+    {
+      "id": "load-empty",
+      "ty": "lwpolyline",
+      "dxftype": "LWPOLYLINE",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "layer": {
+          "code": 8,
+          "default": "0",
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "flags": {
+          "code": 70,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "8": "layer",
+        "70": "flags"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbEntity",
+          "attrs": [
+            "layer"
+          ]
+        },
+        {
+          "marker": "AcDbPolyline",
+          "attrs": [
+            "flags"
+          ]
+        }
+      ],
+      "text": "  0\nLWPOLYLINE\n  5\n0\n330\n0\n100\nAcDbEntity\n  8\n0\n100\nAcDbPolyline\n 90\n0\n 70\n0\n 43\n0.0\n",
+      "dxfattribs": null,
+      "points": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "points"
+        }
+      ]
+    },
+    {
+      "id": "packed-points",
+      "ty": "lwpolyline",
+      "dxftype": "LWPOLYLINE",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "layer": {
+          "code": 8,
+          "default": "0",
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "flags": {
+          "code": 70,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "8": "layer",
+        "70": "flags"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbEntity",
+          "attrs": [
+            "layer"
+          ]
+        },
+        {
+          "marker": "AcDbPolyline",
+          "attrs": [
+            "flags"
+          ]
+        }
+      ],
+      "text": null,
+      "dxfattribs": {
+        "flags": 1
+      },
+      "points": [
+        [
+          1,
+          2,
+          0.1,
+          0.2,
+          0.5
+        ],
+        [
+          3,
+          4
+        ]
+      ],
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "points"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1015"
+        }
+      ]
+    }
+  ]
+}

@@ -54,6 +54,45 @@ impl From<TagError> for CompileError {
     }
 }
 
+/// A collected tag batch mirroring `TagCollector.tags`: vertices stay
+/// packed as single items (no component expansion — that happens in
+/// `TagWriter.write_tags` for text output, not in the collector).
+#[derive(Debug, Clone, Default)]
+pub struct TagCollector {
+    pub tags: Vec<CompiledItem>,
+}
+
+impl TagCollector {
+    pub fn new() -> Self {
+        Self { tags: Vec::new() }
+    }
+
+    /// Mirrors `TagCollector.write_tag`: plain tags append as-is.
+    pub fn write_item(&mut self, item: CompiledItem) {
+        self.tags.push(item);
+    }
+
+    /// Mirrors `TagCollector.write_tag2(code, value)`: casts and appends.
+    pub fn write_tag2(&mut self, code: i32, value: serde_json::Value) {
+        use crate::tag::{cast_tag_value, TagValue};
+        let raw = match &value {
+            serde_json::Value::String(s) => serde_json::Value::String(s.clone()),
+            v => v.clone(),
+        };
+        match cast_tag_value(code, &raw) {
+            Ok(v) => self.tags.push(CompiledItem::Tag(crate::tag::DxfTag::new(code, v))),
+            Err(_) => self.tags.push(CompiledItem::Tag(crate::tag::DxfTag::new(
+                code,
+                TagValue::Str(value.to_string()),
+            ))),
+        }
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::Value::Array(self.tags.iter().map(|t| t.to_json()).collect())
+    }
+}
+
 impl CompiledItem {
     pub fn to_json(&self) -> Value {
         match self {

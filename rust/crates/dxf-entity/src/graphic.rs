@@ -534,3 +534,163 @@ mod tests {
         assert_eq!(out.extrusion.unwrap().as_tuple(), (0.0, 1.0, 0.0));
     }
 }
+
+/// One LWPOLYLINE packed vertex: x, y, start/end width, bulge.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LwPoint {
+    pub x: f64,
+    pub y: f64,
+    pub start_width: f64,
+    pub end_width: f64,
+    pub bulge: f64,
+}
+
+/// Mirrors `LWPolylinePoints.from_tags`: folds 10/20/40/41/42 groups into
+/// packed 5-tuples, everything else goes to unprocessed.
+pub fn lwpoints_from_tags(items: &[dxf_codec::text::CompiledItem]) -> (Vec<LwPoint>, Vec<serde_json::Value>) {
+    use dxf_codec::text::CompiledItem;
+    let mut vertices = Vec::new();
+    let mut unprocessed = Vec::new();
+    let mut point: Option<[f64; 2]> = None;
+    let mut widths = [0.0; 3];
+    let flush = |point: Option<[f64; 2]>, widths: [f64; 3], out: &mut Vec<LwPoint>| {
+        if let Some([x, y]) = point {
+            out.push(LwPoint { x, y, start_width: widths[0], end_width: widths[1], bulge: widths[2] });
+        }
+    };
+    for item in items {
+        let (code, num) = match item {
+            CompiledItem::Tag(t) => (t.code, tag_num(&t.value)),
+            CompiledItem::Vertex(v) if v.code == 10 => {
+                flush(point.take(), widths, &mut vertices);
+                point = Some([v.coords.first().copied().unwrap_or(0.0), v.coords.get(1).copied().unwrap_or(0.0)]);
+                widths = [0.0; 3];
+                continue;
+            }
+            _ => {
+                unprocessed.push(item.to_json());
+                continue;
+            }
+        };
+        match code {
+            10 => {
+                flush(point.take(), widths, &mut vertices);
+                // Plain (10, x) tags pair with a following (20, y);
+                // vertices hold x until y arrives via the pending slot.
+                point = Some([num, f64::NAN]);
+                widths = [0.0; 3];
+            }
+            20 => {
+                if let Some([x, _]) = point {
+                    point = Some([x, num]);
+                } else {
+                    unprocessed.push(item.to_json());
+                }
+            }
+            40 => widths[0] = num,
+            41 => widths[1] = num,
+            42 => widths[2] = num,
+            _ => unprocessed.push(item.to_json()),
+        }
+    }
+    // Drop a dangling x-without-y like the oracle would mis-parse; the
+    // oracle pairs strictly, so treat NaN-y as unprocessed instead.
+    if let Some([_, y]) = point {
+        if y.is_nan() {
+            // leave it out: malformed input, no vertex
+        } else {
+            vertices.push(LwPoint { x: point.unwrap()[0], y, start_width: widths[0], end_width: widths[1], bulge: widths[2] });
+        }
+    }
+    (vertices, unprocessed)
+}
+
+fn tag_num(value: &dxf_codec::tag::TagValue) -> f64 {
+    use dxf_codec::tag::TagValue;
+    match value {
+        TagValue::Int(n) => *n as f64,
+        TagValue::Float(x) => *x,
+        TagValue::Str(s) => s.parse().unwrap_or(0.0),
+    }
+}
+
+/// Mirrors `LWPolylinePoints.dxftags` as collector items: vertices stay
+/// packed (TagCollector does NOT expand DXFVertex into components —
+/// only TagWriter does for text output).
+pub fn lwpoints_to_collector(points: &[LwPoint]) -> Vec<dxf_codec::text::CompiledItem> {
+    use dxf_codec::tag::{DxfTag, TagValue};
+    use dxf_codec::text::CompiledItem;
+    let mut out = Vec::new();
+    for p in points {
+        // LW vertices are 2D: push (10, x), (20, y) component tags
+        // directly, matching TagCollector expansion of DXFVertex.
+        out.push(CompiledItem::Tag(DxfTag::new(10, TagValue::Float(p.x))));
+        out.push(CompiledItem::Tag(DxfTag::new(20, TagValue::Float(p.y))));
+        if p.start_width != 0.0 || p.end_width != 0.0 {
+            out.push(CompiledItem::Tag(DxfTag::new(40, TagValue::Float(p.start_width))));
+            out.push(CompiledItem::Tag(DxfTag::new(41, TagValue::Float(p.end_width))));
+        }
+        if p.bulge != 0.0 {
+            out.push(CompiledItem::Tag(DxfTag::new(42, TagValue::Float(p.bulge))));
+        }
+    }
+    out
+}
+
+/// Mirrors `LWPolylinePoints.dxftags` as flat JSON: packed vertex triples
+/// plus width/bulge tags.
+pub fn lwpoints_to_json(points: &[LwPoint]) -> Vec<serde_json::Value> {
+    lwpoints_to_collector(points).iter().map(|t| t.to_json()).collect()
+}
+
+/// A transformed LWPOLYLINE: remapped OCS vertices, elevation, extrusion.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LwPolylineTransform {
+    pub points: Vec<LwPoint>,
+    pub elevation: f64,
+    pub extrusion: Vec3,
+    pub thickness: Option<f64>,
+    pub const_width: Option<f64>,
+}
+
+/// Mirrors `LWPolyline.transform(m)`: uniform check for bulges, OCS vertex
+/// remap, width/elevation/thickness/extrusion update.
+pub fn transform_lwpolyline(
+    points: &[LwPoint],
+    elevation: f64,
+    extrusion: Vec3,
+    thickness: Option<f64>,
+    const_width: Option<f64>,
+    m: &Matrix44,
+) -> Result<LwPolylineTransform, String> {
+    use dxf_math::OcsTransform;
+    let ocs = OcsTransform::new(dxf_math::Ocs::new(extrusion), m);
+    let has_arc = points.iter().any(|p| p.bulge != 0.0);
+    if !ocs.scale_uniform && has_arc {
+        return Err("NonUniformScalingError".to_string());
+    }
+    let mut out = Vec::with_capacity(points.len());
+    for p in points {
+        // Vertices live in OCS at the polyline elevation.
+        let v = ocs.transform_vertex(Vec3::from_xyz(p.x, p.y, elevation));
+        out.push(LwPoint {
+            x: v.x,
+            y: v.y,
+            start_width: ocs.transform_width(p.start_width),
+            end_width: ocs.transform_width(p.end_width),
+            bulge: p.bulge,
+        });
+    }
+    // New elevation = z of the first remapped vertex.
+    let new_elevation = out.first().map(|_| {
+        let v = ocs.transform_vertex(Vec3::from_xyz(points[0].x, points[0].y, elevation));
+        v.z
+    }).unwrap_or(elevation);
+    Ok(LwPolylineTransform {
+        points: out,
+        elevation: new_elevation,
+        extrusion: ocs.new_extrusion(),
+        thickness: thickness.map(|t| ocs.transform_thickness(t)),
+        const_width: const_width.map(|w| ocs.transform_width(w)),
+    })
+}

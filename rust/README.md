@@ -58,6 +58,14 @@ same cases; pytest asserts equality. No test logic is ever forked.
   `vertices(close)` with the 0,1,3,2 reorder and triangle collapse,
   R12 elevation folding, vtx3 auto-fill write-back on export)
   alongside LINE/POINT/ARC/ELLIPSE/XLINE/TEXT.
+- `crates/dxf-entity::graphic` implements LWPOLYLINE packed storage
+  (`lwpoints_from_tags` folding 10/20/40/41/42 into 5-tuples,
+  collector-style export with paired widths + bulge), the count-callback
+  convention (length from storage, count_tag spliced after the
+  AcDbPolyline marker with vertices before extrusion on export),
+  empty-export skip, and `transform_lwpolyline` (bulge-gated uniform
+  check, OCS vertex remap, width/elevation/thickness/extrusion update).
+- `dxf-math::ocs` grew `transform_width` (max-axis remap, 1e-12 floor).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

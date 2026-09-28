@@ -100,9 +100,231 @@ fn run_case(case: &Value) -> Value {
         "xline" => run_line_case(case, run_xline_step),
         "solid" => run_line_case(case, run_solid_step),
         "shape" => run_line_case(case, run_shape_step),
+        "lwpolyline" => run_lwpolyline_case(case),
         _ => run_ns_case(case),
     };
     json!({"id": id, "value": value})
+}
+
+fn run_lwpolyline_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // LWPOLYLINE carries its vertices outside the namespace, in packed
+    // LWPolylinePoints storage. The runner keeps them alongside the entity.
+    let mut points: Vec<graphic::LwPoint> = Vec::new();
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        // Missing AcDbPolyline subclass is a structure error, like the oracle.
+        fn is_polyline(group: &Vec<dxf_codec::text::CompiledItem>) -> bool {
+            group.first().map(|t| match t {
+                dxf_codec::text::CompiledItem::Tag(tag) => {
+                    tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == "AcDbPolyline")
+                }
+                _ => false,
+            }).unwrap_or(false)
+        }
+        if !structure.subclasses.iter().any(is_polyline) {
+            // Construction failed: repeat the error per step so the
+            // session shape matches a step-wise failure on both sides.
+            let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+            let results: Vec<Value> = steps.iter().map(|_| json!({"error": "DXFStructureError"})).collect();
+            return json!(results);
+        }
+        let entity = Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure);
+        // Fold the AcDbPolyline vertex tags into packed storage.
+        if let Some(group) = structure.subclasses.iter().find(|s| is_polyline(s)) {
+            let (packed, _) = graphic::lwpoints_from_tags(group);
+            points = packed;
+        }
+        entity
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if key == "count" {
+                    // count is a read-only callback; skip like the oracle.
+                    continue;
+                }
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        if let Some(pts) = case.get("points").and_then(|v| v.as_array()) {
+            for p in pts {
+                let n: Vec<f64> = p.as_array().expect("point").iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();
+                points.push(graphic::LwPoint {
+                    x: n.first().copied().unwrap_or(0.0),
+                    y: n.get(1).copied().unwrap_or(0.0),
+                    start_width: n.get(2).copied().unwrap_or(0.0),
+                    end_width: n.get(3).copied().unwrap_or(0.0),
+                    bulge: n.get(4).copied().unwrap_or(0.0),
+                });
+            }
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_lwpolyline_step(&mut entity, &mut points, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn lw_json(points: &[graphic::LwPoint]) -> Value {
+    Value::Array(points.iter().map(|p| json!([p.x, p.y, p.start_width, p.end_width, p.bulge])).collect())
+}
+
+fn has_lw_width(entity: &dxf_entity::entity::Entity, points: &[graphic::LwPoint]) -> bool {
+    let cw: f64 = entity.ns.attr("const_width").ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+    cw != 0.0 || points.iter().any(|p| p.start_width != 0.0 || p.end_width != 0.0)
+}
+
+fn run_lwpolyline_step(
+    entity: &mut dxf_entity::entity::Entity,
+    points: &mut Vec<graphic::LwPoint>,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                let flags: i64 = entity.ns.attr("flags").ok().and_then(|v| v.as_i64()).unwrap_or(0);
+                Ok(json!({
+                    "layer": get("layer")?,
+                    "count": json!(points.len() as i64),
+                    "const_width": get("const_width")?,
+                    "flags": get("flags")?,
+                    "elevation": get("elevation")?,
+                    "closed": flags & 1 == 1,
+                    "has_arc": points.iter().any(|p| p.bulge != 0.0),
+                    "has_width": has_lw_width(entity, points),
+                    "len": json!(points.len() as i64),
+                }))
+            }
+            "points" => Ok(lw_json(points)),
+            "export" => {
+                // Empty polylines export nothing (preprocess_export).
+                if points.is_empty() {
+                    return Ok(Value::Array(vec![]));
+                }
+                // count is a callback with no schema entry: strip it
+                // before the generic export — count_tag carries it from
+                // storage. Payload order is authoritative (oracle
+                // export_entity order: count, flags, scalars, extrusion);
+                // the generic export emits the remaining list in payload
+                // order and count/vertices are spliced below.
+                let count_tag = json!(["tag", 90, points.len() as i64]);
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let mut subclasses = def.subclasses.clone();
+                for sub in &mut subclasses {
+                    sub.attrs.retain(|a| a != "count");
+                }
+                let tags = entity
+                    .export_without(&subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                // Vertex tags go through the collector so vertices stay
+                // packed like TagCollector (no component expansion).
+                let mut collector = dxf_codec::TagCollector::new();
+                for item in graphic::lwpoints_to_collector(points) {
+                    collector.write_item(item);
+                }
+                let mut vertex_tags: Vec<Value> = vec![count_tag];
+                vertex_tags.extend(collector.to_json().as_array().cloned().unwrap_or_default());
+                // Oracle export_entity order: marker, count, flags,
+                // scalars, vertices, extrusion. Splice count_tag after the
+                // AcDbPolyline marker and vertices before extrusion (210);
+                // without extrusion (old writer) vertices go last.
+                let marker_pos = tags.iter().position(|t| {
+                    t.as_array().map(|a| {
+                        a.first() == Some(&json!("tag"))
+                            && a.get(1).and_then(|v| v.as_i64()) == Some(100)
+                            && a.get(2).and_then(|v| v.as_str()) == Some("AcDbPolyline")
+                    }).unwrap_or(false)
+                });
+                let mut out = Vec::new();
+                match marker_pos {
+                    Some(m) => {
+                        out.extend(tags[..=m].iter().cloned());
+                        out.extend(vertex_tags.drain(..1));
+                        let rest = &tags[m + 1..];
+                        let split = rest.iter().position(|t| {
+                            t.as_array().map(|a| {
+                                a.first() == Some(&json!("tag"))
+                                    && a.get(1).and_then(|v| v.as_i64()) == Some(210)
+                            }).unwrap_or(false)
+                        }).unwrap_or(rest.len());
+                        out.extend(rest[..split].iter().cloned());
+                        out.extend(vertex_tags);
+                        out.extend(rest[split..].iter().cloned());
+                    }
+                    None => {
+                        out.extend(tags);
+                        out.extend(vertex_tags);
+                    }
+                }
+                Ok(Value::Array(out))
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                let elevation: f64 = entity.ns.attr("elevation").ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let extrusion = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
+                let thickness = entity.ns.hasattr("thickness").then(|| {
+                    entity.ns.attr("thickness").ok().and_then(|v| v.as_f64())
+                }).flatten();
+                let const_width = entity.ns.hasattr("const_width").then(|| {
+                    entity.ns.attr("const_width").ok().and_then(|v| v.as_f64())
+                }).flatten();
+                let out = graphic::transform_lwpolyline(points, elevation, extrusion, thickness, const_width, &m)
+                    .map_err(|e| e)?;
+                *points = out.points.clone();
+                entity.ns.unprotected_set("elevation", json!(out.elevation));
+                entity.ns.unprotected_set("extrusion", json!([out.extrusion.x, out.extrusion.y, out.extrusion.z]));
+                if let Some(t) = out.thickness {
+                    entity.ns.unprotected_set("thickness", json!(t));
+                }
+                if let Some(w) = out.const_width {
+                    entity.ns.unprotected_set("const_width", json!(w));
+                }
+                Ok(json!({
+                    "points": lw_json(&out.points),
+                    "elevation": out.elevation,
+                    "extrusion": [out.extrusion.x, out.extrusion.y, out.extrusion.z],
+                }))
+            }
+            _ => Err(format!("unknown lwpolyline op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
 }
 
 fn json_vec(v: &Value) -> Vec3 {

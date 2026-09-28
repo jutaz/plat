@@ -498,6 +498,50 @@ CASES_SOLID = [
 ]
 
 
+CASES_LWPOLYLINE = [
+    {
+        "id": "load-empty",
+        "ty": "lwpolyline",
+        "dxftype": "LWPOLYLINE",
+        "schema": {
+            "handle": {"code": 5, "default": None, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "layer": {"code": 8, "default": "0", "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "flags": {"code": 70, "default": 0, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+        },
+        "mapping": {"8": "layer", "70": "flags"},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": ["layer"]},
+            {"marker": "AcDbPolyline", "attrs": ["flags"]},
+        ],
+        "text": "  0\nLWPOLYLINE\n  5\n0\n330\n0\n100\nAcDbEntity\n  8\n0\n100\nAcDbPolyline\n 90\n0\n 70\n0\n 43\n0.0\n",
+        "dxfattribs": None,
+        "points": None,
+        "steps": [{"op": "attrs"}, {"op": "points"}],
+    },
+    {
+        "id": "packed-points",
+        "ty": "lwpolyline",
+        "dxftype": "LWPOLYLINE",
+        "schema": {
+            "handle": {"code": 5, "default": None, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "layer": {"code": 8, "default": "0", "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "flags": {"code": 70, "default": 0, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+        },
+        "mapping": {"8": "layer", "70": "flags"},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": ["layer"]},
+            {"marker": "AcDbPolyline", "attrs": ["flags"]},
+        ],
+        "text": None,
+        "dxfattribs": {"flags": 1},
+        "points": [[1, 2, 0.1, 0.2, 0.5], [3, 4]],
+        "steps": [{"op": "attrs"}, {"op": "points"}, {"op": "export", "writer_version": "AC1015"}],
+    },
+]
+
+
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
     fixtures = root / "rust" / "fixtures"
@@ -520,6 +564,7 @@ def main() -> None:
     (fixtures / "xline.json").write_text(json.dumps({"cases": CASES_XLINE}, indent=2) + "\n")
     (fixtures / "circle_math.json").write_text(json.dumps({"cases": CASES_CIRCLE_MATH}, indent=2) + "\n")
     (fixtures / "circle.json").write_text(json.dumps({"cases": CASES_CIRCLE}, indent=2) + "\n")
+    (fixtures / "lwpolyline.json").write_text(json.dumps({"cases": CASES_LWPOLYLINE}, indent=2) + "\n")
     (fixtures / "text_math.json").write_text(json.dumps({"cases": CASES_TEXT_MATH}, indent=2) + "\n")
     (fixtures / "textent.json").write_text(json.dumps({"cases": CASES_TEXTENT}, indent=2) + "\n")
     (fixtures / "shape.json").write_text(json.dumps({"cases": CASES_SHAPE}, indent=2) + "\n")
