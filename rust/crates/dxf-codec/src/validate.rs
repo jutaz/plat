@@ -207,3 +207,123 @@ mod tests {
         assert_eq!(check("0\nLINE\n1001\nT\n1002\n}\n"), Err(VError::XData));
     }
 }
+
+// --- scalar attribute validators (mirrors lldxf/validator.py) ---
+//
+// Each returns Ok(bool) like the Python predicate, or Err(()) where Python
+// would raise TypeError on an incomparable type. Validators that only use
+// `in`/`==` are total and never fail.
+
+use serde_json::Value;
+
+pub const TRANSPARENCY_BYBLOCK: i64 = 0x01000000;
+
+/// Mirrors `INVALID_LAYER_NAME_CHARACTERS = set(INVALID_NAME_CHARACTERS)`.
+pub const INVALID_NAME_CHARACTERS: &str = "<>/\\\":;?*=`";
+
+pub const VALID_DXF_LINEWEIGHTS: &[i64] = &[
+    0, 5, 9, 13, 15, 18, 20, 25, 30, 35, 40, 50, 53, 60, 70, 80, 90, 100, 106,
+    120, 140, 158, 200, 211,
+];
+
+fn strip_dxf_encoding(name: &str) -> String {
+    // Removes prefixes of special DXF string encodings.
+    name.replace("\\U+", "").replace("\\M+", "")
+}
+
+pub fn is_valid_table_name(value: &Value) -> Result<bool, ()> {
+    match value {
+        Value::String(name) => {
+            let name = strip_dxf_encoding(name);
+            Ok(!name.chars().any(|c| INVALID_NAME_CHARACTERS.contains(c)))
+        }
+        _ => Err(()),
+    }
+}
+
+pub fn is_valid_layer_name(value: &Value) -> Result<bool, ()> {
+    match value {
+        Value::String(name) => {
+            // Special Autodesk layers start with an otherwise invalid '*'.
+            if name.starts_with('*') && name.len() > 1 {
+                return is_valid_table_name(&Value::String(name[1..].to_string()));
+            }
+            is_valid_table_name(value)
+        }
+        _ => Err(()),
+    }
+}
+
+pub fn is_valid_aci_color(value: &Value) -> Result<bool, ()> {
+    match value {
+        Value::Number(n) => n.as_i64().map(|aci| (0..=257).contains(&aci)).ok_or(()),
+        Value::Bool(b) => Ok((0..=257).contains(&(*b as i64))),
+        _ => Err(()),
+    }
+}
+
+pub fn is_integer_bool(value: &Value) -> bool {
+    match value {
+        Value::Number(n) => n.as_i64().is_some_and(|v| v == 0 || v == 1),
+        Value::Bool(_) => true,
+        _ => false,
+    }
+}
+
+pub fn is_valid_lineweight(value: &Value) -> bool {
+    match value {
+        Value::Number(n) => n
+            .as_i64()
+            .is_some_and(|w| VALID_DXF_LINEWEIGHTS.contains(&w) || (-3..=-1).contains(&w)),
+        Value::Bool(_) => false,
+        _ => false,
+    }
+}
+
+/// Mirrors `fix_lineweight`: nearest valid weight via bisection.
+pub fn fix_lineweight(value: &Value) -> Value {
+    let w = match value {
+        Value::Number(n) => n.as_i64().unwrap_or(0),
+        Value::Bool(b) => *b as i64,
+        _ => return Value::from(-1),
+    };
+    if is_valid_lineweight(value) {
+        return value.clone();
+    }
+    if w < -3 {
+        return Value::from(-1);
+    }
+    if w > 211 {
+        return Value::from(211);
+    }
+    let index = VALID_DXF_LINEWEIGHTS.partition_point(|&v| v <= w);
+    Value::from(VALID_DXF_LINEWEIGHTS[index.min(VALID_DXF_LINEWEIGHTS.len() - 1)])
+}
+
+pub fn is_positive(value: &Value) -> Result<bool, ()> {
+    match value {
+        Value::Number(n) => n.as_f64().map(|x| x > 0.0).ok_or(()),
+        Value::Bool(b) => Ok(*b),
+        _ => Err(()),
+    }
+}
+
+pub fn is_transparency(value: &Value) -> bool {
+    let n = match value {
+        Value::Number(n) => n.as_i64(),
+        Value::Bool(b) => Some(*b as i64),
+        _ => return false,
+    };
+    n.is_some_and(|v| v == TRANSPARENCY_BYBLOCK || v & 0x02000000 != 0)
+}
+
+fn math_isclose(a: f64, b: f64) -> bool {
+    // Mirrors math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12).
+    let diff = (a - b).abs();
+    diff <= (1e-9 * b.abs()).max(1e-9 * a.abs()).max(1e-12)
+}
+
+/// Mirrors `is_not_null_vector`: true unless close to the null vector.
+pub fn is_not_null_vector(coords: &[f64; 3]) -> bool {
+    !(math_isclose(coords[0], 0.0) && math_isclose(coords[1], 0.0) && math_isclose(coords[2], 0.0))
+}

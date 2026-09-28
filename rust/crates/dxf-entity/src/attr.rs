@@ -1,0 +1,148 @@
+//! Attribute schema mirroring `DXFAttr` / `DXFAttributes` / `DefSubclass`
+//! (`src/ezdxf/lldxf/attributes.py`).
+//!
+//! Schemas cross the bridge as JSON derived from the real definitions:
+//! `{name: {code, default, optional, xtype, validator, fixer}}`.
+//! Callback attributes (`XType.callback`) and setter events need a live
+//! entity and are out of scope: schemas simply omit them.
+
+use serde_json::Value;
+use std::collections::HashMap;
+
+/// Validator by the Python function name, implemented in `dxf-codec`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValidatorKind {
+    LayerName,
+    TableName,
+    AciColor,
+    IntegerBool,
+    Lineweight,
+    Positive,
+    Transparency,
+    NotNullVector,
+}
+
+impl ValidatorKind {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "is_valid_layer_name" => Some(Self::LayerName),
+            "is_valid_table_name" => Some(Self::TableName),
+            "is_valid_aci_color" => Some(Self::AciColor),
+            "is_integer_bool" => Some(Self::IntegerBool),
+            "is_valid_lineweight" => Some(Self::Lineweight),
+            "is_positive" => Some(Self::Positive),
+            "is_transparency" => Some(Self::Transparency),
+            "is_not_null_vector" => Some(Self::NotNullVector),
+            _ => None,
+        }
+    }
+
+    /// Runs the predicate. `Err(())` is where Python raises TypeError.
+    pub fn check(&self, value: &Value) -> Result<bool, ()> {
+        use dxf_codec::validate as v;
+        match self {
+            Self::LayerName => v::is_valid_layer_name(value),
+            Self::TableName => v::is_valid_table_name(value),
+            Self::AciColor => v::is_valid_aci_color(value),
+            Self::IntegerBool => Ok(v::is_integer_bool(value)),
+            Self::Lineweight => Ok(v::is_valid_lineweight(value)),
+            Self::Positive => v::is_positive(value),
+            Self::Transparency => Ok(v::is_transparency(value)),
+            Self::NotNullVector => match value {
+                Value::Array(coords) if coords.len() == 3 => {
+                    let mut xyz = [0.0; 3];
+                    for (i, c) in coords.iter().enumerate() {
+                        xyz[i] = c.as_f64().ok_or(())?;
+                    }
+                    Ok(v::is_not_null_vector(&xyz))
+                }
+                _ => Err(()),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixerKind {
+    ReturnDefault,
+    FixLineweight,
+}
+
+impl FixerKind {
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "default" => Some(Self::ReturnDefault),
+            "lineweight" => Some(Self::FixLineweight),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DxfAttrDef {
+    pub code: i32,
+    pub default: Option<Value>,
+    pub optional: bool,
+    pub is_point: bool,
+    pub validator: Option<ValidatorKind>,
+    pub fixer: Option<FixerKind>,
+}
+
+impl DxfAttrDef {
+    pub fn from_json(value: &Value) -> Result<Self, String> {
+        let get = |key: &str| value.get(key).ok_or_else(|| format!("attr missing {key}"));
+        let code = get("code")?.as_i64().ok_or("attr code not int")? as i32;
+        let default = match get("default")? {
+            Value::Null => None,
+            v => Some(v.clone()),
+        };
+        let optional = get("optional")?.as_bool().ok_or("attr optional not bool")?;
+        let is_point = matches!(get("xtype")?.as_str(), Some("point2d" | "point3d" | "any_point"));
+        let validator = match get("validator")? {
+            Value::Null => None,
+            Value::String(name) => Some(
+                ValidatorKind::from_name(name).ok_or_else(|| format!("unknown validator {name}"))?,
+            ),
+            _ => return Err("attr validator not str|null".into()),
+        };
+        let fixer = match get("fixer")? {
+            Value::Null => None,
+            Value::String(name) => Some(
+                FixerKind::from_name(name).ok_or_else(|| format!("unknown fixer {name}"))?,
+            ),
+            _ => return Err("attr fixer not str|null".into()),
+        };
+        Ok(Self {
+            code,
+            default,
+            optional,
+            is_point,
+            validator,
+            fixer,
+        })
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Schema {
+    pub attrs: HashMap<String, DxfAttrDef>,
+}
+
+impl Schema {
+    pub fn from_json(value: &Value) -> Result<Self, String> {
+        let map = value.as_object().ok_or("schema not an object")?;
+        let mut attrs = HashMap::new();
+        for (name, def) in map {
+            attrs.insert(name.clone(), DxfAttrDef::from_json(def)?);
+        }
+        Ok(Self { attrs })
+    }
+
+    pub fn get(&self, name: &str) -> Option<&DxfAttrDef> {
+        self.attrs.get(name)
+    }
+
+    pub fn is_supported(&self, name: &str) -> bool {
+        self.attrs.contains_key(name)
+    }
+}

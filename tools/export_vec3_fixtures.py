@@ -83,6 +83,25 @@ CASES_VALIDATE = [
     {"id": "valid", "ty": "validate", "op": "check", "text": VALIDATE_ENTITY},
 ]
 
+NS_SCHEMA_SAMPLE = {
+    "handle": {"code": 5, "default": None, "optional": False, "xtype": None, "validator": None, "fixer": None},
+    "color": {"code": 62, "default": 256, "optional": True, "xtype": None, "validator": "is_valid_aci_color", "fixer": "default"},
+}
+
+CASES_NS = [
+    {
+        "id": "defaults",
+        "ty": "ns",
+        "schema": NS_SCHEMA_SAMPLE,
+        "init": {"handle": "FFFF"},
+        "steps": [
+            {"op": "attr", "key": "color"},
+            {"op": "set", "key": "color", "value": 7},
+            {"op": "attr", "key": "color"},
+        ],
+    },
+]
+
 
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
@@ -95,7 +114,8 @@ def main() -> None:
     (fixtures / "text.json").write_text(json.dumps({"cases": CASES_TEXT}, indent=2) + "\n")
     (fixtures / "xtags.json").write_text(json.dumps({"cases": CASES_XTAGS}, indent=2) + "\n")
     (fixtures / "validate.json").write_text(json.dumps({"cases": CASES_VALIDATE}, indent=2) + "\n")
-    print("wrote vec3.json, vec2.json, mat4.json, tag.json, text.json, xtags.json and validate.json into", fixtures)
+    (fixtures / "ns.json").write_text(json.dumps({"cases": CASES_NS}, indent=2) + "\n")
+    print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 
 if __name__ == "__main__":

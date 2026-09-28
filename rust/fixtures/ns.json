@@ -1,0 +1,44 @@
+{
+  "cases": [
+    {
+      "id": "defaults",
+      "ty": "ns",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null
+        },
+        "color": {
+          "code": 62,
+          "default": 256,
+          "optional": true,
+          "xtype": null,
+          "validator": "is_valid_aci_color",
+          "fixer": "default"
+        }
+      },
+      "init": {
+        "handle": "FFFF"
+      },
+      "steps": [
+        {
+          "op": "attr",
+          "key": "color"
+        },
+        {
+          "op": "set",
+          "key": "color",
+          "value": 7
+        },
+        {
+          "op": "attr",
+          "key": "color"
+        }
+      ]
+    }
+  ]
+}
