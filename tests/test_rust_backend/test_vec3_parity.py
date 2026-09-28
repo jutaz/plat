@@ -15,18 +15,9 @@ Extension recipe per suite:
 
 from __future__ import annotations
 
-import json
-import shutil
-import subprocess
-from pathlib import Path
-
-import pytest
-
 from ezdxf.math._vector import Vec3
 
-REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-RUNNER_PKG = "dxf-math"
-RUNNER_BIN = "vec3_fixture_runner"
+from ._bridge import assert_parity
 
 CASES = [
     {"id": "new", "op": "new"},
@@ -57,8 +48,8 @@ def python_expected(case: dict) -> object:
     if op == "seq":
         try:
             v = Vec3(case["seq"])
-        except TypeError:
-            return {"error": "InvalidSequenceLength"}
+        except TypeError as e:
+            return {"error": type(e).__name__}
         return [v.x, v.y, v.z]
     if op == "xy":
         v = Vec3(case["a"][0], case["a"][1])
@@ -83,43 +74,6 @@ def python_expected(case: dict) -> object:
     raise AssertionError(f"unknown op: {op}")
 
 
-def run_rust_runner(cases: list[dict], tmp_path: Path) -> dict[str, object]:
-    cargo = shutil.which("cargo")
-    if cargo is None:
-        pytest.skip("cargo not on PATH")
-    src = tmp_path / "in.json"
-    dst = tmp_path / "out.json"
-    src.write_text(json.dumps({"cases": cases}))
-    cmd = [
-        cargo,
-        "run",
-        "--quiet",
-        "-p",
-        RUNNER_PKG,
-        "--bin",
-        RUNNER_BIN,
-        "--",
-        str(src),
-        str(dst),
-    ]
-    subprocess.run(cmd, cwd=REPO_ROOT / "rust", check=True, capture_output=True)
-    out = json.loads(dst.read_text())
-    return {r["id"]: r["value"] for r in out["results"]}
-
-
 def test_rust_vec3_matches_python_oracle(tmp_path):
     """Every PoC case: Rust output == live Python Vec3 result."""
-    actual = run_rust_runner(CASES, tmp_path)
-    mismatches = []
-    for case in CASES:
-        want = python_expected(case)
-        got = actual[case["id"]]
-        norm_want = list(want) if isinstance(want, list) else want
-        norm_got = list(got) if isinstance(got, list) else got
-        # Rust error shape {"error": ...} vs oracle {"error": ...}: compare keys.
-        if isinstance(norm_want, dict) and isinstance(norm_got, dict):
-            if set(norm_want) != set(norm_got):
-                mismatches.append((case["id"], want, got))
-        elif norm_got != norm_want:
-            mismatches.append((case["id"], want, got))
-    assert not mismatches, f"Rust/Python mismatches: {mismatches}"
+    assert_parity(CASES, python_expected, tmp_path)

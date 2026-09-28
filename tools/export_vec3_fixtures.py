@@ -31,13 +31,23 @@ CASES = [
     {"id": "null-false", "op": "is_null", "a": [1, 2, 3]},
 ]
 
+CASES_VEC2 = [
+    {"id": "new", "ty": "vec2", "op": "new"},
+    {"id": "tuple2", "ty": "vec2", "op": "seq", "seq": [2, 3]},
+    {"id": "tuple3", "ty": "vec2", "op": "seq", "seq": [1, 2, 3]},
+    {"id": "add", "ty": "vec2", "op": "add", "a": [2, 3], "b": [7, 7]},
+    {"id": "sub", "ty": "vec2", "op": "sub", "a": [2, 3], "b": [7, 7]},
+    {"id": "vec3", "ty": "vec2", "op": "vec3", "a": [1, 2]},
+]
+
 
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
-    out = root / "rust" / "fixtures" / "vec3.json"
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(json.dumps({"cases": CASES}, indent=2) + "\n")
-    print(f"wrote {out}")
+    fixtures = root / "rust" / "fixtures"
+    fixtures.mkdir(parents=True, exist_ok=True)
+    (fixtures / "vec3.json").write_text(json.dumps({"cases": CASES}, indent=2) + "\n")
+    (fixtures / "vec2.json").write_text(json.dumps({"cases": CASES_VEC2}, indent=2) + "\n")
+    print(f"wrote {fixtures / 'vec3.json'} and {fixtures / 'vec2.json'}")
 
 
 if __name__ == "__main__":
