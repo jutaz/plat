@@ -153,6 +153,10 @@ impl Namespace {
                         Some(FixerKind::FixLineweight) => {
                             value = fix_lineweight(&value);
                         }
+                        Some(FixerKind::ClampRatio) => {
+                            let r = value.as_f64().unwrap_or(0.0);
+                            value = dxf_math::ellipse::clamp_axis_ratio(r).into();
+                        }
                         None => return Err(NsError::DxfValue),
                     },
                     Err(()) => return Err(NsError::Type),

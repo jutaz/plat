@@ -273,6 +273,52 @@ pub fn arc_state_json(state: &ArcState) -> serde_json::Value {
     })
 }
 
+/// ELLIPSE state for the construction transform.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EllipseState {
+    pub center: Vec3,
+    pub major_axis: Vec3,
+    pub extrusion: Vec3,
+    pub ratio: f64,
+    pub start_param: f64,
+    pub end_param: f64,
+}
+
+/// Mirrors `Ellipse.transform(m)` via the construction tool.
+pub fn transform_ellipse_state(state: EllipseState, m: &Matrix44) -> EllipseState {
+    use dxf_math::ellipse::{transform_ellipse, ConstructionEllipse};
+    let out = transform_ellipse(
+        &ConstructionEllipse {
+            center: state.center,
+            major_axis: state.major_axis,
+            extrusion: state.extrusion,
+            ratio: state.ratio,
+            start_param: state.start_param,
+            end_param: state.end_param,
+        },
+        m,
+    );
+    EllipseState {
+        center: out.center,
+        major_axis: out.major_axis,
+        extrusion: out.extrusion,
+        ratio: out.ratio,
+        start_param: out.start_param,
+        end_param: out.end_param,
+    }
+}
+
+pub fn ellipse_state_json(state: &EllipseState) -> serde_json::Value {
+    serde_json::json!({
+        "center": tuple(state.center),
+        "major_axis": tuple(state.major_axis),
+        "extrusion": tuple(state.extrusion),
+        "ratio": state.ratio,
+        "start_param": state.start_param,
+        "end_param": state.end_param,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

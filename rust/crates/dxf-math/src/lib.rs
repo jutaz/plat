@@ -1,8 +1,10 @@
+pub mod ellipse;
 pub mod mat4;
 pub mod ocs;
 pub mod vec2;
 pub mod vec3;
 
+pub use ellipse::ConstructionEllipse;
 pub use mat4::Matrix44;
 pub use ocs::Ocs;
 pub use vec2::Vec2;

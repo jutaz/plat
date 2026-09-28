@@ -9,7 +9,7 @@
 //! `vec2`); error values are Python exception type names so pytest can
 //! compare error kinds, not just shapes.
 
-use dxf_math::{Matrix44, Ocs, Vec2, Vec3};
+use dxf_math::{ellipse, Matrix44, Ocs, Vec2, Vec3};
 use dxf_math::ocs::{arc_angle_span_deg, arc_angle_span_rad, arc_segment_count};
 use serde_json::{json, Value};
 use std::fs;
@@ -301,6 +301,8 @@ fn run_case(case: &Value) -> Value {
         "ocs" => run_ocs_case(case),
         "arc" => run_arc_case(case),
         "circle" => run_circle_case(case),
+        "ellipse" => run_ellipse_case(case),
+        "xline" => run_xline_case(case),
         _ => json!({"error": format!("unknown type: {ty}")}),
     };
     json!({"id": id, "value": value})
@@ -374,6 +376,84 @@ fn run_arc_case(case: &Value) -> Value {
             run_arc_angle_transform(case)
         }
         _ => json!({"error": format!("unknown arc op: {op}")}),
+    }
+}
+
+fn run_ellipse_case(case: &Value) -> Value {
+    let op = case.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    match op {
+        "ratio_check" => {
+            let r = case.get("ratio").and_then(|v| v.as_f64()).expect("ratio");
+            json!(ellipse::is_valid_ratio(r))
+        }
+        "ratio_fix" => {
+            let r = case.get("ratio").and_then(|v| v.as_f64()).expect("ratio");
+            json!(ellipse::clamp_axis_ratio(r))
+        }
+        "vertices" => {
+            let e = construction_ellipse(case);
+            let params = case.get("params").and_then(|v| v.as_array()).expect("params");
+            let out: Vec<Value> = params
+                .iter()
+                .map(|p| {
+                    let v = ellipse::ellipse_vertex(&e, p.as_f64().expect("param"));
+                    json!([v.x, v.y, v.z])
+                })
+                .collect();
+            Value::Array(out)
+        }
+        "transform" => {
+            let e = construction_ellipse(case);
+            let m = match to_mat4(case.get("matrix").expect("matrix")) {
+                Ok(m) => m,
+                Err(e) => return e,
+            };
+            let out = ellipse::transform_ellipse(&e, &m);
+            json!({
+                "center": [out.center.x, out.center.y, out.center.z],
+                "major_axis": [out.major_axis.x, out.major_axis.y, out.major_axis.z],
+                "extrusion": [out.extrusion.x, out.extrusion.y, out.extrusion.z],
+                "ratio": out.ratio,
+                "start_param": out.start_param,
+                "end_param": out.end_param,
+            })
+        }
+        _ => json!({"error": format!("unknown ellipse op: {op}")}),
+    }
+}
+
+fn construction_ellipse(case: &Value) -> ellipse::ConstructionEllipse {
+    ellipse::ConstructionEllipse {
+        center: to_vec3(case.get("center").expect("center")),
+        major_axis: to_vec3(case.get("major_axis").expect("major_axis")),
+        extrusion: to_vec3(case.get("extrusion").expect("extrusion")),
+        ratio: case.get("ratio").and_then(|v| v.as_f64()).expect("ratio"),
+        start_param: case.get("start_param").and_then(|v| v.as_f64()).unwrap_or(0.0),
+        end_param: case.get("end_param").and_then(|v| v.as_f64()).unwrap_or(std::f64::consts::TAU),
+    }
+}
+
+fn run_xline_case(case: &Value) -> Value {
+    let op = case.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    match op {
+        "transform" => {
+            // Mirrors XLine.transform: start through the matrix,
+            // unit_vector direction-transformed and normalized.
+            let m = match to_mat4(case.get("matrix").expect("matrix")) {
+                Ok(m) => m,
+                Err(e) => return e,
+            };
+            let s = to_vec3(case.get("start").expect("start"));
+            let u = to_vec3(case.get("unit_vector").expect("unit_vector"));
+            let t = m.transform(s.x, s.y, s.z);
+            let d = m.transform_direction(u.x, u.y, u.z);
+            let n = Vec3::from_xyz(d[0], d[1], d[2]).normalize(1.0);
+            json!({
+                "start": [t[0], t[1], t[2]],
+                "unit_vector": [n.x, n.y, n.z],
+            })
+        }
+        _ => json!({"error": format!("unknown xline op: {op}")}),
     }
 }
 

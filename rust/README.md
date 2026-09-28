@@ -48,7 +48,14 @@ same cases; pytest asserts equality. No test logic is ever forked.
   probe, orientation swap).
 - `crates/dxf-entity::graphic` implements POINT (`transform`/`translate`)
   and ARC (`transform` with angle remap, OCS vertices) alongside LINE.
-- `cargo test --workspace` runs the Rust-native mirrors (74 tests).
+- `crates/dxf-math::ellipse` implements ellipse geometry: ratio
+  validator/fixer, `minor_axis`, construction vertices, Rytz axis
+  construction, and the full `ConstructionEllipse.transform` (orthogonal +
+  Rytz paths with param remap); plus `XLine.transform` (start through the
+  matrix, normalized direction).
+- `crates/dxf-entity::graphic` implements ELLIPSE (`transform`/`translate`)
+  and XLINE/RAY (`transform`/`translate`) alongside LINE/POINT/ARC.
+- `cargo test --workspace` runs the Rust-native mirrors (77 tests).
 - `pytest tests/test_rust_backend/` runs the same assertions through the
   JSON ABI (`vec3_fixture_runner`, `ty`-dispatched), Python live as oracle.
   Error values are Python exception type names so error *kinds* are compared.

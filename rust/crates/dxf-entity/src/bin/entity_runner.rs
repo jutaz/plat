@@ -95,6 +95,8 @@ fn run_case(case: &Value) -> Value {
         "circle" => run_line_case(case, run_circle_step),
         "point" => run_line_case(case, run_point_step),
         "arc" => run_line_case(case, run_arc_step),
+        "ellipse" => run_line_case(case, run_ellipse_step),
+        "xline" => run_line_case(case, run_xline_step),
         _ => run_ns_case(case),
     };
     json!({"id": id, "value": value})
@@ -128,9 +130,29 @@ fn run_line_case(
     };
     let report = |results: Vec<Value>| json!(results);
     // Build the entity the same way as run_entity_case: from text when
-    // present, else fresh with validated attrs like Line.new() (which
-    // writes every given attribute, including extrusion).
+    // present, else fresh with validated attrs like Entity.new() (which
+    // writes every given attribute, with fixers applied). A "__new__"
+    // text marker means construction itself is the assertion: a failed
+    // validated set reports the error kind, like the oracle raising.
     let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        if text == "__new__" {
+            let mut entity = Entity::load(
+                &def.dxftype,
+                def.schema.clone(),
+                &def.mapping,
+                &dxf_codec::xtags::XTags::empty(),
+            );
+            entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+            entity.ns.unprotected_set("owner", serde_json::json!("0"));
+            if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+                for (key, value) in attrs {
+                    if let Err(e) = entity.ns.set(key, value.clone()) {
+                        return json!([{"error": e.to_string() }]);
+                    }
+                }
+            }
+            return json!([{"error": "AssertionError"}]);
+        }
         let structure = match dxf_codec::text::compile_text(text)
             .map_err(|e| e.to_string())
             .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
@@ -498,6 +520,141 @@ fn apply_arc_state(entity: &mut dxf_entity::entity::Entity, state: graphic::ArcS
         "extrusion",
         json!([state.extrusion.x, state.extrusion.y, state.extrusion.z]),
     );
+}
+
+fn run_ellipse_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "center": get("center")?,
+                    "major_axis": get("major_axis")?,
+                    "ratio": get("ratio")?,
+                    "start_param": get("start_param")?,
+                    "end_param": get("end_param")?,
+                    "extrusion": get("extrusion")?,
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                let out = graphic::transform_ellipse_state(ellipse_state(entity)?, &m);
+                apply_ellipse_state(entity, out);
+                Ok(graphic::ellipse_state_json(&out))
+            }
+            "translate" => {
+                let args = step.get("args").and_then(|v| v.as_array()).expect("args");
+                let d: Vec<f64> = args.iter().map(|x| x.as_f64().expect("number")).collect();
+                let mut state = ellipse_state(entity)?;
+                state.center = state.center + Vec3::from_xyz(d[0], d[1], d[2]);
+                apply_ellipse_state(entity, state);
+                Ok(json!({"center": [state.center.x, state.center.y, state.center.z]}))
+            }
+            _ => Err(format!("unknown ellipse op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn ellipse_state(entity: &dxf_entity::entity::Entity) -> Result<graphic::EllipseState, String> {
+    let num = |key: &str| json_vec(&entity.ns.attr(key).unwrap_or(Value::Null));
+    Ok(graphic::EllipseState {
+        center: num("center"),
+        major_axis: num("major_axis"),
+        extrusion: num("extrusion"),
+        ratio: entity.ns.attr("ratio").map_err(|e| e.to_string())?.as_f64().expect("ratio"),
+        start_param: entity.ns.attr("start_param").map_err(|e| e.to_string())?.as_f64().expect("start"),
+        end_param: entity.ns.attr("end_param").map_err(|e| e.to_string())?.as_f64().expect("end"),
+    })
+}
+
+fn apply_ellipse_state(entity: &mut dxf_entity::entity::Entity, state: graphic::EllipseState) {
+    entity.ns.unprotected_set("center", json!([state.center.x, state.center.y, state.center.z]));
+    entity.ns.unprotected_set("major_axis", json!([state.major_axis.x, state.major_axis.y, state.major_axis.z]));
+    entity.ns.unprotected_set("extrusion", json!([state.extrusion.x, state.extrusion.y, state.extrusion.z]));
+    entity.ns.unprotected_set("ratio", json!(state.ratio));
+    entity.ns.unprotected_set("start_param", json!(state.start_param));
+    entity.ns.unprotected_set("end_param", json!(state.end_param));
+}
+
+fn run_xline_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "start": get("start")?,
+                    "unit_vector": get("unit_vector")?,
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                let s = json_vec(&entity.ns.attr("start").map_err(|e| e.to_string())?);
+                let u = json_vec(&entity.ns.attr("unit_vector").map_err(|e| e.to_string())?);
+                let t = m.transform(s.x, s.y, s.z);
+                let d = m.transform_direction(u.x, u.y, u.z);
+                let n = Vec3::from_xyz(d[0], d[1], d[2]).normalize(1.0);
+                entity.ns.unprotected_set("start", json!([t[0], t[1], t[2]]));
+                entity.ns.unprotected_set("unit_vector", json!([n.x, n.y, n.z]));
+                Ok(json!({
+                    "start": [t[0], t[1], t[2]],
+                    "unit_vector": [n.x, n.y, n.z],
+                }))
+            }
+            "translate" => {
+                let args = step.get("args").and_then(|v| v.as_array()).expect("args");
+                let d: Vec<f64> = args.iter().map(|x| x.as_f64().expect("number")).collect();
+                let s = json_vec(&entity.ns.attr("start").map_err(|e| e.to_string())?);
+                let t = [s.x + d[0], s.y + d[1], s.z + d[2]];
+                entity.ns.unprotected_set("start", json!(t));
+                Ok(json!({"start": t}))
+            }
+            _ => Err(format!("unknown xline op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
 }
 
 fn run_entity_case(case: &Value) -> Value {

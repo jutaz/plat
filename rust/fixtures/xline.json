@@ -1,0 +1,64 @@
+{
+  "cases": [
+    {
+      "id": "load",
+      "ty": "xline",
+      "dxftype": "XLINE",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "start": {
+          "code": 10,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "dxfversion": "AC1009"
+        },
+        "unit_vector": {
+          "code": 11,
+          "default": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "10": "start",
+        "11": "unit_vector"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbXline",
+          "attrs": [
+            "start",
+            "unit_vector"
+          ]
+        }
+      ],
+      "text": "  0\nXLINE\n  5\n0\n100\nAcDbXline\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 11\n1.0\n 21\n0.0\n 31\n0.0\n",
+      "dxfattribs": null,
+      "steps": [
+        {
+          "op": "attrs"
+        }
+      ]
+    }
+  ]
+}

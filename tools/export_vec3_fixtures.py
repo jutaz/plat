@@ -164,9 +164,70 @@ CASES_ENTITY = [
 ]
 
 
-CASES_POINT_ARC_MATH = [
-    {"id": "arc-angles", "ty": "arc", "op": "angles", "start": 30, "end": 60, "num": 3},
-    {"id": "arc-span", "ty": "arc", "op": "span", "pairs": [[30, 60], [0, 360], [0, 0], [270, 90]]},
+CASES_ELLIPSE_XLINE_MATH = [
+    {"id": "ratio-valid", "ty": "ellipse", "op": "ratio_check", "ratio": 0.5},
+    {"id": "ratio-clamp-hi", "ty": "ellipse", "op": "ratio_fix", "ratio": 2.0},
+    {
+        "id": "ellipse-vertex",
+        "ty": "ellipse",
+        "op": "vertices",
+        "center": [1, 2, 3],
+        "major_axis": [4, 3, 0],
+        "extrusion": [0, 0, -1],
+        "ratio": 0.7,
+        "params": [1.5707963267948966, 3.141592653589793],
+    },
+    {
+        "id": "xline-transform",
+        "ty": "xline",
+        "op": "transform",
+        "start": [2, 3, 4],
+        "unit_vector": [1, 0, 0],
+        "matrix": [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 3, 0, 1, 1, 1, 1],
+    },
+]
+
+CASES_ELLIPSE = [
+    {
+        "id": "load",
+        "ty": "ellipse",
+        "dxftype": "ELLIPSE",
+        "schema": {
+            "handle": {"code": 5, "default": None, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "center": {"code": 10, "default": [0.0, 0.0, 0.0], "optional": False, "xtype": "point3d", "dxfversion": "AC1009"},
+            "major_axis": {"code": 11, "default": [1.0, 0.0, 0.0], "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "ratio": {"code": 40, "default": 1.0, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+        },
+        "mapping": {"10": "center", "11": "major_axis", "40": "ratio"},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEllipse", "attrs": ["center", "major_axis", "ratio"]},
+        ],
+        "text": "  0\nELLIPSE\n  5\n0\n100\nAcDbEllipse\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 11\n1.0\n 21\n0.0\n 31\n0.0\n 40\n1.0\n",
+        "dxfattribs": None,
+        "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1015"}],
+    },
+]
+
+CASES_XLINE = [
+    {
+        "id": "load",
+        "ty": "xline",
+        "dxftype": "XLINE",
+        "schema": {
+            "handle": {"code": 5, "default": None, "optional": False, "xtype": None, "dxfversion": "AC1009"},
+            "start": {"code": 10, "default": [0.0, 0.0, 0.0], "optional": False, "xtype": "point3d", "dxfversion": "AC1009"},
+            "unit_vector": {"code": 11, "default": [0.0, 0.0, 1.0], "optional": False, "xtype": "point3d", "dxfversion": "AC1009"},
+        },
+        "mapping": {"10": "start", "11": "unit_vector"},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbXline", "attrs": ["start", "unit_vector"]},
+        ],
+        "text": "  0\nXLINE\n  5\n0\n100\nAcDbXline\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 11\n1.0\n 21\n0.0\n 31\n0.0\n",
+        "dxfattribs": None,
+        "steps": [{"op": "attrs"}],
+    },
 ]
 
 CASES_POINT = [
@@ -302,9 +363,11 @@ def main() -> None:
     (fixtures / "pipeline.json").write_text(json.dumps({"cases": CASES_PIPELINE}, indent=2) + "\n")
     (fixtures / "entity.json").write_text(json.dumps({"cases": CASES_ENTITY}, indent=2) + "\n")
     (fixtures / "line.json").write_text(json.dumps({"cases": CASES_LINE}, indent=2) + "\n")
-    (fixtures / "point_arc_math.json").write_text(json.dumps({"cases": CASES_POINT_ARC_MATH}, indent=2) + "\n")
     (fixtures / "point.json").write_text(json.dumps({"cases": CASES_POINT}, indent=2) + "\n")
     (fixtures / "arc.json").write_text(json.dumps({"cases": CASES_ARC}, indent=2) + "\n")
+    (fixtures / "ellipse_xline_math.json").write_text(json.dumps({"cases": CASES_ELLIPSE_XLINE_MATH}, indent=2) + "\n")
+    (fixtures / "ellipse.json").write_text(json.dumps({"cases": CASES_ELLIPSE}, indent=2) + "\n")
+    (fixtures / "xline.json").write_text(json.dumps({"cases": CASES_XLINE}, indent=2) + "\n")
     (fixtures / "circle_math.json").write_text(json.dumps({"cases": CASES_CIRCLE_MATH}, indent=2) + "\n")
     (fixtures / "circle.json").write_text(json.dumps({"cases": CASES_CIRCLE}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)

@@ -1,0 +1,74 @@
+{
+  "cases": [
+    {
+      "id": "ratio-valid",
+      "ty": "ellipse",
+      "op": "ratio_check",
+      "ratio": 0.5
+    },
+    {
+      "id": "ratio-clamp-hi",
+      "ty": "ellipse",
+      "op": "ratio_fix",
+      "ratio": 2.0
+    },
+    {
+      "id": "ellipse-vertex",
+      "ty": "ellipse",
+      "op": "vertices",
+      "center": [
+        1,
+        2,
+        3
+      ],
+      "major_axis": [
+        4,
+        3,
+        0
+      ],
+      "extrusion": [
+        0,
+        0,
+        -1
+      ],
+      "ratio": 0.7,
+      "params": [
+        1.5707963267948966,
+        3.141592653589793
+      ]
+    },
+    {
+      "id": "xline-transform",
+      "ty": "xline",
+      "op": "transform",
+      "start": [
+        2,
+        3,
+        4
+      ],
+      "unit_vector": [
+        1,
+        0,
+        0
+      ],
+      "matrix": [
+        2,
+        0,
+        0,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        0,
+        3,
+        0,
+        1,
+        1,
+        1,
+        1
+      ]
+    }
+  ]
+}

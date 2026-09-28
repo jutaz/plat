@@ -1,0 +1,77 @@
+{
+  "cases": [
+    {
+      "id": "load",
+      "ty": "ellipse",
+      "dxftype": "ELLIPSE",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "center": {
+          "code": 10,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "dxfversion": "AC1009"
+        },
+        "major_axis": {
+          "code": 11,
+          "default": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        },
+        "ratio": {
+          "code": 40,
+          "default": 1.0,
+          "optional": false,
+          "xtype": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "10": "center",
+        "11": "major_axis",
+        "40": "ratio"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbEllipse",
+          "attrs": [
+            "center",
+            "major_axis",
+            "ratio"
+          ]
+        }
+      ],
+      "text": "  0\nELLIPSE\n  5\n0\n100\nAcDbEllipse\n 10\n0.0\n 20\n0.0\n 30\n0.0\n 11\n1.0\n 21\n0.0\n 31\n0.0\n 40\n1.0\n",
+      "dxfattribs": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1015"
+        }
+      ]
+    }
+  ]
+}

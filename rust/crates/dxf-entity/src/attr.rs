@@ -20,6 +20,7 @@ pub enum ValidatorKind {
     Positive,
     Transparency,
     NotNullVector,
+    ValidRatio,
 }
 
 impl ValidatorKind {
@@ -33,6 +34,7 @@ impl ValidatorKind {
             "is_positive" => Some(Self::Positive),
             "is_transparency" => Some(Self::Transparency),
             "is_not_null_vector" => Some(Self::NotNullVector),
+            "is_valid_ratio" => Some(Self::ValidRatio),
             _ => None,
         }
     }
@@ -48,6 +50,7 @@ impl ValidatorKind {
             Self::Lineweight => Ok(v::is_valid_lineweight(value)),
             Self::Positive => v::is_positive(value),
             Self::Transparency => Ok(v::is_transparency(value)),
+            Self::ValidRatio => value.as_f64().map(dxf_math::ellipse::is_valid_ratio).ok_or(()),
             Self::NotNullVector => match value {
                 Value::Array(coords) if coords.len() == 3 => {
                     let mut xyz = [0.0; 3];
@@ -66,6 +69,7 @@ impl ValidatorKind {
 pub enum FixerKind {
     ReturnDefault,
     FixLineweight,
+    ClampRatio,
 }
 
 impl FixerKind {
@@ -73,6 +77,7 @@ impl FixerKind {
         match name {
             "default" => Some(Self::ReturnDefault),
             "lineweight" => Some(Self::FixLineweight),
+            "clamp_ratio" => Some(Self::ClampRatio),
             _ => None,
         }
     }
