@@ -1,0 +1,16 @@
+{
+  "cases": [
+    {
+      "id": "section",
+      "ty": "text",
+      "op": "compile",
+      "text": "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1018\n  0\nENDSEC\n  0\nEOF\n"
+    },
+    {
+      "id": "roundtrip-section",
+      "ty": "text",
+      "op": "roundtrip",
+      "text": "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1018\n  0\nENDSEC\n  0\nEOF\n"
+    }
+  ]
+}

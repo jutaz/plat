@@ -6,11 +6,46 @@
 
 use dxf_codec::{DxfBinaryTag, DxfTag, DxfVertex, TagValue};
 use dxf_codec::tag::{cast_tag_value, get_xcode_for, is_valid_handle};
+use dxf_codec::text::{compile_text, items_from_json, write_items};
 use serde_json::{json, Value};
 use std::fs;
 
 fn run_case(case: &Value) -> Value {
     let id = case.get("id").and_then(|v| v.as_str()).unwrap_or("?");
+    let ty = case.get("ty").and_then(|v| v.as_str()).unwrap_or("tag");
+    let value = match ty {
+        "text" => run_text_case(case),
+        _ => run_tag_case(case),
+    };
+    json!({"id": id, "value": value})
+}
+
+fn run_text_case(case: &Value) -> Value {
+    let op = case.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    match op {
+        "compile" => {
+            let text = case.get("text").and_then(|v| v.as_str()).expect("text");
+            match compile_text(text) {
+                Ok(items) => items.iter().map(|item| item.to_json()).collect(),
+                Err(e) => json!({"error": e.to_string()}),
+            }
+        }
+        "roundtrip" => {
+            let text = case.get("text").and_then(|v| v.as_str()).expect("text");
+            match compile_text(text) {
+                Ok(items) => json!(write_items(&items)),
+                Err(e) => json!({"error": e.to_string()}),
+            }
+        }
+        "write" => match items_from_json(case.get("items").expect("items")) {
+            Ok(items) => json!(write_items(&items)),
+            Err(e) => json!({"error": e.to_string()}),
+        },
+        _ => json!({"error": format!("unknown text op: {op}")}),
+    }
+}
+
+fn run_tag_case(case: &Value) -> Value {
     let op = case.get("op").and_then(|v| v.as_str()).unwrap_or("?");
     let value = match op {
         "make" => {
@@ -101,7 +136,7 @@ fn run_case(case: &Value) -> Value {
         }
         _ => json!({"error": format!("unknown tag op: {op}")}),
     };
-    json!({"id": id, "value": value})
+    value
 }
 
 fn main() {

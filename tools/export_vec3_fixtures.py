@@ -59,6 +59,13 @@ CASES_TAG = [
     {"id": "binary", "ty": "tag", "op": "binary", "code": 310, "hex": "0a0b"},
 ]
 
+SECTION = "  0\nSECTION\n  2\nHEADER\n  9\n$ACADVER\n  1\nAC1018\n  0\nENDSEC\n  0\nEOF\n"
+
+CASES_TEXT = [
+    {"id": "section", "ty": "text", "op": "compile", "text": SECTION},
+    {"id": "roundtrip-section", "ty": "text", "op": "roundtrip", "text": SECTION},
+]
+
 
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
@@ -68,7 +75,8 @@ def main() -> None:
     (fixtures / "vec2.json").write_text(json.dumps({"cases": CASES_VEC2}, indent=2) + "\n")
     (fixtures / "mat4.json").write_text(json.dumps({"cases": CASES_MAT4}, indent=2) + "\n")
     (fixtures / "tag.json").write_text(json.dumps({"cases": CASES_TAG}, indent=2) + "\n")
-    print(f"wrote vec3.json, vec2.json, mat4.json and tag.json into {fixtures}")
+    (fixtures / "text.json").write_text(json.dumps({"cases": CASES_TEXT}, indent=2) + "\n")
+    print(f"wrote vec3.json, vec2.json, mat4.json, tag.json and text.json into {fixtures}")
 
 
 if __name__ == "__main__":

@@ -18,8 +18,10 @@ same cases; pytest asserts equality. No test logic is ever forked.
   indexing (`Vec2`), and the `vec3` conversion; plus `Matrix44` construction,
   get/set, multiply, `chain`, and point/direction transforms.
 - `crates/dxf-codec` implements `DXFTag`, the group-code cast table,
-  `get_xcode_for`, `is_valid_handle`, `DXFVertex`, and `DXFBinaryTag`.
-- `cargo test --workspace` runs the Rust-native mirrors (28 tests).
+  `get_xcode_for`, `is_valid_handle`, `DXFVertex`, and `DXFBinaryTag`;
+  plus ASCII text compiling (`internal_tag_compiler`) and writing
+  (`TagWriter.write_tags`) with round-trip identity.
+- `cargo test --workspace` runs the Rust-native mirrors (34 tests).
 - `pytest tests/test_rust_backend/` runs the same assertions through the
   JSON ABI (`vec3_fixture_runner`, `ty`-dispatched), Python live as oracle.
   Error values are Python exception type names so error *kinds* are compared.
