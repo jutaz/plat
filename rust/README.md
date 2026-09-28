@@ -53,8 +53,11 @@ same cases; pytest asserts equality. No test logic is ever forked.
   construction, and the full `ConstructionEllipse.transform` (orthogonal +
   Rytz paths with param remap); plus `XLine.transform` (start through the
   matrix, normalized direction).
-- `crates/dxf-entity::graphic` implements ELLIPSE (`transform`/`translate`)
-  and XLINE/RAY (`transform`/`translate`) alongside LINE/POINT/ARC.
+- `crates/dxf-entity::graphic` implements SOLID/TRACE (`transform` with
+  the OCS vertex remap and thickness/extrusion handling, `translate`,
+  `vertices(close)` with the 0,1,3,2 reorder and triangle collapse,
+  R12 elevation folding, vtx3 auto-fill write-back on export)
+  alongside LINE/POINT/ARC/ELLIPSE/XLINE/TEXT.
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

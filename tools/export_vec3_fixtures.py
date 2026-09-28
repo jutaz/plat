@@ -384,6 +384,95 @@ CASES_TEXTENT = [
 ]
 
 
+def _solid_schema() -> dict:
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dxfgfx import acdb_entity
+    from ezdxf.entities.solid import acdb_trace, merged_trace_group_codes
+
+    names = [
+        "handle", "owner", "layer", "color", "linetype", "paperspace",
+        "material_handle", "lineweight", "ltscale", "invisible", "true_color",
+        "color_name", "transparency", "plotstyle_enum", "plotstyle_handle",
+        "shadow_mode", "visualstyle_handle", "vtx0", "vtx1", "vtx2", "vtx3",
+        "elevation", "thickness", "extrusion",
+    ]
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    trace_attrs = ["vtx0", "vtx1", "vtx2", "vtx3", "thickness", "extrusion"]
+    defs = DXFAttributes(base_class, acdb_entity, acdb_trace)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": (
+                [dxfattrib.default.x, dxfattrib.default.y, dxfattrib.default.z]
+                if hasattr(dxfattrib.default, "x")
+                else dxfattrib.default
+            ),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    return schema, dict(merged_trace_group_codes), entity_attrs, trace_attrs
+
+
+_SOLID_SCHEMA, _SOLID_MAPPING, _SOLID_ENTITY_ATTRS, _SOLID_TRACE_ATTRS = _solid_schema()
+
+
+def _solid_case(id, dxftype, text, dxfattribs, steps):
+    return {
+        "id": id,
+        "ty": "solid",
+        "dxftype": dxftype,
+        "schema": _SOLID_SCHEMA,
+        "mapping": {str(k): v for k, v in _SOLID_MAPPING.items()},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": _SOLID_ENTITY_ATTRS},
+            {"marker": "AcDbTrace", "attrs": _SOLID_TRACE_ATTRS},
+        ],
+        "text": text,
+        "dxfattribs": dxfattribs,
+        "steps": steps,
+    }
+
+
+CASES_SOLID = [
+    _solid_case(
+        "load-r2000", "SOLID",
+        "  0\nSOLID\n  5\n0\n330\n0\n100\nAcDbEntity\n  8\n0\n100\nAcDbTrace\n"
+        " 10\n0.0\n 20\n0.0\n 30\n0.0\n 11\n0.0\n 21\n0.0\n 31\n0.0\n"
+        " 12\n0.0\n 22\n0.0\n 32\n0.0\n 13\n0.0\n 23\n0.0\n 33\n0.0\n",
+        None,
+        [{"op": "attrs"}, {"op": "export", "writer_version": "AC1015"}],
+    ),
+    _solid_case(
+        "transform-scale", "SOLID", None,
+        {"vtx1": [3, 3, 0], "thickness": 1.0},
+        [{"op": "transform", "matrix": [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]}],
+    ),
+    _solid_case(
+        "vertices-quad", "SOLID", None,
+        {"vtx0": [0, 0, 0], "vtx1": [1, 0, 0], "vtx2": [0, 1, 0], "vtx3": [1, 1, 0]},
+        [{"op": "vertices"}, {"op": "vertices", "close": True}],
+    ),
+]
+
+
 def main() -> None:
     root = Path(__file__).resolve().parent.parent
     fixtures = root / "rust" / "fixtures"
@@ -408,6 +497,7 @@ def main() -> None:
     (fixtures / "circle.json").write_text(json.dumps({"cases": CASES_CIRCLE}, indent=2) + "\n")
     (fixtures / "text_math.json").write_text(json.dumps({"cases": CASES_TEXT_MATH}, indent=2) + "\n")
     (fixtures / "textent.json").write_text(json.dumps({"cases": CASES_TEXTENT}, indent=2) + "\n")
+    (fixtures / "solid.json").write_text(json.dumps({"cases": CASES_SOLID}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 
