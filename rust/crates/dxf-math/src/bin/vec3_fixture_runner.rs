@@ -79,6 +79,38 @@ fn run_vec3_case(case: &Value) -> Value {
         }
         "eq" => json!(to_vec3(case.get("a").expect("a")) == to_vec3(case.get("b").expect("b"))),
         "is_null" => json!(to_vec3(case.get("a").expect("a")).is_null()),
+        "abs" => json!(to_vec3(case.get("a").expect("a")).magnitude()),
+        "magnitude_square" => json!(to_vec3(case.get("a").expect("a")).magnitude_square()),
+        "dot" => json!(to_vec3(case.get("a").expect("a")).dot(to_vec3(case.get("b").expect("b")))),
+        "cross" => {
+            let v = to_vec3(case.get("a").expect("a")).cross(to_vec3(case.get("b").expect("b")));
+            json!([v.x, v.y, v.z])
+        }
+        "normalize" => {
+            let v = to_vec3(case.get("a").expect("a")).normalize(1.0);
+            if v.x.is_finite() && v.y.is_finite() && v.z.is_finite() {
+                json!([v.x, v.y, v.z])
+            } else {
+                // Python raises ZeroDivisionError on 0.0 / 0.0; Rust yields
+                // inf/nan for the zero vector, surfaced under the same name.
+                json!({"error": "ZeroDivisionError"})
+            }
+        }
+        "distance" => json!(to_vec3(case.get("a").expect("a")).distance(to_vec3(case.get("b").expect("b")))),
+        "isclose" => json!(to_vec3(case.get("a").expect("a")).isclose(
+            to_vec3(case.get("b").expect("b")),
+            1e-9,
+            1e-12
+        )),
+        "lerp" => {
+            let f = case.get("factor").and_then(|v| v.as_f64()).expect("factor");
+            let v = to_vec3(case.get("a").expect("a")).lerp(to_vec3(case.get("b").expect("b")), f);
+            json!([v.x, v.y, v.z])
+        }
+        "project" => {
+            let v = to_vec3(case.get("a").expect("a")).project(to_vec3(case.get("b").expect("b")));
+            json!([v.x, v.y, v.z])
+        }
         _ => json!({"error": format!("unknown vec3 op: {op}")}),
     }
 }

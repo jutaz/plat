@@ -36,6 +36,18 @@ CASES = [
     {"id": "eq-false", "op": "eq", "a": [1, 2, 3], "b": [2, 2, 2]},
     {"id": "null-true", "op": "is_null", "a": [0, 0, 0]},
     {"id": "null-false", "op": "is_null", "a": [1, 2, 3]},
+    # Extended API needed for entity transforms (Line.transform etc.):
+    {"id": "abs", "op": "abs", "a": [1, 2, 2]},
+    {"id": "mag2", "op": "magnitude_square", "a": [1, 2, 2]},
+    {"id": "dot", "op": "dot", "a": [1, 2, 2], "b": [4, 5, 6]},
+    {"id": "cross", "op": "cross", "a": [1, 0, 0], "b": [0, 1, 0]},
+    {"id": "normalize", "op": "normalize", "a": [0, 3, 4]},
+    {"id": "normalize-zero", "op": "normalize", "a": [0, 0, 0]},
+    {"id": "distance", "op": "distance", "a": [1, 2, 3], "b": [4, 6, 3]},
+    {"id": "isclose-true", "op": "isclose", "a": [1, 2, 3], "b": [1, 2, 3]},
+    {"id": "isclose-false", "op": "isclose", "a": [1, 2, 3], "b": [1, 2, 4]},
+    {"id": "lerp", "op": "lerp", "a": [0, 0, 0], "b": [2, 4, 6], "factor": 0.5},
+    {"id": "project", "op": "project", "a": [1, 0, 0], "b": [3, 4, 0]},
 ]
 
 
@@ -71,6 +83,27 @@ def python_expected(case: dict) -> object:
         return bool(Vec3(case["a"]) == Vec3(case["b"]))
     if op == "is_null":
         return not bool(Vec3(case["a"]))
+    if op == "abs":
+        return abs(Vec3(case["a"]))
+    if op == "magnitude_square":
+        return Vec3(case["a"]).magnitude_square
+    if op == "dot":
+        return Vec3(case["a"]).dot(Vec3(case["b"]))
+    if op == "cross":
+        return list(Vec3(case["a"]).cross(Vec3(case["b"])))
+    if op == "normalize":
+        try:
+            return list(Vec3(case["a"]).normalize())
+        except ZeroDivisionError as e:
+            return {"error": type(e).__name__}
+    if op == "distance":
+        return Vec3(case["a"]).distance(Vec3(case["b"]))
+    if op == "isclose":
+        return bool(Vec3(case["a"]).isclose(Vec3(case["b"])))
+    if op == "lerp":
+        return list(Vec3(case["a"]).lerp(Vec3(case["b"]), case["factor"]))
+    if op == "project":
+        return list(Vec3(case["a"]).project(Vec3(case["b"])))
     raise AssertionError(f"unknown op: {op}")
 
 

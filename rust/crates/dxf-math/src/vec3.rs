@@ -109,6 +109,61 @@ impl Vec3 {
             z: -self.z,
         }
     }
+
+    /// Mirrors `magnitude_square` (exact, no sqrt).
+    pub fn magnitude_square(self) -> f64 {
+        self.x * self.x + self.y * self.y + self.z * self.z
+    }
+
+    /// Mirrors `magnitude` (`magnitude_square**0.5`, same op order).
+    pub fn magnitude(self) -> f64 {
+        self.magnitude_square().sqrt()
+    }
+
+    /// Mirrors `math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)` per axis.
+    pub fn isclose(self, other: Self, rel_tol: f64, abs_tol: f64) -> bool {
+        fn close(a: f64, b: f64, rel_tol: f64, abs_tol: f64) -> bool {
+            let diff = (a - b).abs();
+            diff <= (rel_tol * b.abs()).max(rel_tol * a.abs()).max(abs_tol)
+        }
+        close(self.x, other.x, rel_tol, abs_tol)
+            && close(self.y, other.y, rel_tol, abs_tol)
+            && close(self.z, other.z, rel_tol, abs_tol)
+    }
+
+    pub fn dot(self, other: Self) -> f64 {
+        self.x * other.x + self.y * other.y + self.z * other.z
+    }
+
+    pub fn cross(self, other: Self) -> Self {
+        Self {
+            x: self.y * other.z - self.z * other.y,
+            y: self.z * other.x - self.x * other.z,
+            z: self.x * other.y - self.y * other.x,
+        }
+    }
+
+    /// Mirrors `normalize(length=1.0)`: `length / magnitude`, so the zero
+    /// vector divides by zero (Rust yields inf/nan, surfaced as an error
+    /// on the bridge, matching Python's ZeroDivisionError).
+    pub fn normalize(self, length: f64) -> Self {
+        self.mul(length / self.magnitude())
+    }
+
+    pub fn distance(self, other: Self) -> f64 {
+        (other - self).magnitude()
+    }
+
+    /// Mirrors `lerp(other, factor)`: `(other - self) * factor + self`.
+    pub fn lerp(self, other: Self, factor: f64) -> Self {
+        self.add((other - self).mul(factor))
+    }
+
+    /// Mirrors `project(other)`: `uv * uv.dot(other)` with `uv` normalized.
+    pub fn project(self, other: Self) -> Self {
+        let uv = self.normalize(1.0);
+        uv.mul(uv.dot(other))
+    }
 }
 
 impl Default for Vec3 {
@@ -221,5 +276,41 @@ mod tests {
         assert_eq!((v * 3.0).as_tuple(), (3.0, 6.0, 9.0));
         assert_eq!((Vec3::from_xyz(3.0, 6.0, 9.0) / 3.0).as_tuple(), (1.0, 2.0, 3.0));
         assert_eq!((-v).as_tuple(), (-1.0, -2.0, -3.0));
+    }
+
+    #[test]
+    fn magnitude_and_dot_cross() {
+        let v = Vec3::from_xyz(1.0, 2.0, 2.0);
+        assert_eq!(v.magnitude_square(), 9.0);
+        assert_eq!(v.magnitude(), 3.0);
+        assert_eq!(v.dot(Vec3::from_xyz(4.0, 5.0, 6.0)), 26.0);
+        assert_eq!(
+            Vec3::from_xyz(1.0, 0.0, 0.0).cross(Vec3::from_xyz(0.0, 1.0, 0.0)).as_tuple(),
+            (0.0, 0.0, 1.0)
+        );
+    }
+
+    #[test]
+    fn normalize_distance_lerp_project() {
+        let n = Vec3::from_xyz(0.0, 3.0, 4.0).normalize(1.0);
+        assert_eq!(n.as_tuple(), (0.0, 0.6000000000000001, 0.8));
+        assert_eq!(
+            Vec3::from_xyz(1.0, 2.0, 3.0).distance(Vec3::from_xyz(4.0, 6.0, 3.0)),
+            5.0
+        );
+        assert_eq!(
+            Vec3::new().lerp(Vec3::from_xyz(2.0, 4.0, 6.0), 0.5).as_tuple(),
+            (1.0, 2.0, 3.0)
+        );
+        assert_eq!(
+            Vec3::from_xyz(1.0, 0.0, 0.0).project(Vec3::from_xyz(3.0, 4.0, 0.0)).as_tuple(),
+            (3.0, 0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn isclose_defaults() {
+        assert!(Vec3::from_xyz(1.0, 2.0, 3.0).isclose(Vec3::from_xyz(1.0, 2.0, 3.0), 1e-9, 1e-12));
+        assert!(!Vec3::from_xyz(1.0, 2.0, 3.0).isclose(Vec3::from_xyz(1.0, 2.0, 4.0), 1e-9, 1e-12));
     }
 }
