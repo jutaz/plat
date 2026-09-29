@@ -137,6 +137,9 @@ fn run_case(case: &Value) -> Value {
         "tablestyle" => run_tablestyle_case(case),
         "xrecord" => run_xrecord_case(case),
         "sortents" => run_sortents_case(case),
+        "idbuffer" => run_idbuffer_case(case),
+        "dictvar" => run_line_case(case, run_dictvar_step),
+        "group" => run_group_case(case),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -4777,6 +4780,218 @@ fn run_sortents_step(
                 Ok(Value::Array(tags))
             }
             _ => Err(format!("unknown sortents op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_idbuffer_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // IDBUFFER keeps the 330 handles of subclass 1 in load order as
+    // side storage; the AcDbIdBuffer subclass carries no scalars. A
+    // missing subclass is a structure error like the oracle.
+    let mut handles: Vec<Value> = Vec::new();
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let mut structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        if structure.subclasses.len() < 2 {
+            return json!([{"error": "DXFStructureError"}]);
+        }
+        let group = structure.subclasses.remove(1);
+        for item in &group {
+            if let dxf_codec::text::CompiledItem::Tag(t) = item {
+                if t.code == 330 {
+                    handles.push(t.value.to_json());
+                }
+            }
+        }
+        Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &std::collections::HashMap::new(),
+            &structure,
+        )
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_idbuffer_step(&mut entity, &handles, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_idbuffer_step(
+    entity: &mut dxf_entity::entity::Entity,
+    handles: &[Value],
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => Ok(json!({ "handles": handles })),
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let mut tags = entity
+                    .export_without(&def.subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                if tags.is_empty() {
+                    return Ok(Value::Array(tags));
+                }
+                let mut payload: Vec<Value> = Vec::new();
+                for h in handles {
+                    payload.push(json!(["tag", 330, h]));
+                }
+                match tags.iter().position(|t| {
+                    t.as_array().map(|a| {
+                        a.first() == Some(&json!("tag"))
+                            && a.get(1).and_then(|v| v.as_i64()) == Some(1001)
+                    }).unwrap_or(false)
+                }) {
+                    Some(p) => {
+                        let mut tail = tags.split_off(p);
+                        tags.extend(payload);
+                        tags.append(&mut tail);
+                    }
+                    None => tags.extend(payload),
+                }
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown idbuffer op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_dictvar_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| opt_attr(entity, key);
+                Ok(json!({
+                    "schema": get("schema"),
+                    "value": get("value"),
+                }))
+            }
+            "export" => {
+                // DICTIONARYVAR is a flat-scalar DXFObject: generic
+                // export with defs [base, DictionaryVariables] writes
+                // the object head plus the payload subclass order.
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown dictvar op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_group_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // GROUP keeps the 340 member handles in load order as side
+    // storage; scalars load into the namespace. Export without a
+    // document is a structure error like the oracle asserting doc in
+    // preprocess_export.
+    let mut members: Vec<Value> = Vec::new();
+    let text = match case.get("text").and_then(|v| v.as_str()) {
+        Some(t) => t,
+        None => return json!({"error": "ValueError"}),
+    };
+    let structure = match dxf_codec::text::compile_text(text)
+        .map_err(|e| e.to_string())
+        .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+    {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e}),
+    };
+    if structure.subclasses.len() >= 2 {
+        for item in &structure.subclasses[1] {
+            if let dxf_codec::text::CompiledItem::Tag(t) = item {
+                if t.code == 340 {
+                    members.push(t.value.to_json());
+                }
+            }
+        }
+    }
+    let mut entity = Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure);
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_group_step(&mut entity, &members, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_group_step(
+    entity: &mut dxf_entity::entity::Entity,
+    members: &[Value],
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let mut sorted: Vec<Value> = members.to_vec();
+                sorted.sort_by(|a, b| {
+                    a.as_str().unwrap_or("").cmp(b.as_str().unwrap_or(""))
+                });
+                Ok(json!({
+                    "description": opt_attr(entity, "description"),
+                    "unnamed": opt_attr(entity, "unnamed"),
+                    "selectable": opt_attr(entity, "selectable"),
+                    "handles": sorted,
+                }))
+            }
+            // The oracle asserts doc in preprocess_export; without a
+            // document this is an AssertionError kind.
+            "export" => Err("AssertionError".to_string()),
+            _ => Err(format!("unknown group op: {op}")),
         }
     })();
     match outcome {

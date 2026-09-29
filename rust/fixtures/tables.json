@@ -5141,6 +5141,189 @@
           "writer_version": "AC1021"
         }
       ]
+    },
+    {
+      "id": "idbuffer-new",
+      "ty": "idbuffer",
+      "dxftype": "IDBUFFER",
+      "schema": {},
+      "mapping": {},
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbIdBuffer",
+          "attrs": []
+        }
+      ],
+      "text": "0\nIDBUFFER\n5\n0\n330\n0\n100\nAcDbIdBuffer\n330\nAA\n330\nBB\n",
+      "dxfattribs": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ]
+    },
+    {
+      "id": "dictvar-new",
+      "ty": "dictvar",
+      "dxftype": "DICTIONARYVAR",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "schema": {
+          "code": 280,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "value": {
+          "code": 1,
+          "default": "",
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "280": "schema",
+        "1": "value"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "DictionaryVariables",
+          "attrs": [
+            "schema",
+            "value"
+          ]
+        }
+      ],
+      "text": null,
+      "dxfattribs": {
+        "value": "SORTENTS"
+      },
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ]
+    },
+    {
+      "id": "group-new",
+      "ty": "group",
+      "dxftype": "GROUP",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "description": {
+          "code": 300,
+          "default": "",
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "unnamed": {
+          "code": 70,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "selectable": {
+          "code": 71,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "300": "description",
+        "70": "unnamed",
+        "71": "selectable"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbGroup",
+          "attrs": [
+            "description",
+            "unnamed",
+            "selectable"
+          ]
+        }
+      ],
+      "text": "0\nGROUP\n5\n0\n330\n0\n100\nAcDbGroup\n300\nG1\n70\n0\n71\n1\n340\nAA\n340\nBB\n",
+      "dxfattribs": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ]
     }
   ]
 }

@@ -199,6 +199,14 @@ same cases; pytest asserts equality. No test logic is ever forked.
   missing-subclass structure error); the `sortents` arm covers
   SORTENTSTABLE (block_record_handle + 331/5 redraw pairs in load
   order, R2000 gate).
+- The `idbuffer` runner arm covers IDBUFFER (330-handle run in load
+  order, missing-subclass structure error, R2000 gate); the
+  `dictvar` arm covers DICTIONARYVAR (schema/value flat scalars);
+  the `group` arm covers GROUP load (description/unnamed/selectable
+  scalars with the existing `is_integer_bool` validator, 340 member
+  handles in load order) with export as an AssertionError kind like
+  the oracle asserting doc; FieldList/LayerFilter and all
+  document-dependent GROUP paths are out of scope.
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

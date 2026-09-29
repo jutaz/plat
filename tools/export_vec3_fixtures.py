@@ -2257,6 +2257,92 @@ def _xrecord_objects_cases():
     ]
 
 
+def _idbuffer_objects_cases():
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dictionary import acdb_dict_var, acdb_dict_var_group_codes
+    from ezdxf.entities.dxfgroups import acdb_group, acdb_group_group_codes
+
+    def schema_for(mod_defs, names):
+        defs = DXFAttributes(base_class, mod_defs)
+        schema = {}
+        for name in names:
+            dxfattrib = defs.get(name)
+            assert dxfattrib is not None, name
+            fixer = dxfattrib.fixer
+            fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+            fixer_kind = {"_return_default": "default"}.get(fixer_kind, fixer_kind)
+            validator = dxfattrib.validator
+            validator_name = (
+                None if validator is None else getattr(validator, "__name__", None)
+            )
+            schema[name] = {
+                "code": dxfattrib.code,
+                "default": _freeze_tables_default(dxfattrib.default),
+                "optional": bool(dxfattrib.optional),
+                "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+                "validator": validator_name,
+                "fixer": fixer_kind,
+                "dxfversion": dxfattrib.dxfversion,
+            }
+        return schema
+
+    dv_names = ["handle", "owner", "schema", "value"]
+    g_names = ["handle", "owner", "description", "unnamed", "selectable"]
+    return [
+        {
+            "id": "idbuffer-new",
+            "ty": "idbuffer",
+            "dxftype": "IDBUFFER",
+            "schema": {},
+            "mapping": {},
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbIdBuffer", "attrs": []},
+            ],
+            "text": (
+                "0\nIDBUFFER\n5\n0\n330\n0\n100\nAcDbIdBuffer\n"
+                "330\nAA\n330\nBB\n"
+            ),
+            "dxfattribs": None,
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+        {
+            "id": "dictvar-new",
+            "ty": "dictvar",
+            "dxftype": "DICTIONARYVAR",
+            "schema": schema_for(acdb_dict_var, dv_names),
+            "mapping": {str(k): v for k, v in acdb_dict_var_group_codes.items()},
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "DictionaryVariables", "attrs": ["schema", "value"]},
+            ],
+            "text": None,
+            "dxfattribs": {"value": "SORTENTS"},
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+        {
+            "id": "group-new",
+            "ty": "group",
+            "dxftype": "GROUP",
+            "schema": schema_for(acdb_group, g_names),
+            "mapping": {str(k): v for k, v in acdb_group_group_codes.items()},
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {
+                    "marker": "AcDbGroup",
+                    "attrs": ["description", "unnamed", "selectable"],
+                },
+            ],
+            "text": (
+                "0\nGROUP\n5\n0\n330\n0\n100\nAcDbGroup\n300\nG1\n70\n0\n"
+                "71\n1\n340\nAA\n340\nBB\n"
+            ),
+            "dxfattribs": None,
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+    ]
+
+
 def _tablestyle_objects_cases():
     # TABLESTYLE has no registered oracle class: generic DXFTagStorage
     # keeps every subclass as opaque verbatim triples. Empty schema
@@ -2555,7 +2641,7 @@ CASES_TABLES = (
     + _material_objects_cases() + _appid_tables_cases()
     + _geodata_objects_cases() + _layout_objects_cases()
     + _acad_table_objects_cases() + _tablestyle_objects_cases()
-    + _xrecord_objects_cases()
+    + _xrecord_objects_cases() + _idbuffer_objects_cases()
 )
 
 

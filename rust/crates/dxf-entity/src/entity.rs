@@ -212,6 +212,7 @@ impl Entity {
             "ACAD_PROXY_ENTITY" => "AC1015",
             "LAYOUT" => "AC1015",
             "XRECORD" | "SORTENTSTABLE" => "AC1015",
+            "IDBUFFER" | "DICTIONARYVAR" | "GROUP" => "AC1015",
             _ => DXF12,
         }
     }
