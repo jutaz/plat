@@ -138,7 +138,7 @@ pub fn code_kind(code: i32) -> CodeKind {
 }
 
 impl TagValue {
-    fn as_dxf_string(&self) -> String {
+    pub fn as_dxf_string(&self) -> String {
         match self {
             Self::Str(s) => s.clone(),
             Self::Int(n) => n.to_string(),

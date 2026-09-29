@@ -67,6 +67,7 @@ name = "dxf-doc"
 version = "0.1.0"
 dependencies = [
  "dxf-codec",
+ "dxf-entity",
  "serde",
  "serde_json",
  "sha2",

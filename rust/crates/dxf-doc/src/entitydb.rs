@@ -1,0 +1,355 @@
+//! Entity database mirroring `src/ezdxf/entitydb.py`, plus the record type
+//! shared by the TABLES section: a generic [`Entity`] with its kind and the
+//! few document-level extras (LTYPE pattern, unresolved extension dict).
+
+use crate::pyval::PyErr;
+use dxf_codec::pynum::py_strip;
+use dxf_codec::text::CompiledItem;
+use dxf_entity::entity::Entity;
+use dxf_entity::ns::NsError;
+use serde_json::Value;
+use std::collections::HashMap;
+
+pub type Id = usize;
+pub type Res<T> = Result<T, PyErr>;
+
+/// `DATABASE_EXCLUDE` of `entitydb.py`: never get a handle assigned.
+const DATABASE_EXCLUDE: [&str; 8] = [
+    "SECTION", "ENDSEC", "EOF", "TABLE", "ENDTAB", "CLASS", "ACDSRECORD", "ACDSSCHEMA",
+];
+
+pub fn ns_err(e: NsError) -> PyErr {
+    match e {
+        NsError::Attribute => PyErr::DxfAttributeError,
+        NsError::DxfValue => PyErr::DxfValueError,
+        NsError::Value => PyErr::ValueError,
+        NsError::Type => PyErr::TypeError,
+    }
+}
+
+/// Python `int(text, 16)`, saturating instead of growing beyond `i128`.
+pub fn parse_hex_py(text: &str) -> Option<i128> {
+    let trimmed = py_strip(text);
+    let (negative, rest) = match trimmed.strip_prefix('-') {
+        Some(r) => (true, r),
+        None => (false, trimmed.strip_prefix('+').unwrap_or(trimmed)),
+    };
+    let (rest, prefixed) = match rest.strip_prefix("0x").or_else(|| rest.strip_prefix("0X")) {
+        Some(r) => (r, true),
+        None => (rest, false),
+    };
+    let mut chars = rest.chars().peekable();
+    if prefixed && chars.peek() == Some(&'_') {
+        chars.next();
+    }
+    let mut acc: u128 = 0;
+    let mut digits = 0;
+    let mut after_underscore = false;
+    for c in chars {
+        if c == '_' {
+            if digits == 0 || after_underscore {
+                return None;
+            }
+            after_underscore = true;
+            continue;
+        }
+        let d = c.to_digit(16)?;
+        acc = acc.saturating_mul(16).saturating_add(d as u128);
+        digits += 1;
+        after_underscore = false;
+    }
+    if digits == 0 || after_underscore {
+        return None;
+    }
+    let magnitude = acc.min(i128::MAX as u128) as i128;
+    Some(if negative { -magnitude } else { magnitude })
+}
+
+/// `HandleGenerator`: uppercase hex counter, at least 1.
+#[derive(Debug, Clone)]
+pub struct HandleGenerator(u128);
+
+impl HandleGenerator {
+    pub fn from_seed(seed: &str) -> Res<Self> {
+        let value = parse_hex_py(seed).ok_or(PyErr::ValueError)?;
+        Ok(Self(value.max(1) as u128))
+    }
+
+    pub fn peek(&self) -> String {
+        format!("{:X}", self.0)
+    }
+
+    pub fn next(&mut self) -> String {
+        let handle = self.peek();
+        self.0 = self.0.saturating_add(1);
+        handle
+    }
+}
+
+/// Insertion-ordered map with Python dict semantics: replacing keeps the
+/// position, delete-then-insert appends.
+#[derive(Debug, Clone)]
+pub struct OrdMap<V> {
+    slots: Vec<Option<(String, V)>>,
+    index: HashMap<String, usize>,
+}
+
+impl<V> Default for OrdMap<V> {
+    fn default() -> Self {
+        Self { slots: Vec::new(), index: HashMap::new() }
+    }
+}
+
+impl<V> OrdMap<V> {
+    pub fn insert(&mut self, key: String, value: V) {
+        match self.index.get(&key) {
+            Some(&slot) => self.slots[slot] = Some((key, value)),
+            None => {
+                self.index.insert(key.clone(), self.slots.len());
+                self.slots.push(Some((key, value)));
+            }
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&V> {
+        let slot = *self.index.get(key)?;
+        self.slots[slot].as_ref().map(|(_, v)| v)
+    }
+
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut V> {
+        let slot = *self.index.get(key)?;
+        self.slots[slot].as_mut().map(|(_, v)| v)
+    }
+
+    pub fn contains(&self, key: &str) -> bool {
+        self.index.contains_key(key)
+    }
+
+    pub fn remove(&mut self, key: &str) -> Option<V> {
+        let slot = self.index.remove(key)?;
+        self.slots[slot].take().map(|(_, v)| v)
+    }
+
+    pub fn len(&self) -> usize {
+        self.index.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.index.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.slots.clear();
+        self.index.clear();
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &V)> {
+        self.slots.iter().flatten().map(|(k, v)| (k, v))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// One of the nine table entry types.
+    Entry,
+    /// `TABLE` head.
+    Head,
+    /// Anything else loaded from the TABLES section (generic storage).
+    Foreign,
+}
+
+#[derive(Debug, Clone)]
+pub struct Record {
+    pub kind: Kind,
+    pub entity: Entity,
+    /// LTYPE pattern tags.
+    pub pattern: Option<Vec<CompiledItem>>,
+    /// Unresolved extension dictionary handle.
+    pub xdict: Option<String>,
+    /// Base class tags, kept for `SECTION` heads.
+    pub base: Vec<CompiledItem>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EntityDb {
+    pub records: Vec<Record>,
+    handles: HandleGenerator,
+    map: OrdMap<Id>,
+}
+
+impl EntityDb {
+    pub fn new(seed: &str) -> Res<Self> {
+        Ok(Self { records: Vec::new(), handles: HandleGenerator::from_seed(seed)?, map: OrdMap::default() })
+    }
+
+    pub fn push(&mut self, record: Record) -> Id {
+        self.records.push(record);
+        self.records.len() - 1
+    }
+
+    /// Attribute access on a destroyed entity raises `AttributeError`.
+    pub fn alive(&self, id: Id) -> Res<&Record> {
+        let record = &self.records[id];
+        if record.entity.alive {
+            Ok(record)
+        } else {
+            Err(PyErr::AttributeError)
+        }
+    }
+
+    pub fn alive_mut(&mut self, id: Id) -> Res<&mut Record> {
+        let record = &mut self.records[id];
+        if record.entity.alive {
+            Ok(record)
+        } else {
+            Err(PyErr::AttributeError)
+        }
+    }
+
+    pub fn handle_of(&self, id: Id) -> Res<Option<String>> {
+        match self.alive(id)?.entity.ns.attr("handle").map_err(ns_err)? {
+            Value::Null => Ok(None),
+            Value::String(s) => Ok(Some(s)),
+            _ => Err(PyErr::Unsupported),
+        }
+    }
+
+    pub fn set_ns(&mut self, id: Id, key: &str, value: Value) -> Res<()> {
+        self.alive_mut(id)?.entity.ns.set(key, value).map_err(ns_err)
+    }
+
+    pub fn seed_str(&self) -> String {
+        self.handles.peek()
+    }
+
+    pub fn next_handle(&mut self) -> String {
+        loop {
+            let handle = self.handles.next();
+            if !self.map.contains(&handle) {
+                return handle;
+            }
+        }
+    }
+
+    pub fn map_len(&self) -> usize {
+        self.map.len()
+    }
+
+    /// `EntityDB.get(handle)`: no alive filter.
+    pub fn get(&self, handle: &str) -> Option<Id> {
+        self.map.get(handle).copied()
+    }
+
+    fn set_item(&mut self, handle: String, id: Id) -> Res<()> {
+        if !self.records[id].entity.alive {
+            return Err(PyErr::AssertionError);
+        }
+        if handle == "0" || parse_hex_py(&handle).is_none() {
+            return Err(PyErr::ValueError);
+        }
+        self.map.insert(handle, id);
+        Ok(())
+    }
+
+    /// `EntityDB.add`.
+    pub fn add(&mut self, id: Id) -> Res<()> {
+        if !self.records[id].entity.alive {
+            return Err(PyErr::AssertionError);
+        }
+        let excluded = DATABASE_EXCLUDE.contains(&self.records[id].entity.dxftype.as_str());
+        let handle = self.handle_of(id)?;
+        if excluded {
+            if let Some(handle) = handle {
+                self.set_item(handle, id)?;
+            }
+            return Ok(());
+        }
+        let handle = match handle {
+            Some(h) => h,
+            None => {
+                let h = self.next_handle();
+                self.set_ns(id, "handle", Value::String(h.clone()))?;
+                // update_handle touches the unresolved extension dict.
+                if self.records[id].xdict.is_some() {
+                    return Err(PyErr::AssertionError);
+                }
+                h
+            }
+        };
+        self.set_item(handle, id)
+    }
+
+    /// `EntityDB.delete_entity`.
+    pub fn delete_entity(&mut self, id: Id) -> Res<()> {
+        if !self.records[id].entity.alive {
+            return Ok(());
+        }
+        let handle = self.handle_of(id)?.ok_or(PyErr::KeyError)?;
+        self.map.remove(&handle).ok_or(PyErr::KeyError)?;
+        let record = &mut self.records[id];
+        record.entity.destroy();
+        record.pattern = None;
+        record.xdict = None;
+        Ok(())
+    }
+
+    /// `DXFEntity.copy`: no handle, owner or reactors, not stored.
+    pub fn copy_record(&self, id: Id) -> Res<Record> {
+        let record = self.alive(id)?;
+        if record.xdict.is_some() {
+            return Err(PyErr::AssertionError);
+        }
+        let mut copy = record.clone();
+        copy.entity.ns.unprotected_set("handle", Value::Null);
+        copy.entity.ns.unprotected_set("owner", Value::Null);
+        copy.entity.reactors.clear();
+        Ok(copy)
+    }
+
+    /// `EntityDB.duplicate_entity`.
+    pub fn duplicate(&mut self, id: Id) -> Res<Id> {
+        let handle = self.next_handle();
+        let mut copy = self.copy_record(id)?;
+        copy.entity.ns.unprotected_set("handle", Value::String(handle));
+        let new_id = self.push(copy);
+        self.add(new_id)?;
+        Ok(new_id)
+    }
+
+    /// Alive entities in insertion order.
+    pub fn items(&self) -> impl Iterator<Item = (&String, Id)> + '_ {
+        self.map.iter().filter(|(_, &id)| self.records[id].entity.alive).map(|(h, &id)| (h, id))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hex_parsing_follows_python_int() {
+        assert_eq!(parse_hex_py("FF"), Some(255));
+        assert_eq!(parse_hex_py(" 7 "), Some(7));
+        assert_eq!(parse_hex_py("0x10"), Some(16));
+        assert_eq!(parse_hex_py("1_0"), Some(16));
+        assert_eq!(parse_hex_py("-5"), Some(-5));
+        assert_eq!(parse_hex_py("0x_1"), Some(1));
+        assert_eq!(parse_hex_py("1__0"), None);
+        assert_eq!(parse_hex_py("_1"), None);
+        assert_eq!(parse_hex_py("0x"), None);
+        assert_eq!(parse_hex_py(""), None);
+        assert_eq!(parse_hex_py("xyz"), None);
+    }
+
+    #[test]
+    fn ord_map_keeps_dict_order() {
+        let mut m = OrdMap::default();
+        m.insert("a".to_string(), 1);
+        m.insert("b".to_string(), 2);
+        m.insert("a".to_string(), 3);
+        assert_eq!(m.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        m.remove("a");
+        m.insert("a".to_string(), 4);
+        assert_eq!(m.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(), ["b", "a"]);
+    }
+}

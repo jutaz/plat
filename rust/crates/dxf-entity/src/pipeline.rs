@@ -147,6 +147,14 @@ pub fn is_r12(subclass_count: usize, dxfversion: Option<&str>) -> bool {
     dxfversion == Some(DXF12) || subclass_count == 1
 }
 
+/// Python `==` for JSON values: `90 == 90.0`.
+fn py_equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        _ => a == b,
+    }
+}
+
 /// Mirrors `DXFNamespace.export_dxf_attribs` for a name list.
 pub fn export_attribs(
     schema: &Schema,
@@ -171,7 +179,7 @@ pub fn export_attribs(
         // Optional attributes equal to a real default are not written:
         if def.optional
             && !force_optional
-            && def.default.as_ref().is_some_and(|d| *d == value)
+            && def.default.as_ref().is_some_and(|d| py_equal(d, &value))
         {
             continue;
         }
