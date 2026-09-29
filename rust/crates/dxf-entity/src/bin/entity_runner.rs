@@ -156,6 +156,7 @@ fn run_case(case: &Value) -> Value {
         "ole2frame" => run_ole2frame_case(case),
         "spatialfilter" => run_spatialfilter_case(case),
         "plotsettings" => run_line_case(case, run_plotsettings_step),
+        "acis" => run_acis_case(case),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
     };
@@ -7028,6 +7029,471 @@ fn run_spatialfilter_step(
                 Ok(Value::Array(tags))
             }
             _ => Err(format!("unknown spatialfilter op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+/// Matrix slots per ACIS subtype: (side-storage key, group code).
+fn acis_matrix_slots(dxftype: &str) -> Vec<(&'static str, i32)> {
+    match dxftype {
+        "EXTRUDEDSURFACE" => vec![
+            ("m40", 40),
+            ("m46", 46),
+            ("m47", 47),
+        ],
+        "LOFTEDSURFACE" => vec![("m40", 40)],
+        "REVOLVEDSURFACE" => vec![("m42", 42)],
+        "SWEPTSURFACE" => vec![
+            ("m40", 40),
+            ("m41", 41),
+            ("m46", 46),
+            ("m47", 47),
+        ],
+        _ => Vec::new(),
+    }
+}
+
+fn run_acis_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // ACIS SAT path (pre-2013, doc-free): SAT lines are crypt-encoded
+    // code 1/3 tags in the modeler group; decode to side storage.
+    // Matrices load from the subtype group (exactly 16 tags each or
+    // DXFStructureError). Codes 70/71/290 collide across subclasses;
+    // fold them out of the generic stream and assign per subclass
+    // like the oracle's per-index fast_load_dxfattribs does.
+    let text = match case.get("text").and_then(|v| v.as_str()) {
+        Some(t) => t,
+        None => return json!({"error": "ValueError"}),
+    };
+    let mut structure = match dxf_codec::text::compile_text(text)
+        .map_err(|e| e.to_string())
+        .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+    {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e}),
+    };
+    // SAT lines from the modeler group (index 2).
+    let mut wire: Vec<(i32, String)> = Vec::new();
+    if let Some(group) = structure.subclasses.get(2) {
+        for item in group {
+            if let dxf_codec::text::CompiledItem::Tag(t) = item {
+                if t.code == 1 || t.code == 3 {
+                    if let dxf_codec::tag::TagValue::Str(s) = &t.value {
+                        wire.push((t.code, s.clone()));
+                    }
+                }
+            }
+        }
+    }
+    let sat: Vec<String> = dxf_codec::acis::tags_to_textlines(&wire)
+        .iter()
+        .map(|l| dxf_codec::acis::decode_line(l))
+        .collect();
+    // Matrices from the subtype group (last subclass index).
+    let mut matrices: std::collections::HashMap<String, Matrix44> =
+        std::collections::HashMap::new();
+    let mut matrix_error: Option<String> = None;
+    {
+        let slots = acis_matrix_slots(&def.dxftype);
+        if !slots.is_empty() {
+            if let Some(group) = structure.subclasses.last() {
+                for (key, code) in &slots {
+                    let vals: Vec<f64> = group
+                        .iter()
+                        .filter_map(|item| match item {
+                            dxf_codec::text::CompiledItem::Tag(t) if t.code == *code => {
+                                match &t.value {
+                                    dxf_codec::tag::TagValue::Float(x) => Some(*x),
+                                    dxf_codec::tag::TagValue::Int(n) => Some(*n as f64),
+                                    dxf_codec::tag::TagValue::Str(s) => s.parse::<f64>().ok(),
+                                }
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    if vals.len() != 16 {
+                        matrix_error = Some("DXFStructureError".to_string());
+                        break;
+                    }
+                    matrices.insert(
+                        key.to_string(),
+                        Matrix44::from_slice(&vals).unwrap_or(Matrix44::identity()),
+                    );
+                }
+            }
+        }
+    }
+    // Fold colliding codes (70/71/290) out; assign per subclass:
+    // index 2 = modeler (version/flags), index 3 = surface
+    // (u_count/v_count), last index = subtype tail (attr names resolved
+    // through the payload schema by code).
+    let mut modeler70: Option<Value> = None;
+    let mut modeler290: Option<Value> = None;
+    let mut surf71: Option<Value> = None;
+    let mut surf72: Option<Value> = None;
+    // Subtype tail: code -> attr name for the LAST payload subclass.
+    let mut tail_names: std::collections::HashMap<i32, String> =
+        std::collections::HashMap::new();
+    if let Some(last) = def.subclasses.last() {
+        if def.subclasses.len() > 3 {
+            for name in &last.attrs {
+                if let Some(a) = def.schema.attrs.get(name) {
+                    if a.code == 70 || a.code == 71 || a.code == 290 {
+                        tail_names.insert(a.code, name.clone());
+                    }
+                }
+            }
+        }
+    }
+    let num_of = |t: &dxf_codec::tag::DxfTag| match &t.value {
+        dxf_codec::tag::TagValue::Int(n) => json!(n),
+        dxf_codec::tag::TagValue::Float(x) => json!(x),
+        dxf_codec::tag::TagValue::Str(s) => s
+            .parse::<i64>()
+            .map(|n| json!(n))
+            .unwrap_or(json!(s.clone())),
+    };
+    let mut tail70: Option<Value> = None;
+    let mut tail71: Option<Value> = None;
+    let mut tail290: Option<Value> = None;
+    for (gi, group) in structure.subclasses.iter().enumerate() {
+        for item in group {
+            if let dxf_codec::text::CompiledItem::Tag(t) = item {
+                match (gi, t.code) {
+                    (2, 70) => modeler70 = Some(num_of(t)),
+                    (2, 290) => modeler290 = Some(num_of(t)),
+                    (3, 71) => surf71 = Some(num_of(t)),
+                    (3, 72) => surf72 = Some(num_of(t)),
+                    _ => {}
+                }
+                // Subtype tail group = last subclass when >3 groups.
+                if def.subclasses.len() > 3
+                    && gi == structure.subclasses.len().saturating_sub(1)
+                {
+                    match t.code {
+                        70 => tail70 = Some(num_of(t)),
+                        71 => tail71 = Some(num_of(t)),
+                        290 => tail290 = Some(num_of(t)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    for group in structure.subclasses.iter_mut() {
+        group.retain(|item| match item {
+            dxf_codec::text::CompiledItem::Tag(t) => {
+                t.code != 70 && t.code != 71 && t.code != 290
+            }
+            _ => true,
+        });
+    }
+    let mut entity = Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure);
+    if let Some(v) = modeler70 {
+        entity.ns.unprotected_set("version", v);
+    }
+    if let Some(v) = modeler290 {
+        entity.ns.unprotected_set("flags", v);
+    }
+    if let Some(v) = surf71 {
+        entity.ns.unprotected_set("u_count", v);
+    }
+    if let Some(v) = surf72 {
+        entity.ns.unprotected_set("v_count", v);
+    }
+    // The oracle raises DXFStructureError at load when a matrix run
+    // is malformed; fail every step like a construction error.
+    if let Some(e) = matrix_error.clone() {
+        let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+        return json!(steps.iter().map(|_| json!({"error": e})).collect::<Vec<_>>());
+    }
+    // Subtype tail colliding codes, resolved through the payload
+    // schema so each subtype's own names win.
+    if def.subclasses.len() > 3 {
+        for (code, value) in [(70, tail70), (71, tail71), (290, tail290)] {
+            if let (Some(name), Some(v)) = (tail_names.get(&code), value) {
+                entity.ns.unprotected_set(name, v);
+            }
+        }
+    }
+    // Subtype 70/71/290 tail values: re-read from the subtype group
+    // (index 4) in order — the generic stream lost them.
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| {
+            run_acis_step(&mut entity, &sat, &matrices, &matrix_error, &def, s)
+        })
+        .collect();
+    json!(results)
+}
+
+fn run_acis_step(
+    entity: &mut dxf_entity::entity::Entity,
+    sat: &[String],
+    matrices: &std::collections::HashMap<String, Matrix44>,
+    matrix_error: &Option<String>,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let mut view = serde_json::Map::new();
+                for name in def.subclasses.iter().flat_map(|s| s.attrs.iter()) {
+                    view.insert(name.clone(), opt_attr(entity, name));
+                }
+                view.insert("sat".to_string(), json!(sat));
+                for (key, _) in acis_matrix_slots(&def.dxftype) {
+                    let m = matrices.get(key).cloned().unwrap_or(Matrix44::identity());
+                    let a = m.as_array();
+                    view.insert(
+                        key.to_string(),
+                        json!((0..4).map(|r| json!([a[r*4], a[r*4+1], a[r*4+2], a[r*4+3]])).collect::<Vec<_>>()),
+                    );
+                }
+                // Matrix property names for the oracle view.
+                let prop_names: Vec<&str> = match def.dxftype.as_str() {
+                    "EXTRUDEDSURFACE" => vec![
+                        "transformation_matrix_extruded_entity",
+                        "sweep_entity_transformation_matrix",
+                        "path_entity_transformation_matrix",
+                    ],
+                    "LOFTEDSURFACE" => vec!["transformation_matrix_lofted_entity"],
+                    "REVOLVEDSURFACE" => vec!["transformation_matrix_revolved_entity"],
+                    "SWEPTSURFACE" => vec![
+                        "transformation_matrix_sweep_entity",
+                        "transformation_matrix_path_entity",
+                        "sweep_entity_transformation_matrix",
+                        "path_entity_transformation_matrix",
+                    ],
+                    _ => vec![],
+                };
+                for (slot, prop) in acis_matrix_slots(&def.dxftype)
+                    .iter()
+                    .map(|(k, _)| k)
+                    .zip(prop_names.iter())
+                {
+                    if let Some(v) = view.remove(*slot) {
+                        view.insert(prop.to_string(), v);
+                    }
+                }
+                Ok(Value::Object(view))
+            }
+            "export" => {
+                if let Some(e) = matrix_error {
+                    return Err(e.clone());
+                }
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                // Preprocess gate: SAT path needs nonempty sat.
+                if writer_version < "AC1027" && sat.is_empty() {
+                    return Ok(Value::Array(Vec::new()));
+                }
+                // Generic pass over base + entity + modeler + surface:
+                // version is written explicitly with the SAT splice.
+                // The subtype tail (last subclass) is rebuilt below in
+                // oracle order with matrices spliced in.
+                let tail_len = if def.subclasses.len() > 3 {
+                    def.subclasses.last().map(|s| s.attrs.len()).unwrap_or(0)
+                } else {
+                    0
+                };
+                let tail_skip: Vec<&str> = def
+                    .subclasses
+                    .last()
+                    .map(|s| {
+                        if def.subclasses.len() > 3 {
+                            s.attrs.iter().map(|a| a.as_str()).collect()
+                        } else {
+                            Vec::new()
+                        }
+                    })
+                    .unwrap_or_default();
+                let _ = tail_len;
+                let mut skip: Vec<&str> = vec!["version"];
+                skip.extend(tail_skip);
+                let mut tags = entity
+                    .export_without(&def.subclasses, &skip, writer_version, true)
+                    .map_err(|e| e)?;
+                if tags.is_empty() {
+                    return Ok(Value::Array(tags));
+                }
+                // Splice: modeler version + SAT chunks right after the
+                // AcDbModelerGeometry marker.
+                let marker_pos = tags.iter().position(|t| {
+                    t.as_array().map(|a| {
+                        a.first() == Some(&json!("tag"))
+                            && a.get(1).and_then(|v| v.as_i64()) == Some(100)
+                            && a.get(2).and_then(|v| v.as_str()) == Some("AcDbModelerGeometry")
+                    }).unwrap_or(false)
+                });
+                if let Some(p) = marker_pos {
+                    let version = entity
+                        .ns
+                        .attr("version")
+                        .ok()
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(1);
+                    let mut mid = vec![json!(["tag", 70, version])];
+                    let encoded: Vec<String> =
+                        sat.iter().map(|l| dxf_codec::acis::encode_line(l)).collect();
+                    for (code, chunk) in dxf_codec::acis::textlines_to_tags(&encoded) {
+                        mid.push(json!(["tag", code, chunk]));
+                    }
+                    let mut tail = tags.split_off(p + 1);
+                    tags.extend(mid);
+                    tags.append(&mut tail);
+                }
+                // 3DSOLID tail gated on writer > DXF2004: generic pass
+                // wrote marker + history; strip both when gated off.
+                if def.dxftype == "3DSOLID" && !(writer_version > "AC1018") {
+                    tags.retain(|t| {
+                        !(t.as_array().map(|a| {
+                            a.first() == Some(&json!("tag"))
+                                && ((a.get(1).and_then(|v| v.as_i64()) == Some(100)
+                                    && a.get(2).and_then(|v| v.as_str()) == Some("AcDb3dSolid"))
+                                    || a.get(1).and_then(|v| v.as_i64()) == Some(350))
+                        }).unwrap_or(false))
+                    });
+                }
+                // Rebuild the subtype tail in oracle order: split off
+                // any xdata, drop the generic tail-marker scalars (they
+                // were skipped above, so only the marker remains), then
+                // append scalars via export_attribs interleaved with
+                // matrix runs.
+                if def.subclasses.len() > 3 {
+                    let xpos = tags.iter().position(|t| {
+                        t.as_array().map(|a| {
+                            a.first() == Some(&json!("tag"))
+                                && a.get(1).and_then(|v| v.as_i64()) == Some(1001)
+                        }).unwrap_or(false)
+                    });
+                    let mut xdata = match xpos {
+                        Some(p) => tags.split_off(p),
+                        None => Vec::new(),
+                    };
+                    let tail_marker = match def.dxftype.as_str() {
+                        "3DSOLID" => "AcDb3dSolid",
+                        "SURFACE" => "AcDbSurface",
+                        "EXTRUDEDSURFACE" => "AcDbExtrudedSurface",
+                        "LOFTEDSURFACE" => "AcDbLoftedSurface",
+                        "REVOLVEDSURFACE" => "AcDbRevolvedSurface",
+                        "SWEPTSURFACE" => "AcDbSweptSurface",
+                        _ => "",
+                    };
+                    // The generic pass wrote the tail marker (no attrs
+                    // after it since all were skipped). Truncate any
+                    // stray tail content after the marker.
+                    if let Some(p) = tags.iter().rposition(|t| {
+                        t.as_array().map(|a| {
+                            a.first() == Some(&json!("tag"))
+                                && a.get(1).and_then(|v| v.as_i64()) == Some(100)
+                                && a.get(2).and_then(|v| v.as_str()) == Some(tail_marker)
+                        }).unwrap_or(false)
+                    }) {
+                        tags.truncate(p + 1);
+                    }
+                    let schema = entity.ns.schema_clone();
+                    let values = entity.ns.values_clone();
+                    let scalars = |names: &[&str]| {
+                        let owned: Vec<String> =
+                            names.iter().map(|s| s.to_string()).collect();
+                        export_attribs(&schema, &values, &owned, writer_version, true)
+                            .unwrap_or_default()
+                    };
+                    // SURFACE tail has no matrices: plain scalar tail.
+                    let mat = |key: &str, code: i64| {
+                        let m = matrices.get(key).cloned().unwrap_or(Matrix44::identity());
+                        m.as_array().iter().map(|x| json!(["tag", code, x])).collect::<Vec<_>>()
+                    };
+                    match def.dxftype.as_str() {
+                        "3DSOLID" if writer_version > "AC1018" => {
+                            tags.extend(scalars(&["history_handle"]));
+                        }
+                        "3DSOLID" => {}
+                        "SURFACE" => {
+                            tags.extend(scalars(&["u_count", "v_count"]));
+                        }
+                        "EXTRUDEDSURFACE" => {
+                            tags.extend(scalars(&["class_id", "sweep_vector"]));
+                            tags.extend(mat("m40", 40));
+                            tags.extend(scalars(&[
+                                "draft_angle", "draft_start_distance",
+                                "draft_end_distance", "twist_angle",
+                                "scale_factor", "align_angle",
+                            ]));
+                            tags.extend(mat("m46", 46));
+                            tags.extend(mat("m47", 47));
+                            tags.extend(scalars(&[
+                                "solid", "sweep_alignment_flags", "unknown1",
+                                "align_start", "bank", "base_point_set",
+                                "sweep_entity_transform_computed",
+                                "path_entity_transform_computed",
+                                "reference_vector_for_controlling_twist",
+                            ]));
+                        }
+                        "LOFTEDSURFACE" => {
+                            tags.extend(mat("m40", 40));
+                            tags.extend(scalars(&[
+                                "plane_normal_lofting_type", "start_draft_angle",
+                                "end_draft_angle", "start_draft_magnitude",
+                                "end_draft_magnitude",
+                                "arc_length_parameterization", "no_twist",
+                                "align_direction", "simple_surfaces",
+                                "closed_surfaces", "solid", "ruled_surface",
+                                "virtual_guide",
+                            ]));
+                        }
+                        "REVOLVEDSURFACE" => {
+                            tags.extend(scalars(&[
+                                "class_id", "axis_point", "axis_vector",
+                                "revolve_angle", "start_angle",
+                            ]));
+                            tags.extend(mat("m42", 42));
+                            tags.extend(scalars(&[
+                                "draft_angle", "start_draft_distance",
+                                "end_draft_distance", "twist_angle", "solid",
+                                "close_to_axis",
+                            ]));
+                        }
+                        "SWEPTSURFACE" => {
+                            tags.extend(scalars(&["swept_entity_id", "path_entity_id"]));
+                            tags.extend(mat("m40", 40));
+                            tags.extend(mat("m41", 41));
+                            tags.extend(scalars(&[
+                                "draft_angle", "draft_start_distance",
+                                "draft_end_distance", "twist_angle",
+                                "scale_factor", "align_angle",
+                            ]));
+                            tags.extend(mat("m46", 46));
+                            tags.extend(mat("m47", 47));
+                            tags.extend(scalars(&[
+                                "solid", "sweep_alignment", "unknown1",
+                                "align_start", "bank", "base_point_set",
+                                "sweep_entity_transform_computed",
+                                "path_entity_transform_computed",
+                                "reference_vector_for_controlling_twist",
+                            ]));
+                        }
+                        _ => {}
+                    }
+                    tags.append(&mut xdata);
+                }
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown acis op: {op}")),
         }
     })();
     match outcome {

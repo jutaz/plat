@@ -2869,6 +2869,131 @@ def _miscobj_objects_cases():
     ]
 
 
+def _acis_objects_cases():
+    from ezdxf.entities import acis
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.solid import acdb_entity, acdb_entity_group_codes
+    from ezdxf.lldxf.attributes import group_code_mapping
+    from ezdxf.tools import crypt
+
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    modeler_attrs = ["version", "flags", "uid"]
+
+    def schema_for(mod_defs, names):
+        defs = DXFAttributes(base_class, acdb_entity, *mod_defs)
+        schema = {}
+        for name in ["handle", "owner"] + entity_attrs + names:
+            dxfattrib = defs.get(name)
+            assert dxfattrib is not None, name
+            fixer = dxfattrib.fixer
+            fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+            fixer_kind = {
+                "_return_default": "default",
+                "fix_lineweight": "lineweight",
+            }.get(fixer_kind, fixer_kind)
+            validator = dxfattrib.validator
+            validator_name = (
+                None if validator is None else getattr(validator, "__name__", None)
+            )
+            schema[name] = {
+                "code": dxfattrib.code,
+                "default": _freeze_tables_default(dxfattrib.default),
+                "optional": bool(dxfattrib.optional),
+                "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+                "validator": validator_name,
+                "fixer": fixer_kind,
+                "dxfversion": dxfattrib.dxfversion,
+            }
+        return schema
+
+    wire = list(crypt.encode(["body $1", "An A-test"]))
+    sat_tags = "".join(f"1\n{line}\n" for line in wire)
+
+    def mapping_for(*mods):
+        codes = dict(acdb_entity_group_codes)
+        for mod in mods:
+            for code, name in group_code_mapping(mod).items():
+                codes.setdefault(code, name)
+        return {str(k): v for k, v in codes.items()}
+
+    mat40 = "".join(f"40\n{float(i)}\n" for i in range(16))
+    return [
+        {
+            "id": "body-new",
+            "ty": "acis",
+            "dxftype": "BODY",
+            "schema": schema_for([acis.acdb_modeler_geometry], modeler_attrs),
+            "mapping": mapping_for(acis.acdb_modeler_geometry),
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbEntity", "attrs": entity_attrs},
+                {"marker": "AcDbModelerGeometry", "attrs": modeler_attrs},
+            ],
+            "text": (
+                "0\nBODY\n5\n0\n330\n0\n100\nAcDbEntity\n8\n0\n"
+                "100\nAcDbModelerGeometry\n70\n7\n" + sat_tags
+            ),
+            "dxfattribs": None,
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+        {
+            "id": "extruded-new",
+            "ty": "acis",
+            "dxftype": "EXTRUDEDSURFACE",
+            "schema": schema_for(
+                [acis.acdb_modeler_geometry, acis.acdb_surface,
+                 acis.acdb_extruded_surface],
+                modeler_attrs + ["u_count", "v_count"] + [
+                    "class_id", "sweep_vector", "draft_angle",
+                    "draft_start_distance", "draft_end_distance",
+                    "twist_angle", "scale_factor", "align_angle", "solid",
+                    "sweep_alignment_flags", "unknown1", "align_start",
+                    "bank", "base_point_set",
+                    "sweep_entity_transform_computed",
+                    "path_entity_transform_computed",
+                    "reference_vector_for_controlling_twist",
+                ],
+            ),
+            "mapping": mapping_for(
+                acis.acdb_modeler_geometry, acis.acdb_surface,
+                acis.acdb_extruded_surface,
+            ),
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbEntity", "attrs": entity_attrs},
+                {"marker": "AcDbModelerGeometry", "attrs": modeler_attrs},
+                {"marker": "AcDbSurface", "attrs": ["u_count", "v_count"]},
+                {"marker": "AcDbExtrudedSurface", "attrs": [
+                    "class_id", "sweep_vector", "draft_angle",
+                    "draft_start_distance", "draft_end_distance",
+                    "twist_angle", "scale_factor", "align_angle", "solid",
+                    "sweep_alignment_flags", "unknown1", "align_start",
+                    "bank", "base_point_set",
+                    "sweep_entity_transform_computed",
+                    "path_entity_transform_computed",
+                    "reference_vector_for_controlling_twist",
+                ]},
+            ],
+            "text": (
+                "0\nEXTRUDEDSURFACE\n5\n0\n330\n0\n100\nAcDbEntity\n8\n0\n"
+                "100\nAcDbModelerGeometry\n70\n7\n" + sat_tags
+                + "100\nAcDbSurface\n71\n3\n72\n4\n"
+                "100\nAcDbExtrudedSurface\n" + mat40
+                + "42\n0.5\n70\n5\n71\n6\n290\n1\n"
+                + "".join(f"46\n{100 + i}\n" for i in range(16))
+                + "".join(f"47\n{200 + i}\n" for i in range(16))
+            ),
+            "dxfattribs": None,
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+    ]
+
+
 def _tablestyle_objects_cases():
     # TABLESTYLE has no registered oracle class: generic DXFTagStorage
     # keeps every subclass as opaque verbatim triples. Empty schema
@@ -3171,6 +3296,7 @@ CASES_TABLES = (
     + _field_objects_cases() + _visualstyle_objects_cases()
     + _mstyle_objects_cases() + _filter_objects_cases()
     + _imagedef_objects_cases() + _miscobj_objects_cases()
+    + _acis_objects_cases()
 )
 
 

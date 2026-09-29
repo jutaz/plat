@@ -247,6 +247,14 @@ same cases; pytest asserts equality. No test logic is ever forked.
   `plotsettings` arm covers PLOTSETTINGS (AcDbPlotSettings flat
   scalars shared with LAYOUT, shade_plot_handle loads but is never
   exported, no 1024-flag mutation, R2000 gate).
+- The `acis` runner arm covers BODY/REGION/3DSOLID/SURFACE/
+  EXTRUDEDSURFACE/LOFTEDSURFACE/REVOLVEDSURFACE/SWEPTSURFACE on the
+  doc-free SAT path (crypt-encoded 1/3 tags decoded to side storage
+  via new `dxf-codec::acis`, per-subclass 70/71/290 collision fold,
+  matrices as side storage with DXFStructureError on malformed
+  runs, subtype tails rebuilt in oracle order, 3DSOLID tail gated
+  on writer > R2004, empty-SAT preprocess gate, R2000 gate; the
+  R2013/SAB path needs doc.acdsdata and is out of scope).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT
