@@ -107,6 +107,7 @@ fn run_case(case: &Value) -> Value {
         "hatch" => run_hatch_case(case),
         "dimension" => run_line_case(case, run_dimension_step),
         "polyline" => run_polyline_case(case),
+        "tolerance" => run_line_case(case, run_tolerance_step),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -1390,6 +1391,64 @@ fn run_polyline_step(
                 }))
             }
             _ => Err(format!("unknown polyline op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_tolerance_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "dimstyle": get("dimstyle")?,
+                    "insert": get("insert")?,
+                    "content": get("content")?,
+                    "extrusion": get("extrusion")?,
+                    "x_axis_vector": get("x_axis_vector")?,
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                // WCS insert through the matrix; directions remapped.
+                let insert = json_vec(&entity.ns.attr("insert").map_err(|e| e.to_string())?);
+                let it = m.transform(insert.x, insert.y, insert.z);
+                entity.ns.unprotected_set("insert", json!([it[0], it[1], it[2]]));
+                let xav = json_vec(&entity.ns.attr("x_axis_vector").map_err(|e| e.to_string())?);
+                let xt = m.transform_direction(xav.x, xav.y, xav.z);
+                entity.ns.unprotected_set("x_axis_vector", json!([xt[0], xt[1], xt[2]]));
+                let ext = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
+                let (new_ext, _) = dxf_math::ocs::transform_extrusion(ext, &m);
+                entity.ns.unprotected_set("extrusion", json!([new_ext.x, new_ext.y, new_ext.z]));
+                Ok(json!({
+                    "insert": [it[0], it[1], it[2]],
+                    "x_axis_vector": [xt[0], xt[1], xt[2]],
+                    "extrusion": [new_ext.x, new_ext.y, new_ext.z],
+                }))
+            }
+            _ => Err(format!("unknown tolerance op: {op}")),
         }
     })();
     match outcome {

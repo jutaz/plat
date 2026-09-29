@@ -205,6 +205,7 @@ impl Entity {
         match self.dxftype.as_str() {
             "LWPOLYLINE" => "AC1015",
             "ELLIPSE" | "XLINE" | "RAY" => "AC1015",
+            "TOLERANCE" => "AC1015",
             _ => DXF12,
         }
     }

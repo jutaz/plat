@@ -99,6 +99,8 @@ same cases; pytest asserts equality. No test logic is ever forked.
   sub-entities (mode markers, 66 follow flag, virtual-vertex handles,
   2D OCS transform with bulge gate); meshes, faces, and explode are
   out of scope.
+- The `tolerance` runner arm covers TOLERANCE (AcDbFcf layout, WCS
+  insert/direction transform with extrusion update).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT
