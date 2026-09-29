@@ -154,6 +154,9 @@ same cases; pytest asserts equality. No test logic is ever forked.
 - The `viewport` runner arm covers VIEWPORT (AcDbViewport flat
   scalars, 331 frozen-layer side storage raw like the oracle
   pre-post_load_hook).
+- The `dimstyle` runner arm covers DIMSTYLE (AcDbDimStyleTableRecord
+  flat scalars at handle level, version-gated R12/R2000/R2007 export
+  maps from the payload, 105 handle code in every version).
 - The `multileader` runner arm covers MULTILEADER/MLEADER (explicit
   AcDbMLeader export order, unconditional handles written as "None"
   when unset, arrow_heads 94/345 and block_attribs 330/177/44/302

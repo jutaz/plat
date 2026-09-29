@@ -1997,10 +1997,46 @@ def _vport_tables_cases():
     ]
 
 
+def _dimstyle_tables_cases():
+    from ezdxf.entities.dimstyle import (
+        EXPORT_MAP_R2000,
+        EXPORT_MAP_R2007,
+        EXPORT_MAP_R12,
+        acdb_dimstyle,
+        acdb_dimstyle_group_codes,
+    )
+
+    names = ["handle", "owner"] + list(
+        dict.fromkeys(list(EXPORT_MAP_R2007) + list(EXPORT_MAP_R2000) + list(EXPORT_MAP_R12))
+    )
+    attrs = list(EXPORT_MAP_R2007)
+    schema, mapping, _ = _tables_schema(
+        acdb_dimstyle_group_codes, acdb_dimstyle, names, attrs,
+    )
+    # Closure validator for dimaunit (is_in_integer_range(0, 4)).
+    if schema.get("dimaunit", {}).get("validator") == "_validator":
+        schema["dimaunit"]["validator"] = "intrange:0:4"
+    return [
+        _tables_case(
+            "dimstyle", "DIMSTYLE", "AcDbDimStyleTableRecord", schema, mapping,
+            attrs,
+            {
+                "dxfattribs": {"name": "Test", "dimscale": 2.0},
+                "export_maps": {
+                    "AC1009": list(EXPORT_MAP_R12),
+                    "AC1015": list(EXPORT_MAP_R2000),
+                    "AC1021": list(EXPORT_MAP_R2007),
+                },
+            },
+            [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        ),
+    ]
+
+
 CASES_TABLES = (
     _layer_tables_cases() + _ltype_tables_cases() + _style_tables_cases()
     + _blockrecord_tables_cases() + _ucs_tables_cases()
-    + _vport_tables_cases()
+    + _vport_tables_cases() + _dimstyle_tables_cases()
 )
 
 

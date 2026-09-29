@@ -260,7 +260,9 @@ impl Entity {
             let owner = self.ns.get("owner", Value::Null).unwrap_or(Value::Null);
             out.push(json!(["tag", 330, if owner.is_null() { json!("0") } else { owner }]));
         } else if write_handles {
-            out.push(json!(["tag", 5, self.ns.attr("handle").unwrap_or(Value::Null)]));
+            // DIMSTYLE writes the handle as 105 in every version.
+            let handle_code = if self.dxftype == "DIMSTYLE" { 105 } else { 5 };
+            out.push(json!(["tag", handle_code, self.ns.attr("handle").unwrap_or(Value::Null)]));
         }
         for (index, sub) in defs.iter().enumerate() {
             if index == 0 {

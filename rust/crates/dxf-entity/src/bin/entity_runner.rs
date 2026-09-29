@@ -118,6 +118,7 @@ fn run_case(case: &Value) -> Value {
         "blockrecord" => run_line_case(case, run_blockrecord_step),
         "ucs" => run_line_case(case, run_ucs_step),
         "vport" => run_line_case(case, run_vport_step),
+        "dimstyle" => run_dimstyle_case(case),
         "ltype" => run_ltype_case(case),
         "image" => run_image_case(case),
         "wipeout" => run_image_case(case),
@@ -2413,6 +2414,112 @@ fn run_vport_step(
                     .map(Value::Array)
             }
             _ => Err(format!("unknown vport op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_dimstyle_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_dimstyle_step(&mut entity, &def, case, s))
+        .collect();
+    json!(results)
+}
+
+fn run_dimstyle_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    case: &Value,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                // Map-built view: ~90 keys overflow json! recursion.
+                let mut view = serde_json::Map::new();
+                for name in def.subclasses.iter().flat_map(|s| s.attrs.iter()) {
+                    if name == "handle" || name == "owner" {
+                        continue;
+                    }
+                    let v = entity.ns.attr(name).unwrap_or(Value::Null);
+                    view.insert(name.clone(), v);
+                }
+                // Also surface R12/R2000-only names the payload list omits
+                // (dimfit is in no export map on either side).
+                for name in ["dimpost", "dimapost", "dimblk", "dimblk1", "dimblk2"] {
+                    if !view.contains_key(name) {
+                        view.insert(name.to_string(), entity.ns.attr(name).unwrap_or(Value::Null));
+                    }
+                }
+                Ok(Value::Object(view))
+            }
+            "export" => {
+                // Oracle export_entity selects EXPORT_MAP_R12/R2000/R2007
+                // by writer version; the payload carries the same maps.
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let key = if writer_version <= pipeline::DXF12 {
+                    "AC1009"
+                } else if writer_version < "AC1021" {
+                    "AC1015"
+                } else {
+                    "AC1021"
+                };
+                let attrs: Vec<String> = case
+                    .get("export_maps")
+                    .and_then(|m| m.get(key))
+                    .and_then(|v| v.as_array())
+                    .map(|a| a.iter().filter_map(|n| n.as_str().map(|s| s.to_string())).collect())
+                    .unwrap_or_default();
+                let mut subclasses = def.subclasses.clone();
+                if let Some(last) = subclasses.last_mut() {
+                    last.attrs = attrs;
+                }
+                entity
+                    .export(&subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown dimstyle op: {op}")),
         }
     })();
     match outcome {
