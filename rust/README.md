@@ -160,6 +160,9 @@ same cases; pytest asserts equality. No test logic is ever forked.
 - The `view` runner arm covers VIEW (AcDbViewTableRecord flat scalars,
   2D center truncation); the `dictionary` arm carries 3/350 entries in
   side storage (360 normalized, value code remembered).
+- The `material` runner arm covers MATERIAL (83 flat scalars in oracle
+  export order with @slot markers, 7 optional 16-float mapper matrices
+  as side storage, code-43 double slot).
 - The `multileader` runner arm covers MULTILEADER/MLEADER (explicit
   AcDbMLeader export order, unconditional handles written as "None"
   when unset, arrow_heads 94/345 and block_attribs 330/177/44/302

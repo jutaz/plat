@@ -120,6 +120,7 @@ fn run_case(case: &Value) -> Value {
         "vport" => run_line_case(case, run_vport_step),
         "view" => run_line_case(case, run_view_step),
         "dictionary" => run_dictionary_case(case),
+        "material" => run_material_case(case),
         "dimstyle" => run_dimstyle_case(case),
         "ltype" => run_ltype_case(case),
         "image" => run_image_case(case),
@@ -2684,6 +2685,191 @@ fn run_dictionary_step(
                 Ok(Value::Array(tags))
             }
             _ => Err(format!("unknown dictionary op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_material_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // MATERIAL mapper matrices (16-float runs) ride outside the
+    // namespace in export order; fetch order matches the oracle
+    // load_matrices sequence (diffuse/specular/reflexion/opacity/
+    // bump/refraction/normal).
+    let mut matrices: Vec<Option<Vec<f64>>> = vec![None; 7];
+    let slots: Vec<(String, i32)> = case
+        .get("matrix_slots")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .map(|s| {
+                    (
+                        s.get("attr").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                        s.get("code").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let mut structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        let marker = case.get("marker").and_then(|v| v.as_str()).unwrap_or("AcDbMaterial");
+        if let Some(pos) = structure.subclasses.iter().position(|s| {
+            s.first().map(|t| match t {
+                dxf_codec::text::CompiledItem::Tag(tag) => {
+                    tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == marker)
+                }
+                _ => false,
+            }).unwrap_or(false)
+        }) {
+            let group = structure.subclasses[pos].clone();
+            let (scalars, mats) = graphic::material_matrices_from_tags(&group, &slots);
+            matrices = mats;
+            structure.subclasses[pos] = scalars;
+        }
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(defaults) = case.get("default_attribs").and_then(|v| v.as_object()) {
+            for (key, value) in defaults {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        if let Some(m) = case.get("matrices").and_then(|v| v.as_object()) {
+            for (i, (attr, _)) in slots.iter().enumerate() {
+                if let Some(vals) = m.get(attr).and_then(|v| v.as_array()) {
+                    matrices[i] = Some(vals.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect());
+                }
+            }
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_material_step(&mut entity, &matrices, &slots, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_material_step(
+    entity: &mut dxf_entity::entity::Entity,
+    matrices: &[Option<Vec<f64>>],
+    slots: &[(String, i32)],
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                let mut mats = serde_json::Map::new();
+                for (i, (attr, _)) in slots.iter().enumerate() {
+                    let v = matrices.get(i).and_then(|m| m.clone()).map(|vals| {
+                        Value::Array(vals.into_iter().map(|x| json!(x)).collect())
+                    }).unwrap_or(Value::Null);
+                    mats.insert(attr.clone(), v);
+                }
+                Ok(json!({
+                    "name": get("name")?,
+                    "description": get("description")?,
+                    "channel_flags": get("channel_flags")?,
+                    "diffuse_color_method": get("diffuse_color_method")?,
+                    "matrices": mats,
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                // The payload subclass attrs encode the oracle layout
+                // with @slot markers; scalar runs export generically
+                // and matrix tags splice at the markers.
+                let layout = def.subclasses.get(1).map(|s| s.attrs.clone()).unwrap_or_default();
+                let mut out = entity
+                    .export_without(&def.subclasses[..1], &[], writer_version, true)
+                    .map_err(|e| e)?;
+                // Re-emit the marker then walk the layout.
+                if writer_version > pipeline::DXF12 {
+                    out.push(json!(["tag", 100, "AcDbMaterial"]));
+                }
+                let mut scalars: Vec<String> = Vec::new();
+                // export_filtered skips defs[0]; pad with a dummy base
+                // so the scalar group lands at index 1.
+                let flush = |out: &mut Vec<Value>, scalars: &mut Vec<String>| -> Result<(), String> {
+                    if scalars.is_empty() {
+                        return Ok(());
+                    }
+                    let mut tags = entity
+                        .export_without(
+                            &[
+                                dxf_entity::entity::SubDef { marker: None, attrs: Vec::new() },
+                                dxf_entity::entity::SubDef { marker: None, attrs: std::mem::take(scalars) },
+                            ],
+                            &[],
+                            writer_version,
+                            true,
+                        )
+                        .map_err(|e| e)?;
+                    // Drop the 0/head block; keep only real attr tags.
+                    tags.retain(|t| {
+                        t.as_array().and_then(|a| a.get(1).and_then(|v| v.as_i64()))
+                            .map(|c| c != 0 && c != 5 && c != 330)
+                            .unwrap_or(true)
+                    });
+                    out.append(&mut tags);
+                    Ok(())
+                };
+                for name in &layout {
+                    if let Some(slot) = name.strip_prefix('@') {
+                        flush(&mut out, &mut scalars)?;
+                        if let Some(i) = slots.iter().position(|(a, _)| a == slot) {
+                            if let Some(vals) = matrices.get(i).and_then(|m| m.as_ref()) {
+                                let code = slots[i].1;
+                                for x in vals {
+                                    out.push(json!(["tag", code, x]));
+                                }
+                            }
+                        }
+                    } else {
+                        scalars.push(name.clone());
+                    }
+                }
+                flush(&mut out, &mut scalars)?;
+                Ok(Value::Array(out))
+            }
+            _ => Err(format!("unknown material op: {op}")),
         }
     })();
     match outcome {

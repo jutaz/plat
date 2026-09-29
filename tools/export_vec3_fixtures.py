@@ -2113,11 +2113,111 @@ def _dimstyle_tables_cases():
     ]
 
 
+def _material_objects_cases():
+    from ezdxf.entities.material import (
+        Material,
+        acdb_material,
+        acdb_material_group_codes,
+    )
+
+    defs_schema = {}
+    for name, dxfattrib in acdb_material.attribs.items():
+        defs_schema[name] = {
+            "code": dxfattrib.code,
+            "default": dxfattrib.default,
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None,
+            "fixer": None,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    merged = {}
+    for code, name in acdb_material_group_codes.items():
+        merged.setdefault(code, name)
+    layout = []
+    for _part in [
+        ["name", "description", "ambient_color_method", "ambient_color_factor",
+         "ambient_color_value", "diffuse_color_method", "diffuse_color_factor",
+         "diffuse_color_value", "diffuse_map_blend_factor", "diffuse_map_source",
+         "diffuse_map_file_name", "diffuse_map_projection_method",
+         "diffuse_map_tiling_method", "diffuse_map_auto_transform_method"],
+        "@diffuse_mapper_matrix",
+        ["specular_gloss_factor", "specular_color_method", "specular_color_factor",
+         "specular_color_value", "specular_map_blend_factor", "specular_map_source",
+         "specular_map_file_name", "specular_map_projection_method",
+         "specular_map_tiling_method", "specular_map_auto_transform_method"],
+        "@specular_mapper_matrix",
+        ["reflection_map_blend_factor", "reflection_map_source",
+         "reflection_map_file_name", "reflection_map_projection_method",
+         "reflection_map_tiling_method", "reflection_map_auto_transform_method"],
+        "@reflexion_mapper_matrix",
+        ["opacity", "opacity_map_blend_factor", "opacity_map_source",
+         "opacity_map_file_name", "opacity_map_projection_method",
+         "opacity_map_tiling_method", "opacity_map_auto_transform_method"],
+        "@opacity_mapper_matrix",
+        ["bump_map_blend_factor", "bump_map_source", "bump_map_file_name",
+         "bump_map_projection_method", "bump_map_tiling_method",
+         "bump_map_auto_transform_method"],
+        "@bump_mapper_matrix",
+        ["refraction_index", "refraction_map_blend_factor", "refraction_map_source",
+         "refraction_map_file_name", "refraction_map_projection_method",
+         "refraction_map_tiling_method", "refraction_map_auto_transform_method"],
+        "@refraction_mapper_matrix",
+        ["normal_map_method", "normal_map_strength", "normal_map_blend_factor",
+         "normal_map_source", "normal_map_file_name",
+         "normal_map_projection_method", "normal_map_tiling_method",
+         "normal_map_auto_transform_method"],
+        "@normal_mapper_matrix",
+        ["color_bleed_scale", "indirect_dump_scale", "reflectance_scale",
+         "transmittance_scale", "two_sided_material", "luminance",
+         "luminance_mode", "materials_anonymous", "global_illumination_mode",
+         "final_gather_mode", "gen_proc_name", "gen_proc_val_bool",
+         "gen_proc_val_int", "gen_proc_val_real", "gen_proc_val_text",
+         "gen_proc_table_end", "gen_proc_val_color_index", "gen_proc_val_color_rgb",
+         "gen_proc_val_color_name", "map_utile", "translucence",
+         "self_illumination", "reflectivity", "illumination_model",
+         "channel_flags"],
+    ]:
+        if isinstance(_part, str):
+            layout.append(_part)
+        else:
+            layout.extend(_part)
+    slots = [
+        ("diffuse_mapper_matrix", 43), ("specular_mapper_matrix", 47),
+        ("reflexion_mapper_matrix", 49), ("opacity_mapper_matrix", 142),
+        ("bump_mapper_matrix", 144), ("refraction_mapper_matrix", 147),
+        ("normal_mapper_matrix", 43),
+    ]
+    return [
+        {
+            "id": "material-new",
+            "ty": "material",
+            "dxftype": "MATERIAL",
+            "marker": "AcDbMaterial",
+            "schema": defs_schema,
+            "mapping": {str(k): v for k, v in merged.items()},
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbMaterial", "attrs": layout},
+            ],
+            "text": None,
+            "default_attribs": dict(Material.DEFAULT_ATTRIBS),
+            "dxfattribs": {"name": "Test"},
+            "matrices": None,
+            "matrix_slots": [
+                {"attr": attr, "code": code} for attr, code in slots
+            ],
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+    ]
+
+
 CASES_TABLES = (
     _layer_tables_cases() + _ltype_tables_cases() + _style_tables_cases()
     + _blockrecord_tables_cases() + _ucs_tables_cases()
     + _vport_tables_cases() + _dimstyle_tables_cases()
     + _view_tables_cases() + _dict_objects_cases()
+    + _material_objects_cases()
 )
 
 

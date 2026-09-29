@@ -2579,6 +2579,76 @@ pub fn mleader_context_for_version(
         .collect()
 }
 
+/// Mirrors `Material.load_matrices` + `fetch_matrix`: consecutive
+/// 16-float runs at the matrix codes fold out of the load stream into
+/// side storage. Code 43 holds two matrices (diffuse first, normal
+/// last); only full 16-runs parse, anything shorter stays scalar.
+pub fn material_matrices_from_tags(
+    items: &[dxf_codec::text::CompiledItem],
+    slots: &[(String, i32)],
+) -> (
+    Vec<dxf_codec::text::CompiledItem>,
+    Vec<Option<Vec<f64>>>,
+) {
+    use dxf_codec::text::CompiledItem;
+    const CODES: [i32; 6] = [43, 47, 49, 142, 144, 147];
+    let num_of = |t: &dxf_codec::tag::DxfTag| match &t.value {
+        dxf_codec::tag::TagValue::Float(x) => Some(*x),
+        dxf_codec::tag::TagValue::Int(n) => Some(*n as f64),
+        _ => None,
+    };
+    let mut scalars = Vec::new();
+    let mut runs: Vec<(i32, Vec<f64>)> = Vec::new();
+    let mut cur_code: Option<i32> = None;
+    let mut cur_vals: Vec<f64> = Vec::new();
+    let mut flush = |code: &mut Option<i32>, vals: &mut Vec<f64>| {
+        if vals.len() == 16 {
+            runs.push((code.unwrap_or(0), std::mem::take(vals)));
+        } else {
+            vals.clear();
+        }
+        *code = None;
+    };
+    for item in items {
+        match item {
+            CompiledItem::Tag(t) if CODES.contains(&t.code) => {
+                if cur_code != Some(t.code) {
+                    flush(&mut cur_code, &mut cur_vals);
+                    cur_code = Some(t.code);
+                }
+                if let Some(x) = num_of(t) {
+                    cur_vals.push(x);
+                }
+            }
+            _ => {
+                flush(&mut cur_code, &mut cur_vals);
+                scalars.push(item.clone());
+            }
+        }
+    }
+    flush(&mut cur_code, &mut cur_vals);
+    // Assign runs to slots in order; code-43 runs go diffuse first,
+    // normal last (fetch_matrix order).
+    let mut by_code: std::collections::HashMap<i32, Vec<Vec<f64>>> =
+        std::collections::HashMap::new();
+    for (code, vals) in runs {
+        by_code.entry(code).or_default().push(vals);
+    }
+    let mut used_43 = 0usize;
+    let mut out = vec![None; slots.len()];
+    for (i, (_, code)) in slots.iter().enumerate() {
+        let vals = if *code == 43 {
+            let v = by_code.get(code).and_then(|r| r.get(used_43)).cloned();
+            used_43 += 1;
+            v
+        } else {
+            by_code.get(code).and_then(|r| r.first()).cloned()
+        };
+        out[i] = vals;
+    }
+    (scalars, out)
+}
+
 /// Mirrors `ACADProxyEntity.load_proxy_graphic` + `load_proxy_data`:
 /// byte length of the 92/160-length + 310 graphic run inside the opaque
 /// AcDbProxyEntity triples, or `None` when absent (an empty run is
