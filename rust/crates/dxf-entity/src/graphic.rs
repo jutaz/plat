@@ -1588,6 +1588,238 @@ pub struct Polyline2dTransform {
     pub extrusion: Vec3,
 }
 
+/// MLINE vertex: location + line/miter directions + param groups.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MLineVertex {
+    pub location: Vec3,
+    pub line_direction: Vec3,
+    pub miter_direction: Vec3,
+    pub line_params: Vec<Vec<f64>>,
+    pub fill_params: Vec<Vec<f64>>,
+}
+
+/// Mirrors `MLineVertex.load`: fold an 11-split tag group.
+pub fn mline_vertex_from_tags(items: &[dxf_codec::text::CompiledItem]) -> MLineVertex {
+    use dxf_codec::tag::TagValue;
+    use dxf_codec::text::CompiledItem;
+    let num = |v: &TagValue| match v {
+        TagValue::Int(n) => *n as f64,
+        TagValue::Float(x) => *x,
+        TagValue::Str(s) => s.parse().unwrap_or(0.0),
+    };
+    let mut vtx = MLineVertex {
+        location: Vec3::from_xyz(0.0, 0.0, 0.0),
+        line_direction: Vec3::from_xyz(1.0, 0.0, 0.0),
+        miter_direction: Vec3::from_xyz(0.0, 1.0, 0.0),
+        line_params: Vec::new(),
+        fill_params: Vec::new(),
+    };
+    let pt = |items: &[CompiledItem], i: &mut usize| -> Vec3 {
+        // 3D point: scalar triple or merged Vertex.
+        match items.get(*i) {
+            Some(CompiledItem::Vertex(v)) => {
+                *i += 1;
+                Vec3::from_xyz(
+                    v.coords.first().copied().unwrap_or(0.0),
+                    v.coords.get(1).copied().unwrap_or(0.0),
+                    v.coords.get(2).copied().unwrap_or(0.0),
+                )
+            }
+            _ => Vec3::from_xyz(0.0, 0.0, 0.0),
+        }
+    };
+    let mut i = 0usize;
+    let mut line_group: Vec<f64> = Vec::new();
+    let mut line_need = 0usize;
+    let mut fill_group: Vec<f64> = Vec::new();
+    let mut fill_need = 0usize;
+    while i < items.len() {
+        match &items[i] {
+            CompiledItem::Tag(t) if t.code == 11 => {
+                // Location may be scalar triple or merged vertex handled below.
+                i += 1;
+                let mut coords = vec![hatch_num(&t.value)];
+                while coords.len() < 3 {
+                    match items.get(i) {
+                        Some(CompiledItem::Tag(st)) if st.code == 11 + 10 * coords.len() as i32 => {
+                            coords.push(hatch_num(&st.value));
+                            i += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                // Codes 11/21/31: y code = 21, z code = 31.
+                vtx.location = Vec3::from_xyz(
+                    coords.first().copied().unwrap_or(0.0),
+                    coords.get(1).copied().unwrap_or(0.0),
+                    coords.get(2).copied().unwrap_or(0.0),
+                );
+                let _ = pt;
+            }
+            CompiledItem::Vertex(v) if v.code == 11 => {
+                vtx.location = Vec3::from_xyz(
+                    v.coords.first().copied().unwrap_or(0.0),
+                    v.coords.get(1).copied().unwrap_or(0.0),
+                    v.coords.get(2).copied().unwrap_or(0.0),
+                );
+                i += 1;
+            }
+            CompiledItem::Vertex(v) if v.code == 12 => {
+                vtx.line_direction = Vec3::from_xyz(
+                    v.coords.first().copied().unwrap_or(1.0),
+                    v.coords.get(1).copied().unwrap_or(0.0),
+                    v.coords.get(2).copied().unwrap_or(0.0),
+                );
+                i += 1;
+            }
+            CompiledItem::Vertex(v) if v.code == 13 => {
+                vtx.miter_direction = Vec3::from_xyz(
+                    v.coords.first().copied().unwrap_or(0.0),
+                    v.coords.get(1).copied().unwrap_or(1.0),
+                    v.coords.get(2).copied().unwrap_or(0.0),
+                );
+                i += 1;
+            }
+            CompiledItem::Tag(t) if t.code == 12 || t.code == 13 => {
+                // Scalar direction components without merge; collect triple.
+                let base = t.code;
+                let mut coords = vec![num(&t.value)];
+                i += 1;
+                while coords.len() < 3 {
+                    match items.get(i) {
+                        Some(CompiledItem::Tag(st)) if st.code == base + 10 * coords.len() as i32 => {
+                            coords.push(num(&st.value));
+                            i += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                let p = Vec3::from_xyz(
+                    coords.first().copied().unwrap_or(0.0),
+                    coords.get(1).copied().unwrap_or(0.0),
+                    coords.get(2).copied().unwrap_or(0.0),
+                );
+                if base == 12 {
+                    vtx.line_direction = p;
+                } else {
+                    vtx.miter_direction = p;
+                }
+            }
+            CompiledItem::Tag(t) if t.code == 74 => {
+                line_need = hatch_num(&t.value) as usize;
+                if line_need == 0 {
+                    vtx.line_params.push(Vec::new());
+                } else {
+                    line_group = Vec::new();
+                }
+                i += 1;
+            }
+            CompiledItem::Tag(t) if t.code == 41 => {
+                line_group.push(hatch_num(&t.value));
+                if line_group.len() >= line_need && line_need > 0 {
+                    // Oracle appends when count hits zero; extra 41s
+                    // would start miscounting, but well-formed data
+                    // matches counts exactly.
+                    vtx.line_params.push(std::mem::take(&mut line_group));
+                    line_need = 0;
+                }
+                i += 1;
+            }
+            CompiledItem::Tag(t) if t.code == 75 => {
+                fill_need = hatch_num(&t.value) as usize;
+                if fill_need == 0 {
+                    vtx.fill_params.push(Vec::new());
+                } else {
+                    fill_group = Vec::new();
+                }
+                i += 1;
+            }
+            CompiledItem::Tag(t) if t.code == 42 => {
+                fill_group.push(hatch_num(&t.value));
+                if fill_group.len() >= fill_need && fill_need > 0 {
+                    vtx.fill_params.push(std::mem::take(&mut fill_group));
+                    fill_need = 0;
+                }
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    vtx
+}
+
+/// Split AcDbMline items at 11 tags into per-vertex groups; returns
+/// (leading scalars, vertex groups). Stops scalars at the first 11.
+pub fn mline_partition(
+    items: &[dxf_codec::text::CompiledItem],
+) -> (Vec<dxf_codec::text::CompiledItem>, Vec<Vec<dxf_codec::text::CompiledItem>>) {
+    use dxf_codec::text::CompiledItem;
+    let mut scalars = Vec::new();
+    let mut i = 0usize;
+    while i < items.len() {
+        match &items[i] {
+            CompiledItem::Tag(t) if t.code == 11 => break,
+            CompiledItem::Vertex(v) if v.code == 11 => break,
+            _ => {
+                scalars.push(items[i].clone());
+                i += 1;
+            }
+        }
+    }
+    let mut groups = Vec::new();
+    while i < items.len() {
+        let mut g = Vec::new();
+        // First item starts the vertex.
+        g.push(items[i].clone());
+        i += 1;
+        while i < items.len() {
+            match &items[i] {
+                CompiledItem::Tag(t) if t.code == 11 => break,
+                CompiledItem::Vertex(v) if v.code == 11 => break,
+                _ => {
+                    g.push(items[i].clone());
+                    i += 1;
+                }
+            }
+        }
+        groups.push(g);
+    }
+    (scalars, groups)
+}
+
+/// Mirrors `MLineVertex.export_dxf`.
+pub fn mline_vertex_to_tags(v: &MLineVertex) -> Vec<serde_json::Value> {
+    use dxf_codec::tag::{DxfTag, TagValue};
+    use dxf_codec::text::CompiledItem;
+    let tag = |code: i32, x: TagValue| CompiledItem::Tag(DxfTag::new(code, x)).to_json();
+    let mut out = vec![
+        tag(11, TagValue::Float(v.location.x)),
+        tag(21, TagValue::Float(v.location.y)),
+        tag(31, TagValue::Float(v.location.z)),
+        tag(12, TagValue::Float(v.line_direction.x)),
+        tag(22, TagValue::Float(v.line_direction.y)),
+        tag(32, TagValue::Float(v.line_direction.z)),
+        tag(13, TagValue::Float(v.miter_direction.x)),
+        tag(23, TagValue::Float(v.miter_direction.y)),
+        tag(33, TagValue::Float(v.miter_direction.z)),
+    ];
+    for k in 0..v.line_params.len().max(v.fill_params.len()) {
+        let lp = v.line_params.get(k).cloned().unwrap_or_default();
+        let fp = v.fill_params.get(k).cloned().unwrap_or_default();
+        out.push(tag(74, TagValue::Int(lp.len() as i64)));
+        for x in &lp {
+            out.push(tag(41, TagValue::Float(*x)));
+        }
+        out.push(tag(75, TagValue::Int(fp.len() as i64)));
+        for x in &fp {
+            out.push(tag(42, TagValue::Float(*x)));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

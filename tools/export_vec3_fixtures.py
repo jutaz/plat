@@ -1333,6 +1333,97 @@ CASES_TOLERANCE = [
 ]
 
 
+def _mline_schema() -> dict:
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dxfgfx import acdb_entity
+    from ezdxf.entities.mline import acdb_mline
+
+    names = [
+        "handle", "owner", "layer", "color", "linetype", "paperspace",
+        "material_handle", "lineweight", "ltscale", "invisible", "true_color",
+        "color_name", "transparency", "plotstyle_enum", "plotstyle_handle",
+        "shadow_mode", "visualstyle_handle", "style_name", "style_handle",
+        "scale_factor", "justification", "flags", "style_element_count",
+        "extrusion",
+    ]
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    mline_attrs = [
+        "style_name", "style_handle", "scale_factor", "justification",
+        "flags", "style_element_count", "extrusion",
+    ]
+    defs = DXFAttributes(base_class, acdb_entity, acdb_mline)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": (
+                [dxfattrib.default.x, dxfattrib.default.y, dxfattrib.default.z]
+                if hasattr(dxfattrib.default, "x")
+                else dxfattrib.default
+            ),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    from ezdxf.entities.dxfgfx import acdb_entity_group_codes
+    from ezdxf.entities.mline import acdb_mline_group_codes
+    merged = {}
+    for m in (acdb_entity_group_codes, acdb_mline_group_codes):
+        for code, name in m.items():
+            merged.setdefault(code, name)
+    return schema, dict(merged), entity_attrs, mline_attrs
+
+
+_MLINE_SCHEMA, _MLINE_MAPPING, _MLINE_ENTITY_ATTRS, _MLINE_ATTRS = _mline_schema()
+
+
+def _mline_case(id, dxfattribs, vertices, steps):
+    return {
+        "id": id,
+        "ty": "mline",
+        "dxftype": "MLINE",
+        "schema": _MLINE_SCHEMA,
+        "mapping": {str(k): v for k, v in _MLINE_MAPPING.items()},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": _MLINE_ENTITY_ATTRS},
+            {"marker": "AcDbMline", "attrs": _MLINE_ATTRS},
+        ],
+        "text": None,
+        "dxfattribs": dxfattribs,
+        "vertices": vertices,
+        "steps": steps,
+    }
+
+
+CASES_MLINE = [
+    _mline_case(
+        "load-vertices",
+        {},
+        [{"location": [0, 0, 0], "line_direction": [1, 0, 0], "miter_direction": [0, 1, 0],
+          "line_params": [[0.5, 0.0]], "fill_params": [[]]},
+         {"location": [4, 0, 0], "line_direction": [1, 0, 0], "miter_direction": [0, 1, 0],
+          "line_params": [[0.5, 0.0]], "fill_params": [[]]}],
+        [{"op": "attrs"}, {"op": "vertices"}, {"op": "export", "writer_version": "AC1015"}],
+    ),
+]
+
+
 def _solid_case(id, dxftype, text, dxfattribs, steps):
     return {
         "id": id,
@@ -1453,6 +1544,7 @@ def main() -> None:
     (fixtures / "dimension.json").write_text(json.dumps({"cases": CASES_DIMENSION}, indent=2) + "\n")
     (fixtures / "polyline.json").write_text(json.dumps({"cases": CASES_POLYLINE}, indent=2) + "\n")
     (fixtures / "tolerance.json").write_text(json.dumps({"cases": CASES_TOLERANCE}, indent=2) + "\n")
+    (fixtures / "mline.json").write_text(json.dumps({"cases": CASES_MLINE}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

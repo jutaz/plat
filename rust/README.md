@@ -101,6 +101,10 @@ same cases; pytest asserts equality. No test logic is ever forked.
   out of scope.
 - The `tolerance` runner arm covers TOLERANCE (AcDbFcf layout, WCS
   insert/direction transform with extrusion update).
+- The `mline` runner arm carries MLINE vertices in side storage
+  (11-split groups, 74/41 + 75/42 param runs, callback 72 count, 2-
+  vertex export gate); geometry-regenerating transform is out of
+  scope.
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

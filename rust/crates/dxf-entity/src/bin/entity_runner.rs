@@ -108,6 +108,7 @@ fn run_case(case: &Value) -> Value {
         "dimension" => run_line_case(case, run_dimension_step),
         "polyline" => run_polyline_case(case),
         "tolerance" => run_line_case(case, run_tolerance_step),
+        "mline" => run_mline_case(case),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -1449,6 +1450,206 @@ fn run_tolerance_step(
                 }))
             }
             _ => Err(format!("unknown tolerance op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_mline_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // MLINE carries vertices outside the namespace in side storage.
+    let mut vertices: Vec<graphic::MLineVertex> = Vec::new();
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let mut structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        fn is_mline(group: &Vec<dxf_codec::text::CompiledItem>) -> bool {
+            group.first().map(|t| match t {
+                dxf_codec::text::CompiledItem::Tag(tag) => {
+                    tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == "AcDbMline")
+                }
+                _ => false,
+            }).unwrap_or(false)
+        }
+        if let Some(idx) = structure.subclasses.iter().position(|s| is_mline(s)) {
+            let group = structure.subclasses[idx].clone();
+            let (scalars, groups) = graphic::mline_partition(&group);
+            for g in groups {
+                vertices.push(graphic::mline_vertex_from_tags(&g));
+            }
+            structure.subclasses[idx] = scalars;
+        }
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        if let Some(vs) = case.get("vertices").and_then(|v| v.as_array()) {
+            for v in vs {
+                let triple = |key: &str, default: [f64; 3]| {
+                    v.get(key).and_then(|a| a.as_array()).map(|a| {
+                        let n: Vec<f64> = a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();
+                        Vec3::from_xyz(
+                            n.first().copied().unwrap_or(default[0]),
+                            n.get(1).copied().unwrap_or(default[1]),
+                            n.get(2).copied().unwrap_or(default[2]),
+                        )
+                    }).unwrap_or(Vec3::from_xyz(default[0], default[1], default[2]))
+                };
+                let groups = |key: &str| {
+                    v.get(key).and_then(|a| a.as_array()).map(|a| {
+                        a.iter().map(|g| {
+                            g.as_array().map(|gg| gg.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect()).unwrap_or_default()
+                        }).collect::<Vec<Vec<f64>>>()
+                    }).unwrap_or_default()
+                };
+                vertices.push(graphic::MLineVertex {
+                    location: triple("location", [0.0, 0.0, 0.0]),
+                    line_direction: triple("line_direction", [1.0, 0.0, 0.0]),
+                    miter_direction: triple("miter_direction", [0.0, 1.0, 0.0]),
+                    line_params: groups("line_params"),
+                    fill_params: groups("fill_params"),
+                });
+            }
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_mline_step(&mut entity, &mut vertices, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn mline_vertex_json(v: &graphic::MLineVertex) -> Value {
+    json!({
+        "location": [v.location.x, v.location.y, v.location.z],
+        "line_direction": [v.line_direction.x, v.line_direction.y, v.line_direction.z],
+        "miter_direction": [v.miter_direction.x, v.miter_direction.y, v.miter_direction.z],
+        "line_params": v.line_params.clone(),
+        "fill_params": v.fill_params.clone(),
+    })
+}
+
+fn run_mline_step(
+    entity: &mut dxf_entity::entity::Entity,
+    vertices: &mut Vec<graphic::MLineVertex>,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                let flags: i64 = get("flags")?.as_i64().ok_or("bad flags")?;
+                let start = vertices.first().map(|v| json!([v.location.x, v.location.y, v.location.z])).unwrap_or(json!([0.0, 0.0, 0.0]));
+                Ok(json!({
+                    "style_name": get("style_name")?,
+                    "scale_factor": get("scale_factor")?,
+                    "justification": get("justification")?,
+                    "flags": flags,
+                    "closed": flags & 2 != 0,
+                    "n_vertices": json!(vertices.len() as i64),
+                    "start_location": start,
+                }))
+            }
+            "vertices" => {
+                Ok(Value::Array(vertices.iter().map(mline_vertex_json).collect()))
+            }
+            "export" => {
+                // Fewer than 2 vertices export nothing (preprocess_export).
+                if vertices.len() < 2 {
+                    return Ok(Value::Array(vec![]));
+                }
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                // count (72) + style_element_count (73) are callbacks with
+                // no schema entry; start_location (10) is a callback too.
+                // The runner writes them from storage around the generic
+                // scalars: export order is style_name..flags, count,
+                // style_element_count, start_location, extrusion, vertices.
+                let mut tags = entity
+                    .export_without(&def.subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                let first = vertices.first().expect("vertices");
+                // count (72) is a callback; style_element_count (73)
+                // rides the generic export. start_location (10) is a
+                // callback written from storage before extrusion.
+                let count_tag = json!(["tag", 72, vertices.len() as i64]);
+                let start_tags = vec![
+                    json!(["tag", 10, first.location.x]),
+                    json!(["tag", 20, first.location.y]),
+                    json!(["tag", 30, first.location.z]),
+                ];
+                let mut vtags = Vec::new();
+                for v in vertices.iter() {
+                    vtags.extend(graphic::mline_vertex_to_tags(v));
+                }
+                let code_of = |t: &Value| {
+                    t.as_array().and_then(|a| {
+                        (a.first() == Some(&json!("tag")))
+                            .then(|| a.get(1).and_then(|v| v.as_i64()))
+                            .flatten()
+                    })
+                };
+                let mut out = Vec::new();
+                // Splice count after flags (71); start_location before
+                // extrusion (210): 71, 72, 73, 10/20/30, 210, vertices.
+                match tags.iter().position(|t| code_of(t) == Some(71)) {
+                    Some(p) => {
+                        out.extend(tags.drain(..=p));
+                        out.push(count_tag);
+                        let epos = tags.iter().position(|t| code_of(t) == Some(210));
+                        match epos {
+                            Some(e) => {
+                                out.extend(tags.drain(..e));
+                                out.extend(start_tags);
+                                out.extend(tags);
+                            }
+                            None => {
+                                out.extend(tags);
+                                out.extend(start_tags);
+                            }
+                        }
+                        out.extend(vtags);
+                    }
+                    None => {
+                        out.extend(tags);
+                        out.push(count_tag);
+                        out.extend(start_tags);
+                        out.extend(vtags);
+                    }
+                }
+                Ok(Value::Array(out))
+            }
+            _ => Err(format!("unknown mline op: {op}")),
         }
     })();
     match outcome {
