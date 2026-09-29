@@ -151,6 +151,11 @@ fn run_case(case: &Value) -> Value {
         "imagedef" => run_line_case(case, run_imagedef_step),
         "imagedef_reactor" => run_line_case(case, run_imagedef_reactor_step),
         "underlaydef" => run_underlaydef_case(case),
+        "face3d" => run_line_case(case, run_face3d_step),
+        "wipeoutvars" => run_line_case(case, run_wipeoutvars_step),
+        "ole2frame" => run_ole2frame_case(case),
+        "spatialfilter" => run_spatialfilter_case(case),
+        "plotsettings" => run_line_case(case, run_plotsettings_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
     };
@@ -6651,6 +6656,426 @@ fn run_underlaydef_step(
                     .map(Value::Array)
             }
             _ => Err(format!("unknown underlaydef op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_face3d_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    // 3DFACE: vtx0-2 direct reads (defaults apply), vtx3 + invisible
+    // hasattr-gated like dxf.get; export fills missing vtx3 from vtx2
+    // and writes it back, like the oracle.
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "vtx0": get("vtx0")?,
+                    "vtx1": get("vtx1")?,
+                    "vtx2": get("vtx2")?,
+                    "vtx3": if entity.ns.hasattr("vtx3") { get("vtx3")? } else { Value::Null },
+                    "invisible_edges": opt_attr(entity, "invisible_edges"),
+                    "has_vtx3": entity.ns.hasattr("vtx3"),
+                }))
+            }
+            "export" => {
+                if !entity.ns.hasattr("vtx3") {
+                    let vtx2 = entity.ns.attr("vtx2").map_err(|e| e.to_string())?;
+                    entity.ns.unprotected_set("vtx3", vtx2);
+                }
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown face3d op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_wipeoutvars_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    // WIPEOUTVARIABLES: flat-scalar DXFObject; frame hasattr-gated,
+    // defaults forced at export by the generic path.
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => Ok(json!({
+                "frame": opt_attr(entity, "frame"),
+            })),
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown wipeoutvars op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_ole2frame_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // OLE2FRAME keeps the AcDbOle2Frame payload (subclass index 2)
+    // as opaque verbatim triples; fresh entities carry no payload.
+    // A missing payload subclass is a structure error like the
+    // oracle's processor.subclass_by_index contract.
+    let mut payload: Vec<Value> = Vec::new();
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        if structure.subclasses.len() < 3 {
+            return json!([{"error": "DXFStructureError"}]);
+        }
+        payload = structure.subclasses[2].iter().map(|t| t.to_json()).collect();
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_ole2frame_step(&mut entity, &payload, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_ole2frame_step(
+    entity: &mut dxf_entity::entity::Entity,
+    payload: &[Value],
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => Ok(json!({
+                "payload": if payload.is_empty() { Value::Null } else { Value::Array(payload.to_vec()) },
+            })),
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let mut tags = entity
+                    .export_without(&def.subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                if tags.is_empty() {
+                    return Ok(Value::Array(tags));
+                }
+                // Oracle write_tags serializes packed vertices to
+                // scalar tags; expand like the xrecord arm does.
+                let payload = expand_vertices(payload);
+                match tags.iter().position(|t| {
+                    t.as_array().map(|a| {
+                        a.first() == Some(&json!("tag"))
+                            && a.get(1).and_then(|v| v.as_i64()) == Some(1001)
+                    }).unwrap_or(false)
+                }) {
+                    Some(p) => {
+                        let mut tail = tags.split_off(p);
+                        tags.extend(payload);
+                        tags.append(&mut tail);
+                    }
+                    None => tags.extend(payload),
+                }
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown ole2frame op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_spatialfilter_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // SPATIAL_FILTER keeps boundary vertices (code 10, 2D) and the
+    // last 24 code-40 values (two 4x4 matrices, identity default) as
+    // side storage. Missing AcDbSpatialFilter loads defaults with no
+    // error, like the oracle. Code 40/41 collide with the scalar
+    // attrs; the generic loader last-wins them like the oracle's
+    // fast_load_dxfattribs does.
+    let text = match case.get("text").and_then(|v| v.as_str()) {
+        Some(t) => t,
+        None => return json!({"error": "ValueError"}),
+    };
+    let structure = match dxf_codec::text::compile_text(text)
+        .map_err(|e| e.to_string())
+        .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+    {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e}),
+    };
+    let mut boundary: Vec<[f64; 2]> = Vec::new();
+    let mut inverse = Matrix44::identity();
+    let mut transform = Matrix44::identity();
+    if let Some(group) = structure.subclasses.get(2) {
+        let mut forties: Vec<f64> = Vec::new();
+        for item in group {
+            match item {
+                dxf_codec::text::CompiledItem::Vertex(v) if v.code == 10 => {
+                    let c = &v.coords;
+                    boundary.push([*c.first().unwrap_or(&0.0), *c.get(1).unwrap_or(&0.0)]);
+                }
+                dxf_codec::text::CompiledItem::Tag(t) if t.code == 10 => {
+                    // 2D vertex compiled as plain tag when only one
+                    // component present; treat as x with y=0.
+                    if let dxf_codec::tag::TagValue::Float(x) = t.value {
+                        boundary.push([x, 0.0]);
+                    } else if let dxf_codec::tag::TagValue::Int(n) = t.value {
+                        boundary.push([n as f64, 0.0]);
+                    }
+                }
+                dxf_codec::text::CompiledItem::Tag(t) if t.code == 40 => {
+                    match &t.value {
+                        dxf_codec::tag::TagValue::Float(x) => forties.push(*x),
+                        dxf_codec::tag::TagValue::Int(n) => forties.push(*n as f64),
+                        dxf_codec::tag::TagValue::Str(s) => {
+                            if let Ok(x) = s.parse::<f64>() {
+                                forties.push(x);
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Oracle to_matrix: column-packed [v0,v4,v8,0, v1,v5,...].
+        if forties.len() >= 24 {
+            let tail = &forties[forties.len() - 24..];
+            let mut inv = [0.0f64; 16];
+            let mut tr = [0.0f64; 16];
+            for (i, &x) in tail[..12].iter().enumerate() {
+                inv[(i % 4) * 4 + i / 4] = x;
+            }
+            inv[3] = 0.0; inv[7] = 0.0; inv[11] = 0.0; inv[15] = 1.0;
+            for (i, &x) in tail[12..].iter().enumerate() {
+                tr[(i % 4) * 4 + i / 4] = x;
+            }
+            tr[3] = 0.0; tr[7] = 0.0; tr[11] = 0.0; tr[15] = 1.0;
+            inverse = Matrix44::from_slice(&inv).unwrap_or(Matrix44::identity());
+            transform = Matrix44::from_slice(&tr).unwrap_or(Matrix44::identity());
+        }
+    }
+    let mut entity = Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure);
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_spatialfilter_step(&mut entity, &boundary, &inverse, &transform, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_spatialfilter_step(
+    entity: &mut dxf_entity::entity::Entity,
+    boundary: &[[f64; 2]],
+    inverse: &Matrix44,
+    transform: &Matrix44,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let mut view = serde_json::Map::new();
+                for name in ["extrusion", "origin", "is_clipping_enabled",
+                    "has_front_clipping_plane", "front_clipping_plane_distance",
+                    "has_back_clipping_plane", "back_clipping_plane_distance"] {
+                    view.insert(name.to_string(), opt_attr(entity, name));
+                }
+                view.insert("boundary".to_string(), json!(boundary.iter().map(|p| json!([p[0], p[1]])).collect::<Vec<_>>()));
+                let rows = |m: &Matrix44| {
+                    let a = m.as_array();
+                    (0..4).map(|r| json!([a[r*4], a[r*4+1], a[r*4+2], a[r*4+3]])).collect::<Vec<_>>()
+                };
+                view.insert("inverse_insert".to_string(), json!(rows(inverse)));
+                view.insert("transform".to_string(), json!(rows(transform)));
+                Ok(Value::Object(view))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let mut tags = entity
+                    .export_without(
+                        &def.subclasses,
+                        &["front_clipping_plane_distance", "back_clipping_plane_distance", "has_front_clipping_plane", "has_back_clipping_plane"],
+                        writer_version, true)
+                    .map_err(|e| e)?;
+                if tags.is_empty() {
+                    return Ok(Value::Array(tags));
+                }
+                // Oracle order: 70 count, boundary verts, extrusion/
+                // origin/is_clipping_enabled via generic pass is wrong —
+                // rebuild: generic pass already wrote markers + those
+                // three scalars; append conditional + matrices here.
+                // Simpler: strip nothing; the generic pass wrote exactly
+                // markers + [extrusion, origin, is_clipping_enabled].
+                // Splice count+verts right after the AcDbSpatialFilter
+                // marker, then append conditional flags + matrices.
+                let marker_pos = tags.iter().position(|t| {
+                    t.as_array().map(|a| {
+                        a.first() == Some(&json!("tag"))
+                            && a.get(1).and_then(|v| v.as_i64()) == Some(100)
+                            && a.get(2).and_then(|v| v.as_str()) == Some("AcDbSpatialFilter")
+                    }).unwrap_or(false)
+                });
+                let mut head: Vec<Value> = Vec::new();
+                if let Some(p) = marker_pos {
+                    head = tags.split_off(p + 1);
+                    // tags = up to and incl. marker; head = rest.
+                    let mut mid: Vec<Value> = vec![json!(["tag", 70, boundary.len() as i64])];
+                    for b in boundary {
+                        mid.push(json!(["tag", 10, b[0]]));
+                        mid.push(json!(["tag", 20, b[1]]));
+                    }
+                    // Split head into scalars (generic pass) vs xdata.
+                    let xpos = head.iter().position(|t| {
+                        t.as_array().map(|a| {
+                            a.first() == Some(&json!("tag"))
+                                && a.get(1).and_then(|v| v.as_i64()) == Some(1001)
+                        }).unwrap_or(false)
+                    });
+                    let xdata = match xpos {
+                        Some(p) => head.split_off(p),
+                        None => Vec::new(),
+                    };
+                    let front_on = entity.ns.attr("has_front_clipping_plane").ok().and_then(|v| v.as_i64()).unwrap_or(0);
+                    let back_on = entity.ns.attr("has_back_clipping_plane").ok().and_then(|v| v.as_i64()).unwrap_or(0);
+                    let front_d = entity.ns.attr("front_clipping_plane_distance").ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let back_d = entity.ns.attr("back_clipping_plane_distance").ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let col = |m: &Matrix44, c: usize| {
+                        let a = m.as_array();
+                        [a[c], a[c + 4], a[c + 8], a[c + 12]]
+                    };
+                    tags.extend(mid);
+                    tags.extend(head);
+                    tags.push(json!(["tag", 72, front_on]));
+                    if front_on != 0 {
+                        tags.push(json!(["tag", 40, front_d]));
+                    }
+                    tags.push(json!(["tag", 73, back_on]));
+                    if back_on != 0 {
+                        tags.push(json!(["tag", 41, back_d]));
+                    }
+                    for c in 0..3 {
+                        for x in col(inverse, c) {
+                            tags.push(json!(["tag", 40, x]));
+                        }
+                    }
+                    for c in 0..3 {
+                        for x in col(transform, c) {
+                            tags.push(json!(["tag", 40, x]));
+                        }
+                    }
+                    tags.extend(xdata);
+                } else {
+                    // No marker (below gate returns empty already);
+                    // fall through unchanged.
+                    tags.extend(head);
+                }
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown spatialfilter op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_plotsettings_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    // PLOTSETTINGS: flat scalars in payload order; shade_plot_handle
+    // loads but is never exported (excluded from the payload attrs).
+    // No 1024-flag mutation (LAYOUT-only).
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let mut view = serde_json::Map::new();
+                view.insert(
+                    "handle".to_string(),
+                    entity.ns.attr("handle").unwrap_or(Value::Null),
+                );
+                view.insert(
+                    "owner".to_string(),
+                    entity.ns.attr("owner").unwrap_or(Value::Null),
+                );
+                for name in def.subclasses.iter().flat_map(|s| s.attrs.iter()) {
+                    view.insert(name.clone(), opt_attr(entity, name));
+                }
+                view.insert(
+                    "shade_plot_handle".to_string(),
+                    opt_attr(entity, "shade_plot_handle"),
+                );
+                Ok(Value::Object(view))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown plotsettings op: {op}")),
         }
     })();
     match outcome {

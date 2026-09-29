@@ -218,6 +218,7 @@ impl Entity {
             "MLEADERSTYLE" | "MLINESTYLE" => "AC1015",
             "IMAGEDEF" | "IMAGEDEF_REACTOR" | "PDFDEFINITION" | "DWFDEFINITION"
             | "DGNDEFINITION" => "AC1015",
+            "WIPEOUTVARIABLES" | "OLE2FRAME" | "SPATIAL_FILTER" | "PLOTSETTINGS" => "AC1015",
             "FIELDLIST" | "LAYER_FILTER" => "AC1015",
             _ => DXF12,
         }

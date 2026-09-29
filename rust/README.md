@@ -234,6 +234,19 @@ same cases; pytest asserts equality. No test logic is ever forked.
   R2000 gate); the `underlaydef` arm covers
   PDF/DWF/DGNDEFINITION (filename/name omitted when absent, fresh
   entities seed reactors=[owner] like post_new_hook, R2000 gate).
+- The `face3d` runner arm covers 3DFACE (vtx0-3 + invisible_edges,
+  export auto-fills vtx3=vtx2 and writes it back, DXF12 with no
+  gate); the `wipeoutvars` arm covers WIPEOUTVARIABLES (frame
+  scalar with int-bool fixer, R2000 gate); the `ole2frame` arm
+  covers OLE2FRAME (AcDbOle2Frame opaque side storage incl. binary
+  310 runs, packed vertices scalar-expanded on export, fresh
+  entities carry no payload, R2000 gate); the `spatialfilter` arm
+  covers SPATIAL_FILTER (boundary vertices + two matrices from the
+  last 24 code-40 values as side storage, conditional 72/40 and
+  73/41 tags, missing subclass loads defaults, R2000 gate); the
+  `plotsettings` arm covers PLOTSETTINGS (AcDbPlotSettings flat
+  scalars shared with LAYOUT, shade_plot_handle loads but is never
+  exported, no 1024-flag mutation, R2000 gate).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

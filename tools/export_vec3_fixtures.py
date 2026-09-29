@@ -2718,6 +2718,157 @@ def _imagedef_objects_cases():
     ]
 
 
+def _miscobj_objects_cases():
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.image import (
+        acdb_wipeout_variables,
+        acdb_wipeout_variables_group_codes,
+    )
+    from ezdxf.entities.layout import (
+        acdb_plot_settings,
+        acdb_plot_settings_group_codes,
+    )
+    from ezdxf.entities.solid import (
+        acdb_entity,
+        acdb_entity_group_codes,
+        acdb_face,
+        merged_face_group_codes,
+    )
+
+    def schema_for(mod_defs, names, remap=None, fixmap=None):
+        defs = DXFAttributes(base_class, *mod_defs)
+        schema = {}
+        for name in ["handle", "owner"] + names:
+            dxfattrib = defs.get(name)
+            assert dxfattrib is not None, name
+            fixer = dxfattrib.fixer
+            fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+            fixer_kind = {
+                "_return_default": "default",
+                "fix_lineweight": "lineweight",
+            }.get(fixer_kind, fixer_kind)
+            if fixer_kind == "_fixer" and fixmap:
+                fixer_kind = fixmap.get(name, fixer_kind)
+            validator = dxfattrib.validator
+            validator_name = (
+                None if validator is None else getattr(validator, "__name__", None)
+            )
+            if validator_name == "_validator":
+                validator_name = (remap or {}).get(name, validator_name)
+            schema[name] = {
+                "code": dxfattrib.code,
+                "default": _freeze_tables_default(dxfattrib.default),
+                "optional": bool(dxfattrib.optional),
+                "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+                "validator": validator_name,
+                "fixer": fixer_kind,
+                "dxfversion": dxfattrib.dxfversion,
+            }
+        return schema
+
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    face_attrs = ["vtx0", "vtx1", "vtx2", "vtx3", "invisible_edges"]
+    ps_attrs = [
+        "page_setup_name", "plot_configuration_file", "paper_size",
+        "plot_view_name", "left_margin", "bottom_margin", "right_margin",
+        "top_margin", "paper_width", "paper_height", "plot_origin_x_offset",
+        "plot_origin_y_offset", "plot_window_x1", "plot_window_y1",
+        "plot_window_x2", "plot_window_y2", "scale_numerator",
+        "scale_denominator", "plot_layout_flags", "plot_paper_units",
+        "plot_rotation", "plot_type", "current_style_sheet",
+        "standard_scale_type", "shade_plot_mode",
+        "shade_plot_resolution_level", "shade_plot_custom_dpi", "unit_factor",
+        "paper_image_origin_x", "paper_image_origin_y",
+    ]
+    ps_remap = {
+        "plot_paper_units": "intrange:0:3",
+        "plot_rotation": "intrange:0:4",
+        "plot_type": "intrange:0:6",
+        "standard_scale_type": "intrange:0:33",
+        "shade_plot_mode": "intrange:0:4",
+        "shade_plot_resolution_level": "intrange:0:6",
+        "shade_plot_custom_dpi": "intrange:100:32768",
+    }
+    entity_codes = {str(k): v for k, v in acdb_entity_group_codes.items()}
+    face_codes = {str(k): v for k, v in merged_face_group_codes.items()}
+    face_codes.update(entity_codes)
+    return [
+        {
+            "id": "face3d-new",
+            "ty": "face3d",
+            "dxftype": "3DFACE",
+            "schema": schema_for([acdb_entity, acdb_face], entity_attrs + face_attrs),
+            "mapping": face_codes,
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbEntity", "attrs": entity_attrs},
+                {"marker": "AcDbFace", "attrs": face_attrs},
+            ],
+            "text": None,
+            "dxfattribs": {"vtx0": [1, 2, 3]},
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+        {
+            # frame=2 is fixed back to default 0 by the int-bool fixer.
+            "id": "wipeoutvars-new",
+            "ty": "wipeoutvars",
+            "dxftype": "WIPEOUTVARIABLES",
+            "schema": schema_for([acdb_wipeout_variables], ["frame"]),
+            "mapping": {
+                str(k): v for k, v in acdb_wipeout_variables_group_codes.items()
+            },
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbWipeoutVariables", "attrs": ["frame"]},
+            ],
+            "text": None,
+            "dxfattribs": {"frame": 2},
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+        {
+            # No payload: fresh OLE2FRAME carries no AcDbOle2Frame tags.
+            "id": "ole2frame-new",
+            "ty": "ole2frame",
+            "dxftype": "OLE2FRAME",
+            "schema": schema_for([acdb_entity], entity_attrs),
+            "mapping": entity_codes,
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbEntity", "attrs": entity_attrs},
+            ],
+            "text": None,
+            "dxfattribs": None,
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+        {
+            "id": "plotsettings-new",
+            "ty": "plotsettings",
+            "dxftype": "PLOTSETTINGS",
+            "schema": schema_for(
+                [acdb_plot_settings],
+                ps_attrs + ["shade_plot_handle"],
+                remap=ps_remap,
+                fixmap={"shade_plot_custom_dpi": "fitint:100:32768"},
+            ),
+            "mapping": {
+                str(k): v for k, v in acdb_plot_settings_group_codes.items()
+            },
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbPlotSettings", "attrs": ps_attrs},
+            ],
+            "text": None,
+            "dxfattribs": {},
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+    ]
+
+
 def _tablestyle_objects_cases():
     # TABLESTYLE has no registered oracle class: generic DXFTagStorage
     # keeps every subclass as opaque verbatim triples. Empty schema
@@ -3019,7 +3170,7 @@ CASES_TABLES = (
     + _xrecord_objects_cases() + _idbuffer_objects_cases()
     + _field_objects_cases() + _visualstyle_objects_cases()
     + _mstyle_objects_cases() + _filter_objects_cases()
-    + _imagedef_objects_cases()
+    + _imagedef_objects_cases() + _miscobj_objects_cases()
 )
 
 
