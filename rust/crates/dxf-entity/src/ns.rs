@@ -153,6 +153,12 @@ impl Namespace {
                         Some(FixerKind::FixLineweight) => {
                             value = fix_lineweight(&value);
                         }
+                        Some(FixerKind::FixLayerColor) => {
+                            value = dxf_codec::validate::fix_layer_color(&value);
+                        }
+                        Some(FixerKind::FixLayerLineweight) => {
+                            value = dxf_codec::validate::fix_layer_lineweight(&value);
+                        }
                         Some(FixerKind::ClampRatio) => {
                             let r = value.as_f64().unwrap_or(0.0);
                             value = dxf_math::ellipse::clamp_axis_ratio(r).into();

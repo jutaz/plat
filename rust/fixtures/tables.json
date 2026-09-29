@@ -1,0 +1,427 @@
+{
+  "cases": [
+    {
+      "id": "layer-new",
+      "ty": "layer",
+      "dxftype": "LAYER",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "name": {
+          "code": 2,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_layer_name",
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "flags": {
+          "code": 70,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "color": {
+          "code": 62,
+          "default": 7,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_layer_color_index",
+          "fixer": "fix_layer_color",
+          "dxfversion": "AC1009"
+        },
+        "true_color": {
+          "code": 420,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1018"
+        },
+        "linetype": {
+          "code": 6,
+          "default": "Continuous",
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_table_name",
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "plot": {
+          "code": 290,
+          "default": 1,
+          "optional": true,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1015"
+        },
+        "lineweight": {
+          "code": 370,
+          "default": -3,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_layer_lineweight",
+          "fixer": "fix_layer_lineweight",
+          "dxfversion": "AC1015"
+        },
+        "plotstyle_handle": {
+          "code": 390,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1015"
+        },
+        "material_handle": {
+          "code": 347,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "unknown1": {
+          "code": 348,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        }
+      },
+      "mapping": {
+        "2": "name",
+        "70": "flags",
+        "62": "color",
+        "420": "true_color",
+        "6": "linetype",
+        "290": "plot",
+        "370": "lineweight",
+        "390": "plotstyle_handle",
+        "347": "material_handle",
+        "348": "unknown1"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbSymbolTableRecord",
+          "attrs": []
+        },
+        {
+          "marker": "AcDbLayerTableRecord",
+          "attrs": [
+            "name",
+            "flags",
+            "color",
+            "true_color",
+            "linetype",
+            "plot",
+            "lineweight",
+            "plotstyle_handle",
+            "material_handle",
+            "unknown1"
+          ]
+        }
+      ],
+      "text": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ],
+      "default_attribs": {
+        "name": "0"
+      },
+      "dxfattribs": {
+        "name": "Walls",
+        "color": 3
+      }
+    },
+    {
+      "id": "ltype-new",
+      "ty": "ltype",
+      "dxftype": "LTYPE",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "name": {
+          "code": 2,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_table_name",
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "description": {
+          "code": 3,
+          "default": "",
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "flags": {
+          "code": 70,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "2": "name",
+        "3": "description",
+        "70": "flags"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbSymbolTableRecord",
+          "attrs": []
+        },
+        {
+          "marker": "AcDbLinetypeTableRecord",
+          "attrs": [
+            "name",
+            "flags",
+            "description"
+          ]
+        }
+      ],
+      "text": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "pattern"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1015"
+        }
+      ],
+      "dxfattribs": {
+        "name": "DASHED",
+        "description": "Dashed"
+      },
+      "pattern": {
+        "length": 0.75,
+        "elements": [
+          0.5,
+          -0.25
+        ]
+      }
+    },
+    {
+      "id": "textstyle-new",
+      "ty": "textstyle",
+      "dxftype": "STYLE",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "name": {
+          "code": 2,
+          "default": "Standard",
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_table_name",
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "flags": {
+          "code": 70,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "height": {
+          "code": 40,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_not_negative",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "width": {
+          "code": 41,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_positive",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "oblique": {
+          "code": 50,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "generation_flags": {
+          "code": 71,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "last_height": {
+          "code": 42,
+          "default": 2.5,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "font": {
+          "code": 3,
+          "default": "txt",
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "bigfont": {
+          "code": 4,
+          "default": "",
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "2": "name",
+        "70": "flags",
+        "40": "height",
+        "41": "width",
+        "50": "oblique",
+        "71": "generation_flags",
+        "42": "last_height",
+        "3": "font",
+        "4": "bigfont"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbSymbolTableRecord",
+          "attrs": []
+        },
+        {
+          "marker": "AcDbTextStyleTableRecord",
+          "attrs": [
+            "name",
+            "flags",
+            "height",
+            "width",
+            "oblique",
+            "generation_flags",
+            "last_height",
+            "font",
+            "bigfont"
+          ]
+        }
+      ],
+      "text": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ],
+      "dxfattribs": {
+        "name": "Test",
+        "font": "arial.ttf"
+      }
+    }
+  ]
+}

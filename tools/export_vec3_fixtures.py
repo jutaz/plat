@@ -1781,6 +1781,134 @@ CASES_SUN = [
 ]
 
 
+def _tables_schema(module, record, names, record_attrs):
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.layer import acdb_symbol_table_record
+
+    defs = DXFAttributes(base_class, acdb_symbol_table_record, record)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": dxfattrib.default,
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    merged = {}
+    for m in (module,):
+        for code, name in m.items():
+            merged.setdefault(code, name)
+    return schema, dict(merged), record_attrs
+
+
+def _tables_case(ty, dxftype, marker, schema, mapping, attrs, extra, steps):
+    case = {
+        "id": f"{ty}-new",
+        "ty": ty,
+        "dxftype": dxftype,
+        "schema": schema,
+        "mapping": {str(k): v for k, v in mapping.items()},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbSymbolTableRecord", "attrs": []},
+            {"marker": marker, "attrs": attrs},
+        ],
+        "text": None,
+        "steps": steps,
+    }
+    case.update(extra)
+    return case
+
+
+def _layer_tables_cases():
+    from ezdxf.entities.layer import (
+        Layer,
+        acdb_layer_table_record,
+        acdb_layer_table_record_group_codes,
+    )
+
+    names = [
+        "handle", "owner", "name", "flags", "color", "true_color",
+        "linetype", "plot", "lineweight", "plotstyle_handle",
+        "material_handle", "unknown1",
+    ]
+    attrs = [
+        "name", "flags", "color", "true_color", "linetype", "plot",
+        "lineweight", "plotstyle_handle", "material_handle", "unknown1",
+    ]
+    schema, mapping, _ = _tables_schema(
+        acdb_layer_table_record_group_codes, acdb_layer_table_record,
+        names, attrs,
+    )
+    return [
+        _tables_case(
+            "layer", "LAYER", "AcDbLayerTableRecord", schema, mapping, attrs,
+            {"default_attribs": dict(Layer.DEFAULT_ATTRIBS),
+             "dxfattribs": {"name": "Walls", "color": 3}},
+            [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        ),
+    ]
+
+
+def _ltype_tables_cases():
+    from ezdxf.entities.ltype import acdb_linetype, acdb_linetype_group_codes
+
+    names = ["handle", "owner", "name", "description", "flags"]
+    attrs = ["name", "flags", "description"]
+    schema, mapping, _ = _tables_schema(
+        acdb_linetype_group_codes, acdb_linetype, names, attrs,
+    )
+    return [
+        _tables_case(
+            "ltype", "LTYPE", "AcDbLinetypeTableRecord", schema, mapping, attrs,
+            {"dxfattribs": {"name": "DASHED", "description": "Dashed"},
+             "pattern": {"length": 0.75, "elements": [0.5, -0.25]}},
+            [{"op": "attrs"}, {"op": "pattern"},
+             {"op": "export", "writer_version": "AC1015"}],
+        ),
+    ]
+
+
+def _style_tables_cases():
+    from ezdxf.entities.textstyle import acdb_style, acdb_style_group_codes
+
+    names = [
+        "handle", "owner", "name", "flags", "height", "width",
+        "oblique", "generation_flags", "last_height", "font", "bigfont",
+    ]
+    attrs = [
+        "name", "flags", "height", "width", "oblique",
+        "generation_flags", "last_height", "font", "bigfont",
+    ]
+    schema, mapping, _ = _tables_schema(
+        acdb_style_group_codes, acdb_style, names, attrs,
+    )
+    return [
+        _tables_case(
+            "textstyle", "STYLE", "AcDbTextStyleTableRecord", schema, mapping,
+            attrs,
+            {"dxfattribs": {"name": "Test", "font": "arial.ttf"}},
+            [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        ),
+    ]
+
+
+CASES_TABLES = (
+    _layer_tables_cases() + _ltype_tables_cases() + _style_tables_cases()
+)
+
+
 def _image_schema() -> dict:
     from ezdxf.entities.dxfentity import DXFAttributes, base_class
     from ezdxf.entities.dxfgfx import acdb_entity
@@ -2489,6 +2617,7 @@ def main() -> None:
     (fixtures / "helix.json").write_text(json.dumps({"cases": CASES_HELIX}, indent=2) + "\n")
     (fixtures / "light.json").write_text(json.dumps({"cases": CASES_LIGHT}, indent=2) + "\n")
     (fixtures / "sun.json").write_text(json.dumps({"cases": CASES_SUN}, indent=2) + "\n")
+    (fixtures / "tables.json").write_text(json.dumps({"cases": CASES_TABLES}, indent=2) + "\n")
     (fixtures / "image.json").write_text(json.dumps({"cases": CASES_IMAGE}, indent=2) + "\n")
     (fixtures / "wipeout.json").write_text(json.dumps({"cases": CASES_WIPEOUT}, indent=2) + "\n")
     (fixtures / "underlay.json").write_text(json.dumps({"cases": CASES_UNDERLAY}, indent=2) + "\n")

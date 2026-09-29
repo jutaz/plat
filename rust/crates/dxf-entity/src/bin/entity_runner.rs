@@ -113,6 +113,9 @@ fn run_case(case: &Value) -> Value {
         "mline" => run_mline_case(case),
         "light" => run_line_case(case, run_light_step),
         "sun" => run_line_case(case, run_sun_step),
+        "layer" => run_line_case(case, run_layer_step),
+        "textstyle" => run_line_case(case, run_style_step),
+        "ltype" => run_ltype_case(case),
         "image" => run_image_case(case),
         "wipeout" => run_image_case(case),
         "underlay" => run_underlay_case(case),
@@ -2173,6 +2176,285 @@ fn run_sun_step(
     }
 }
 
+fn run_layer_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "name": get("name")?,
+                    "flags": get("flags")?,
+                    "color": get("color")?,
+                    "true_color": opt_attr(entity, "true_color"),
+                    "linetype": get("linetype")?,
+                    "plot": get("plot")?,
+                    "lineweight": get("lineweight")?,
+                    "plotstyle_handle": opt_attr(entity, "plotstyle_handle"),
+                    "material_handle": opt_attr(entity, "material_handle"),
+                    "unknown1": opt_attr(entity, "unknown1"),
+                }))
+            }
+            "export" => {
+                // LAYER is a DXFEntity in the TABLES section: the generic
+                // export with defs [base, AcDbSymbolTableRecord,
+                // AcDbLayerTableRecord] writes the head (0/handle/owner,
+                // no AcDbEntity block) and the payload order is
+                // authoritative. Minimum export version is R12.
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown layer op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_style_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "name": get("name")?,
+                    "flags": get("flags")?,
+                    "height": get("height")?,
+                    "width": get("width")?,
+                    "oblique": get("oblique")?,
+                    "generation_flags": get("generation_flags")?,
+                    "last_height": get("last_height")?,
+                    "font": get("font")?,
+                    "bigfont": get("bigfont")?,
+                }))
+            }
+            "export" => {
+                // STYLE rides the same TABLES-section head as LAYER.
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown textstyle op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn ltype_pattern_from_group(
+    group: &[dxf_codec::text::CompiledItem],
+) -> Vec<Value> {
+    // The pattern is whatever fast_load_dxfattribs leaves behind: every
+    // tag in AcDbLinetypeTableRecord except the scalar codes 2/3/70
+    // (and the 100 marker), in file order.
+    group
+        .iter()
+        .filter(|item| match item {
+            dxf_codec::text::CompiledItem::Tag(t) => {
+                t.code != 100 && t.code != 2 && t.code != 3 && t.code != 70
+            }
+            _ => true,
+        })
+        .map(|t| t.to_json())
+        .collect()
+}
+
+fn ltype_pattern_triples(length: f64, elements: &[f64]) -> Vec<Value> {
+    // Mirrors Linetype.setup_pattern for simple patterns.
+    let mut out = vec![
+        json!(["tag", 72, 65]),
+        json!(["tag", 73, elements.len() as i64]),
+        json!(["tag", 40, length]),
+    ];
+    for e in elements {
+        out.push(json!(["tag", 49, e]));
+        out.push(json!(["tag", 74, 0]));
+    }
+    out
+}
+
+fn ltype_tag_code(t: &Value) -> Option<i64> {
+    t.as_array().and_then(|a| {
+        (a.first() == Some(&json!("tag")))
+            .then(|| a.get(1).and_then(|v| v.as_i64()))
+            .flatten()
+    })
+}
+
+fn ltype_pattern_view(pattern: &[Value]) -> Value {
+    let mut length = Value::Null;
+    let mut elements = Vec::new();
+    let mut complex = false;
+    for t in pattern {
+        match ltype_tag_code(t) {
+            Some(40) if length.is_null() => {
+                length = t.as_array().and_then(|a| a.get(2).cloned()).unwrap_or(Value::Null);
+            }
+            Some(49) => {
+                elements.push(t.as_array().and_then(|a| a.get(2).cloned()).unwrap_or(Value::Null));
+            }
+            Some(340) => complex = true,
+            _ => {}
+        }
+    }
+    json!({"length": length, "elements": elements, "complex": complex})
+}
+
+fn run_ltype_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // LTYPE carries its dash pattern outside the namespace in side
+    // storage (LinetypePattern.tags), like MTEXT content.
+    let mut pattern: Vec<Value> = Vec::new();
+    let marker = "AcDbLinetypeTableRecord";
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        if let Some(group) = structure.subclasses.iter().find(|s| {
+            s.first().map(|t| match t {
+                dxf_codec::text::CompiledItem::Tag(tag) => {
+                    tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == marker)
+                }
+                _ => false,
+            }).unwrap_or(false)
+        }) {
+            pattern = ltype_pattern_from_group(group);
+        }
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(defaults) = case.get("default_attribs").and_then(|v| v.as_object()) {
+            for (key, value) in defaults {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        if let Some(p) = case.get("pattern").and_then(|v| v.as_object()) {
+            let length = p.get("length").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let elements: Vec<f64> = p
+                .get("elements")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect())
+                .unwrap_or_default();
+            pattern = ltype_pattern_triples(length, &elements);
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_ltype_step(&mut entity, &pattern, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_ltype_step(
+    entity: &mut dxf_entity::entity::Entity,
+    pattern: &[Value],
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "name": opt_attr(entity, "name"),
+                    "description": get("description")?,
+                    "flags": get("flags")?,
+                }))
+            }
+            "pattern" => Ok(ltype_pattern_view(pattern)),
+            "export" => {
+                // Mirrors preprocess_export: an empty pattern exports
+                // nothing at all, and complex linetypes are skipped for
+                // R12. Otherwise the name/flags/description scalars ride
+                // the generic export in payload order and the pattern
+                // tags append verbatim (R12: collapsed 72/73/40/49 form).
+                if pattern.is_empty() {
+                    return Ok(Value::Array(vec![]));
+                }
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let complex = pattern.iter().any(|t| ltype_tag_code(t) == Some(340));
+                if writer_version <= pipeline::DXF12 && complex {
+                    return Ok(Value::Array(vec![]));
+                }
+                let mut tags = entity
+                    .export_without(&def.subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                if writer_version <= pipeline::DXF12 {
+                    let n49 = pattern.iter().filter(|t| ltype_tag_code(t) == Some(49)).count();
+                    let first40 = pattern.iter().find(|t| ltype_tag_code(t) == Some(40));
+                    let Some(first40) = first40 else {
+                        return Err("DXFValueError".to_string());
+                    };
+                    tags.push(json!(["tag", 72, 65]));
+                    tags.push(json!(["tag", 73, n49 as i64]));
+                    tags.push(first40.clone());
+                    tags.extend(pattern.iter().filter(|t| ltype_tag_code(t) == Some(49)).cloned());
+                } else {
+                    tags.extend(pattern.iter().cloned());
+                }
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown ltype op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
 fn run_image_case(case: &Value) -> Value {
     use dxf_entity::entity::{Entity, EntityDef};
     let def = match EntityDef::from_case(case) {
@@ -3270,6 +3552,15 @@ fn run_line_case(
         );
         entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
         entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        // Mirrors Entity.new(): DEFAULT_ATTRIBS merge first, then the
+        // given dxfattribs, both through validated set.
+        if let Some(defaults) = case.get("default_attribs").and_then(|v| v.as_object()) {
+            for (key, value) in defaults {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
         if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
             // Entity.new() stores through update_dxf_attribs -> validated
             // set, then post_new_hook; every given attribute exists

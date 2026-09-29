@@ -44,6 +44,8 @@ pub enum ValidatorKind {
     FadeRange,
     IntRange07,
     IntRange04,
+    LayerColor,
+    LayerLineweight,
 }
 
 impl ValidatorKind {
@@ -71,6 +73,8 @@ impl ValidatorKind {
             "linespace:1,2" => Some(Self::LineSpaceStyle),
             "floatrange:0.25:4.0" => Some(Self::LineSpaceFactor),
             "not_negative" => Some(Self::NotNegative),
+            "is_not_negative" => Some(Self::NotNegative),
+            "is_greater_or_equal_zero" => Some(Self::NotNegative),
             "is_valid_ratio" => Some(Self::ValidRatio),
             "is_greater_zero" => Some(Self::GreaterZero),
             "halign:0:6" => Some(Self::Halignment),
@@ -81,6 +85,8 @@ impl ValidatorKind {
             "intrange:0:81" => Some(Self::FadeRange),
             "intrange:0:7" => Some(Self::IntRange07),
             "intrange:0:4" => Some(Self::IntRange04),
+            "is_valid_layer_color_index" => Some(Self::LayerColor),
+            "is_valid_layer_lineweight" => Some(Self::LayerLineweight),
             _ => None,
         }
     }
@@ -139,6 +145,8 @@ impl ValidatorKind {
             Self::IntRange04 => v::is_in_integer_range(value, 0, 4),
             // is_not_negative / is_greater_or_equal_zero: v >= 0.
             Self::NotNegative => v::is_not_negative(value),
+            Self::LayerColor => v::is_valid_layer_color_index(value),
+            Self::LayerLineweight => v::is_valid_layer_lineweight(value),
             Self::NotNullVector => match value {
                 Value::Array(coords) if coords.len() == 3 => {
                     let mut xyz = [0.0; 3];
@@ -157,6 +165,8 @@ impl ValidatorKind {
 pub enum FixerKind {
     ReturnDefault,
     FixLineweight,
+    FixLayerColor,
+    FixLayerLineweight,
     ClampRatio,
     FixText,
     IntBool,
@@ -169,6 +179,8 @@ impl FixerKind {
         match name {
             "default" => Some(Self::ReturnDefault),
             "lineweight" => Some(Self::FixLineweight),
+            "fix_layer_color" => Some(Self::FixLayerColor),
+            "fix_layer_lineweight" => Some(Self::FixLayerLineweight),
             "clamp_ratio" => Some(Self::ClampRatio),
             "fix_text" => Some(Self::FixText),
             "int_bool" => Some(Self::IntBool),

@@ -206,6 +206,31 @@ mod tests {
         assert_eq!(check("0\nLINE\n1001\nT\n1002\n{\n"), Err(VError::XData));
         assert_eq!(check("0\nLINE\n1001\nT\n1002\n}\n"), Err(VError::XData));
     }
+
+    #[test]
+    fn layer_color_index_validation_and_fix() {
+        use serde_json::json;
+        assert_eq!(is_valid_layer_color_index(&json!(7)), Ok(true));
+        assert_eq!(is_valid_layer_color_index(&json!(-7)), Ok(true));
+        assert_eq!(is_valid_layer_color_index(&json!(0)), Ok(false));
+        assert_eq!(is_valid_layer_color_index(&json!(256)), Ok(false));
+        assert_eq!(is_valid_layer_color_index(&json!("7")), Err(()));
+        assert_eq!(fix_layer_color(&json!(7)), json!(7));
+        assert_eq!(fix_layer_color(&json!(0)), json!(7));
+    }
+
+    #[test]
+    fn layer_lineweight_validation_and_fix() {
+        use serde_json::json;
+        assert_eq!(is_valid_layer_lineweight(&json!(25)), Ok(true));
+        assert_eq!(is_valid_layer_lineweight(&json!(-3)), Ok(true));
+        assert_eq!(is_valid_layer_lineweight(&json!(-1)), Ok(false));
+        assert_eq!(is_valid_layer_lineweight(&json!(-2)), Ok(false));
+        assert_eq!(is_valid_layer_lineweight(&json!("25")), Err(()));
+        assert_eq!(fix_layer_lineweight(&json!(-1)), json!(-3));
+        assert_eq!(fix_layer_lineweight(&json!(-2)), json!(-3));
+        assert_eq!(fix_layer_lineweight(&json!(26)), json!(30));
+    }
 }
 
 // --- scalar attribute validators (mirrors lldxf/validator.py) ---
@@ -421,5 +446,62 @@ pub fn fix_one_line_text(value: &Value) -> Value {
             s.replace('\n', "").replace('\r', "").trim_end_matches('^').to_string(),
         ),
         _ => value.clone(),
+    }
+}
+
+/// DXF lineweight sentinels (`src/ezdxf/lldxf/const.py`).
+pub const LINEWEIGHT_BYLAYER: i64 = -1;
+pub const LINEWEIGHT_BYBLOCK: i64 = -2;
+pub const LINEWEIGHT_DEFAULT: i64 = -3;
+
+/// Mirrors `is_valid_layer_color_index` (`src/ezdxf/entities/layer.py`):
+/// BYBLOCK/BYLAYER are not valid layer colors, 0 is not valid either.
+pub fn is_valid_layer_color_index(value: &Value) -> Result<bool, ()> {
+    match value {
+        Value::Number(n) => {
+            if let Some(aci) = n.as_i64() {
+                Ok(-256 < aci && aci < 256 && aci != 0)
+            } else {
+                Ok(n.as_f64().is_some_and(|aci| -256.0 < aci && aci < 256.0 && aci != 0.0))
+            }
+        }
+        Value::Bool(b) => Ok(if *b { 1 } else { 0 } != 0),
+        _ => Err(()),
+    }
+}
+
+/// Mirrors `fix_layer_color`: invalid colors reset to 7 (white).
+pub fn fix_layer_color(value: &Value) -> Value {
+    match is_valid_layer_color_index(value) {
+        Ok(true) => value.clone(),
+        _ => Value::from(7),
+    }
+}
+
+/// Mirrors `is_valid_layer_lineweight`: a valid lineweight which is
+/// neither BYLAYER nor BYBLOCK.
+pub fn is_valid_layer_lineweight(value: &Value) -> Result<bool, ()> {
+    match value {
+        Value::Number(n) => n.as_i64().map(|lw| {
+            (VALID_DXF_LINEWEIGHTS.contains(&lw) || (-3..=-1).contains(&lw))
+                && lw != LINEWEIGHT_BYLAYER
+                && lw != LINEWEIGHT_BYBLOCK
+        }).ok_or(()),
+        Value::Bool(_) => Ok(false),
+        _ => Err(()),
+    }
+}
+
+/// Mirrors `fix_layer_lineweight`: BYLAYER/BYBLOCK reset to DEFAULT,
+/// anything else goes through `fix_lineweight`.
+pub fn fix_layer_lineweight(value: &Value) -> Value {
+    match value {
+        Value::Number(n) if n.as_i64().is_some_and(|lw| {
+            lw == LINEWEIGHT_BYLAYER || lw == LINEWEIGHT_BYBLOCK
+        }) =>
+        {
+            Value::from(LINEWEIGHT_DEFAULT)
+        }
+        _ => fix_lineweight(value),
     }
 }

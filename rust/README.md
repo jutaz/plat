@@ -118,6 +118,15 @@ same cases; pytest asserts equality. No test logic is ever forked.
   DXFObject: 0/handle/330-owner head with no AcDbEntity block,
   R2007 minimum version gate); transform is out of scope (the
   oracle has none).
+- The `layer`/`textstyle` runner arms cover LAYER/STYLE table entries
+  (flat scalars through `run_line_case` with the TABLES-section
+  0/handle/330-owner head, `AcDbSymbolTableRecord` marker, and
+  `default_attribs` for `DEFAULT_ATTRIBS`); the `ltype` arm adds the
+  dash-pattern side storage (callback tags, R12 72/73/40/49 collapse,
+  empty/complex export gates). `dxf-codec::validate` grew
+  `is_valid_layer_color_index`/`fix_layer_color` and
+  `is_valid_layer_lineweight`/`fix_layer_lineweight`; complex
+  linetypes and document paths are out of scope.
 - The `image` runner arm carries the 14/24 clipping boundary in side
   storage (callback 91 count, WCS insert/direction transform); the
   shared export path distinguishes point2d (2 components) via a new
