@@ -23,6 +23,10 @@ pub enum ValidatorKind {
     NotZero,
     BlockName,
     AttribType,
+    AttachPoint,
+    FlowDirection,
+    LineSpaceStyle,
+    LineSpaceFactor,
     ValidRatio,
     GreaterZero,
     Halignment,
@@ -45,6 +49,10 @@ impl ValidatorKind {
             "is_not_zero" => Some(Self::NotZero),
             "is_valid_block_name" => Some(Self::BlockName),
             "attribtype:1,2,4" => Some(Self::AttribType),
+            "attach:1:10" => Some(Self::AttachPoint),
+            "flow:1,3,5" => Some(Self::FlowDirection),
+            "linespace:1,2" => Some(Self::LineSpaceStyle),
+            "floatrange:0.25:4.0" => Some(Self::LineSpaceFactor),
             "is_valid_ratio" => Some(Self::ValidRatio),
             "is_greater_zero" => Some(Self::GreaterZero),
             "halign:0:6" => Some(Self::Halignment),
@@ -79,6 +87,14 @@ impl ValidatorKind {
             Self::BlockName => v::is_valid_block_name(value),
             // is_one_of({1, 2, 4}) for attribute_type.
             Self::AttribType => Ok(v::is_one_of(value, &[1, 2, 4])),
+            // is_in_integer_range(1, 10) for attachment_point.
+            Self::AttachPoint => v::is_in_integer_range(value, 1, 10),
+            // is_one_of({1, 3, 5}) for flow_direction.
+            Self::FlowDirection => Ok(v::is_one_of(value, &[1, 3, 5])),
+            // is_one_of({1, 2}) for line_spacing_style.
+            Self::LineSpaceStyle => Ok(v::is_one_of(value, &[1, 2])),
+            // is_in_float_range(0.25, 4.0) for line_spacing_factor.
+            Self::LineSpaceFactor => v::is_in_float_range(value, 0.25, 4.0),
             Self::NotNullVector => match value {
                 Value::Array(coords) if coords.len() == 3 => {
                     let mut xyz = [0.0; 3];
@@ -93,12 +109,13 @@ impl ValidatorKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FixerKind {
     ReturnDefault,
     FixLineweight,
     ClampRatio,
     FixText,
+    FitFloatRange(f64, f64),
 }
 
 impl FixerKind {
@@ -108,6 +125,7 @@ impl FixerKind {
             "lineweight" => Some(Self::FixLineweight),
             "clamp_ratio" => Some(Self::ClampRatio),
             "fix_text" => Some(Self::FixText),
+            "floatrange:0.25:4.0" => Some(Self::FitFloatRange(0.25, 4.0)),
             _ => None,
         }
     }

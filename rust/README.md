@@ -75,6 +75,11 @@ same cases; pytest asserts equality. No test logic is ever forked.
   core (single AcDbText + AcDbAttribute/AcDbAttributeDefinition layout,
   valign-74 in the attribute subclass); `is_one_of({1,2,4})` wired as
   `AttribType` for `attribute_type`.
+- The `mtext` runner arm carries content in side storage (1/3 tag fold,
+  250-char chunk split, `\H` inline-command scaling), direction-based
+  transform, and `set_location`; attachment/flow/linespace validators
+  wired (`AttachPoint`, `FlowDirection`, `LineSpaceStyle`,
+  `LineSpaceFactor` + `FitFloatRange` fixer).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

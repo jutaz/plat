@@ -638,6 +638,98 @@ CASES_ATTRIB = [
 ]
 
 
+def _mtext_schema() -> dict:
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dxfgfx import acdb_entity
+    from ezdxf.entities.mtext import acdb_mtext
+
+    names = [
+        "handle", "owner", "layer", "color", "linetype", "paperspace",
+        "material_handle", "lineweight", "ltscale", "invisible", "true_color",
+        "color_name", "transparency", "plotstyle_enum", "plotstyle_handle",
+        "shadow_mode", "visualstyle_handle", "insert", "char_height", "width",
+        "defined_height", "attachment_point", "flow_direction", "style",
+        "extrusion", "text_direction", "rect_width", "rect_height", "rotation",
+        "line_spacing_style", "line_spacing_factor",
+    ]
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    mtext_attrs = [
+        "insert", "char_height", "width", "defined_height", "attachment_point",
+        "flow_direction", "style", "extrusion", "text_direction", "rect_width",
+        "rect_height", "rotation", "line_spacing_style", "line_spacing_factor",
+    ]
+    defs = DXFAttributes(base_class, acdb_entity, acdb_mtext)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": (
+                [dxfattrib.default.x, dxfattrib.default.y, dxfattrib.default.z]
+                if hasattr(dxfattrib.default, "x")
+                else dxfattrib.default
+            ),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    from ezdxf.entities.dxfgfx import acdb_entity_group_codes
+    from ezdxf.entities.mtext import acdb_mtext_group_codes
+    merged = {}
+    for m in (acdb_entity_group_codes, acdb_mtext_group_codes):
+        for code, name in m.items():
+            merged.setdefault(code, name)
+    return schema, dict(merged), entity_attrs, mtext_attrs
+
+
+_MTEXT_SCHEMA, _MTEXT_MAPPING, _MTEXT_ENTITY_ATTRS, _MTEXT_ATTRS = _mtext_schema()
+
+
+def _mtext_case(id, text, dxfattribs, content, steps):
+    return {
+        "id": id,
+        "ty": "mtext",
+        "dxftype": "MTEXT",
+        "schema": _MTEXT_SCHEMA,
+        "mapping": {str(k): v for k, v in _MTEXT_MAPPING.items()},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": _MTEXT_ENTITY_ATTRS},
+            {"marker": "AcDbMText", "attrs": _MTEXT_ATTRS},
+        ],
+        "text": text,
+        "dxfattribs": dxfattribs,
+        "content": content,
+        "steps": steps,
+    }
+
+
+CASES_MTEXT = [
+    _mtext_case(
+        "load-r2000", None, {"char_height": 2.5}, "Hello",
+        [{"op": "attrs"}, {"op": "export", "writer_version": "AC1015"}],
+    ),
+    _mtext_case(
+        "transform-scale", None, {"char_height": 2.5}, "scaled",
+        [{"op": "transform", "matrix": [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]}],
+    ),
+]
+
+
 def _solid_case(id, dxftype, text, dxfattribs, steps):
     return {
         "id": id,
@@ -751,6 +843,7 @@ def main() -> None:
     (fixtures / "solid.json").write_text(json.dumps({"cases": CASES_SOLID}, indent=2) + "\n")
     (fixtures / "insert.json").write_text(json.dumps({"cases": CASES_INSERT}, indent=2) + "\n")
     (fixtures / "attrib.json").write_text(json.dumps({"cases": CASES_ATTRIB}, indent=2) + "\n")
+    (fixtures / "mtext.json").write_text(json.dumps({"cases": CASES_MTEXT}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

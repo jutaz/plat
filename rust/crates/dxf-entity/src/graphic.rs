@@ -571,6 +571,191 @@ pub fn insert_state_json(state: &InsertState) -> serde_json::Value {
     })
 }
 
+/// MTEXT content helpers + direction-based transform state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MTextState {
+    pub insert: Vec3,
+    pub char_height: f64,
+    pub width: Option<f64>,
+    pub text_direction: Option<Vec3>,
+    pub rotation: Option<f64>,
+    pub extrusion: Vec3,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MTextTransform {
+    pub insert: Vec3,
+    pub char_height: f64,
+    pub width: Option<f64>,
+    pub text_direction: Vec3,
+    pub extrusion: Vec3,
+    pub content: String,
+}
+
+/// Mirrors `MText.load_mtext_content`: group-3 chunks precede the group-1
+/// tail; the joined content is stored escaped (load path re-escapes).
+pub fn mtext_content_from_tags(items: &[dxf_codec::text::CompiledItem]) -> String {
+    use dxf_codec::tag::TagValue;
+    use dxf_codec::text::CompiledItem;
+    let mut parts: Vec<String> = Vec::new();
+    let mut tail = String::new();
+    for item in items {
+        if let CompiledItem::Tag(t) = item {
+            let s = match &t.value {
+                TagValue::Str(s) => s.clone(),
+                v => v.to_json().as_str().unwrap_or("").to_string(),
+            };
+            match t.code {
+                1 => tail = s,
+                3 => parts.push(s),
+                _ => {}
+            }
+        }
+    }
+    parts.push(tail);
+    escape_mtext_content(&parts.concat())
+}
+
+/// Mirrors the fresh-entity content setter: raw input stored as-is.
+pub fn unescape_mtext_content(s: &str) -> String {
+    s.to_string()
+}
+
+/// Mirrors the load path: stored text has DXF line endings escaped.
+pub fn escape_mtext_content(s: &str) -> String {
+    s.replace('\r', "").replace('\n', "\\P")
+}
+
+/// Mirrors `export_mtext_content`: escape, split into 250-char chunks
+/// (never splitting after a '^'), leading chunks as (3, ...) and the
+/// last as (1, ...).
+pub fn mtext_content_to_tags(content: &str) -> Vec<serde_json::Value> {
+    let escaped = content.replace('\n', "\\P");
+    let chars: Vec<char> = escaped.chars().collect();
+    let mut chunks: Vec<String> = Vec::new();
+    let mut pos = 0;
+    while pos < chars.len() {
+        let mut end = (pos + 250).min(chars.len());
+        if end < chars.len() && chars[end - 1] == '^' {
+            end -= 1;
+        }
+        chunks.push(chars[pos..end].iter().collect());
+        pos = end;
+    }
+    if chunks.is_empty() {
+        chunks.push(String::new());
+    }
+    let last = chunks.len() - 1;
+    chunks
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            if i == last {
+                serde_json::json!(["tag", 1, c])
+            } else {
+                serde_json::json!(["tag", 3, c])
+            }
+        })
+        .collect()
+}
+
+/// Mirrors `MText.get_rotation`: text_direction angle wins, else stored
+/// rotation, else 0.
+pub fn mtext_rotation_deg(direction: Option<Vec3>, rotation: Option<f64>) -> f64 {
+    match direction {
+        Some(d) => d.y.atan2(d.x).to_degrees(),
+        None => rotation.unwrap_or(0.0),
+    }
+}
+
+/// Mirrors `MText.transform(m)` without columns: rotation folds into
+/// text_direction, char height remaps through the OCS vertical, width
+/// scales along the old direction, insert/extrusion update.
+pub fn transform_mtext(
+    state: MTextState,
+    content: String,
+    m: &Matrix44,
+) -> Result<MTextTransform, String> {
+    use dxf_math::ocs::transform_extrusion;
+    // convert_rotation_to_text_direction: rotation folds into direction
+    // when no explicit text_direction is stored.
+    let old_dir = match state.text_direction {
+        Some(d) => d,
+        None => {
+            let ocs = dxf_math::Ocs::new(state.extrusion);
+            let deg = state.rotation.unwrap_or(0.0);
+            ocs.to_wcs(Vec3::from_deg_angle(deg, 1.0))
+        }
+    };
+    let (new_extrusion, _) = transform_extrusion(state.extrusion, m);
+    let t = m.transform_direction(old_dir.x, old_dir.y, old_dir.z);
+    let new_dir = Vec3::from_xyz(t[0], t[1], t[2]);
+    // Vertical = extrusion x direction; char height along it.
+    let vert = |e: Vec3, d: Vec3| e.cross(d);
+    let old_vert = vert(state.extrusion, old_dir).normalize(state.char_height);
+    let ht = m.transform_direction(old_vert.x, old_vert.y, old_vert.z);
+    let new_vert = Vec3::from_xyz(ht[0], ht[1], ht[2]);
+    let oblique = angle_between(new_dir, new_vert);
+    let new_height = new_vert.magnitude() * oblique.sin();
+    let new_content = if (state.char_height - new_height).abs() > 1e-12
+        && state.char_height.abs() > 1e-12
+    {
+        scale_mtext_content(&content, new_height / state.char_height)
+    } else {
+        content
+    };
+    let new_width = state.width.map(|w| {
+        let n = old_dir.normalize(1.0);
+        let wv = Vec3::from_xyz(n.x * w, n.y * w, n.z * w);
+        let wt = m.transform_direction(wv.x, wv.y, wv.z);
+        Vec3::from_xyz(wt[0], wt[1], wt[2]).magnitude()
+    });
+    let it = m.transform(state.insert.x, state.insert.y, state.insert.z);
+    Ok(MTextTransform {
+        insert: Vec3::from_xyz(it[0], it[1], it[2]),
+        char_height: new_height,
+        width: new_width,
+        text_direction: new_dir,
+        extrusion: new_extrusion,
+        content: new_content,
+    })
+}
+
+fn angle_between(a: Vec3, b: Vec3) -> f64 {
+    let m = (a.magnitude() * b.magnitude()).max(1e-300);
+    (a.dot(b) / m).clamp(-1.0, 1.0).acos()
+}
+
+/// Mirrors `scale_mtext_inline_commands`: only `\H<value>;` absolute
+/// heights scale, formatted `{:.3g}`; relative `x` factors pass through.
+pub fn scale_mtext_content(content: &str, factor: f64) -> String {
+    if !content.contains("\\H") {
+        return content.to_string();
+    }
+    let factor = factor.abs();
+    let mut out = String::new();
+    let mut parts = content.split("\\H");
+    out.push_str(parts.next().unwrap_or(""));
+    for part in parts {
+        out.push_str("\\H");
+        let mut idx = 0;
+        let bytes = part.as_bytes();
+        while idx < bytes.len() && (bytes[idx].is_ascii_digit() || bytes[idx] == b'.') {
+            idx += 1;
+        }
+        if part[idx..].starts_with('x') {
+            out.push_str(part);
+            continue;
+        }
+        match part[..idx].parse::<f64>() {
+            Ok(v) => out.push_str(&format!("{:.3}", v * factor)),
+            Err(_) => {}
+        }
+        out.push_str(&part[idx..]);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

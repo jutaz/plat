@@ -160,6 +160,9 @@ impl Namespace {
                         Some(FixerKind::FixText) => {
                             value = dxf_codec::validate::fix_one_line_text(&value);
                         }
+                        Some(FixerKind::FitFloatRange(lo, hi)) => {
+                            value = dxf_codec::validate::fit_into_float_range(&value, lo, hi);
+                        }
                         None => return Err(NsError::DxfValue),
                     },
                     Err(()) => return Err(NsError::Type),

@@ -377,6 +377,26 @@ pub fn is_one_of(value: &Value, allowed: &[i64]) -> bool {
     }
 }
 
+/// Mirrors `is_in_float_range(start, end)`: start <= v <= end.
+pub fn is_in_float_range(value: &Value, start: f64, end: f64) -> Result<bool, ()> {
+    match value {
+        Value::Number(n) => n.as_f64().map(|v| start <= v && v <= end).ok_or(()),
+        Value::Bool(b) => {
+            let v = if *b { 1.0 } else { 0.0 };
+            Ok(start <= v && v <= end)
+        }
+        _ => Err(()),
+    }
+}
+
+/// Mirrors `fit_into_float_range(start, end)`: clamps into [start, end].
+pub fn fit_into_float_range(value: &Value, start: f64, end: f64) -> Value {
+    match value.as_f64() {
+        Some(v) => serde_json::json!(v.clamp(start, end)),
+        None => value.clone(),
+    }
+}
+
 /// Mirrors `is_valid_one_line_text`: no line breaks, no trailing caret.
 pub fn is_valid_one_line_text(value: &Value) -> Result<bool, ()> {
     match value {

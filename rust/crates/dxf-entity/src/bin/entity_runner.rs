@@ -101,6 +101,7 @@ fn run_case(case: &Value) -> Value {
         "solid" => run_line_case(case, run_solid_step),
         "shape" => run_line_case(case, run_shape_step),
         "lwpolyline" => run_lwpolyline_case(case),
+        "mtext" => run_mtext_case(case),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -197,6 +198,212 @@ fn lw_json(points: &[graphic::LwPoint]) -> Value {
 fn has_lw_width(entity: &dxf_entity::entity::Entity, points: &[graphic::LwPoint]) -> bool {
     let cw: f64 = entity.ns.attr("const_width").ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
     cw != 0.0 || points.iter().any(|p| p.start_width != 0.0 || p.end_width != 0.0)
+}
+
+fn run_mtext_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // MTEXT content is a callback attribute: tags 1/3 in AcDbMText fold
+    // into side storage (parts + tail), like LWPOLYLINE points.
+    let mut content = String::new();
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        fn is_mtext(group: &Vec<dxf_codec::text::CompiledItem>) -> bool {
+            group.first().map(|t| match t {
+                dxf_codec::text::CompiledItem::Tag(tag) => {
+                    tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == "AcDbMText")
+                }
+                _ => false,
+            }).unwrap_or(false)
+        }
+        if !structure.subclasses.iter().any(is_mtext) {
+            let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+            let results: Vec<Value> = steps.iter().map(|_| json!({"error": "DXFStructureError"})).collect();
+            return json!(results);
+        }
+        if let Some(group) = structure.subclasses.iter().find(|s| is_mtext(s)) {
+            content = graphic::mtext_content_from_tags(group);
+        }
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        if let Some(c) = case.get("content").and_then(|v| v.as_str()) {
+            content = graphic::unescape_mtext_content(c);
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_mtext_step(&mut entity, &mut content, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_mtext_step(
+    entity: &mut dxf_entity::entity::Entity,
+    content: &mut String,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                let st = mtext_state(entity)?;
+                Ok(json!({
+                    "insert": get("insert")?,
+                    "char_height": get("char_height")?,
+                    "width": entity.ns.get("width", Value::Null).unwrap_or(Value::Null),
+                    "attachment_point": get("attachment_point")?,
+                    "text": content.clone(),
+                    "rotation": graphic::mtext_rotation_deg(st.text_direction, st.rotation),
+                    "has_text_direction": entity.ns.hasattr("text_direction"),
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                // Generic export skips the callback content; splice the
+                // 3/1 chunk tags after the first export group (ending at
+                // flow_direction 72, else attachment_point 71), mirroring
+                // export_entity order.
+                let mut tags = entity
+                    .export_without(&def.subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                let chunks = graphic::mtext_content_to_tags(content);
+                let code_of = |t: &Value| {
+                    t.as_array().and_then(|a| {
+                        (a.first() == Some(&json!("tag")))
+                            .then(|| a.get(1).and_then(|v| v.as_i64()))
+                            .flatten()
+                    })
+                };
+                let pos = tags.iter().position(|t| code_of(t) == Some(72))
+                    .or_else(|| tags.iter().rposition(|t| code_of(t) == Some(71)));
+                let mut out = Vec::new();
+                match pos {
+                    Some(p) => {
+                        out.extend(tags.drain(..=p));
+                        out.extend(chunks);
+                        out.extend(tags);
+                    }
+                    None => {
+                        out.extend(tags);
+                        out.extend(chunks);
+                    }
+                }
+                Ok(Value::Array(out))
+            }
+            "set_location" => {
+                let ins = step.get("insert").and_then(|v| v.as_array()).expect("insert");
+                let p: Vec<f64> = ins.iter().map(|x| x.as_f64().expect("number")).collect();
+                let p = vec![p[0], p[1], if p.len() > 2 { p[2] } else { 0.0 }];
+                entity.ns.unprotected_set("insert", json!(p));
+                if let Some(r) = step.get("rotation").and_then(|v| v.as_f64()) {
+                    // set_rotation: text_direction wins, so discard it.
+                    entity.ns.discard("text_direction");
+                    entity.ns.unprotected_set("rotation", json!(r));
+                }
+                if let Some(a) = step.get("attachment_point").and_then(|v| v.as_i64()) {
+                    entity.ns.set("attachment_point", json!(a)).map_err(|e| e.to_string())?;
+                }
+                let st = mtext_state(entity)?;
+                Ok(json!({
+                    "insert": entity.ns.attr("insert").unwrap_or(Value::Null),
+                    "rotation": graphic::mtext_rotation_deg(st.text_direction, st.rotation),
+                    "attachment_point": entity.ns.attr("attachment_point").unwrap_or(Value::Null),
+                }))
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                let out = graphic::transform_mtext(mtext_state(entity)?, content.clone(), &m)
+                    .map_err(|e| e)?;
+                let view = json!({
+                    "insert": [out.insert.x, out.insert.y, out.insert.z],
+                    "char_height": out.char_height,
+                    "text_direction": [out.text_direction.x, out.text_direction.y, out.text_direction.z],
+                    "extrusion": [out.extrusion.x, out.extrusion.y, out.extrusion.z],
+                    "text": out.content.clone(),
+                });
+                apply_mtext_state(entity, content, out);
+                Ok(view)
+            }
+            _ => Err(format!("unknown mtext op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn mtext_state(entity: &dxf_entity::entity::Entity) -> Result<graphic::MTextState, String> {
+    let num = |key: &str| json_vec(&entity.ns.attr(key).unwrap_or(Value::Null));
+    let opt_num = |key: &str| entity.ns.hasattr(key).then(|| num(key));
+    let opt_f = |key: &str| entity.ns.hasattr(key).then(|| {
+        entity.ns.attr(key).ok().and_then(|v| v.as_f64())
+    }).flatten();
+    Ok(graphic::MTextState {
+        insert: num("insert"),
+        char_height: entity.ns.attr("char_height").map_err(|e| e.to_string())?.as_f64().ok_or("bad char_height")?,
+        width: opt_f("width"),
+        text_direction: opt_num("text_direction"),
+        rotation: opt_f("rotation"),
+        extrusion: num("extrusion"),
+    })
+}
+
+fn apply_mtext_state(
+    entity: &mut dxf_entity::entity::Entity,
+    content: &mut String,
+    state: graphic::MTextTransform,
+) {
+    entity.ns.unprotected_set("insert", json!([state.insert.x, state.insert.y, state.insert.z]));
+    entity.ns.unprotected_set("char_height", json!(state.char_height));
+    match state.width {
+        Some(w) => entity.ns.unprotected_set("width", json!(w)),
+        None => entity.ns.discard("width"),
+    }
+    entity.ns.unprotected_set(
+        "text_direction",
+        json!([state.text_direction.x, state.text_direction.y, state.text_direction.z]),
+    );
+    entity.ns.unprotected_set(
+        "extrusion",
+        json!([state.extrusion.x, state.extrusion.y, state.extrusion.z]),
+    );
+    *content = state.content;
 }
 
 fn run_lwpolyline_step(
