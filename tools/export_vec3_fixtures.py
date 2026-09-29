@@ -2184,6 +2184,79 @@ def _acad_table_objects_cases():
     ]
 
 
+def _xrecord_objects_cases():
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dxfobj import (
+        acdb_sort_ents_table,
+        acdb_sort_ents_table_group_codes,
+        acdb_xrecord,
+    )
+    from ezdxf.lldxf.attributes import group_code_mapping
+
+    acdb_xrecord_group_codes = group_code_mapping(acdb_xrecord)
+
+    def schema_for(defs, names, remap=None):
+        defs = DXFAttributes(base_class, defs)
+        schema = {}
+        for name in names:
+            dxfattrib = defs.get(name)
+            assert dxfattrib is not None, name
+            fixer = dxfattrib.fixer
+            fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+            fixer_kind = {"_return_default": "default"}.get(fixer_kind, fixer_kind)
+            validator = dxfattrib.validator
+            validator_name = (
+                None if validator is None else getattr(validator, "__name__", None)
+            )
+            if validator_name == "_validator":
+                validator_name = (remap or {}).get(name, validator_name)
+            schema[name] = {
+                "code": dxfattrib.code,
+                "default": _freeze_tables_default(dxfattrib.default),
+                "optional": bool(dxfattrib.optional),
+                "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+                "validator": validator_name,
+                "fixer": fixer_kind,
+                "dxfversion": dxfattrib.dxfversion,
+            }
+        return schema
+
+    xr_names = ["handle", "owner", "cloning"]
+    se_names = ["handle", "owner", "block_record_handle"]
+    return [
+        {
+            "id": "xrecord-new",
+            "ty": "xrecord",
+            "dxftype": "XRECORD",
+            "schema": schema_for(acdb_xrecord, xr_names, {"cloning": "intrange:0:6"}),
+            "mapping": {str(k): v for k, v in acdb_xrecord_group_codes.items()},
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbXrecord", "attrs": ["cloning"]},
+            ],
+            "text": None,
+            "dxfattribs": {},
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+        {
+            "id": "sortents-new",
+            "ty": "sortents",
+            "dxftype": "SORTENTSTABLE",
+            "schema": schema_for(acdb_sort_ents_table, se_names),
+            "mapping": {
+                str(k): v for k, v in acdb_sort_ents_table_group_codes.items()
+            },
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbSortentsTable", "attrs": ["block_record_handle"]},
+            ],
+            "text": None,
+            "dxfattribs": {},
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+    ]
+
+
 def _tablestyle_objects_cases():
     # TABLESTYLE has no registered oracle class: generic DXFTagStorage
     # keeps every subclass as opaque verbatim triples. Empty schema
@@ -2482,6 +2555,7 @@ CASES_TABLES = (
     + _material_objects_cases() + _appid_tables_cases()
     + _geodata_objects_cases() + _layout_objects_cases()
     + _acad_table_objects_cases() + _tablestyle_objects_cases()
+    + _xrecord_objects_cases()
 )
 
 

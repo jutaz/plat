@@ -211,6 +211,7 @@ impl Entity {
             "MULTILEADER" | "MLEADER" => "AC1015",
             "ACAD_PROXY_ENTITY" => "AC1015",
             "LAYOUT" => "AC1015",
+            "XRECORD" | "SORTENTSTABLE" => "AC1015",
             _ => DXF12,
         }
     }

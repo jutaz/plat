@@ -135,6 +135,8 @@ fn run_case(case: &Value) -> Value {
         "acad_proxy" => run_acad_proxy_case(case),
         "acad_table" => run_acad_table_case(case),
         "tablestyle" => run_tablestyle_case(case),
+        "xrecord" => run_xrecord_case(case),
+        "sortents" => run_sortents_case(case),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -4450,6 +4452,331 @@ fn run_tablestyle_step(
                 Ok(Value::Array(tags))
             }
             _ => Err(format!("unknown tablestyle op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_xrecord_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // XRECORD keeps the AcDbXrecord payload (after the 280 cloning
+    // tag) as opaque verbatim triples; cloning loads into the
+    // namespace. A missing AcDbXrecord subclass is a structure error
+    // like the oracle's DXFStructureError.
+    let text = match case.get("text").and_then(|v| v.as_str()) {
+        Some(t) => t,
+        None => {
+            let mut entity = Entity::load(
+                &def.dxftype,
+                def.schema.clone(),
+                &def.mapping,
+                &dxf_codec::xtags::XTags::empty(),
+            );
+            entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+            entity.ns.unprotected_set("owner", serde_json::json!("0"));
+            if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+                for (key, value) in attrs {
+                    if entity.ns.set(key, value.clone()).is_err() {
+                        return json!({"error": "ValueError"});
+                    }
+                }
+            }
+            let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+            let results: Vec<Value> = steps
+                .iter()
+                .map(|s| run_xrecord_step(&mut entity, &[], &def, s))
+                .collect();
+            return json!(results);
+        }
+    };
+    let mut structure = match dxf_codec::text::compile_text(text)
+        .map_err(|e| e.to_string())
+        .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+    {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e}),
+    };
+    if structure.subclasses.len() < 2 {
+        return json!([{"error": "DXFStructureError"}]);
+    }
+    let group = structure.subclasses.remove(1);
+    // Drop the leading 100 marker; first payload tag is the 280
+    // cloning flag (R2000+). Without it the whole payload is raw tags
+    // like the oracle's start_index fallback.
+    let mut payload = group.as_slice();
+    if let Some((first, tail)) = payload.split_first() {
+        if let dxf_codec::text::CompiledItem::Tag(t) = first {
+            if t.code == 100 {
+                payload = tail;
+            }
+        }
+    }
+    let mut raw: Vec<Value> = Vec::new();
+    let mut cloning: Option<Value> = None;
+    let mut rest = payload;
+    if let Some((first, tail)) = rest.split_first() {
+        if let dxf_codec::text::CompiledItem::Tag(t) = first {
+            if t.code == 280 {
+                cloning = Some(t.value.to_json());
+                rest = tail;
+            }
+        }
+    }
+    raw = rest.iter().map(|t| t.to_json()).collect();
+    let mut entity = Entity::load(
+        &def.dxftype,
+        def.schema.clone(),
+        &std::collections::HashMap::new(),
+        &structure,
+    );
+    if let Some(v) = cloning {
+        entity.ns.unprotected_set("cloning", v);
+    }
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_xrecord_step(&mut entity, &raw, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_xrecord_step(
+    entity: &mut dxf_entity::entity::Entity,
+    raw: &[Value],
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => Ok(json!({
+                "cloning": opt_attr(entity, "cloning"),
+                // Verbatim triples like freeze_tags (packed vertices
+                // stay ["vertex", ...]); export scalar-expands.
+                "raw": raw,
+            })),
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                // Cloning is written explicitly below; skip it in the
+                // generic pass to avoid the default leaking twice.
+                let mut tags = entity
+                    .export_without(&def.subclasses, &["cloning"], writer_version, true)
+                    .map_err(|e| e)?;
+                if tags.is_empty() {
+                    return Ok(Value::Array(tags));
+                }
+                // Oracle order: marker, 280 cloning (default forced),
+                // raw tags with packed vertices scalar-expanded.
+                let cloning = entity
+                    .ns
+                    .attr("cloning")
+                    .ok()
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(1);
+                let mut payload = vec![json!(["tag", 280, cloning])];
+                payload.extend(expand_vertices(raw));
+                match tags.iter().position(|t| {
+                    t.as_array().map(|a| {
+                        a.first() == Some(&json!("tag"))
+                            && a.get(1).and_then(|v| v.as_i64()) == Some(1001)
+                    }).unwrap_or(false)
+                }) {
+                    Some(p) => {
+                        let mut tail = tags.split_off(p);
+                        tags.extend(payload);
+                        tags.append(&mut tail);
+                    }
+                    None => tags.extend(payload),
+                }
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown xrecord op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+/// Expand packed ["vertex", code, coords] triples to scalar
+/// code/code+10/code+20 tags (DxfVertex dxftags order); other triples
+/// pass through unchanged.
+fn expand_vertices(raw: &[Value]) -> Vec<Value> {
+    raw.iter()
+        .flat_map(|t| {
+            let is_vertex = t.as_array().map(|a| {
+                a.first() == Some(&json!("vertex"))
+            }).unwrap_or(false);
+            if !is_vertex {
+                return vec![t.clone()];
+            }
+            let a = t.as_array().cloned().unwrap_or_default();
+            let code = a.get(1).and_then(|v| v.as_i64()).unwrap_or(0);
+            let coords: Vec<f64> = a
+                .get(2)
+                .and_then(|v| v.as_array())
+                .map(|xs| xs.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect())
+                .unwrap_or_default();
+            coords
+                .iter()
+                .enumerate()
+                .map(|(i, x)| json!(["tag", code + 10 * i as i64, x]))
+                .collect()
+        })
+        .collect()
+}
+
+fn run_sortents_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // SORTENTSTABLE keeps 331/5 redraw pairs in load order as side
+    // storage; block_record_handle loads into the namespace. A
+    // misplaced pair is a structure error like the oracle.
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let mut structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        if structure.subclasses.len() < 2 {
+            return json!([{"error": "DXFStructureError"}]);
+        }
+        let group = structure.subclasses.remove(1);
+        // Drop the leading 100 marker; optional leading 330 is the
+        // block_record_handle like the oracle's fast loader.
+        let mut payload = group.as_slice();
+        if let Some((first, tail)) = payload.split_first() {
+            if let dxf_codec::text::CompiledItem::Tag(t) = first {
+                if t.code == 100 {
+                    payload = tail;
+                }
+            }
+        }
+        let mut items = payload.iter().peekable();
+        // Optional leading 330 block_record_handle.
+        let mut blk: Option<Value> = None;
+        if let Some(dxf_codec::text::CompiledItem::Tag(t)) = items.peek() {
+            if t.code == 330 {
+                blk = Some(t.value.to_json());
+                items.next();
+            }
+        }
+        let collected: Vec<_> = items.collect();
+        let mut i = 0;
+        while i < collected.len() {
+            let code_of = |item: &dxf_codec::text::CompiledItem| match item {
+                dxf_codec::text::CompiledItem::Tag(t) => t.code,
+                dxf_codec::text::CompiledItem::Vertex(v) => v.code,
+                dxf_codec::text::CompiledItem::Binary(b) => b.code,
+            };
+            let str_of = |item: &dxf_codec::text::CompiledItem| match item {
+                dxf_codec::text::CompiledItem::Tag(t) => match &t.value {
+                    dxf_codec::tag::TagValue::Str(s) => s.clone(),
+                    dxf_codec::tag::TagValue::Int(n) => n.to_string(),
+                    dxf_codec::tag::TagValue::Float(x) => x.to_string(),
+                },
+                _ => String::new(),
+            };
+            if i + 1 >= collected.len()
+                || code_of(collected[i]) != 331
+                || code_of(collected[i + 1]) != 5
+            {
+                return json!([{"error": "DXFStructureError"}]);
+            }
+            pairs.push((str_of(collected[i]), str_of(collected[i + 1])));
+            i += 2;
+        }
+        let mut entity = Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure);
+        if let Some(v) = blk {
+            entity.ns.unprotected_set("block_record_handle", v);
+        }
+        entity
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let ref_pairs = pairs;
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_sortents_step(&mut entity, &ref_pairs, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_sortents_step(
+    entity: &mut dxf_entity::entity::Entity,
+    pairs: &[(String, String)],
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => Ok(json!({
+                "block_record_handle": opt_attr(entity, "block_record_handle"),
+                "table": pairs.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>(),
+            })),
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                // Block handle is written explicitly below; skip it
+                // in the generic pass like the xrecord cloning flag.
+                let mut tags = entity
+                    .export_without(&def.subclasses, &["block_record_handle"], writer_version, true)
+                    .map_err(|e| e)?;
+                if tags.is_empty() {
+                    return Ok(Value::Array(tags));
+                }
+                // Oracle order: marker, 330 block handle, 331/5 pairs.
+                let blk = opt_attr(entity, "block_record_handle");
+                let mut payload = vec![json!(["tag", 330, blk])];
+                for (a, b) in pairs {
+                    payload.push(json!(["tag", 331, a]));
+                    payload.push(json!(["tag", 5, b]));
+                }
+                match tags.iter().position(|t| {
+                    t.as_array().map(|a| {
+                        a.first() == Some(&json!("tag"))
+                            && a.get(1).and_then(|v| v.as_i64()) == Some(1001)
+                    }).unwrap_or(false)
+                }) {
+                    Some(p) => {
+                        let mut tail = tags.split_off(p);
+                        tags.extend(payload);
+                        tags.append(&mut tail);
+                    }
+                    None => tags.extend(payload),
+                }
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown sortents op: {op}")),
         }
     })();
     match outcome {

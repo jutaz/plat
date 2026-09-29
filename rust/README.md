@@ -194,6 +194,11 @@ same cases; pytest asserts equality. No test logic is ever forked.
 - The `tablestyle` runner arm covers TABLESTYLE (no registered oracle
   class: generic DXFTagStorage keeps every subclass as opaque
   verbatim triples re-emitted in order after the object head).
+- The `xrecord` runner arm covers XRECORD (cloning scalar + raw tag
+  run with packed vertices scalar-expanded at export, R2000 gate,
+  missing-subclass structure error); the `sortents` arm covers
+  SORTENTSTABLE (block_record_handle + 331/5 redraw pairs in load
+  order, R2000 gate).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT
