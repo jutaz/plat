@@ -9144,6 +9144,216 @@
           "writer_version": "AC1021"
         }
       ]
+    },
+    {
+      "id": "block-new",
+      "ty": "block",
+      "dxftype": "BLOCK",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "layer": {
+          "code": 8,
+          "default": "0",
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_layer_name",
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "paperspace": {
+          "code": 67,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "name": {
+          "code": 2,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_block_name",
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "description": {
+          "code": 4,
+          "default": "",
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1015"
+        },
+        "flags": {
+          "code": 70,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "base_point": {
+          "code": 10,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "any_point",
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "xref_path": {
+          "code": 1,
+          "default": "",
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "2": "name",
+        "4": "description",
+        "70": "flags",
+        "10": "base_point",
+        "1": "xref_path",
+        "8": "layer",
+        "67": "paperspace"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbEntity",
+          "attrs": [
+            "layer",
+            "paperspace"
+          ]
+        },
+        {
+          "marker": "AcDbBlockBegin",
+          "attrs": [
+            "name",
+            "description",
+            "flags",
+            "base_point",
+            "xref_path"
+          ]
+        }
+      ],
+      "text": "0\nBLOCK\n5\n0\n330\n0\n8\n0\n2\nMyBlk\n70\n4\n10\n1.0\n20\n2.0\n30\n3.0\n3\nMyBlk\n1\nP\n",
+      "dxfattribs": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ]
+    },
+    {
+      "id": "endblk-new",
+      "ty": "endblk",
+      "dxftype": "ENDBLK",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "layer": {
+          "code": 8,
+          "default": "0",
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_layer_name",
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "paperspace": {
+          "code": 67,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "8": "layer",
+        "67": "paperspace"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbEntity",
+          "attrs": [
+            "layer",
+            "paperspace"
+          ]
+        },
+        {
+          "marker": "AcDbBlockEnd",
+          "attrs": []
+        }
+      ],
+      "text": "0\nENDBLK\n5\n0\n330\n0\n8\nWalls\n",
+      "dxfattribs": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ]
     }
   ]
 }

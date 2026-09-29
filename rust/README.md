@@ -263,6 +263,13 @@ same cases; pytest asserts equality. No test logic is ever forked.
   R2000 gate); the `largeradial` arm covers
   LARGE_RADIAL_DIMENSION (generic load, no dimtype versioning,
   R2004 gate).
+- The `block` runner arm covers BLOCK (hand-rolled oracle order:
+  presence-gated hardcoded (67, 1), forced layer/name/flags/base,
+  internal (3, name) mirror, xref_path forced even when empty,
+  description optional + R2000-gated, R12 *Model_Space swap, DXF12
+  with no gate); the `endblk` arm covers ENDBLK (AcDbBlockEnd
+  marker + layer, same paperspace quirk); the `seqend` arm covers
+  SEQEND (no extra marker, generic full AcDbEntity gfx export).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

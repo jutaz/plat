@@ -3118,6 +3118,90 @@ def _tabledim_objects_cases():
     ]
 
 
+def _blockseq_objects_cases():
+    from ezdxf.entities.block import (
+        acdb_block_begin,
+        acdb_block_begin_group_codes,
+    )
+    from ezdxf.entities.block import acdb_entity as block_acdb_entity
+    from ezdxf.entities.block import (
+        acdb_entity_group_codes as block_entity_codes,
+    )
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+
+    def schema_for(mod_defs, names):
+        defs = DXFAttributes(base_class, *mod_defs)
+        schema = {}
+        for name in ["handle", "owner"] + names:
+            dxfattrib = defs.get(name)
+            assert dxfattrib is not None, name
+            fixer = dxfattrib.fixer
+            fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+            fixer_kind = {
+                "_return_default": "default",
+                "fix_lineweight": "lineweight",
+            }.get(fixer_kind, fixer_kind)
+            validator = dxfattrib.validator
+            validator_name = (
+                None if validator is None else getattr(validator, "__name__", None)
+            )
+            schema[name] = {
+                "code": dxfattrib.code,
+                "default": _freeze_tables_default(dxfattrib.default),
+                "optional": bool(dxfattrib.optional),
+                "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+                "validator": validator_name,
+                "fixer": fixer_kind,
+                "dxfversion": dxfattrib.dxfversion,
+            }
+        return schema
+
+    block_attrs = ["name", "description", "flags", "base_point", "xref_path"]
+    block_codes = {str(k): v for k, v in acdb_block_begin_group_codes.items()}
+    for k, v in block_entity_codes.items():
+        block_codes.setdefault(str(k), v)
+    return [
+        {
+            "id": "block-new",
+            "ty": "block",
+            "dxftype": "BLOCK",
+            "schema": schema_for(
+                [block_acdb_entity, acdb_block_begin],
+                ["layer", "paperspace"] + block_attrs,
+            ),
+            "mapping": block_codes,
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbEntity", "attrs": ["layer", "paperspace"]},
+                {"marker": "AcDbBlockBegin", "attrs": block_attrs},
+            ],
+            "text": (
+                "0\nBLOCK\n5\n0\n330\n0\n8\n0\n2\nMyBlk\n70\n4\n"
+                "10\n1.0\n20\n2.0\n30\n3.0\n3\nMyBlk\n1\nP\n"
+            ),
+            "dxfattribs": None,
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+        {
+            "id": "endblk-new",
+            "ty": "endblk",
+            "dxftype": "ENDBLK",
+            "schema": schema_for([block_acdb_entity], ["layer", "paperspace"]),
+            "mapping": {
+                str(k): v for k, v in block_entity_codes.items()
+            },
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbEntity", "attrs": ["layer", "paperspace"]},
+                {"marker": "AcDbBlockEnd", "attrs": []},
+            ],
+            "text": "0\nENDBLK\n5\n0\n330\n0\n8\nWalls\n",
+            "dxfattribs": None,
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+    ]
+
+
 def _tablestyle_objects_cases():
     # TABLESTYLE has no registered oracle class: generic DXFTagStorage
     # keeps every subclass as opaque verbatim triples. Empty schema
@@ -3421,6 +3505,7 @@ CASES_TABLES = (
     + _mstyle_objects_cases() + _filter_objects_cases()
     + _imagedef_objects_cases() + _miscobj_objects_cases()
     + _acis_objects_cases() + _tabledim_objects_cases()
+    + _blockseq_objects_cases()
 )
 
 

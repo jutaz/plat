@@ -160,6 +160,9 @@ fn run_case(case: &Value) -> Value {
         "tablehead" => run_tablehead_case(case),
         "arcdim" => run_arcdim_case(case),
         "largeradial" => run_largeradial_case(case),
+        "block" => run_block_case(case),
+        "endblk" => run_endblk_case(case),
+        "seqend" => run_line_case(case, run_seqend_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
     };
@@ -7497,6 +7500,228 @@ fn run_acis_step(
                 Ok(Value::Array(tags))
             }
             _ => Err(format!("unknown acis op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_block_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // BLOCK: hand-rolled oracle order. Paperspace presence-gated
+    // hardcoded (67, 1); layer forced; name/flags/base forced; the
+    // internal (3, name) mirror always written; xref_path forced even
+    // when empty; description optional + R2000-gated. R12 swaps
+    // *Model_Space <-> $Model_Space and drops markers/owner.
+    let text = match case.get("text").and_then(|v| v.as_str()) {
+        Some(t) => t,
+        None => return json!({"error": "ValueError"}),
+    };
+    let structure = match dxf_codec::text::compile_text(text)
+        .map_err(|e| e.to_string())
+        .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+    {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e}),
+    };
+    let entity = Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure);
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_block_step(&mut entity.clone(), &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_block_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let mut view = serde_json::Map::new();
+                for name in ["layer", "name", "description", "flags", "base_point", "xref_path"] {
+                    view.insert(name.to_string(), opt_attr(entity, name));
+                }
+                view.insert("paperspace".to_string(), opt_attr(entity, "paperspace"));
+                view.insert("has_paperspace".to_string(), json!(entity.ns.hasattr("paperspace")));
+                Ok(Value::Object(view))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let modern = writer_version > pipeline::DXF12;
+                let handle = entity.ns.attr("handle").unwrap_or(Value::Null);
+                let owner = entity.ns.get("owner", Value::Null).unwrap_or(Value::Null);
+                let owner = if owner.is_null() { json!("0") } else { owner };
+                let layer = entity.ns.attr("layer").ok().and_then(|v| v.as_str().map(|s| s.to_string())).unwrap_or("0".to_string());
+                let mut name = entity.ns.attr("name").ok().and_then(|v| v.as_str().map(|s| s.to_string())).unwrap_or("None".to_string());
+                if !modern {
+                    // R12 space-name swap like the oracle.
+                    if name.to_lowercase() == "*model_space" {
+                        name = "$Model_Space".to_string();
+                    } else if name.to_lowercase() == "*paper_space" {
+                        name = "$Paper_Space".to_string();
+                    }
+                }
+                let flags: i64 = entity.ns.attr("flags").ok().and_then(|v| v.as_i64()).unwrap_or(0);
+                let base = entity.ns.attr("base_point").unwrap_or(json!([0.0, 0.0, 0.0]));
+                let bx = base.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let by = base.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let bz = base.get(2).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                let xref = entity.ns.attr("xref_path").ok().and_then(|v| v.as_str().map(|s| s.to_string())).unwrap_or("".to_string());
+                let desc = entity.ns.attr("description").ok().and_then(|v| v.as_str().map(|s| s.to_string())).unwrap_or("".to_string());
+                let mut tags = vec![json!(["tag", 0, "BLOCK"]), json!(["tag", 5, handle])];
+                if modern {
+                    tags.push(json!(["tag", 330, owner]));
+                    tags.push(json!(["tag", 100, "AcDbEntity"]));
+                }
+                if entity.ns.hasattr("paperspace") {
+                    tags.push(json!(["tag", 67, 1]));
+                }
+                tags.push(json!(["tag", 8, layer]));
+                if modern {
+                    tags.push(json!(["tag", 100, "AcDbBlockBegin"]));
+                }
+                tags.push(json!(["tag", 2, name.clone()]));
+                tags.push(json!(["tag", 70, flags]));
+                tags.push(json!(["tag", 10, bx]));
+                tags.push(json!(["tag", 20, by]));
+                tags.push(json!(["tag", 30, bz]));
+                tags.push(json!(["tag", 3, name]));
+                tags.push(json!(["tag", 1, xref]));
+                if modern && !desc.is_empty() {
+                    tags.push(json!(["tag", 4, desc]));
+                }
+                // XDATA tail like the generic path.
+                for (_, group) in &entity.xdata {
+                    tags.extend(group.iter().map(|t| t.to_json()));
+                }
+                let _ = def;
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown block op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_endblk_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    let text = match case.get("text").and_then(|v| v.as_str()) {
+        Some(t) => t,
+        None => return json!({"error": "ValueError"}),
+    };
+    let structure = match dxf_codec::text::compile_text(text)
+        .map_err(|e| e.to_string())
+        .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+    {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e}),
+    };
+    let entity = Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure);
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_endblk_step(&mut entity.clone(), s))
+        .collect();
+    json!(results)
+}
+
+fn run_endblk_step(
+    entity: &mut dxf_entity::entity::Entity,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => Ok(json!({
+                "layer": opt_attr(entity, "layer"),
+                "paperspace": opt_attr(entity, "paperspace"),
+                "has_paperspace": entity.ns.hasattr("paperspace"),
+            })),
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let modern = writer_version > pipeline::DXF12;
+                let handle = entity.ns.attr("handle").unwrap_or(Value::Null);
+                let owner = entity.ns.get("owner", Value::Null).unwrap_or(Value::Null);
+                let owner = if owner.is_null() { json!("0") } else { owner };
+                let layer = entity.ns.attr("layer").ok().and_then(|v| v.as_str().map(|s| s.to_string())).unwrap_or("0".to_string());
+                let mut tags = vec![json!(["tag", 0, "ENDBLK"]), json!(["tag", 5, handle])];
+                if modern {
+                    tags.push(json!(["tag", 330, owner]));
+                    tags.push(json!(["tag", 100, "AcDbEntity"]));
+                }
+                if entity.ns.hasattr("paperspace") {
+                    tags.push(json!(["tag", 67, 1]));
+                }
+                tags.push(json!(["tag", 8, layer]));
+                if modern {
+                    tags.push(json!(["tag", 100, "AcDbBlockEnd"]));
+                }
+                for (_, group) in &entity.xdata {
+                    tags.extend(group.iter().map(|t| t.to_json()));
+                }
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown endblk op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_seqend_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    // SEQEND: no extra marker — base head + full AcDbEntity gfx
+    // attrs in payload (oracle) order via the generic export.
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let mut view = serde_json::Map::new();
+                for name in def.subclasses.iter().flat_map(|s| s.attrs.iter()) {
+                    view.insert(name.clone(), opt_attr(entity, name));
+                }
+                view.insert("has_paperspace".to_string(), json!(entity.ns.hasattr("paperspace")));
+                Ok(Value::Object(view))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown seqend op: {op}")),
         }
     })();
     match outcome {
