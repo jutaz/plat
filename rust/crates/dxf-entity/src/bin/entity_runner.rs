@@ -113,6 +113,7 @@ fn run_case(case: &Value) -> Value {
         "light" => run_line_case(case, run_light_step),
         "image" => run_image_case(case),
         "wipeout" => run_image_case(case),
+        "underlay" => run_underlay_case(case),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -2119,6 +2120,164 @@ fn run_image_step(
                 }))
             }
             _ => Err(format!("unknown image op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_underlay_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // UNDERLAY carries its clipping boundary outside the namespace as
+    // raw 11-tag values (3D like the oracle). <2 points reset to empty.
+    let mut boundary: Vec<(f64, f64, f64)> = Vec::new();
+    let marker = case.get("marker").and_then(|v| v.as_str()).unwrap_or("AcDbUnderlayReference");
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let mut structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        if let Some(pos) = structure.subclasses.iter().position(|s| {
+            s.first().map(|t| match t {
+                dxf_codec::text::CompiledItem::Tag(tag) => {
+                    tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == marker)
+                }
+                _ => false,
+            }).unwrap_or(false)
+        }) {
+            // Fold 11/21/31 boundary tags out of the generic load stream.
+            let group = structure.subclasses[pos].clone();
+            boundary = graphic::underlay_boundary_from_tags(&group);
+            structure.subclasses[pos] = group
+                .into_iter()
+                .filter(|item| match item {
+                    dxf_codec::text::CompiledItem::Tag(t) => t.code != 11 && t.code != 21 && t.code != 31,
+                    dxf_codec::text::CompiledItem::Vertex(v) => v.code != 11,
+                    _ => true,
+                })
+                .collect();
+            if boundary.len() < 2 {
+                boundary.clear();
+            }
+        }
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        // Fresh entities start with an empty boundary; an explicit
+        // boundary sets the clipping flag like set_boundary_path does.
+        if let Some(b) = case.get("boundary").and_then(|v| v.as_array()) {
+            for p in b {
+                let n: Vec<f64> = p.as_array().expect("point").iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();
+                boundary.push((
+                    n.first().copied().unwrap_or(0.0),
+                    n.get(1).copied().unwrap_or(0.0),
+                    n.get(2).copied().unwrap_or(0.0),
+                ));
+            }
+            if !boundary.is_empty() {
+                let flags: i64 = entity.ns.attr("flags").ok().and_then(|v| v.as_i64()).unwrap_or(0);
+                entity.ns.unprotected_set("flags", json!(flags | 1));
+            }
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_underlay_step(&mut entity, &mut boundary, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_underlay_step(
+    entity: &mut dxf_entity::entity::Entity,
+    boundary: &mut Vec<(f64, f64, f64)>,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "insert": get("insert")?,
+                    "scale_x": get("scale_x")?,
+                    "scale_y": get("scale_y")?,
+                    "rotation": get("rotation")?,
+                    "flags": get("flags")?,
+                    "contrast": get("contrast")?,
+                    "n_boundary": json!(boundary.len() as i64),
+                    "boundary": boundary.iter().map(|(x, y, z)| json!([x, y, z])).collect::<Vec<_>>(),
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                // Boundary tags append after the AcDbUnderlayReference
+                // attrs, like the oracle export_boundary_path.
+                let mut tags = entity
+                    .export_without(&def.subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                tags.extend(graphic::underlay_boundary_to_tags(boundary));
+                Ok(Value::Array(tags))
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                let num = |key: &str| -> f64 {
+                    entity.ns.attr(key).ok().and_then(|v| v.as_f64()).unwrap_or(0.0)
+                };
+                let state = graphic::InsertState {
+                    insert: json_vec(&entity.ns.attr("insert").map_err(|e| e.to_string())?),
+                    scale: [num("scale_x"), num("scale_y"), num("scale_z")],
+                    rotation: num("rotation"),
+                    extrusion: json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?),
+                };
+                let t = graphic::transform_insert(state, &m).map_err(|_| "InsertTransformationError")?;
+                entity.ns.unprotected_set("insert", json!([t.insert.x, t.insert.y, t.insert.z]));
+                entity.ns.unprotected_set("scale_x", json!(t.scale[0]));
+                entity.ns.unprotected_set("scale_y", json!(t.scale[1]));
+                entity.ns.unprotected_set("scale_z", json!(t.scale[2]));
+                entity.ns.unprotected_set("rotation", json!(t.rotation));
+                entity.ns.unprotected_set("extrusion", json!([t.extrusion.x, t.extrusion.y, t.extrusion.z]));
+                Ok(json!({
+                    "insert": entity.ns.attr("insert").unwrap_or(Value::Null),
+                    "scale_x": entity.ns.attr("scale_x").unwrap_or(Value::Null),
+                    "scale_y": entity.ns.attr("scale_y").unwrap_or(Value::Null),
+                    "rotation": entity.ns.attr("rotation").unwrap_or(Value::Null),
+                    "extrusion": entity.ns.attr("extrusion").unwrap_or(Value::Null),
+                }))
+            }
+            _ => Err(format!("unknown underlay op: {op}")),
         }
     })();
     match outcome {

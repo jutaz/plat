@@ -40,6 +40,8 @@ pub enum ValidatorKind {
     Valignment,
     TextGenFlag,
     OneLineText,
+    ContrastRange,
+    FadeRange,
 }
 
 impl ValidatorKind {
@@ -73,6 +75,8 @@ impl ValidatorKind {
             "valign:0:4" => Some(Self::Valignment),
             "textgen:0,2,4,6" => Some(Self::TextGenFlag),
             "is_valid_one_line_text" => Some(Self::OneLineText),
+            "intrange:20:101" => Some(Self::ContrastRange),
+            "intrange:0:81" => Some(Self::FadeRange),
             _ => None,
         }
     }
@@ -121,6 +125,10 @@ impl ValidatorKind {
             Self::PctRange => v::is_in_integer_range(value, 0, 101),
             // is_one_of({1, 2}) for clipping_boundary_type.
             Self::ClipBoundary => Ok(v::is_one_of(value, &[1, 2])),
+            // is_in_integer_range(20, 101) / fit range for UNDERLAY contrast.
+            Self::ContrastRange => v::is_in_integer_range(value, 20, 101),
+            // is_in_integer_range(0, 81) / fit range for UNDERLAY fade.
+            Self::FadeRange => v::is_in_integer_range(value, 0, 81),
             // is_not_negative / is_greater_or_equal_zero: v >= 0.
             Self::NotNegative => v::is_not_negative(value),
             Self::NotNullVector => match value {
@@ -157,6 +165,8 @@ impl FixerKind {
             "fix_text" => Some(Self::FixText),
             "int_bool" => Some(Self::IntBool),
             "pctrange:0:101" => Some(Self::FitIntRange(0, 101)),
+            "fitint:20:101" => Some(Self::FitIntRange(20, 101)),
+            "fitint:0:81" => Some(Self::FitIntRange(0, 81)),
             "floatrange:0.25:4.0" => Some(Self::FitFloatRange(0.25, 4.0)),
             _ => None,
         }

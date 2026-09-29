@@ -1864,6 +1864,57 @@ pub fn image_boundary_to_tags(boundary: &[(f64, f64)]) -> Vec<serde_json::Value>
     out
 }
 
+/// UNDERLAY boundary path: raw 3D values like the oracle stores them
+/// (`tag.value` for code 11), exported as 11/21 pairs.
+pub fn underlay_boundary_from_tags(items: &[dxf_codec::text::CompiledItem]) -> Vec<(f64, f64, f64)> {
+    use dxf_codec::text::CompiledItem;
+    let mut out = Vec::new();
+    let mut cur = (0.0f64, 0.0f64, 0.0f64);
+    let mut have = false;
+    for item in items {
+        match item {
+            CompiledItem::Tag(t) if t.code == 11 => {
+                if have {
+                    out.push(cur);
+                }
+                cur = (hatch_num(&t.value), 0.0, 0.0);
+                have = true;
+            }
+            CompiledItem::Tag(t) if t.code == 21 => {
+                cur.1 = hatch_num(&t.value);
+            }
+            CompiledItem::Tag(t) if t.code == 31 => {
+                cur.2 = hatch_num(&t.value);
+            }
+            CompiledItem::Vertex(v) if v.code == 11 => {
+                out.push((
+                    v.coords.first().copied().unwrap_or(0.0),
+                    v.coords.get(1).copied().unwrap_or(0.0),
+                    v.coords.get(2).copied().unwrap_or(0.0),
+                ));
+                have = false;
+            }
+            _ => {}
+        }
+    }
+    if have {
+        out.push(cur);
+    }
+    out
+}
+
+/// Mirrors `Underlay.export_boundary_path`: 11/21 pairs (`vertex[:2]`).
+pub fn underlay_boundary_to_tags(boundary: &[(f64, f64, f64)]) -> Vec<serde_json::Value> {
+    use dxf_codec::tag::{DxfTag, TagValue};
+    use dxf_codec::text::CompiledItem;
+    let mut out = Vec::new();
+    for (x, y, _) in boundary {
+        out.push(CompiledItem::Tag(DxfTag::new(11, TagValue::Float(*x))).to_json());
+        out.push(CompiledItem::Tag(DxfTag::new(21, TagValue::Float(*y))).to_json());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -1728,6 +1728,95 @@ CASES_WIPEOUT = [
 ]
 
 
+def _underlay_schema() -> dict:
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dxfgfx import acdb_entity
+    from ezdxf.entities.underlay import acdb_underlay
+
+    names = [
+        "handle", "owner", "layer", "color", "linetype", "paperspace",
+        "material_handle", "lineweight", "ltscale", "invisible", "true_color",
+        "color_name", "transparency", "plotstyle_enum", "plotstyle_handle",
+        "shadow_mode", "visualstyle_handle", "underlay_def_handle", "insert",
+        "scale_x", "scale_y", "scale_z", "rotation", "extrusion", "flags",
+        "contrast", "fade",
+    ]
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    underlay_attrs = [
+        "underlay_def_handle", "insert", "scale_x", "scale_y", "scale_z",
+        "rotation", "extrusion", "flags", "contrast", "fade",
+    ]
+    defs = DXFAttributes(base_class, acdb_entity, acdb_underlay)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": (
+                [dxfattrib.default.x, dxfattrib.default.y, dxfattrib.default.z]
+                if hasattr(dxfattrib.default, "x")
+                else dxfattrib.default
+            ),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    from ezdxf.entities.dxfgfx import acdb_entity_group_codes
+    from ezdxf.entities.underlay import acdb_underlay_group_codes
+    merged = {}
+    for m in (acdb_entity_group_codes, acdb_underlay_group_codes):
+        for code, name in m.items():
+            merged.setdefault(code, name)
+    return schema, dict(merged), entity_attrs, underlay_attrs
+
+
+_UNDERLAY_SCHEMA, _UNDERLAY_MAPPING, _UNDERLAY_ENTITY_ATTRS, _UNDERLAY_ATTRS = _underlay_schema()
+
+
+def _underlay_case(id, dxfattribs, boundary, steps):
+    return {
+        "id": id,
+        "ty": "underlay",
+        "dxftype": "PDFUNDERLAY",
+        "marker": "AcDbUnderlayReference",
+        "schema": _UNDERLAY_SCHEMA,
+        "mapping": {str(k): v for k, v in _UNDERLAY_MAPPING.items()},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": _UNDERLAY_ENTITY_ATTRS},
+            {"marker": "AcDbUnderlayReference", "attrs": _UNDERLAY_ATTRS},
+        ],
+        "text": None,
+        "dxfattribs": dxfattribs,
+        "boundary": boundary,
+        "steps": steps,
+    }
+
+
+CASES_UNDERLAY = [
+    _underlay_case(
+        "load-placement",
+        {"insert": [1, 2, 0], "scale_x": 1, "scale_y": 2, "rotation": 30},
+        [[0, 0, 0], [10, 0, 0]],
+        [{"op": "attrs"}, {"op": "export", "writer_version": "AC1015"}],
+    ),
+]
+
+
 def _solid_case(id, dxftype, text, dxfattribs, steps):
     return {
         "id": id,
@@ -1853,6 +1942,7 @@ def main() -> None:
     (fixtures / "light.json").write_text(json.dumps({"cases": CASES_LIGHT}, indent=2) + "\n")
     (fixtures / "image.json").write_text(json.dumps({"cases": CASES_IMAGE}, indent=2) + "\n")
     (fixtures / "wipeout.json").write_text(json.dumps({"cases": CASES_WIPEOUT}, indent=2) + "\n")
+    (fixtures / "underlay.json").write_text(json.dumps({"cases": CASES_UNDERLAY}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

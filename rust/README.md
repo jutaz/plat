@@ -116,6 +116,10 @@ same cases; pytest asserts equality. No test logic is ever forked.
   `is_point2d` schema flag. WIPEOUT reuses the arm with the
   AcDbWipeout marker plus the oracle `_reset_handles` behavior
   (both handles forced to "0" at export).
+- The `underlay` runner arm carries the raw 11-tag boundary in side
+  storage (3D values like the oracle, exported as 11/21 pairs, <2
+  points reset to empty) and reuses `transform_insert` for the
+  INSERT-system remap.
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT
