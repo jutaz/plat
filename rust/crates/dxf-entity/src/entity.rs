@@ -215,6 +215,7 @@ impl Entity {
             "IDBUFFER" | "DICTIONARYVAR" | "GROUP" => "AC1015",
             "RASTERVARIABLES" => "AC1015",
             "VISUALSTYLE" => "AC1015",
+            "MLEADERSTYLE" | "MLINESTYLE" => "AC1015",
             _ => DXF12,
         }
     }

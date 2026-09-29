@@ -217,6 +217,10 @@ same cases; pytest asserts equality. No test logic is ever forked.
   validators, optional 291-anchored acad xdata tail as opaque side
   storage, None tail for fresh entities, R2000 gate, missing-subclass
   structure error).
+- The `mleaderstyle` runner arm covers MLEADERSTYLE (46 flat scalars
+  in definition order, map-built attrs view, R2000 gate); the
+  `mlinestyle` arm covers MLINESTYLE (6 scalars + 71-counted 49/62/6
+  element triples as side storage, R2000 gate).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

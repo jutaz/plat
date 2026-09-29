@@ -2481,6 +2481,98 @@ def _visualstyle_objects_cases():
     ]
 
 
+def _mstyle_objects_cases():
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.mleader import (
+        acdb_mleader_style,
+        acdb_mleader_style_group_codes,
+    )
+    from ezdxf.entities.mline import acdb_mline_style, acdb_mline_style_group_codes
+
+    mls_attrs = [
+        "unknown1", "content_type", "draw_mleader_order_type",
+        "draw_leader_order_type", "max_leader_segments_points",
+        "first_segment_angle_constraint", "second_segment_angle_constraint",
+        "leader_type", "leader_line_color", "leader_linetype_handle",
+        "leader_lineweight", "has_landing", "landing_gap_size", "has_dogleg",
+        "dogleg_length", "name", "arrow_head_handle", "arrow_head_size",
+        "default_text_content", "text_style_handle",
+        "text_left_attachment_type", "text_angle_type", "text_alignment_type",
+        "text_right_attachment_type", "text_color", "char_height",
+        "has_text_frame", "text_align_always_left", "align_space",
+        "has_block_scaling", "block_record_handle", "block_color",
+        "block_scale_x", "block_scale_y", "block_scale_z",
+        "has_block_rotation", "block_rotation", "block_connection_type",
+        "scale", "overwrite_property_value", "is_annotative",
+        "break_gap_size", "text_attachment_direction",
+        "text_bottom_attachment_type", "text_top_attachment_type",
+        "unknown2",
+    ]
+    ms_attrs = [
+        "name", "flags", "description", "fill_color", "start_angle",
+        "end_angle",
+    ]
+
+    def schema_for(mod_defs, names):
+        defs = DXFAttributes(base_class, mod_defs)
+        schema = {}
+        for name in names:
+            dxfattrib = defs.get(name)
+            assert dxfattrib is not None, name
+            fixer = dxfattrib.fixer
+            fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+            fixer_kind = {"_return_default": "default"}.get(fixer_kind, fixer_kind)
+            validator = dxfattrib.validator
+            validator_name = (
+                None if validator is None else getattr(validator, "__name__", None)
+            )
+            schema[name] = {
+                "code": dxfattrib.code,
+                "default": _freeze_tables_default(dxfattrib.default),
+                "optional": bool(dxfattrib.optional),
+                "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+                "validator": validator_name,
+                "fixer": fixer_kind,
+                "dxfversion": dxfattrib.dxfversion,
+            }
+        return schema
+
+    return [
+        {
+            "id": "mleaderstyle-new",
+            "ty": "mleaderstyle",
+            "dxftype": "MLEADERSTYLE",
+            "schema": schema_for(acdb_mleader_style, ["handle", "owner"] + mls_attrs),
+            "mapping": {
+                str(k): v for k, v in acdb_mleader_style_group_codes.items()
+            },
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbMLeaderStyle", "attrs": mls_attrs},
+            ],
+            "text": None,
+            "dxfattribs": {},
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+        {
+            "id": "mlinestyle-new",
+            "ty": "mlinestyle",
+            "dxftype": "MLINESTYLE",
+            "schema": schema_for(acdb_mline_style, ["handle", "owner"] + ms_attrs),
+            "mapping": {
+                str(k): v for k, v in acdb_mline_style_group_codes.items()
+            },
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbMlineStyle", "attrs": ms_attrs},
+            ],
+            "text": None,
+            "dxfattribs": {},
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+    ]
+
+
 def _tablestyle_objects_cases():
     # TABLESTYLE has no registered oracle class: generic DXFTagStorage
     # keeps every subclass as opaque verbatim triples. Empty schema
@@ -2781,6 +2873,7 @@ CASES_TABLES = (
     + _acad_table_objects_cases() + _tablestyle_objects_cases()
     + _xrecord_objects_cases() + _idbuffer_objects_cases()
     + _field_objects_cases() + _visualstyle_objects_cases()
+    + _mstyle_objects_cases()
 )
 
 
