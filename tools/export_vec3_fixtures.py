@@ -1704,6 +1704,30 @@ CASES_IMAGE = [
 ]
 
 
+def _wipeout_case(id, dxfattribs, boundary, steps):
+    case = _image_case(id, dxfattribs, boundary, steps)
+    case["ty"] = "wipeout"
+    case["dxftype"] = "WIPEOUT"
+    case["marker"] = "AcDbWipeout"
+    case["subclasses"] = [
+        {"marker": None, "attrs": []},
+        {"marker": "AcDbEntity", "attrs": _IMAGE_ENTITY_ATTRS},
+        {"marker": "AcDbWipeout", "attrs": _IMAGE_ATTRS},
+    ]
+    return case
+
+
+CASES_WIPEOUT = [
+    _wipeout_case(
+        "load-placement",
+        {"insert": [1, 2, 0], "u_pixel": [4, 0, 0], "v_pixel": [0, 3, 0],
+         "image_size": [4, 3]},
+        [[-0.5, -0.5], [0.5, -0.5], [0.5, 0.5], [-0.5, 0.5]],
+        [{"op": "attrs"}, {"op": "export", "writer_version": "AC1015"}],
+    ),
+]
+
+
 def _solid_case(id, dxftype, text, dxfattribs, steps):
     return {
         "id": id,
@@ -1828,6 +1852,7 @@ def main() -> None:
     (fixtures / "helix.json").write_text(json.dumps({"cases": CASES_HELIX}, indent=2) + "\n")
     (fixtures / "light.json").write_text(json.dumps({"cases": CASES_LIGHT}, indent=2) + "\n")
     (fixtures / "image.json").write_text(json.dumps({"cases": CASES_IMAGE}, indent=2) + "\n")
+    (fixtures / "wipeout.json").write_text(json.dumps({"cases": CASES_WIPEOUT}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

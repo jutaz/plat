@@ -112,6 +112,7 @@ fn run_case(case: &Value) -> Value {
         "mline" => run_mline_case(case),
         "light" => run_line_case(case, run_light_step),
         "image" => run_image_case(case),
+        "wipeout" => run_image_case(case),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -1961,7 +1962,7 @@ fn run_image_case(case: &Value) -> Value {
         Ok(d) => d,
         Err(e) => return json!({"error": e}),
     };
-    // IMAGE carries its clipping boundary outside the namespace.
+    // IMAGE/WIPEOUT carry their clipping boundary outside the namespace.
     let mut boundary: Vec<(f64, f64)> = Vec::new();
     let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
         let mut structure = match dxf_codec::text::compile_text(text)
@@ -1971,15 +1972,16 @@ fn run_image_case(case: &Value) -> Value {
             Ok(s) => s,
             Err(e) => return json!({"error": e}),
         };
-        fn is_image(group: &Vec<dxf_codec::text::CompiledItem>) -> bool {
+        let marker = case.get("marker").and_then(|v| v.as_str()).unwrap_or("AcDbRasterImage");
+        fn is_image(group: &Vec<dxf_codec::text::CompiledItem>, marker: &str) -> bool {
             group.first().map(|t| match t {
                 dxf_codec::text::CompiledItem::Tag(tag) => {
-                    tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == "AcDbRasterImage")
+                    tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == marker)
                 }
                 _ => false,
             }).unwrap_or(false)
         }
-        if let Some(pos) = structure.subclasses.iter().position(|s| is_image(s)) {
+        if let Some(pos) = structure.subclasses.iter().position(|s| is_image(s, marker)) {
             // Fold 14/24 boundary tags out of the generic load stream
             // (they would misfile as elevation-like scalars).
             let group = structure.subclasses[pos].clone();
@@ -2061,6 +2063,13 @@ fn run_image_step(
                 // count_boundary_points (91) is a callback; the boundary
                 // tags splice after clipping_boundary_type (71), like the
                 // oracle export order.
+                // Wipeout._reset_handles forces both handles to "0"
+                // at export time; mirror it so fresh entities export
+                // 340/360 like the oracle.
+                if def.dxftype == "WIPEOUT" {
+                    entity.ns.unprotected_set("image_def_handle", json!("0"));
+                    entity.ns.unprotected_set("image_def_reactor_handle", json!("0"));
+                }
                 let mut tags = entity
                     .export_without(&def.subclasses, &[], writer_version, true)
                     .map_err(|e| e)?;
