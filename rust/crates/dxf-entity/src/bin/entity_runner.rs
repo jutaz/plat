@@ -102,6 +102,7 @@ fn run_case(case: &Value) -> Value {
         "shape" => run_line_case(case, run_shape_step),
         "lwpolyline" => run_lwpolyline_case(case),
         "insert" => run_line_case(case, run_insert_step),
+        "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
     };
     json!({"id": id, "value": value})
@@ -1049,6 +1050,79 @@ fn run_insert_step(
                 Ok(json!({"insert": [out.insert.x, out.insert.y, out.insert.z]}))
             }
             _ => Err(format!("unknown insert op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_attrib_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    // ATTRIB/ATTDEF share the TEXT placement core (insert, height, rotation,
+    // oblique, width, align_point, extrusion); the attribute subclass tags
+    // (tag, flags, valign-74, prompt) ride the generic export in payload
+    // order. No embedded MTEXT in these cases, so transform delegates to
+    // the TEXT path exactly like BaseAttrib.transform does.
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                let flags: i64 = get("flags")?.as_i64().ok_or("bad flags")?;
+                Ok(json!({
+                    "insert": get("insert")?,
+                    "height": get("height")?,
+                    "text": get("text")?,
+                    "tag": get("tag")?,
+                    "flags": flags,
+                    "rotation": get("rotation")?,
+                    "halign": get("halign")?,
+                    "valign": get("valign")?,
+                    "is_const": flags & 2 != 0,
+                    "is_invisible": flags & 1 != 0,
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            "set_tag" => {
+                let value = step.get("value").cloned().unwrap_or(Value::Null);
+                entity.ns_set("tag", value).map(|_| entity.ns.attr("tag").unwrap_or(Value::Null))
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                let out = graphic::transform_text(text_state(entity)?, &m);
+                apply_text_state(entity, out);
+                Ok(json!({
+                    "insert": [out.insert.x, out.insert.y, out.insert.z],
+                    "rotation": out.rotation,
+                    "height": out.height,
+                    "extrusion": [out.extrusion.x, out.extrusion.y, out.extrusion.z],
+                }))
+            }
+            "translate" => {
+                let args = step.get("args").and_then(|v| v.as_array()).expect("args");
+                let d: Vec<f64> = args.iter().map(|x| x.as_f64().expect("number")).collect();
+                let out = graphic::translate_text(text_state(entity)?, d[0], d[1], d[2]);
+                apply_text_state(entity, out);
+                Ok(json!({"insert": [out.insert.x, out.insert.y, out.insert.z]}))
+            }
+            _ => Err(format!("unknown attrib op: {op}")),
         }
     })();
     match outcome {

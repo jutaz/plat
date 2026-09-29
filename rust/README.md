@@ -71,6 +71,10 @@ same cases; pytest asserts equality. No test logic is ever forked.
   check, y-reflection sign, and OCS(uz) remap; `translate_insert` in OCS
   space), the AcDbMInsertBlock marker switch, and `is_valid_block_name`
   wired as `BlockName`.
+- The `attrib` runner arm covers ATTRIB/ATTDEF via the TEXT placement
+  core (single AcDbText + AcDbAttribute/AcDbAttributeDefinition layout,
+  valign-74 in the attribute subclass); `is_one_of({1,2,4})` wired as
+  `AttribType` for `attribute_type`.
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

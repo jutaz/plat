@@ -542,6 +542,102 @@ CASES_INSERT = [
 ]
 
 
+def _attrib_schema() -> dict:
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dxfgfx import acdb_entity
+    from ezdxf.entities.text import acdb_text
+    from ezdxf.entities.attrib import acdb_attrib
+
+    names = [
+        "handle", "owner", "layer", "color", "linetype", "paperspace",
+        "material_handle", "lineweight", "ltscale", "invisible", "true_color",
+        "color_name", "transparency", "plotstyle_enum", "plotstyle_handle",
+        "shadow_mode", "visualstyle_handle", "insert", "height", "text",
+        "rotation", "oblique", "style", "width", "text_generation_flag",
+        "halign", "align_point", "thickness", "extrusion", "valign",
+        "tag", "flags", "field_length", "lock_position", "attribute_type",
+    ]
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    text_attrs = [
+        "insert", "height", "text", "thickness", "rotation", "oblique",
+        "style", "width", "halign", "align_point", "text_generation_flag",
+        "extrusion",
+    ]
+    attrib_attrs = ["tag", "flags", "field_length", "valign", "lock_position"]
+    defs = DXFAttributes(base_class, acdb_entity, acdb_text, acdb_attrib)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+            "fix_attrib_tag": "fix_text",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": (
+                [dxfattrib.default.x, dxfattrib.default.y, dxfattrib.default.z]
+                if hasattr(dxfattrib.default, "x")
+                else dxfattrib.default
+            ),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    from ezdxf.entities.dxfgfx import acdb_entity_group_codes
+    from ezdxf.entities.text import acdb_text_group_codes
+    from ezdxf.entities.attrib import acdb_attrib_group_codes
+    merged = {}
+    for m in (acdb_entity_group_codes, acdb_text_group_codes, acdb_attrib_group_codes):
+        for code, name in m.items():
+            merged.setdefault(code, name)
+    return schema, dict(merged), entity_attrs, text_attrs, attrib_attrs
+
+
+_ATTRIB_SCHEMA, _ATTRIB_MAPPING, _ATTRIB_ENTITY_ATTRS, _ATTRIB_TEXT_ATTRS, _ATTRIB_ATTR_ATTRS = _attrib_schema()
+
+
+def _attrib_case(id, text, dxfattribs, steps):
+    return {
+        "id": id,
+        "ty": "attrib",
+        "dxftype": "ATTRIB",
+        "schema": _ATTRIB_SCHEMA,
+        "mapping": {str(k): v for k, v in _ATTRIB_MAPPING.items()},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": _ATTRIB_ENTITY_ATTRS},
+            {"marker": "AcDbText", "attrs": _ATTRIB_TEXT_ATTRS},
+            {"marker": "AcDbAttribute", "attrs": _ATTRIB_ATTR_ATTRS},
+        ],
+        "text": text,
+        "dxfattribs": dxfattribs,
+        "steps": steps,
+    }
+
+
+CASES_ATTRIB = [
+    _attrib_case(
+        "load-r2000", None, {"tag": "T1", "text": "hello"},
+        [{"op": "attrs"}, {"op": "export", "writer_version": "AC1015"}],
+    ),
+    _attrib_case(
+        "transform-scale", None, {"tag": "T1", "insert": [1, 0, 0], "height": 2.5},
+        [{"op": "transform", "matrix": [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]}],
+    ),
+]
+
+
 def _solid_case(id, dxftype, text, dxfattribs, steps):
     return {
         "id": id,
@@ -654,6 +750,7 @@ def main() -> None:
     (fixtures / "shape.json").write_text(json.dumps({"cases": CASES_SHAPE}, indent=2) + "\n")
     (fixtures / "solid.json").write_text(json.dumps({"cases": CASES_SOLID}, indent=2) + "\n")
     (fixtures / "insert.json").write_text(json.dumps({"cases": CASES_INSERT}, indent=2) + "\n")
+    (fixtures / "attrib.json").write_text(json.dumps({"cases": CASES_ATTRIB}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

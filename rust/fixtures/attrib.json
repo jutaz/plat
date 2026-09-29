@@ -1,0 +1,887 @@
+{
+  "cases": [
+    {
+      "id": "load-r2000",
+      "ty": "attrib",
+      "dxftype": "ATTRIB",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "layer": {
+          "code": 8,
+          "default": "0",
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_layer_name",
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "color": {
+          "code": 62,
+          "default": 256,
+          "optional": true,
+          "xtype": null,
+          "validator": "is_valid_aci_color",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "linetype": {
+          "code": 6,
+          "default": "BYLAYER",
+          "optional": true,
+          "xtype": null,
+          "validator": "is_valid_table_name",
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "paperspace": {
+          "code": 67,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "material_handle": {
+          "code": 347,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "lineweight": {
+          "code": 370,
+          "default": -1,
+          "optional": true,
+          "xtype": null,
+          "validator": "is_valid_lineweight",
+          "fixer": "lineweight",
+          "dxfversion": "AC1015"
+        },
+        "ltscale": {
+          "code": 48,
+          "default": 1.0,
+          "optional": true,
+          "xtype": null,
+          "validator": "is_positive",
+          "fixer": "default",
+          "dxfversion": "AC1015"
+        },
+        "invisible": {
+          "code": 60,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1015"
+        },
+        "true_color": {
+          "code": 420,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1018"
+        },
+        "color_name": {
+          "code": 430,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1018"
+        },
+        "transparency": {
+          "code": 440,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": "is_transparency",
+          "fixer": null,
+          "dxfversion": "AC1018"
+        },
+        "plotstyle_enum": {
+          "code": 380,
+          "default": 1,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "plotstyle_handle": {
+          "code": 390,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "shadow_mode": {
+          "code": 284,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "visualstyle_handle": {
+          "code": 348,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "insert": {
+          "code": 10,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "height": {
+          "code": 40,
+          "default": 2.5,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_positive",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "text": {
+          "code": 1,
+          "default": "",
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_one_line_text",
+          "fixer": "fix_one_line_text",
+          "dxfversion": "AC1009"
+        },
+        "rotation": {
+          "code": 50,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "oblique": {
+          "code": 51,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "style": {
+          "code": 7,
+          "default": "Standard",
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "width": {
+          "code": 41,
+          "default": 1,
+          "optional": true,
+          "xtype": null,
+          "validator": "is_positive",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "text_generation_flag": {
+          "code": 71,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": "_validator",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "halign": {
+          "code": 72,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": "_validator",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "align_point": {
+          "code": 11,
+          "default": null,
+          "optional": true,
+          "xtype": "point3d",
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "thickness": {
+          "code": 39,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "extrusion": {
+          "code": 210,
+          "default": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "optional": true,
+          "xtype": "point3d",
+          "validator": "is_not_null_vector",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "valign": {
+          "code": 74,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": "_validator",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "tag": {
+          "code": 2,
+          "default": "",
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_attrib_tag",
+          "fixer": "fix_text",
+          "dxfversion": "AC1009"
+        },
+        "flags": {
+          "code": 70,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "field_length": {
+          "code": 73,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "lock_position": {
+          "code": 280,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1021"
+        },
+        "attribute_type": {
+          "code": 71,
+          "default": 1,
+          "optional": true,
+          "xtype": null,
+          "validator": "_validator",
+          "fixer": "default",
+          "dxfversion": "AC1032"
+        }
+      },
+      "mapping": {
+        "8": "layer",
+        "6": "linetype",
+        "62": "color",
+        "67": "paperspace",
+        "370": "lineweight",
+        "48": "ltscale",
+        "60": "invisible",
+        "420": "true_color",
+        "430": "color_name",
+        "440": "transparency",
+        "284": "shadow_mode",
+        "347": "material_handle",
+        "348": "visualstyle_handle",
+        "380": "plotstyle_enum",
+        "390": "plotstyle_handle",
+        "10": "insert",
+        "40": "height",
+        "1": "text",
+        "50": "rotation",
+        "51": "oblique",
+        "7": "style",
+        "41": "width",
+        "71": "text_generation_flag",
+        "72": "halign",
+        "11": "align_point",
+        "38": "elevation",
+        "39": "thickness",
+        "210": "extrusion",
+        "2": "tag",
+        "70": "flags",
+        "73": "field_length",
+        "74": "valign",
+        "280": "lock_position"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbEntity",
+          "attrs": [
+            "paperspace",
+            "layer",
+            "linetype",
+            "material_handle",
+            "color",
+            "lineweight",
+            "ltscale",
+            "invisible",
+            "true_color",
+            "color_name",
+            "transparency",
+            "plotstyle_enum",
+            "plotstyle_handle",
+            "shadow_mode",
+            "visualstyle_handle"
+          ]
+        },
+        {
+          "marker": "AcDbText",
+          "attrs": [
+            "insert",
+            "height",
+            "text",
+            "thickness",
+            "rotation",
+            "oblique",
+            "style",
+            "width",
+            "halign",
+            "align_point",
+            "text_generation_flag",
+            "extrusion"
+          ]
+        },
+        {
+          "marker": "AcDbAttribute",
+          "attrs": [
+            "tag",
+            "flags",
+            "field_length",
+            "valign",
+            "lock_position"
+          ]
+        }
+      ],
+      "text": null,
+      "dxfattribs": {
+        "tag": "T1",
+        "text": "hello"
+      },
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1015"
+        }
+      ]
+    },
+    {
+      "id": "transform-scale",
+      "ty": "attrib",
+      "dxftype": "ATTRIB",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "layer": {
+          "code": 8,
+          "default": "0",
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_layer_name",
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "color": {
+          "code": 62,
+          "default": 256,
+          "optional": true,
+          "xtype": null,
+          "validator": "is_valid_aci_color",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "linetype": {
+          "code": 6,
+          "default": "BYLAYER",
+          "optional": true,
+          "xtype": null,
+          "validator": "is_valid_table_name",
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "paperspace": {
+          "code": 67,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "material_handle": {
+          "code": 347,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "lineweight": {
+          "code": 370,
+          "default": -1,
+          "optional": true,
+          "xtype": null,
+          "validator": "is_valid_lineweight",
+          "fixer": "lineweight",
+          "dxfversion": "AC1015"
+        },
+        "ltscale": {
+          "code": 48,
+          "default": 1.0,
+          "optional": true,
+          "xtype": null,
+          "validator": "is_positive",
+          "fixer": "default",
+          "dxfversion": "AC1015"
+        },
+        "invisible": {
+          "code": 60,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1015"
+        },
+        "true_color": {
+          "code": 420,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1018"
+        },
+        "color_name": {
+          "code": 430,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1018"
+        },
+        "transparency": {
+          "code": 440,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": "is_transparency",
+          "fixer": null,
+          "dxfversion": "AC1018"
+        },
+        "plotstyle_enum": {
+          "code": 380,
+          "default": 1,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "plotstyle_handle": {
+          "code": 390,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "shadow_mode": {
+          "code": 284,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "visualstyle_handle": {
+          "code": 348,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "insert": {
+          "code": 10,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "height": {
+          "code": 40,
+          "default": 2.5,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_positive",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "text": {
+          "code": 1,
+          "default": "",
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_one_line_text",
+          "fixer": "fix_one_line_text",
+          "dxfversion": "AC1009"
+        },
+        "rotation": {
+          "code": 50,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "oblique": {
+          "code": 51,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "style": {
+          "code": 7,
+          "default": "Standard",
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "width": {
+          "code": 41,
+          "default": 1,
+          "optional": true,
+          "xtype": null,
+          "validator": "is_positive",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "text_generation_flag": {
+          "code": 71,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": "_validator",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "halign": {
+          "code": 72,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": "_validator",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "align_point": {
+          "code": 11,
+          "default": null,
+          "optional": true,
+          "xtype": "point3d",
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "thickness": {
+          "code": 39,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "extrusion": {
+          "code": 210,
+          "default": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "optional": true,
+          "xtype": "point3d",
+          "validator": "is_not_null_vector",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "valign": {
+          "code": 74,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": "_validator",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "tag": {
+          "code": 2,
+          "default": "",
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_attrib_tag",
+          "fixer": "fix_text",
+          "dxfversion": "AC1009"
+        },
+        "flags": {
+          "code": 70,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "field_length": {
+          "code": 73,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "lock_position": {
+          "code": 280,
+          "default": 0,
+          "optional": true,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1021"
+        },
+        "attribute_type": {
+          "code": 71,
+          "default": 1,
+          "optional": true,
+          "xtype": null,
+          "validator": "_validator",
+          "fixer": "default",
+          "dxfversion": "AC1032"
+        }
+      },
+      "mapping": {
+        "8": "layer",
+        "6": "linetype",
+        "62": "color",
+        "67": "paperspace",
+        "370": "lineweight",
+        "48": "ltscale",
+        "60": "invisible",
+        "420": "true_color",
+        "430": "color_name",
+        "440": "transparency",
+        "284": "shadow_mode",
+        "347": "material_handle",
+        "348": "visualstyle_handle",
+        "380": "plotstyle_enum",
+        "390": "plotstyle_handle",
+        "10": "insert",
+        "40": "height",
+        "1": "text",
+        "50": "rotation",
+        "51": "oblique",
+        "7": "style",
+        "41": "width",
+        "71": "text_generation_flag",
+        "72": "halign",
+        "11": "align_point",
+        "38": "elevation",
+        "39": "thickness",
+        "210": "extrusion",
+        "2": "tag",
+        "70": "flags",
+        "73": "field_length",
+        "74": "valign",
+        "280": "lock_position"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbEntity",
+          "attrs": [
+            "paperspace",
+            "layer",
+            "linetype",
+            "material_handle",
+            "color",
+            "lineweight",
+            "ltscale",
+            "invisible",
+            "true_color",
+            "color_name",
+            "transparency",
+            "plotstyle_enum",
+            "plotstyle_handle",
+            "shadow_mode",
+            "visualstyle_handle"
+          ]
+        },
+        {
+          "marker": "AcDbText",
+          "attrs": [
+            "insert",
+            "height",
+            "text",
+            "thickness",
+            "rotation",
+            "oblique",
+            "style",
+            "width",
+            "halign",
+            "align_point",
+            "text_generation_flag",
+            "extrusion"
+          ]
+        },
+        {
+          "marker": "AcDbAttribute",
+          "attrs": [
+            "tag",
+            "flags",
+            "field_length",
+            "valign",
+            "lock_position"
+          ]
+        }
+      ],
+      "text": null,
+      "dxfattribs": {
+        "tag": "T1",
+        "insert": [
+          1,
+          0,
+          0
+        ],
+        "height": 2.5
+      },
+      "steps": [
+        {
+          "op": "transform",
+          "matrix": [
+            2,
+            0,
+            0,
+            0,
+            0,
+            2,
+            0,
+            0,
+            0,
+            0,
+            2,
+            0,
+            0,
+            0,
+            0,
+            1
+          ]
+        }
+      ]
+    }
+  ]
+}
