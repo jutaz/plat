@@ -156,6 +156,10 @@ impl Namespace {
                         Some(FixerKind::FixLayerColor) => {
                             value = dxf_codec::validate::fix_layer_color(&value);
                         }
+                        // lambda x: 0 for VIEW ucs_ortho_type.
+                        Some(FixerKind::FixZero) => {
+                            value = serde_json::json!(0);
+                        }
                         Some(FixerKind::FixLayerLineweight) => {
                             value = dxf_codec::validate::fix_layer_lineweight(&value);
                         }

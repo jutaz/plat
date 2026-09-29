@@ -118,6 +118,8 @@ fn run_case(case: &Value) -> Value {
         "blockrecord" => run_line_case(case, run_blockrecord_step),
         "ucs" => run_line_case(case, run_ucs_step),
         "vport" => run_line_case(case, run_vport_step),
+        "view" => run_line_case(case, run_view_step),
+        "dictionary" => run_dictionary_case(case),
         "dimstyle" => run_dimstyle_case(case),
         "ltype" => run_ltype_case(case),
         "image" => run_image_case(case),
@@ -2520,6 +2522,168 @@ fn run_dimstyle_step(
                     .map(Value::Array)
             }
             _ => Err(format!("unknown dimstyle op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_view_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                // Map-built view: 26 keys overflow json! recursion.
+                let mut view = serde_json::Map::new();
+                for name in def.subclasses.iter().flat_map(|s| s.attrs.iter()) {
+                    let v = entity.ns.attr(name).unwrap_or(Value::Null);
+                    // 2D center truncates to 2 components like VPORT.
+                    let v = if name == "center" { pt2_of(&v) } else { v };
+                    view.insert(name.clone(), v);
+                }
+                Ok(Value::Object(view))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown view op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_dictionary_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // DICTIONARY entries (3/350 key/handle pairs) ride outside the
+    // namespace; the value code (350, or 360 accepted on load and
+    // normalized to 350) is remembered like the oracle.
+    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut value_code: i64 = 350;
+    let marker = case.get("marker").and_then(|v| v.as_str()).unwrap_or("AcDbDictionary");
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let mut structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        if let Some(pos) = structure.subclasses.iter().position(|s| {
+            s.first().map(|t| match t {
+                dxf_codec::text::CompiledItem::Tag(tag) => {
+                    tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == marker)
+                }
+                _ => false,
+            }).unwrap_or(false)
+        }) {
+            let group = structure.subclasses[pos].clone();
+            let mut kept = Vec::new();
+            let mut key: Option<String> = None;
+            let mut handle: Option<String> = None;
+            let str_of = |t: &dxf_codec::tag::DxfTag| match &t.value {
+                dxf_codec::tag::TagValue::Str(s) => s.clone(),
+                dxf_codec::tag::TagValue::Int(n) => n.to_string(),
+                dxf_codec::tag::TagValue::Float(x) => x.to_string(),
+            };
+            for item in &group {
+                match item {
+                    dxf_codec::text::CompiledItem::Tag(t) if t.code == 3 => {
+                        key = Some(str_of(t));
+                        kept.push(item.clone());
+                    }
+                    dxf_codec::text::CompiledItem::Tag(t) if t.code == 350 || t.code == 360 => {
+                        value_code = t.code as i64;
+                        handle = Some(str_of(t));
+                    }
+                    _ => kept.push(item.clone()),
+                }
+                if key.is_some() && handle.is_some() {
+                    entries.push((key.take().unwrap(), handle.take().unwrap()));
+                }
+            }
+            structure.subclasses[pos] = kept;
+        }
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_dictionary_step(&mut entity, &entries, value_code, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_dictionary_step(
+    entity: &mut dxf_entity::entity::Entity,
+    entries: &[(String, String)],
+    value_code: i64,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "hard_owned": get("hard_owned")?,
+                    "cloning": get("cloning")?,
+                    "entries": entries.iter().map(|(k, h)| json!([k, h])).collect::<Vec<_>>(),
+                    "value_code": json!(value_code),
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let mut tags = entity
+                    .export_without(&def.subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                // Oracle order: scalars then key/handle pairs appended.
+                for (k, h) in entries {
+                    tags.push(json!(["tag", 3, k]));
+                    tags.push(json!(["tag", value_code, h]));
+                }
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown dictionary op: {op}")),
         }
     })();
     match outcome {

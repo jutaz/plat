@@ -46,6 +46,7 @@ pub enum ValidatorKind {
     IntRange07,
     IntRange04,
     IntRange025,
+    IntRange06,
     LayerColor,
     LayerLineweight,
 }
@@ -89,6 +90,7 @@ impl ValidatorKind {
             "intrange:0:7" => Some(Self::IntRange07),
             "intrange:0:4" => Some(Self::IntRange04),
             "intrange:0:25" => Some(Self::IntRange025),
+            "intrange:0:6" => Some(Self::IntRange06),
             "is_valid_layer_color_index" => Some(Self::LayerColor),
             "is_valid_layer_lineweight" => Some(Self::LayerLineweight),
             _ => None,
@@ -150,6 +152,8 @@ impl ValidatorKind {
             Self::IntRange04 => v::is_in_integer_range(value, 0, 4),
             // is_in_integer_range(0, 25) for BLOCK_RECORD units.
             Self::IntRange025 => v::is_in_integer_range(value, 0, 25),
+            // is_in_integer_range(0, 6) for DICTIONARY cloning.
+            Self::IntRange06 => v::is_in_integer_range(value, 0, 6),
             // is_not_negative / is_greater_or_equal_zero: v >= 0.
             Self::NotNegative => v::is_not_negative(value),
             Self::LayerColor => v::is_valid_layer_color_index(value),
@@ -174,6 +178,7 @@ pub enum FixerKind {
     FixLineweight,
     FixLayerColor,
     FixLayerLineweight,
+    FixZero,
     ClampRatio,
     FixText,
     IntBool,
@@ -188,6 +193,7 @@ impl FixerKind {
             "lineweight" => Some(Self::FixLineweight),
             "fix_layer_color" => Some(Self::FixLayerColor),
             "fix_layer_lineweight" => Some(Self::FixLayerLineweight),
+            "zero" => Some(Self::FixZero),
             "clamp_ratio" => Some(Self::ClampRatio),
             "fix_text" => Some(Self::FixText),
             "int_bool" => Some(Self::IntBool),

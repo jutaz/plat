@@ -1957,6 +1957,86 @@ def _ucs_tables_cases():
     ]
 
 
+def _view_tables_cases():
+    from ezdxf.entities.view import acdb_view, acdb_view_group_codes
+
+    names = [
+        "handle", "owner", "name", "flags", "height", "width", "center",
+        "direction", "target", "focal_length", "front_clipping",
+        "back_clipping", "view_twist", "view_mode", "render_mode", "ucs",
+        "ucs_origin", "ucs_xaxis", "ucs_yaxis", "ucs_ortho_type",
+        "elevation", "ucs_handle", "base_ucs_handle", "camera_plottable",
+        "background_handle", "live_selection_handle", "visual_style_handle",
+        "sun_handle",
+    ]
+    attrs = [n for n in names if n not in ("handle", "owner")]
+    schema, mapping, _ = _tables_schema(
+        acdb_view_group_codes, acdb_view, names, attrs,
+    )
+    schema["render_mode"]["validator"] = "intrange:0:7"
+    schema["ucs_ortho_type"]["validator"] = "intrange:0:7"
+    schema["ucs_ortho_type"]["fixer"] = "zero"
+    for key in ("center", "direction", "target"):
+        schema[key]["default"] = _freeze_tables_default(schema[key]["default"])
+    return [
+        _tables_case(
+            "view", "VIEW", "AcDbViewTableRecord", schema, mapping, attrs,
+            {"dxfattribs": {"name": "Test", "height": 10.0}},
+            [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        ),
+    ]
+
+
+def _dict_objects_cases():
+    from ezdxf.entities.dictionary import acdb_dictionary, acdb_dictionary_group_codes
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+
+    names = ["handle", "owner", "hard_owned", "cloning"]
+    defs = DXFAttributes(base_class, acdb_dictionary)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        validator_name = None if validator is None else validator.__name__
+        if validator_name == "_validator" and name == "cloning":
+            validator_name = "intrange:0:6"
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": dxfattrib.default,
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": validator_name,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    merged = {}
+    for code, name in acdb_dictionary_group_codes.items():
+        merged.setdefault(code, name)
+    return [
+        {
+            "id": "dictionary-new",
+            "ty": "dictionary",
+            "dxftype": "DICTIONARY",
+            "marker": "AcDbDictionary",
+            "schema": schema,
+            "mapping": {str(k): v for k, v in merged.items()},
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbDictionary", "attrs": ["hard_owned", "cloning"]},
+            ],
+            "text": None,
+            "dxfattribs": {"hard_owned": 1},
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1015"}],
+        },
+    ]
+
+
 def _vport_tables_cases():
     from ezdxf.entities.vport import acdb_vport, acdb_vport_group_codes
 
@@ -2037,6 +2117,7 @@ CASES_TABLES = (
     _layer_tables_cases() + _ltype_tables_cases() + _style_tables_cases()
     + _blockrecord_tables_cases() + _ucs_tables_cases()
     + _vport_tables_cases() + _dimstyle_tables_cases()
+    + _view_tables_cases() + _dict_objects_cases()
 )
 
 

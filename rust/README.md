@@ -157,6 +157,9 @@ same cases; pytest asserts equality. No test logic is ever forked.
 - The `dimstyle` runner arm covers DIMSTYLE (AcDbDimStyleTableRecord
   flat scalars at handle level, version-gated R12/R2000/R2007 export
   maps from the payload, 105 handle code in every version).
+- The `view` runner arm covers VIEW (AcDbViewTableRecord flat scalars,
+  2D center truncation); the `dictionary` arm carries 3/350 entries in
+  side storage (360 normalized, value code remembered).
 - The `multileader` runner arm covers MULTILEADER/MLEADER (explicit
   AcDbMLeader export order, unconditional handles written as "None"
   when unset, arrow_heads 94/345 and block_attribs 330/177/44/302
