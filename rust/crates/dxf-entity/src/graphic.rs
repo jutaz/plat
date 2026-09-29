@@ -1502,6 +1502,92 @@ pub fn transform_dimension(state: DimensionState, m: &Matrix44) -> DimensionStat
     }
 }
 
+/// POLYLINE vertex: OCS location plus optional widths/bulge.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PolyVertex {
+    pub location: Vec3,
+    pub start_width: Option<f64>,
+    pub end_width: Option<f64>,
+    pub bulge: Option<f64>,
+    pub flags: i64,
+}
+
+/// POLYLINE mode from flags, selecting the export marker.
+pub fn polyline_mode(flags: i64) -> &'static str {
+    if flags & 8 != 0 {
+        "AcDb3dPolyline"
+    } else if flags & 16 != 0 {
+        "AcDbPolygonMesh"
+    } else if flags & 64 != 0 {
+        "AcDbPolyFaceMesh"
+    } else {
+        "AcDb2dPolyline"
+    }
+}
+
+/// Vertex mode marker from vertex flags (2D/3D covered; mesh and face
+/// records fall back to the 2D marker and are out of scope).
+pub fn poly_vertex_mode(flags: i64) -> &'static str {
+    if flags & 32 != 0 {
+        "AcDb3dPolylineVertex"
+    } else {
+        "AcDb2dVertex"
+    }
+}
+
+/// Mirrors `Polyline.transform` for 2D polylines: OCS vertex remap with
+/// the bulge-gated uniform check, elevation fold, width/thickness/
+/// extrusion update.
+pub fn transform_polyline_2d(
+    vertices: &[PolyVertex],
+    elevation: Vec3,
+    default_start_width: Option<f64>,
+    default_end_width: Option<f64>,
+    thickness: Option<f64>,
+    extrusion: Vec3,
+    m: &Matrix44,
+) -> Result<Polyline2dTransform, String> {
+    use dxf_math::{Ocs, OcsTransform};
+    let ocs = OcsTransform::new(Ocs::new(extrusion), m);
+    let has_arc = vertices.iter().any(|v| v.bulge.is_some_and(|b| b != 0.0));
+    if !ocs.scale_uniform && has_arc {
+        return Err("NonUniformScalingError".to_string());
+    }
+    let z = elevation.z;
+    let mut out = Vec::with_capacity(vertices.len());
+    for v in vertices {
+        // Older files may lack z: replace with elevation like the oracle.
+        let loc = Vec3::from_xyz(v.location.x, v.location.y, z);
+        let t = ocs.transform_vertex(loc);
+        out.push(PolyVertex {
+            location: t,
+            start_width: v.start_width.map(|w| ocs.transform_width(w)),
+            end_width: v.end_width.map(|w| ocs.transform_width(w)),
+            bulge: v.bulge,
+            flags: v.flags,
+        });
+    }
+    let new_elevation = out.first().map(|v| Vec3::from_xyz(0.0, 0.0, v.location.z)).unwrap_or(elevation);
+    Ok(Polyline2dTransform {
+        vertices: out,
+        elevation: new_elevation,
+        default_start_width: default_start_width.map(|w| ocs.transform_width(w)),
+        default_end_width: default_end_width.map(|w| ocs.transform_width(w)),
+        thickness: thickness.map(|t| ocs.transform_thickness(t)),
+        extrusion: ocs.new_extrusion(),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Polyline2dTransform {
+    pub vertices: Vec<PolyVertex>,
+    pub elevation: Vec3,
+    pub default_start_width: Option<f64>,
+    pub default_end_width: Option<f64>,
+    pub thickness: Option<f64>,
+    pub extrusion: Vec3,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

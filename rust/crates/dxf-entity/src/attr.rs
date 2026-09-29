@@ -29,6 +29,7 @@ pub enum ValidatorKind {
     LineSpaceFactor,
     LineSpaceStyle2,
     AttachPoint10,
+    SmoothType,
     NotNegative,
     ValidRatio,
     GreaterZero,
@@ -54,6 +55,7 @@ impl ValidatorKind {
             "attribtype:1,2,4" => Some(Self::AttribType),
             "valign:0:10" => Some(Self::AttachPoint10),
             "linespace2:1:3" => Some(Self::LineSpaceStyle2),
+            "smooth:0,5,6,8" => Some(Self::SmoothType),
             "attach:1:10" => Some(Self::AttachPoint),
             "flow:1,3,5" => Some(Self::FlowDirection),
             "linespace:1,2" => Some(Self::LineSpaceStyle),
@@ -105,6 +107,8 @@ impl ValidatorKind {
             Self::AttachPoint10 => v::is_in_integer_range(value, 0, 10),
             // is_in_integer_range(1, 3) for DIMENSION line_spacing_style.
             Self::LineSpaceStyle2 => v::is_in_integer_range(value, 1, 3),
+            // is_one_of({0, 5, 6, 8}) for POLYLINE smooth_type.
+            Self::SmoothType => Ok(v::is_one_of(value, &[0, 5, 6, 8])),
             // is_not_negative / is_greater_or_equal_zero: v >= 0.
             Self::NotNegative => v::is_not_negative(value),
             Self::NotNullVector => match value {

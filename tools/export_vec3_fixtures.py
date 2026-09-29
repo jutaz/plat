@@ -1117,6 +1117,137 @@ CASES_DIMENSION = [
 ]
 
 
+def _polyline_schema() -> dict:
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dxfgfx import acdb_entity
+    from ezdxf.entities.polyline import acdb_polyline, acdb_vertex
+
+    names = [
+        "handle", "owner", "layer", "color", "linetype", "paperspace",
+        "material_handle", "lineweight", "ltscale", "invisible", "true_color",
+        "color_name", "transparency", "plotstyle_enum", "plotstyle_handle",
+        "shadow_mode", "visualstyle_handle", "elevation", "flags",
+        "default_start_width", "default_end_width", "m_count", "n_count",
+        "m_smooth_density", "n_smooth_density", "smooth_type", "thickness",
+        "extrusion",
+    ]
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    polyline_attrs = [
+        "elevation", "flags", "default_start_width", "default_end_width",
+        "m_count", "n_count", "m_smooth_density", "n_smooth_density",
+        "smooth_type", "thickness", "extrusion",
+    ]
+    vertex_attrs = ["location", "start_width", "end_width", "bulge", "flags", "tangent"]
+    defs = DXFAttributes(base_class, acdb_entity, acdb_polyline)
+    vdefs = DXFAttributes(base_class, acdb_entity, acdb_vertex)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": (
+                [dxfattrib.default.x, dxfattrib.default.y, dxfattrib.default.z]
+                if hasattr(dxfattrib.default, "x")
+                else dxfattrib.default
+            ),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    vschema = {}
+    for name in (entity_attrs + vertex_attrs):
+        if name in entity_attrs:
+            dxfattrib = DXFAttributes(base_class, acdb_entity).get(name)
+        else:
+            dxfattrib = vdefs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        vschema[name] = {
+            "code": dxfattrib.code,
+            "default": (
+                [dxfattrib.default.x, dxfattrib.default.y, dxfattrib.default.z]
+                if hasattr(dxfattrib.default, "x")
+                else dxfattrib.default
+            ),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    from ezdxf.entities.dxfgfx import acdb_entity_group_codes
+    from ezdxf.entities.polyline import acdb_polyline_group_codes, acdb_vertex_group_codes
+    merged = {}
+    for m in (acdb_entity_group_codes, acdb_polyline_group_codes):
+        for code, name in m.items():
+            merged.setdefault(code, name)
+    vmerged = {}
+    for m in (acdb_entity_group_codes, acdb_vertex_group_codes):
+        for code, name in m.items():
+            vmerged.setdefault(code, name)
+    return schema, dict(merged), entity_attrs, polyline_attrs, vschema, dict(vmerged), vertex_attrs
+
+
+_POLY_SCHEMA, _POLY_MAPPING, _POLY_ENTITY_ATTRS, _POLY_ATTRS, _POLY_VSCHEMA, _POLY_VMAPPING, _POLY_VATTRS = _polyline_schema()
+
+
+def _polyline_case(id, dxfattribs, vertices, steps):
+    return {
+        "id": id,
+        "ty": "polyline",
+        "dxftype": "POLYLINE",
+        "schema": _POLY_SCHEMA,
+        "vertex_schema": _POLY_VSCHEMA,
+        "mapping": {str(k): v for k, v in _POLY_MAPPING.items()},
+        "vertex_mapping": {str(k): v for k, v in _POLY_VMAPPING.items()},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": _POLY_ENTITY_ATTRS},
+            {"marker": "AcDb2dPolyline", "attrs": _POLY_ATTRS},
+        ],
+        "vertex_subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": _POLY_ENTITY_ATTRS},
+            {"marker": "AcDbVertex", "attrs": _POLY_VATTRS},
+        ],
+        "text": None,
+        "dxfattribs": dxfattribs,
+        "vertices": vertices,
+        "steps": steps,
+    }
+
+
+CASES_POLYLINE = [
+    _polyline_case(
+        "load-2d", {"flags": 1}, [[0, 0, 0, 0.1, 0.2, 0.5], [4, 0, 0]],
+        [{"op": "attrs"}, {"op": "vertices"}, {"op": "export", "writer_version": "AC1015"}],
+    ),
+    _polyline_case(
+        "transform-scale", {"flags": 8}, [[1, 2, 3], [4, 5, 6]],
+        [{"op": "transform", "matrix": [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]}],
+    ),
+]
+
+
 def _solid_case(id, dxftype, text, dxfattribs, steps):
     return {
         "id": id,
@@ -1235,6 +1366,7 @@ def main() -> None:
     (fixtures / "leader.json").write_text(json.dumps({"cases": CASES_LEADER}, indent=2) + "\n")
     (fixtures / "hatch.json").write_text(json.dumps({"cases": CASES_HATCH}, indent=2) + "\n")
     (fixtures / "dimension.json").write_text(json.dumps({"cases": CASES_DIMENSION}, indent=2) + "\n")
+    (fixtures / "polyline.json").write_text(json.dumps({"cases": CASES_POLYLINE}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

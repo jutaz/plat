@@ -95,6 +95,10 @@ same cases; pytest asserts equality. No test logic is ever forked.
   dimtype subclass selection with the empty AcDbRotatedDimension
   marker, OCS/WCS split transform); other dimtypes, rendering, and
   overrides are out of scope.
+- The `polyline` runner arm covers 2D/3D POLYLINE with linked VERTEX
+  sub-entities (mode markers, 66 follow flag, virtual-vertex handles,
+  2D OCS transform with bulge gate); meshes, faces, and explode are
+  out of scope.
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

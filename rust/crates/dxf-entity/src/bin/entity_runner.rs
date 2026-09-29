@@ -106,6 +106,7 @@ fn run_case(case: &Value) -> Value {
         "leader" => run_leader_case(case),
         "hatch" => run_hatch_case(case),
         "dimension" => run_line_case(case, run_dimension_step),
+        "polyline" => run_polyline_case(case),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -1093,6 +1094,302 @@ fn run_dimension_step(
                 }))
             }
             _ => Err(format!("unknown dimension op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_polyline_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    let vertex_def = match EntityDef::from_vertex_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // from_text binds no sub-entities without a document, so load cases
+    // carry no vertices; fresh entities append VERTEX equivalents.
+    let mut vertices: Vec<Entity> = Vec::new();
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        let mode_flags = match graphic::polyline_mode(
+            entity.ns.attr("flags").ok().and_then(|v| v.as_i64()).unwrap_or(0),
+        ) {
+            "AcDb3dPolyline" => 32,
+            _ => 0,
+        };
+        let layer = entity.ns.attr("layer").unwrap_or(json!("0"));
+        if let Some(vs) = case.get("vertices").and_then(|v| v.as_array()) {
+            for p in vs {
+                let n: Vec<f64> = p.as_array().expect("vertex").iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();
+                let mut v = Entity::load(
+                    "VERTEX",
+                    vertex_def.schema.clone(),
+                    &vertex_def.mapping,
+                    &dxf_codec::xtags::XTags::empty(),
+                );
+                // Virtual vertices: handle "None", owner/layer copied,
+                // paperspace 0 stored, mode flags OR'd in.
+                v.ns.unprotected_set("handle", serde_json::json!("None"));
+                v.ns.unprotected_set("owner", serde_json::json!("0"));
+                v.ns.unprotected_set("layer", layer.clone());
+                v.ns.unprotected_set("paperspace", json!(0));
+                let loc = vec![
+                    n.first().copied().unwrap_or(0.0),
+                    n.get(1).copied().unwrap_or(0.0),
+                    n.get(2).copied().unwrap_or(0.0),
+                ];
+                v.ns.unprotected_set("location", json!(loc));
+                if n.get(3).is_some_and(|w| *w != 0.0) {
+                    v.ns.unprotected_set("start_width", json!(n[3]));
+                }
+                if n.get(4).is_some_and(|w| *w != 0.0) {
+                    v.ns.unprotected_set("end_width", json!(n[4]));
+                }
+                if n.get(5).is_some_and(|b| *b != 0.0) {
+                    v.ns.unprotected_set("bulge", json!(n[5]));
+                }
+                v.ns.unprotected_set("flags", json!(mode_flags));
+                vertices.push(v);
+            }
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_polyline_step(&mut entity, &mut vertices, &def, &vertex_def, s))
+        .collect();
+    json!(results)
+}
+
+fn poly_vertex_json(entity: &dxf_entity::entity::Entity) -> Value {
+    json!({
+        "location": entity.ns.attr("location").unwrap_or(Value::Null),
+        "bulge": entity.ns.attr("bulge").ok().and_then(|v| v.as_f64()).unwrap_or(0.0),
+        "flags": entity.ns.attr("flags").ok().and_then(|v| v.as_i64()).unwrap_or(0),
+        "start_width": entity.ns.attr("start_width").ok().and_then(|v| v.as_f64()).unwrap_or(0.0),
+    })
+}
+
+fn run_polyline_step(
+    entity: &mut dxf_entity::entity::Entity,
+    vertices: &mut Vec<dxf_entity::entity::Entity>,
+    def: &dxf_entity::entity::EntityDef,
+    vertex_def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                let flags: i64 = get("flags")?.as_i64().ok_or("bad flags")?;
+                let has_arc = (flags & 8) == 0
+                    && vertices.iter().any(|v| {
+                        v.ns.hasattr("bulge")
+                            && v.ns.attr("bulge").ok().and_then(|b| b.as_f64()) != Some(0.0)
+                    });
+                Ok(json!({
+                    "flags": flags,
+                    "closed": flags & 1 != 0,
+                    "mode": graphic::polyline_mode(flags),
+                    "n_vertices": json!(vertices.len() as i64),
+                    "has_arc": has_arc,
+                }))
+            }
+            "vertices" => {
+                Ok(Value::Array(vertices.iter().map(poly_vertex_json).collect()))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                // Mode marker swaps per flags; 66 vertices-follow leads.
+                let flags: i64 = entity.ns.attr("flags").ok().and_then(|v| v.as_i64()).unwrap_or(0);
+                let mut subclasses = def.subclasses.clone();
+                for sub in &mut subclasses {
+                    if sub.marker.as_deref() == Some("AcDb2dPolyline") {
+                        sub.marker = Some(graphic::polyline_mode(flags).to_string());
+                    }
+                }
+                let mut tags = entity
+                    .export_without(&subclasses, &["elevation", "flags"], writer_version, true)
+                    .map_err(|e| e)?;
+                // Splice (66,1) + elevation + flags after the mode marker.
+                let mut head = vec![json!(["tag", 66, 1])];
+                let elevation = entity.ns.attr("elevation").unwrap_or(Value::Null);
+                if let Some(coords) = elevation.as_array() {
+                    for (i, x) in coords.iter().enumerate().take(3) {
+                        head.push(json!(["tag", 10 + 10 * i as i32, x]));
+                    }
+                }
+                head.push(json!(["tag", 70, flags]));
+                let pos = tags.iter().position(|t| {
+                    t.as_array().map(|a| {
+                        a.first() == Some(&json!("tag"))
+                            && a.get(1).and_then(|v| v.as_i64()) == Some(100)
+                            && a.get(2).and_then(|v| v.as_str()).is_some_and(|s| s.contains("Polyline"))
+                    }).unwrap_or(false)
+                });
+                let rest: Vec<Value> = tags.drain(..).collect();
+                let mut out = Vec::new();
+                match pos {
+                    Some(p) => {
+                        out.extend(rest.iter().take(p + 1).cloned());
+                        out.extend(head);
+                        // Remaining scalars (widths, thickness, extrusion)
+                        // follow before vertices.
+                        let mut tail: Vec<Value> = rest.into_iter().skip(p + 1).collect();
+                        // Strip any elevation/flags the generic export
+                        // already wrote (it shouldn't: skipped above).
+                        tail.retain(|t| {
+                            t.as_array().map(|a| {
+                                a.get(1).and_then(|v| v.as_i64()) != Some(10)
+                                    && a.get(1).and_then(|v| v.as_i64()) != Some(70)
+                            }).unwrap_or(true)
+                        });
+                        out.extend(tail);
+                    }
+                    None => {
+                        out.extend(rest);
+                        out.extend(head);
+                    }
+                }
+                // Linked VERTEX entities in order; virtual polylines have
+                // no SEQEND.
+                for v in vertices.iter() {
+                    let vflags: i64 = v.ns.attr("flags").ok().and_then(|x| x.as_i64()).unwrap_or(0);
+                    let mut vsubs = vertex_def.subclasses.clone();
+                    for sub in &mut vsubs {
+                        if sub.marker.as_deref() == Some("AcDbVertex") {
+                            // keep; mode marker appended below
+                        }
+                    }
+                    let mut vtags = v
+                        .export_without(&vsubs, &[], writer_version, true)
+                        .map_err(|e| e)?;
+                    // Insert the mode marker after AcDbVertex.
+                    let mode = graphic::poly_vertex_mode(vflags);
+                    if let Some(mp) = vtags.iter().position(|t| {
+                        t.as_array().map(|a| {
+                            a.first() == Some(&json!("tag"))
+                                && a.get(1).and_then(|v| v.as_i64()) == Some(100)
+                                && a.get(2).and_then(|v| v.as_str()) == Some("AcDbVertex")
+                        }).unwrap_or(false)
+                    }) {
+                        vtags.insert(mp + 1, json!(["tag", 100, mode]));
+                    }
+                    out.extend(vtags);
+                }
+                Ok(Value::Array(out))
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                let flags: i64 = entity.ns.attr("flags").ok().and_then(|v| v.as_i64()).unwrap_or(0);
+                if flags & 8 != 0 {
+                    // 3D: locations straight through the matrix.
+                    for v in vertices.iter_mut() {
+                        let loc = json_vec(&v.ns.attr("location").map_err(|e| e.to_string())?);
+                        let t = m.transform(loc.x, loc.y, loc.z);
+                        v.ns.unprotected_set("location", json!([t[0], t[1], t[2]]));
+                    }
+                } else {
+                    let elevation = json_vec(&entity.ns.attr("elevation").unwrap_or(Value::Null));
+                    let extrusion = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
+                    let def_sw = entity.ns.hasattr("default_start_width").then(|| {
+                        entity.ns.attr("default_start_width").ok().and_then(|x| x.as_f64())
+                    }).flatten();
+                    let def_ew = entity.ns.hasattr("default_end_width").then(|| {
+                        entity.ns.attr("default_end_width").ok().and_then(|x| x.as_f64())
+                    }).flatten();
+                    let thickness = entity.ns.hasattr("thickness").then(|| {
+                        entity.ns.attr("thickness").ok().and_then(|x| x.as_f64())
+                    }).flatten();
+                    let states: Vec<graphic::PolyVertex> = vertices.iter().map(|v| {
+                        graphic::PolyVertex {
+                            location: json_vec(&v.ns.attr("location").unwrap_or(Value::Null)),
+                            start_width: v.ns.hasattr("start_width").then(|| {
+                                v.ns.attr("start_width").ok().and_then(|x| x.as_f64())
+                            }).flatten(),
+                            end_width: v.ns.hasattr("end_width").then(|| {
+                                v.ns.attr("end_width").ok().and_then(|x| x.as_f64())
+                            }).flatten(),
+                            bulge: v.ns.hasattr("bulge").then(|| {
+                                v.ns.attr("bulge").ok().and_then(|x| x.as_f64())
+                            }).flatten(),
+                            flags: v.ns.attr("flags").ok().and_then(|x| x.as_i64()).unwrap_or(0),
+                        }
+                    }).collect();
+                    let t = graphic::transform_polyline_2d(
+                        &states, elevation, def_sw, def_ew, thickness, extrusion, &m,
+                    ).map_err(|e| e)?;
+                    entity.ns.unprotected_set("elevation", json!([t.elevation.x, t.elevation.y, t.elevation.z]));
+                    match t.default_start_width {
+                        Some(w) => entity.ns.unprotected_set("default_start_width", json!(w)),
+                        None => entity.ns.discard("default_start_width"),
+                    }
+                    match t.default_end_width {
+                        Some(w) => entity.ns.unprotected_set("default_end_width", json!(w)),
+                        None => entity.ns.discard("default_end_width"),
+                    }
+                    match t.thickness {
+                        Some(x) => entity.ns.unprotected_set("thickness", json!(x)),
+                        None => entity.ns.discard("thickness"),
+                    }
+                    entity.ns.unprotected_set("extrusion", json!([t.extrusion.x, t.extrusion.y, t.extrusion.z]));
+                    for (v, s) in vertices.iter_mut().zip(t.vertices.iter()) {
+                        v.ns.unprotected_set("location", json!([s.location.x, s.location.y, s.location.z]));
+                        match s.start_width {
+                            Some(w) => v.ns.unprotected_set("start_width", json!(w)),
+                            None => v.ns.discard("start_width"),
+                        }
+                        match s.end_width {
+                            Some(w) => v.ns.unprotected_set("end_width", json!(w)),
+                            None => v.ns.discard("end_width"),
+                        }
+                    }
+                }
+                Ok(json!({
+                    "vertices": vertices.iter().map(poly_vertex_json).collect::<Vec<_>>(),
+                    "elevation": entity.ns.attr("elevation").unwrap_or(Value::Null),
+                    "extrusion": entity.ns.attr("extrusion").unwrap_or(Value::Null),
+                }))
+            }
+            _ => Err(format!("unknown polyline op: {op}")),
         }
     })();
     match outcome {

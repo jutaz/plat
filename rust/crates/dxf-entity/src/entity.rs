@@ -506,6 +506,30 @@ impl EntityDef {
         }
         Ok(Self { dxftype, schema, mapping, subclasses })
     }
+
+    /// Vertex sub-definition for compound entities (POLYLINE): reads the
+    /// `vertex_*` payload fields with dxftype VERTEX.
+    pub fn from_vertex_case(case: &Value) -> Result<Self, String> {
+        let schema = Schema::from_json(case.get("vertex_schema").ok_or("entity missing vertex_schema")?)?;
+        let mapping = parse_mapping(case.get("vertex_mapping").ok_or("entity missing vertex_mapping")?)?;
+        let mut subclasses = Vec::new();
+        for sub in case.get("vertex_subclasses").and_then(|v| v.as_array()).ok_or("entity missing vertex_subclasses")? {
+            let marker = match sub.get("marker") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(s)) => Some(s.clone()),
+                _ => return Err("subclass marker not str|null".into()),
+            };
+            let attrs: Vec<String> = sub
+                .get("attrs")
+                .and_then(|v| v.as_array())
+                .ok_or("subclass missing attrs")?
+                .iter()
+                .filter_map(|n| n.as_str().map(|s| s.to_string()))
+                .collect();
+            subclasses.push(SubDef { marker, attrs });
+        }
+        Ok(Self { dxftype: "VERTEX".to_string(), schema, mapping, subclasses })
+    }
 }
 
 #[cfg(test)]
