@@ -2125,6 +2125,65 @@ def _geodata_objects_cases():
     ]
 
 
+def _acad_table_objects_cases():
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dxfgfx import acdb_entity, acdb_entity_group_codes
+
+    # AcadTableBlockContent is a DXFTagStorage graphic: subclasses 2+
+    # ride through as opaque verbatim triples; only base + AcDbEntity
+    # load into the namespace. Fresh entities export the head alone.
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    names = ["handle", "owner"] + entity_attrs
+    defs = DXFAttributes(base_class, acdb_entity)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        assert dxfattrib is not None, name
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        validator_name = (
+            None if validator is None else getattr(validator, "__name__", None)
+        )
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": _freeze_tables_default(dxfattrib.default),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": validator_name,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    merged = {}
+    for code, name in acdb_entity_group_codes.items():
+        merged.setdefault(code, name)
+    return [
+        {
+            "id": "acad-table-new",
+            "ty": "acad_table",
+            "dxftype": "ACAD_TABLE",
+            "schema": schema,
+            "mapping": {str(k): v for k, v in merged.items()},
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbEntity", "attrs": entity_attrs},
+            ],
+            "text": None,
+            "dxfattribs": {},
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+    ]
+
+
 def _layout_objects_cases():
     from ezdxf.entities.dxfentity import DXFAttributes, base_class
     from ezdxf.entities.layout import (
@@ -2399,6 +2458,7 @@ CASES_TABLES = (
     + _view_tables_cases() + _dict_objects_cases()
     + _material_objects_cases() + _appid_tables_cases()
     + _geodata_objects_cases() + _layout_objects_cases()
+    + _acad_table_objects_cases()
 )
 
 

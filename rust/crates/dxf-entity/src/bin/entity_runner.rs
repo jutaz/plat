@@ -133,6 +133,7 @@ fn run_case(case: &Value) -> Value {
         "viewport" => run_viewport_case(case),
         "multileader" => run_multileader_case(case),
         "acad_proxy" => run_acad_proxy_case(case),
+        "acad_table" => run_acad_table_case(case),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -4187,6 +4188,173 @@ fn run_acad_proxy_step(
                 Ok(Value::Array(tags))
             }
             _ => Err(format!("unknown acad_proxy op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_acad_table_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // ACAD_TABLE (AcadTableBlockContent, a DXFTagStorage graphic) keeps
+    // subclasses 2+ (AcDbBlockReference + AcDbTable, incl. all cell
+    // data) as opaque verbatim groups; only base + AcDbEntity load
+    // into the namespace. Fresh entities carry no subclasses: the
+    // oracle exports the object head only even when the dxf namespace
+    // holds validated attrs.
+    let mut raw: Vec<Value> = Vec::new();
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let mut structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        if structure.subclasses.len() > 2 {
+            let rest = structure.subclasses.split_off(2);
+            // Verbatim triples like freeze_tags: the oracle attrs view
+            // renders packed points as ["vertex", code, coords].
+            raw = rest
+                .iter()
+                .map(|group| {
+                    Value::Array(group.iter().map(|t| t.to_json()).collect())
+                })
+                .collect();
+        }
+        // The oracle (DXFTagStorage.load) never runs load_dxf_attribs:
+        // the dxf namespace stays empty, tags live in xtags only. Load
+        // with an empty mapping so only handle/owner land in the ns.
+        Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &std::collections::HashMap::new(),
+            &structure,
+        )
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        // The oracle .new() stores dxfattribs in the namespace without
+        // validation (even blockref/table attrs), but export writes raw
+        // tags only — fresh entities export the object head alone.
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                entity.ns.unprotected_set(key, value.clone());
+            }
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_acad_table_step(&mut entity, &raw, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_acad_table_step(
+    entity: &mut dxf_entity::entity::Entity,
+    raw: &[Value],
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => Ok(json!({
+                "layer": opt_attr(entity, "layer"),
+                "raw": raw,
+            })),
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let mut tags = entity
+                    .export_without(&def.subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                // Oracle order: AcDbEntity, stored subclasses verbatim,
+                // XDATA last. Splice before the first 1001 marker. The
+                // oracle writes raw scalar tags, so packed ["vertex",
+                // code, coords] items expand to code/code+10/code+20
+                // scalar tags (DxfVertex dxftags order). Fresh entities
+                // carry no subclasses at all: the oracle exports the
+                // object head alone, not even AcDbEntity.
+                if tags.is_empty() {
+                    return Ok(Value::Array(tags));
+                }
+                if raw.is_empty() {
+                    // Fresh: keep 0/handle/330 only, drop the AcDbEntity
+                    // marker and everything after it.
+                    if let Some(p) = tags.iter().position(|t| {
+                        t.as_array().map(|a| {
+                            a.first() == Some(&json!("tag"))
+                                && a.get(1).and_then(|v| v.as_i64()) == Some(100)
+                        }).unwrap_or(false)
+                    }) {
+                        tags.truncate(p);
+                    }
+                    return Ok(Value::Array(tags));
+                }
+                let flat: Vec<Value> = raw
+                    .iter()
+                    .flat_map(|g| match g {
+                        Value::Array(items) => items.clone(),
+                        other => vec![other.clone()],
+                    })
+                    .flat_map(|t| {
+                        let is_vertex = t.as_array().map(|a| {
+                            a.first() == Some(&json!("vertex"))
+                        }).unwrap_or(false);
+                        if !is_vertex {
+                            return vec![t];
+                        }
+                        let a = t.as_array().cloned().unwrap_or_default();
+                        let code = a.get(1).and_then(|v| v.as_i64()).unwrap_or(0);
+                        let coords: Vec<f64> = a
+                            .get(2)
+                            .and_then(|v| v.as_array())
+                            .map(|xs| {
+                                xs.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect()
+                            })
+                            .unwrap_or_default();
+                        coords
+                            .iter()
+                            .enumerate()
+                            .map(|(i, x)| {
+                                json!(["tag", code + 10 * i as i64, x])
+                            })
+                            .collect()
+                    })
+                    .collect();
+                match tags.iter().position(|t| {
+                    t.as_array().map(|a| {
+                        a.first() == Some(&json!("tag"))
+                            && a.get(1).and_then(|v| v.as_i64()) == Some(1001)
+                    }).unwrap_or(false)
+                }) {
+                    Some(p) => {
+                        let mut tail = tags.split_off(p);
+                        tags.extend(flat);
+                        tags.append(&mut tail);
+                    }
+                    None => tags.extend(flat),
+                }
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown acad_table op: {op}")),
         }
     })();
     match outcome {

@@ -184,6 +184,13 @@ same cases; pytest asserts equality. No test logic is ever forked.
   re-emit before XDATA, R2000 minimum version gate, fresh entities
   carry no subclass); transform and virtual_entities/explode are out
   of scope (need documents).
+- The `acad_table` runner arm covers ACAD_TABLE as resolved by the
+  factory (`AcadTableBlockContent`, a DXFTagStorage graphic):
+  subclasses 2+ (AcDbBlockReference + AcDbTable incl. all cell data)
+  as opaque verbatim triples with packed vertices scalar-expanded at
+  export, empty dxf namespace on load, head-only export for fresh
+  entities; transform and block content are out of scope (need
+  documents).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT
