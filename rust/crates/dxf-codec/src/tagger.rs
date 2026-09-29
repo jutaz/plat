@@ -26,6 +26,8 @@ pub enum LoadError {
     Os,
     Type,
     Attribute,
+    /// `binascii.Error`, which prints as "Error".
+    Hex,
 }
 
 impl std::fmt::Display for LoadError {
@@ -41,6 +43,7 @@ impl std::fmt::Display for LoadError {
             Self::Os => "OSError",
             Self::Type => "TypeError",
             Self::Attribute => "AttributeError",
+            Self::Hex => "Error",
         })
     }
 }

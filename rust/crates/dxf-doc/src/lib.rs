@@ -1,6 +1,7 @@
 //! Document layer of the Rust port: sections, tables and (later) the
 //! `Drawing` container, built on `dxf-codec`.
 
+pub mod classes;
 pub mod header;
 pub mod pyval;
 pub mod table;

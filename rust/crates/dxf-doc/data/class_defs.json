@@ -1,0 +1,469 @@
+{
+ "definitions": [
+  {
+   "name": "ACDBDICTIONARYWDFLT",
+   "cpp_class_name": "AcDbDictionaryWithDefault",
+   "app_name": "ObjectDBX Classes",
+   "flags": 0,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "SUN",
+   "cpp_class_name": "AcDbSun",
+   "app_name": "SCENEOE",
+   "flags": 1153,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "DICTIONARYVAR",
+   "cpp_class_name": "AcDbDictionaryVar",
+   "app_name": "ObjectDBX Classes",
+   "flags": 0,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "TABLESTYLE",
+   "cpp_class_name": "AcDbTableStyle",
+   "app_name": "ObjectDBX Classes",
+   "flags": 4095,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "MATERIAL",
+   "cpp_class_name": "AcDbMaterial",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1153,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "VISUALSTYLE",
+   "cpp_class_name": "AcDbVisualStyle",
+   "app_name": "ObjectDBX Classes",
+   "flags": 4095,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "SCALE",
+   "cpp_class_name": "AcDbScale",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1153,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "MLEADERSTYLE",
+   "cpp_class_name": "AcDbMLeaderStyle",
+   "app_name": "ACDB_MLEADERSTYLE_CLASS",
+   "flags": 4095,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "MLEADER",
+   "cpp_class_name": "AcDbMLeader",
+   "app_name": "ACDB_MLEADER_CLASS",
+   "flags": 3071,
+   "was_a_proxy": 0,
+   "is_an_entity": 1
+  },
+  {
+   "name": "MPOLYGON",
+   "cpp_class_name": "AcDbMPolygon",
+   "app_name": "AcMPolygonObj15",
+   "flags": 1025,
+   "was_a_proxy": 0,
+   "is_an_entity": 1
+  },
+  {
+   "name": "CELLSTYLEMAP",
+   "cpp_class_name": "AcDbCellStyleMap",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1152,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "EXACXREFPANELOBJECT",
+   "cpp_class_name": "ExAcXREFPanelObject",
+   "app_name": "EXAC_ESW",
+   "flags": 1025,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "NPOCOLLECTION",
+   "cpp_class_name": "AcDbImpNonPersistentObjectsCollection",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1153,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "LAYER_INDEX",
+   "cpp_class_name": "AcDbLayerIndex",
+   "app_name": "ObjectDBX Classes",
+   "flags": 0,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "SPATIAL_INDEX",
+   "cpp_class_name": "AcDbSpatialIndex",
+   "app_name": "ObjectDBX Classes",
+   "flags": 0,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "IDBUFFER",
+   "cpp_class_name": "AcDbIdBuffer",
+   "app_name": "ObjectDBX Classes",
+   "flags": 0,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "DIMASSOC",
+   "cpp_class_name": "AcDbDimAssoc",
+   "app_name": "AcDbDimAssoc",
+   "flags": 0,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "ACDBSECTIONVIEWSTYLE",
+   "cpp_class_name": "AcDbSectionViewStyle",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1025,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "ACDBDETAILVIEWSTYLE",
+   "cpp_class_name": "AcDbDetailViewStyle",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1025,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "IMAGEDEF",
+   "cpp_class_name": "AcDbRasterImageDef",
+   "app_name": "ISM",
+   "flags": 0,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "RASTERVARIABLES",
+   "cpp_class_name": "AcDbRasterVariables",
+   "app_name": "ISM",
+   "flags": 0,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "IMAGEDEF_REACTOR",
+   "cpp_class_name": "AcDbRasterImageDefReactor",
+   "app_name": "ISM",
+   "flags": 1,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "IMAGE",
+   "cpp_class_name": "AcDbRasterImage",
+   "app_name": "ISM",
+   "flags": 2175,
+   "was_a_proxy": 0,
+   "is_an_entity": 1
+  },
+  {
+   "name": "PDFDEFINITION",
+   "cpp_class_name": "AcDbPdfDefinition",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1153,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "PDFUNDERLAY",
+   "cpp_class_name": "AcDbPdfReference",
+   "app_name": "ObjectDBX Classes",
+   "flags": 4095,
+   "was_a_proxy": 0,
+   "is_an_entity": 1
+  },
+  {
+   "name": "DWFDEFINITION",
+   "cpp_class_name": "AcDbDwfDefinition",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1153,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "DWFUNDERLAY",
+   "cpp_class_name": "AcDbDwfReference",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1153,
+   "was_a_proxy": 0,
+   "is_an_entity": 1
+  },
+  {
+   "name": "DGNDEFINITION",
+   "cpp_class_name": "AcDbDgnDefinition",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1153,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "DGNUNDERLAY",
+   "cpp_class_name": "AcDbDgnReference",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1153,
+   "was_a_proxy": 0,
+   "is_an_entity": 1
+  },
+  {
+   "name": "MENTALRAYRENDERSETTINGS",
+   "cpp_class_name": "AcDbMentalRayRenderSettings",
+   "app_name": "SCENEOE",
+   "flags": 1024,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "ACDBPLACEHOLDER",
+   "cpp_class_name": "AcDbPlaceHolder",
+   "app_name": "ObjectDBX Classes",
+   "flags": 0,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "LAYOUT",
+   "cpp_class_name": "AcDbLayout",
+   "app_name": "ObjectDBX Classes",
+   "flags": 0,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "SURFACE",
+   "cpp_class_name": "AcDbSurface",
+   "app_name": "ObjectDBX Classes",
+   "flags": 4095,
+   "was_a_proxy": 0,
+   "is_an_entity": 1
+  },
+  {
+   "name": "EXTRUDEDSURFACE",
+   "cpp_class_name": "AcDbExtrudedSurface",
+   "app_name": "ObjectDBX Classes",
+   "flags": 4095,
+   "was_a_proxy": 0,
+   "is_an_entity": 1
+  },
+  {
+   "name": "LOFTEDSURFACE",
+   "cpp_class_name": "AcDbLoftedSurface",
+   "app_name": "ObjectDBX Classes",
+   "flags": 0,
+   "was_a_proxy": 0,
+   "is_an_entity": 1
+  },
+  {
+   "name": "REVOLVEDSURFACE",
+   "cpp_class_name": "AcDbRevolvedSurface",
+   "app_name": "ObjectDBX Classes",
+   "flags": 0,
+   "was_a_proxy": 0,
+   "is_an_entity": 1
+  },
+  {
+   "name": "SWEPTSURFACE",
+   "cpp_class_name": "AcDbSweptSurface",
+   "app_name": "ObjectDBX Classes",
+   "flags": 0,
+   "was_a_proxy": 0,
+   "is_an_entity": 1
+  },
+  {
+   "name": "PLANESURFACE",
+   "cpp_class_name": "AcDbPlaneSurface",
+   "app_name": "ObjectDBX Classes",
+   "flags": 4095,
+   "was_a_proxy": 0,
+   "is_an_entity": 1
+  },
+  {
+   "name": "NURBSSURFACE",
+   "cpp_class_name": "AcDbNurbSurface",
+   "app_name": "ObjectDBX Classes",
+   "flags": 4095,
+   "was_a_proxy": 0,
+   "is_an_entity": 1
+  },
+  {
+   "name": "ACDBASSOCEXTRUDEDSURFACEACTIONBODY",
+   "cpp_class_name": "AcDbAssocExtrudedSurfaceActionBody",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1025,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "ACDBASSOCLOFTEDSURFACEACTIONBODY",
+   "cpp_class_name": "AcDbAssocLoftedSurfaceActionBody",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1025,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "ACDBASSOCREVOLVEDSURFACEACTIONBODY",
+   "cpp_class_name": "AcDbAssocRevolvedSurfaceActionBody",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1025,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "ACDBASSOCSWEPTSURFACEACTIONBODY",
+   "cpp_class_name": "AcDbAssocSweptSurfaceActionBody",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1025,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "HELIX",
+   "cpp_class_name": "AcDbHelix",
+   "app_name": "ObjectDBX Classes",
+   "flags": 4095,
+   "was_a_proxy": 0,
+   "is_an_entity": 1
+  },
+  {
+   "name": "WIPEOUT",
+   "cpp_class_name": "AcDbWipeout",
+   "app_name": "WipeOut",
+   "flags": 127,
+   "was_a_proxy": 0,
+   "is_an_entity": 1
+  },
+  {
+   "name": "WIPEOUTVARIABLES",
+   "cpp_class_name": "AcDbWipeoutVariables",
+   "app_name": "WipeOut",
+   "flags": 0,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "FIELDLIST",
+   "cpp_class_name": "AcDbFieldList",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1152,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "GEODATA",
+   "cpp_class_name": "AcDbGeoData",
+   "app_name": "ObjectDBX Classes",
+   "flags": 4095,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "SORTENTSTABLE",
+   "cpp_class_name": "AcDbSortentsTable",
+   "app_name": "ObjectDBX Classes",
+   "flags": 0,
+   "was_a_proxy": 0,
+   "is_an_entity": 0
+  },
+  {
+   "name": "ACAD_TABLE",
+   "cpp_class_name": "AcDbTable",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1025,
+   "was_a_proxy": 0,
+   "is_an_entity": 1
+  },
+  {
+   "name": "ARC_DIMENSION",
+   "cpp_class_name": "AcDbArcDimension",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1025,
+   "was_a_proxy": 0,
+   "is_an_entity": 1
+  },
+  {
+   "name": "LARGE_RADIAL_DIMENSION",
+   "cpp_class_name": "AcDbRadialDimensionLarge",
+   "app_name": "ObjectDBX Classes",
+   "flags": 1025,
+   "was_a_proxy": 0,
+   "is_an_entity": 1
+  }
+ ],
+ "required": {
+  "AC1015": [
+   "ACDBDICTIONARYWDFLT",
+   "SUN",
+   "VISUALSTYLE",
+   "MATERIAL",
+   "SCALE",
+   "TABLESTYLE",
+   "MLEADERSTYLE",
+   "DICTIONARYVAR",
+   "CELLSTYLEMAP",
+   "MENTALRAYRENDERSETTINGS",
+   "ACDBDETAILVIEWSTYLE",
+   "ACDBSECTIONVIEWSTYLE",
+   "RASTERVARIABLES",
+   "ACDBPLACEHOLDER",
+   "LAYOUT"
+  ],
+  "AC1018": [
+   "ACDBDICTIONARYWDFLT",
+   "SUN",
+   "VISUALSTYLE",
+   "MATERIAL",
+   "SCALE",
+   "TABLESTYLE",
+   "MLEADERSTYLE",
+   "DICTIONARYVAR",
+   "CELLSTYLEMAP",
+   "MENTALRAYRENDERSETTINGS",
+   "ACDBDETAILVIEWSTYLE",
+   "ACDBSECTIONVIEWSTYLE",
+   "RASTERVARIABLES"
+  ]
+ },
+ "required_fallback": [
+  "ACDBDICTIONARYWDFLT",
+  "SUN",
+  "VISUALSTYLE",
+  "MATERIAL",
+  "SCALE",
+  "TABLESTYLE",
+  "MLEADERSTYLE",
+  "DICTIONARYVAR",
+  "CELLSTYLEMAP",
+  "MENTALRAYRENDERSETTINGS",
+  "ACDBDETAILVIEWSTYLE",
+  "ACDBSECTIONVIEWSTYLE",
+  "RASTERVARIABLES"
+ ]
+}

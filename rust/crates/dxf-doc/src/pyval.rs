@@ -25,6 +25,7 @@ pub enum PyErr {
     DxfStructureError,
     DxfValueError,
     DxfKeyError,
+    DxfAttributeError,
     KeyError,
     ValueError,
     TypeError,
@@ -32,6 +33,10 @@ pub enum PyErr {
     IndexError,
     StopIteration,
     OverflowError,
+    AssertionError,
+    /// Any other exception type, carried by its Python name (front-end
+    /// errors such as `OSError` or `UnicodeDecodeError`).
+    Named(&'static str),
     /// A Python behaviour the bridge does not model; never matches an oracle.
     Unsupported,
 }
@@ -42,6 +47,7 @@ impl std::fmt::Display for PyErr {
             Self::DxfStructureError => "DXFStructureError",
             Self::DxfValueError => "DXFValueError",
             Self::DxfKeyError => "DXFKeyError",
+            Self::DxfAttributeError => "DXFAttributeError",
             Self::KeyError => "KeyError",
             Self::ValueError => "ValueError",
             Self::TypeError => "TypeError",
@@ -49,12 +55,57 @@ impl std::fmt::Display for PyErr {
             Self::IndexError => "IndexError",
             Self::StopIteration => "StopIteration",
             Self::OverflowError => "OverflowError",
+            Self::AssertionError => "AssertionError",
+            Self::Named(name) => name,
             Self::Unsupported => "Unsupported",
         })
     }
 }
 
 impl std::error::Error for PyErr {}
+
+impl From<dxf_codec::tagger::LoadError> for PyErr {
+    fn from(e: dxf_codec::tagger::LoadError) -> Self {
+        use dxf_codec::tagger::LoadError as L;
+        match e {
+            L::DxfStructure => PyErr::DxfStructureError,
+            L::Value => PyErr::ValueError,
+            L::Overflow => PyErr::OverflowError,
+            L::Index => PyErr::IndexError,
+            L::StructError => PyErr::Named("error"),
+            L::UnicodeDecode => PyErr::Named("UnicodeDecodeError"),
+            L::StopIteration => PyErr::StopIteration,
+            L::Os => PyErr::Named("OSError"),
+            L::Type => PyErr::TypeError,
+            L::Attribute => PyErr::AttributeError,
+            L::Hex => PyErr::Named("Error"),
+        }
+    }
+}
+
+impl From<dxf_codec::text::CompileError> for PyErr {
+    fn from(e: dxf_codec::text::CompileError) -> Self {
+        use dxf_codec::text::CompileError as C;
+        match e {
+            C::ValueError => PyErr::ValueError,
+            C::IndexError => PyErr::IndexError,
+            // binascii.Error prints as "Error"
+            C::Hex => PyErr::Named("Error"),
+        }
+    }
+}
+
+impl From<dxf_codec::xtags::XError> for PyErr {
+    fn from(e: dxf_codec::xtags::XError) -> Self {
+        use dxf_codec::xtags::XError as X;
+        match e {
+            X::Structure => PyErr::DxfStructureError,
+            X::Value => PyErr::DxfValueError,
+            X::Key => PyErr::DxfKeyError,
+            X::Index => PyErr::IndexError,
+        }
+    }
+}
 
 impl PyVal {
     pub fn from_json(v: &Value) -> Result<PyVal, PyErr> {

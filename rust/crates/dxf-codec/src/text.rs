@@ -113,12 +113,27 @@ impl CompiledItem {
 
 /// Mirrors `internal_tag_compiler(s)`.
 pub fn compile_text(s: &str) -> Result<Vec<CompiledItem>, CompileError> {
+    let (items, error) = compile_text_partial(s);
+    match error {
+        Some(e) => Err(e),
+        None => Ok(items),
+    }
+}
+
+/// `internal_tag_compiler(s)` as a generator: every item produced before the
+/// failing one, plus the error the generator raises when it reaches it.
+pub fn compile_text_partial(s: &str) -> (Vec<CompiledItem>, Option<CompileError>) {
+    let mut items = Vec::new();
+    let error = compile_into(s, &mut items).err();
+    (items, error)
+}
+
+fn compile_into(s: &str, items: &mut Vec<CompiledItem>) -> Result<(), CompileError> {
     // split() creates an extra item if s ends with '\n', drop it like Python.
     let mut lines: Vec<&str> = s.split('\n').collect();
     if s.ends_with('\n') {
         lines.pop();
     }
-    let mut items = Vec::new();
     let mut pos = 0;
     while pos < lines.len() {
         // int() tolerates surrounding whitespace, trim() mirrors that.
@@ -156,7 +171,7 @@ pub fn compile_text(s: &str) -> Result<Vec<CompiledItem>, CompileError> {
             items.push(CompiledItem::Tag(DxfTag::new(code, cast)));
         }
     }
-    Ok(items)
+    Ok(())
 }
 
 /// Mirrors `TagWriter.write_tags(tags)`.

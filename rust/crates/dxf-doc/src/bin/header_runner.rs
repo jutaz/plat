@@ -27,12 +27,7 @@ fn outcome(result: Result<Value, PyErr>) -> Value {
 }
 
 fn compile(text: &str) -> Result<Vec<dxf_codec::text::CompiledItem>, PyErr> {
-    compile_text(text).map_err(|e| match e {
-        dxf_codec::text::CompileError::ValueError => PyErr::ValueError,
-        dxf_codec::text::CompileError::IndexError => PyErr::IndexError,
-        // binascii.Error prints as "Error"
-        dxf_codec::text::CompileError::Hex => PyErr::Unsupported,
-    })
+    Ok(compile_text(text)?)
 }
 
 fn init(spec: &Value) -> Result<HeaderSection, PyErr> {

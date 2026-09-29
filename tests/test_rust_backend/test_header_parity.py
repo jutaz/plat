@@ -29,6 +29,7 @@ from ezdxf.sections.header import HeaderSection
 from ezdxf.sections.headervars import HEADER_VAR_MAP, version_specific_group_code
 
 from ._bridge import REPO_ROOT, assert_parity
+from ._pyval import decode, typed
 
 PKG = "dxf-doc"
 BIN = "header_runner"
@@ -147,39 +148,6 @@ SET_VALUES = [
     {"float": "-inf"},
     {"float": "nan"},
 ]
-
-
-def decode(v):
-    """JSON value -> Python value as the runner decodes it."""
-    if isinstance(v, dict):
-        if "float" in v:
-            return float(v["float"])
-        if "tuple" in v:
-            return tuple(decode(x) for x in v["tuple"])
-        raise AssertionError(v)
-    if isinstance(v, list):
-        return [decode(x) for x in v]
-    return v
-
-
-def typed(v):
-    if v is None:
-        return ["none", ""]
-    if isinstance(v, bool):
-        return ["bool", "True" if v else "False"]
-    if isinstance(v, int):
-        return ["int", str(v)]
-    if isinstance(v, float):
-        return ["float", repr(v)]
-    if isinstance(v, str):
-        return ["str", v]
-    if isinstance(v, bytes):
-        return ["bytes", v.hex()]
-    if isinstance(v, list):
-        return ["list", [typed(x) for x in v]]
-    if isinstance(v, tuple):
-        return ["tuple", [typed(x) for x in v]]
-    raise AssertionError(type(v))
 
 
 def build(spec: dict) -> HeaderSection:
