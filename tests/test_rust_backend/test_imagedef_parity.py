@@ -29,6 +29,7 @@ from ezdxf.entities.underlay import (
     DgnDefinition,
     DwfDefinition,
     PdfDefinition,
+    UnderlayDefinition,
     acdb_underlay_def,
     acdb_underlay_def_group_codes,
 )
@@ -233,6 +234,7 @@ _UNDERLAY_CLASSES = {
     "PDFDEFINITION": PdfDefinition,
     "DWFDEFINITION": DwfDefinition,
     "DGNDEFINITION": DgnDefinition,
+    "UNDERLAYDEFINITION": UnderlayDefinition,
 }
 
 
@@ -375,6 +377,15 @@ UNDERLAYDEF_CASES = [
         "text": UNDERLAY_TEXT,
         "dxfattribs": None,
         "steps": [{"op": "export", "writer_version": DXF12}],
+    },
+    {
+        # Unregistered virtual base: same shape, reactors seeded.
+        "id": "load-underlaydefinition-base",
+        "ty": "underlaydef",
+        "dxftype": "UNDERLAYDEFINITION",
+        "text": UNDERLAY_TEXT.replace("PDFDEFINITION", "UNDERLAYDEFINITION"),
+        "dxfattribs": None,
+        "steps": [{"op": "attrs"}, {"op": "export", "writer_version": DXF2007}],
     },
 ]
 

@@ -17,6 +17,9 @@ import pytest
 from ezdxf.entities.dxfentity import DXFAttributes, base_class
 from ezdxf.entities.dxfgfx import acdb_entity, acdb_entity_group_codes
 from ezdxf.entities.underlay import (
+    DgnUnderlay,
+    DwfUnderlay,
+    PdfReference,
     PdfUnderlay,
     acdb_underlay,
     acdb_underlay_group_codes,
@@ -160,11 +163,20 @@ def underlay_schema() -> dict:
     return schema
 
 
-def underlay_session(text, dxfattribs, boundary, steps) -> list:
+_UNDERLAY_CLASSES = {
+    "PDFUNDERLAY": PdfUnderlay,
+    "DWFUNDERLAY": DwfUnderlay,
+    "DGNUNDERLAY": DgnUnderlay,
+    "PDFREFERENCE": PdfReference,
+}
+
+
+def underlay_session(dxftype, text, dxfattribs, boundary, steps) -> list:
+    cls = _UNDERLAY_CLASSES[dxftype]
     if text is not None:
-        entity = PdfUnderlay.from_text(text)
+        entity = cls.from_text(text)
     else:
-        entity = PdfUnderlay.new(handle="ABBA", owner="0", dxfattribs=dict(dxfattribs or {}))
+        entity = cls.new(handle="ABBA", owner="0", dxfattribs=dict(dxfattribs or {}))
         if boundary is not None:
             entity.boundary_path = [tuple(p) for p in boundary]
     results = []
@@ -249,6 +261,36 @@ UNDERLAY_CASES = [
             {"op": "transform", "matrix": [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]},
         ],
     },
+    {
+        "id": "load-dwfunderlay",
+        "ty": "underlay",
+        "dxftype": "DWFUNDERLAY",
+        "marker": SUBCLASS_MARKER,
+        "text": PDFUNDERLAY_R2000.replace("PDFUNDERLAY", "DWFUNDERLAY"),
+        "dxfattribs": None,
+        "boundary": None,
+        "steps": [{"op": "attrs"}, {"op": "export", "writer_version": DXF2000}],
+    },
+    {
+        "id": "load-dgnunderlay",
+        "ty": "underlay",
+        "dxftype": "DGNUNDERLAY",
+        "marker": SUBCLASS_MARKER,
+        "text": PDFUNDERLAY_R2000.replace("PDFUNDERLAY", "DGNUNDERLAY"),
+        "dxfattribs": None,
+        "boundary": None,
+        "steps": [{"op": "attrs"}, {"op": "export", "writer_version": DXF2000}],
+    },
+    {
+        "id": "load-pdfreference",
+        "ty": "underlay",
+        "dxftype": "PDFREFERENCE",
+        "marker": SUBCLASS_MARKER,
+        "text": PDFUNDERLAY_R2000.replace("PDFUNDERLAY", "PDFREFERENCE"),
+        "dxfattribs": None,
+        "boundary": None,
+        "steps": [{"op": "attrs"}, {"op": "export", "writer_version": DXF2000}],
+    },
 ]
 
 
@@ -276,6 +318,6 @@ def test_rust_underlay_matches_python_oracle(tmp_path):
     for case in UNDERLAY_CASES:
         assert_parity(
             [underlay_payload(case)],
-            lambda c: underlay_session(case["text"], case["dxfattribs"], case["boundary"], case["steps"]),
+            lambda c: underlay_session(case["dxftype"], case["text"], case["dxfattribs"], case["boundary"], case["steps"]),
             tmp_path, ENTITY_PKG, ENTITY_BIN,
         )
