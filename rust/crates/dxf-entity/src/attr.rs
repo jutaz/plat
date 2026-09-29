@@ -42,6 +42,8 @@ pub enum ValidatorKind {
     OneLineText,
     ContrastRange,
     FadeRange,
+    IntRange07,
+    IntRange04,
 }
 
 impl ValidatorKind {
@@ -77,6 +79,8 @@ impl ValidatorKind {
             "is_valid_one_line_text" => Some(Self::OneLineText),
             "intrange:20:101" => Some(Self::ContrastRange),
             "intrange:0:81" => Some(Self::FadeRange),
+            "intrange:0:7" => Some(Self::IntRange07),
+            "intrange:0:4" => Some(Self::IntRange04),
             _ => None,
         }
     }
@@ -129,6 +133,10 @@ impl ValidatorKind {
             Self::ContrastRange => v::is_in_integer_range(value, 20, 101),
             // is_in_integer_range(0, 81) / fit range for UNDERLAY fade.
             Self::FadeRange => v::is_in_integer_range(value, 0, 81),
+            // is_in_integer_range(0, 7) for VIEWPORT render_mode etc.
+            Self::IntRange07 => v::is_in_integer_range(value, 0, 7),
+            // is_in_integer_range(0, 4) for VIEWPORT shade_plot_mode.
+            Self::IntRange04 => v::is_in_integer_range(value, 0, 4),
             // is_not_negative / is_greater_or_equal_zero: v >= 0.
             Self::NotNegative => v::is_not_negative(value),
             Self::NotNullVector => match value {

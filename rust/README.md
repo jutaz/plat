@@ -123,6 +123,9 @@ same cases; pytest asserts equality. No test logic is ever forked.
 - The `mesh` runner arm carries packed vertex/face/edge/crease arrays
   in side storage (92/93/94/95 counts, edge-matched crease fixup,
   trailing 90 override count, empty-mesh export gate).
+- The `viewport` runner arm covers VIEWPORT (AcDbViewport flat
+  scalars, 331 frozen-layer side storage raw like the oracle
+  pre-post_load_hook).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

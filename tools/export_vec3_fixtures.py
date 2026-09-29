@@ -1903,6 +1903,107 @@ CASES_MESH = [
 ]
 
 
+def _viewport_schema() -> dict:
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dxfgfx import acdb_entity
+    from ezdxf.entities.viewport import acdb_viewport
+
+    names = [
+        "handle", "owner", "paperspace", "layer", "color", "linetype",
+        "material_handle", "lineweight", "ltscale", "invisible", "true_color",
+        "color_name", "transparency", "plotstyle_enum", "plotstyle_handle",
+        "shadow_mode", "visualstyle_handle", "center", "width", "height",
+        "status", "id", "view_center_point", "snap_base_point",
+        "snap_spacing", "grid_spacing", "view_direction_vector",
+        "view_target_point", "perspective_lens_length",
+        "front_clip_plane_z_value", "back_clip_plane_z_value",
+        "view_height", "snap_angle", "view_twist_angle", "circle_zoom",
+        "flags", "clipping_boundary_handle", "plot_style_name",
+        "render_mode", "ucs_per_viewport", "ucs_icon", "ucs_origin",
+        "ucs_x_axis", "ucs_y_axis", "ucs_handle", "base_ucs_handle",
+        "ucs_ortho_type", "elevation", "shade_plot_mode",
+    ]
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    viewport_attrs = [
+        "center", "width", "height", "status", "id", "view_center_point",
+        "snap_base_point", "snap_spacing", "grid_spacing",
+        "view_direction_vector", "view_target_point",
+        "perspective_lens_length", "front_clip_plane_z_value",
+        "back_clip_plane_z_value", "view_height", "snap_angle",
+        "view_twist_angle", "circle_zoom", "flags",
+        "clipping_boundary_handle", "plot_style_name", "render_mode",
+        "ucs_per_viewport", "ucs_icon", "ucs_origin", "ucs_x_axis",
+        "ucs_y_axis", "ucs_handle", "base_ucs_handle", "ucs_ortho_type",
+        "elevation", "shade_plot_mode",
+    ]
+    defs = DXFAttributes(base_class, acdb_entity, acdb_viewport)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        default = dxfattrib.default
+        if hasattr(default, "x"):
+            default = [default.x, default.y] + ([default.z] if hasattr(default, "z") else [])
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": default,
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    from ezdxf.entities.dxfgfx import acdb_entity_group_codes
+    from ezdxf.entities.viewport import acdb_viewport_group_codes
+    merged = {}
+    for m in (acdb_entity_group_codes, acdb_viewport_group_codes):
+        for code, name in m.items():
+            merged.setdefault(code, name)
+    return schema, dict(merged), entity_attrs, viewport_attrs
+
+
+_VIEWPORT_SCHEMA, _VIEWPORT_MAPPING, _VIEWPORT_ENTITY_ATTRS, _VIEWPORT_ATTRS = _viewport_schema()
+
+
+def _viewport_case(id, dxfattribs, steps):
+    return {
+        "id": id,
+        "ty": "viewport",
+        "dxftype": "VIEWPORT",
+        "marker": "AcDbViewport",
+        "schema": _VIEWPORT_SCHEMA,
+        "mapping": {str(k): v for k, v in _VIEWPORT_MAPPING.items()},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": _VIEWPORT_ENTITY_ATTRS},
+            {"marker": "AcDbViewport", "attrs": _VIEWPORT_ATTRS},
+        ],
+        "text": None,
+        "dxfattribs": dxfattribs,
+        "steps": steps,
+    }
+
+
+CASES_VIEWPORT = [
+    _viewport_case(
+        "load-defaults",
+        {"width": 100.0, "height": 50.0},
+        [{"op": "attrs"}, {"op": "export", "writer_version": "AC1015"}],
+    ),
+]
+
+
 def _solid_case(id, dxftype, text, dxfattribs, steps):
     return {
         "id": id,
@@ -2030,6 +2131,7 @@ def main() -> None:
     (fixtures / "wipeout.json").write_text(json.dumps({"cases": CASES_WIPEOUT}, indent=2) + "\n")
     (fixtures / "underlay.json").write_text(json.dumps({"cases": CASES_UNDERLAY}, indent=2) + "\n")
     (fixtures / "mesh.json").write_text(json.dumps({"cases": CASES_MESH}, indent=2) + "\n")
+    (fixtures / "viewport.json").write_text(json.dumps({"cases": CASES_VIEWPORT}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

@@ -115,6 +115,7 @@ fn run_case(case: &Value) -> Value {
         "wipeout" => run_image_case(case),
         "underlay" => run_underlay_case(case),
         "mesh" => run_mesh_case(case),
+        "viewport" => run_viewport_case(case),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -2279,6 +2280,122 @@ fn run_underlay_step(
                 }))
             }
             _ => Err(format!("unknown underlay op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_viewport_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // VIEWPORT carries frozen-layer handles (331) outside the namespace,
+    // raw like the oracle pre-post_load_hook.
+    let mut frozen: Vec<String> = Vec::new();
+    let marker = case.get("marker").and_then(|v| v.as_str()).unwrap_or("AcDbViewport");
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let mut structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        if let Some(pos) = structure.subclasses.iter().position(|s| {
+            s.first().map(|t| match t {
+                dxf_codec::text::CompiledItem::Tag(tag) => {
+                    tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == marker)
+                }
+                _ => false,
+            }).unwrap_or(false)
+        }) {
+            // Fold 331 frozen-layer handles out of the generic load stream.
+            let group = structure.subclasses[pos].clone();
+            for item in &group {
+                if let dxf_codec::text::CompiledItem::Tag(t) = item {
+                    if t.code == 331 {
+                        use dxf_codec::tag::TagValue;
+                        frozen.push(match &t.value {
+                            TagValue::Str(s) => s.clone(),
+                            TagValue::Int(n) => n.to_string(),
+                            TagValue::Float(x) => x.to_string(),
+                        });
+                    }
+                }
+            }
+            structure.subclasses[pos] = group
+                .into_iter()
+                .filter(|item| match item {
+                    dxf_codec::text::CompiledItem::Tag(t) => t.code != 331,
+                    _ => true,
+                })
+                .collect();
+        }
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_viewport_step(&mut entity, &frozen, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_viewport_step(
+    entity: &mut dxf_entity::entity::Entity,
+    frozen: &[String],
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "center": get("center")?,
+                    "width": get("width")?,
+                    "height": get("height")?,
+                    "status": get("status")?,
+                    "id": get("id")?,
+                    "view_height": get("view_height")?,
+                    "flags": get("flags")?,
+                    "render_mode": get("render_mode")?,
+                    "frozen": frozen.iter().cloned().map(Value::String).collect::<Vec<_>>(),
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown viewport op: {op}")),
         }
     })();
     match outcome {
