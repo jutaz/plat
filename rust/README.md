@@ -80,6 +80,10 @@ same cases; pytest asserts equality. No test logic is ever forked.
   transform, and `set_location`; attachment/flow/linespace validators
   wired (`AttachPoint`, `FlowDirection`, `LineSpaceStyle`,
   `LineSpaceFactor` + `FitFloatRange` fixer).
+- The `spline` runner arm carries control/fit points, knots and weights
+  in side storage (callback 72/73/74 counts from storage, null-tangent
+  load filtering, knots/weights/control/fit export order); transform
+  remaps WCS points and tangent/extrusion directions.
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

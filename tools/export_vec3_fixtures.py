@@ -730,6 +730,98 @@ CASES_MTEXT = [
 ]
 
 
+def _spline_schema() -> dict:
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dxfgfx import acdb_entity
+    from ezdxf.entities.spline import acdb_spline
+
+    names = [
+        "handle", "owner", "layer", "color", "linetype", "paperspace",
+        "material_handle", "lineweight", "ltscale", "invisible", "true_color",
+        "color_name", "transparency", "plotstyle_enum", "plotstyle_handle",
+        "shadow_mode", "visualstyle_handle", "flags", "degree",
+        "knot_tolerance", "control_point_tolerance", "fit_tolerance",
+        "start_tangent", "end_tangent", "extrusion",
+    ]
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    spline_attrs = [
+        "flags", "degree", "knot_tolerance", "control_point_tolerance",
+        "fit_tolerance", "start_tangent", "end_tangent", "extrusion",
+    ]
+    defs = DXFAttributes(base_class, acdb_entity, acdb_spline)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": (
+                [dxfattrib.default.x, dxfattrib.default.y, dxfattrib.default.z]
+                if hasattr(dxfattrib.default, "x")
+                else dxfattrib.default
+            ),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    from ezdxf.entities.dxfgfx import acdb_entity_group_codes
+    from ezdxf.entities.spline import acdb_spline_group_codes
+    merged = {}
+    for m in (acdb_entity_group_codes, acdb_spline_group_codes):
+        for code, name in m.items():
+            merged.setdefault(code, name)
+    return schema, dict(merged), entity_attrs, spline_attrs
+
+
+_SPLINE_SCHEMA, _SPLINE_MAPPING, _SPLINE_ENTITY_ATTRS, _SPLINE_ATTRS = _spline_schema()
+
+
+def _spline_case(id, dxfattribs, data, steps):
+    return {
+        "id": id,
+        "ty": "spline",
+        "dxftype": "SPLINE",
+        "schema": _SPLINE_SCHEMA,
+        "mapping": {str(k): v for k, v in _SPLINE_MAPPING.items()},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": _SPLINE_ENTITY_ATTRS},
+            {"marker": "AcDbSpline", "attrs": _SPLINE_ATTRS},
+        ],
+        "text": None,
+        "dxfattribs": dxfattribs,
+        "data": data,
+        "steps": steps,
+    }
+
+
+CASES_SPLINE = [
+    _spline_case(
+        "load-weighted", {"degree": 3},
+        {"control_points": [[0, 0, 0], [1, 1, 0]], "knots": [0, 0, 1, 1], "weights": [1, 2]},
+        [{"op": "attrs"}, {"op": "data"}, {"op": "export", "writer_version": "AC1015"}],
+    ),
+    _spline_case(
+        "transform-scale", {},
+        {"control_points": [[0, 0, 0], [1, 1, 0]]},
+        [{"op": "transform", "matrix": [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]}],
+    ),
+]
+
+
 def _solid_case(id, dxftype, text, dxfattribs, steps):
     return {
         "id": id,
@@ -844,6 +936,7 @@ def main() -> None:
     (fixtures / "insert.json").write_text(json.dumps({"cases": CASES_INSERT}, indent=2) + "\n")
     (fixtures / "attrib.json").write_text(json.dumps({"cases": CASES_ATTRIB}, indent=2) + "\n")
     (fixtures / "mtext.json").write_text(json.dumps({"cases": CASES_MTEXT}, indent=2) + "\n")
+    (fixtures / "spline.json").write_text(json.dumps({"cases": CASES_SPLINE}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

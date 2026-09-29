@@ -102,6 +102,7 @@ fn run_case(case: &Value) -> Value {
         "shape" => run_line_case(case, run_shape_step),
         "lwpolyline" => run_lwpolyline_case(case),
         "mtext" => run_mtext_case(case),
+        "spline" => run_spline_case(case),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -404,6 +405,191 @@ fn apply_mtext_state(
         json!([state.extrusion.x, state.extrusion.y, state.extrusion.z]),
     );
     *content = state.content;
+}
+
+fn run_spline_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // SPLINE carries control/fit points, knots and weights outside the
+    // namespace in side storage. The runner keeps them alongside.
+    let mut data = graphic::SplineData::default();
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        fn is_spline(group: &Vec<dxf_codec::text::CompiledItem>) -> bool {
+            group.first().map(|t| match t {
+                dxf_codec::text::CompiledItem::Tag(tag) => {
+                    tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == "AcDbSpline")
+                }
+                _ => false,
+            }).unwrap_or(false)
+        }
+        if !structure.subclasses.iter().any(is_spline) {
+            let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+            let results: Vec<Value> = steps.iter().map(|_| json!({"error": "DXFStructureError"})).collect();
+            return json!(results);
+        }
+        if let Some(group) = structure.subclasses.iter().find(|s| is_spline(s)) {
+            let (packed, _) = graphic::spline_data_from_tags(group);
+            data = packed;
+        }
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        if let Some(d) = case.get("data") {
+            let pts = |key: &str| {
+                d.get(key).and_then(|v| v.as_array()).map(|a| {
+                    a.iter().map(|p| {
+                        let n: Vec<f64> = p.as_array().expect("point").iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();
+                        Vec3::from_xyz(n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0), n.get(2).copied().unwrap_or(0.0))
+                    }).collect::<Vec<_>>()
+                }).unwrap_or_default()
+            };
+            let nums = |key: &str| {
+                d.get(key).and_then(|v| v.as_array()).map(|a| {
+                    a.iter().map(|x| x.as_f64().unwrap_or(0.0)).collect::<Vec<_>>()
+                }).unwrap_or_default()
+            };
+            data.control_points = pts("control_points");
+            data.fit_points = pts("fit_points");
+            data.knots = nums("knots");
+            data.weights = nums("weights");
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_spline_step(&mut entity, &mut data, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_spline_step(
+    entity: &mut dxf_entity::entity::Entity,
+    data: &mut graphic::SplineData,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                let flags: i64 = get("flags")?.as_i64().ok_or("bad flags")?;
+                Ok(json!({
+                    "flags": flags,
+                    "degree": get("degree")?,
+                    "closed": flags & 1 != 0,
+                    "n_knots": json!(data.knots.len() as i64),
+                    "n_control": json!(data.control_points.len() as i64),
+                    "n_fit": json!(data.fit_points.len() as i64),
+                    "has_start_tangent": entity.ns.hasattr("start_tangent"),
+                    "has_end_tangent": entity.ns.hasattr("end_tangent"),
+                }))
+            }
+            "data" => {
+                let pt = |p: &Vec3| json!([p.x, p.y, p.z]);
+                Ok(json!({
+                    "control": data.control_points.iter().map(pt).collect::<Vec<_>>(),
+                    "fit": data.fit_points.iter().map(pt).collect::<Vec<_>>(),
+                    "knots": data.knots.clone(),
+                    "weights": data.weights.clone(),
+                }))
+            }
+            "export" => {
+                // n_knots/n_control_points/n_fit_points are callbacks with
+                // no schema entry: the counts ride from side storage.
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let mut tags = entity
+                    .export_without(&def.subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                // Oracle export order: extrusion, flags, degree, counts
+                // 72/73/74, tolerances, tangents, then knots, weights,
+                // control (10) and fit (11) points. Counts splice after
+                // the degree (71) tag; data appends at the end.
+                let mut counts = vec![
+                    json!(["tag", 72, data.knots.len() as i64]),
+                    json!(["tag", 73, data.control_points.len() as i64]),
+                    json!(["tag", 74, data.fit_points.len() as i64]),
+                ];
+                let data_tags = graphic::spline_data_to_tags(data);
+                let mut out = Vec::new();
+                match tags.iter().position(|t| {
+                    t.as_array().map(|a| {
+                        a.first() == Some(&json!("tag"))
+                            && a.get(1).and_then(|v| v.as_i64()) == Some(71)
+                    }).unwrap_or(false)
+                }) {
+                    Some(p) => {
+                        out.extend(tags.drain(..=p));
+                        out.extend(counts.drain(..));
+                        out.extend(tags);
+                        out.extend(data_tags);
+                    }
+                    None => {
+                        out.extend(tags);
+                        out.extend(counts);
+                        out.extend(data_tags);
+                    }
+                }
+                Ok(Value::Array(out))
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                *data = graphic::transform_spline(data, &m);
+                for name in ["start_tangent", "end_tangent", "extrusion"] {
+                    if entity.ns.hasattr(name) {
+                        let v = json_vec(&entity.ns.attr(name).map_err(|e| e.to_string())?);
+                        let t = graphic::transform_spline_dir(v, &m);
+                        entity.ns.unprotected_set(name, json!([t.x, t.y, t.z]));
+                    }
+                }
+                let pt = |p: &Vec3| json!([p.x, p.y, p.z]);
+                Ok(json!({
+                    "control": data.control_points.iter().map(pt).collect::<Vec<_>>(),
+                    "start_tangent": if entity.ns.hasattr("start_tangent") {
+                        entity.ns.attr("start_tangent").unwrap_or(Value::Null)
+                    } else { Value::Null },
+                    "extrusion": entity.ns.attr("extrusion").unwrap_or(Value::Null),
+                }))
+            }
+            _ => Err(format!("unknown spline op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
 }
 
 fn run_lwpolyline_step(

@@ -756,6 +756,154 @@ pub fn scale_mtext_content(content: &str, factor: f64) -> String {
     out
 }
 
+/// SPLINE side storage: WCS control/fit points, knots, weights.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SplineData {
+    pub control_points: Vec<Vec3>,
+    pub fit_points: Vec<Vec3>,
+    pub knots: Vec<f64>,
+    pub weights: Vec<f64>,
+}
+
+/// Mirrors `Spline.load_spline_data`: folds 10/11/40/41 into storage;
+/// null (0,0,0) tangents on codes 12/13 are dropped like the oracle.
+pub fn spline_data_from_tags(items: &[dxf_codec::text::CompiledItem]) -> (SplineData, Vec<serde_json::Value>) {
+    use dxf_codec::tag::TagValue;
+    use dxf_codec::text::CompiledItem;
+    let mut data = SplineData::default();
+    let mut unprocessed = Vec::new();
+    let num = |v: &TagValue| match v {
+        TagValue::Int(n) => *n as f64,
+        TagValue::Float(x) => *x,
+        TagValue::Str(s) => s.parse().unwrap_or(0.0),
+    };
+    let mut pending10: Option<f64> = None;
+    let mut pending11: Option<f64> = None;
+    for item in items {
+        match item {
+            CompiledItem::Vertex(v) if v.code == 10 => {
+                let c = &v.coords;
+                data.control_points.push(Vec3::from_xyz(
+                    c.first().copied().unwrap_or(0.0),
+                    c.get(1).copied().unwrap_or(0.0),
+                    c.get(2).copied().unwrap_or(0.0),
+                ));
+            }
+            CompiledItem::Vertex(v) if v.code == 11 => {
+                let c = &v.coords;
+                data.fit_points.push(Vec3::from_xyz(
+                    c.first().copied().unwrap_or(0.0),
+                    c.get(1).copied().unwrap_or(0.0),
+                    c.get(2).copied().unwrap_or(0.0),
+                ));
+            }
+            CompiledItem::Vertex(v) if v.code == 12 || v.code == 13 => {
+                // Null tangents are invalid and ignored at load.
+                let c = &v.coords;
+                let null = c.iter().all(|x| *x == 0.0);
+                if !null {
+                    unprocessed.push(item.to_json());
+                }
+            }
+            CompiledItem::Tag(t) => match t.code {
+                10 => {
+                    if let Some(x) = pending10.take() {
+                        // A second x without intervening y: flush bare.
+                        data.control_points.push(Vec3::from_xyz(x, 0.0, 0.0));
+                    }
+                    pending10 = Some(num(&t.value));
+                }
+                20 => {
+                    let x = pending10.take().unwrap_or(0.0);
+                    data.control_points.push(Vec3::from_xyz(x, num(&t.value), 0.0));
+                }
+                30 => {
+                    if let Some(p) = data.control_points.last_mut() {
+                        p.z = num(&t.value);
+                    } else {
+                        unprocessed.push(item.to_json());
+                    }
+                }
+                11 => {
+                    if let Some(x) = pending11.take() {
+                        data.fit_points.push(Vec3::from_xyz(x, 0.0, 0.0));
+                    }
+                    pending11 = Some(num(&t.value));
+                }
+                21 => {
+                    let x = pending11.take().unwrap_or(0.0);
+                    data.fit_points.push(Vec3::from_xyz(x, num(&t.value), 0.0));
+                }
+                31 => {
+                    if let Some(p) = data.fit_points.last_mut() {
+                        p.z = num(&t.value);
+                    } else {
+                        unprocessed.push(item.to_json());
+                    }
+                }
+                40 => data.knots.push(num(&t.value)),
+                41 => data.weights.push(num(&t.value)),
+                _ => unprocessed.push(item.to_json()),
+            },
+            _ => unprocessed.push(item.to_json()),
+        }
+    }
+    if let Some(x) = pending10.take() {
+        data.control_points.push(Vec3::from_xyz(x, 0.0, 0.0));
+    }
+    if let Some(x) = pending11.take() {
+        data.fit_points.push(Vec3::from_xyz(x, 0.0, 0.0));
+    }
+    (data, unprocessed)
+}
+
+/// Mirrors `Spline.export_spline_data`: knots, weights (only when
+/// non-empty), control points as 10/20/30, fit points as 11/21/31.
+pub fn spline_data_to_tags(data: &SplineData) -> Vec<serde_json::Value> {
+    use dxf_codec::tag::{DxfTag, TagValue};
+    use dxf_codec::text::CompiledItem;
+    let mut out = Vec::new();
+    for k in &data.knots {
+        out.push(CompiledItem::Tag(DxfTag::new(40, TagValue::Float(*k))).to_json());
+    }
+    if !data.weights.is_empty() {
+        for w in &data.weights {
+            out.push(CompiledItem::Tag(DxfTag::new(41, TagValue::Float(*w))).to_json());
+        }
+    }
+    for p in &data.control_points {
+        out.push(CompiledItem::Tag(DxfTag::new(10, TagValue::Float(p.x))).to_json());
+        out.push(CompiledItem::Tag(DxfTag::new(20, TagValue::Float(p.y))).to_json());
+        out.push(CompiledItem::Tag(DxfTag::new(30, TagValue::Float(p.z))).to_json());
+    }
+    for p in &data.fit_points {
+        out.push(CompiledItem::Tag(DxfTag::new(11, TagValue::Float(p.x))).to_json());
+        out.push(CompiledItem::Tag(DxfTag::new(21, TagValue::Float(p.y))).to_json());
+        out.push(CompiledItem::Tag(DxfTag::new(31, TagValue::Float(p.z))).to_json());
+    }
+    out
+}
+
+/// Mirrors `Spline.transform(m)`: WCS points through the matrix,
+/// direction remap of stored tangents/extrusion.
+pub fn transform_spline(data: &SplineData, m: &Matrix44) -> SplineData {
+    let pt = |p: &Vec3| {
+        let t = m.transform(p.x, p.y, p.z);
+        Vec3::from_xyz(t[0], t[1], t[2])
+    };
+    SplineData {
+        control_points: data.control_points.iter().map(pt).collect(),
+        fit_points: data.fit_points.iter().map(pt).collect(),
+        knots: data.knots.clone(),
+        weights: data.weights.clone(),
+    }
+}
+
+pub fn transform_spline_dir(v: Vec3, m: &Matrix44) -> Vec3 {
+    let t = m.transform_direction(v.x, v.y, v.z);
+    Vec3::from_xyz(t[0], t[1], t[2])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
