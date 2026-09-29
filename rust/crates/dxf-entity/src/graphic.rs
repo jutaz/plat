@@ -947,6 +947,519 @@ pub fn transform_leader(vertices: &[Vec3], m: &Matrix44) -> Vec<Vec3> {
         .collect()
 }
 
+/// HATCH boundary path: polyline loop or edge loop.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HatchPath {
+    Polyline {
+        flags: i64,
+        closed: bool,
+        vertices: Vec<(f64, f64, f64)>,
+        handles: Vec<String>,
+    },
+    Edge {
+        flags: i64,
+        edges: Vec<HatchEdge>,
+        handles: Vec<String>,
+    },
+}
+
+/// HATCH edge: line or arc (ellipse/spline edges are out of scope).
+#[derive(Debug, Clone, PartialEq)]
+pub enum HatchEdge {
+    Line { start: (f64, f64), end: (f64, f64) },
+    Arc { center: (f64, f64), radius: f64, start: f64, end: f64, ccw: bool },
+}
+
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct HatchData {
+    pub paths: Vec<HatchPath>,
+    pub seeds: Vec<(f64, f64)>,
+}
+
+fn hatch_num(v: &dxf_codec::tag::TagValue) -> f64 {
+    use dxf_codec::tag::TagValue;
+    match v {
+        TagValue::Int(n) => *n as f64,
+        TagValue::Float(x) => *x,
+        TagValue::Str(s) => s.parse().unwrap_or(0.0),
+    }
+}
+
+fn hatch_str(v: &dxf_codec::tag::TagValue) -> String {
+    use dxf_codec::tag::TagValue;
+    match v {
+        TagValue::Str(s) => s.clone(),
+        TagValue::Int(n) => n.to_string(),
+        TagValue::Float(x) => x.to_string(),
+    }
+}
+
+/// Partition AcDbHatch items into (scalars, paths, seeds). Paths start at
+/// the first 92 tag; each path consumes its shape tags plus trailing
+/// 97/330 handle tags. Seeds start at the first 98 tag (98/10/20 runs).
+/// Unknown edge types bail the path back into scalars (documented gap).
+pub fn hatch_partition(
+    items: &[dxf_codec::text::CompiledItem],
+) -> (Vec<dxf_codec::text::CompiledItem>, HatchData) {
+    use dxf_codec::text::CompiledItem;
+    let mut scalars = Vec::new();
+    let mut data = HatchData::default();
+    let mut i = 0;
+    // Scalars run until the first path marker (92) or seeds marker (98).
+    while i < items.len() {
+        match &items[i] {
+            CompiledItem::Tag(t) if t.code == 92 || t.code == 98 => break,
+            _ => {
+                scalars.push(items[i].clone());
+                i += 1;
+            }
+        }
+    }
+    // Path region: 92-led groups until a tag that starts no path.
+    while i < items.len() {
+        let is_92 = matches!(&items[i], CompiledItem::Tag(t) if t.code == 92);
+        if !is_92 {
+            break;
+        }
+        let start = i;
+        match hatch_parse_path(&items[i..]) {
+            Some((path, len)) => {
+                data.paths.push(path);
+                i += len;
+            }
+            None => {
+                // Unknown shape: leave the 92 tag and everything after
+                // for the scalar stream.
+                for item in &items[start..] {
+                    scalars.push(item.clone());
+                }
+                // Seeds may still follow, but without path structure we
+                // cannot delimit them; stop here.
+                return (scalars, data);
+            }
+        }
+    }
+    // Tail scalars with seeds folded out.
+    let mut j = i;
+    while j < items.len() {
+        match &items[j] {
+            CompiledItem::Tag(t) if t.code == 98 => {
+                // 98 count, then 10/20 seed vertices.
+                j += 1;
+                let mut pending_x: Option<f64> = None;
+                while j < items.len() {
+                    match &items[j] {
+                        CompiledItem::Tag(st) if st.code == 10 => {
+                            if let Some(x) = pending_x.take() {
+                                data.seeds.push((x, 0.0));
+                            }
+                            pending_x = Some(hatch_num(&st.value));
+                            j += 1;
+                        }
+                        CompiledItem::Tag(st) if st.code == 20 => {
+                            let x = pending_x.take().unwrap_or(0.0);
+                            data.seeds.push((x, hatch_num(&st.value)));
+                            j += 1;
+                        }
+                        CompiledItem::Vertex(v) if v.code == 10 => {
+                            data.seeds.push((
+                                v.coords.first().copied().unwrap_or(0.0),
+                                v.coords.get(1).copied().unwrap_or(0.0),
+                            ));
+                            j += 1;
+                        }
+                        _ => break,
+                    }
+                }
+                if let Some(x) = pending_x.take() {
+                    data.seeds.push((x, 0.0));
+                }
+            }
+            _ => {
+                scalars.push(items[j].clone());
+                j += 1;
+            }
+        }
+    }
+    (scalars, data)
+}
+
+/// Parse one 92-led path; returns the path and item count consumed,
+/// or None for unsupported shapes.
+fn hatch_parse_path(items: &[dxf_codec::text::CompiledItem]) -> Option<(HatchPath, usize)> {
+    use dxf_codec::text::CompiledItem;
+    let flags = match &items.first()? {
+        CompiledItem::Tag(t) if t.code == 92 => hatch_num(&t.value) as i64,
+        _ => return None,
+    };
+    let is_polyline = flags & 2 != 0;
+    let mut i = 1usize;
+    if is_polyline {
+        // 72 has_bulge, 73 closed, 93 count, then 93×(10,20[,42]).
+        let mut closed = false;
+        let mut count: Option<usize> = None;
+        while i < items.len() {
+            match &items[i] {
+                CompiledItem::Tag(t) if t.code == 72 => i += 1,
+                CompiledItem::Tag(t) if t.code == 73 => {
+                    closed = hatch_num(&t.value) != 0.0;
+                    i += 1;
+                }
+                CompiledItem::Tag(t) if t.code == 93 => {
+                    count = Some(hatch_num(&t.value) as usize);
+                    i += 1;
+                    break;
+                }
+                _ => break,
+            }
+        }
+        let n = count?;
+        let mut vertices = Vec::new();
+        let mut k = 0;
+        while k < n && i < items.len() {
+            let (x, y) = match &items[i] {
+                CompiledItem::Tag(t) if t.code == 10 => (hatch_num(&t.value), None),
+                CompiledItem::Vertex(v) if v.code == 10 => (
+                    v.coords.first().copied().unwrap_or(0.0),
+                    Some((
+                        v.coords.get(1).copied().unwrap_or(0.0),
+                        0.0,
+                        1usize,
+                    )),
+                ),
+                _ => return None,
+            };
+            match y {
+                Some((yy, bulge, adv)) => {
+                    vertices.push((x, yy, bulge));
+                    i += adv;
+                }
+                None => {
+                    i += 1;
+                    let yy = match &items.get(i) {
+                        Some(CompiledItem::Tag(t)) if t.code == 20 => {
+                            let v = hatch_num(&t.value);
+                            i += 1;
+                            v
+                        }
+                        _ => 0.0,
+                    };
+                    let mut bulge = 0.0;
+                    if let Some(CompiledItem::Tag(t)) = items.get(i) {
+                        if t.code == 42 {
+                            bulge = hatch_num(&t.value);
+                            i += 1;
+                        }
+                    }
+                    vertices.push((x, yy, bulge));
+                }
+            }
+            k += 1;
+        }
+        let (handles, adv) = hatch_take_handles(&items[i..]);
+        i += adv;
+        Some((HatchPath::Polyline { flags, closed, vertices, handles }, i))
+    } else {
+        // Edge path: 93 edge count when present; otherwise consecutive
+        // 72-led groups (old-style data omits 93).
+        let mut edges = Vec::new();
+        match &items.get(i) {
+            Some(CompiledItem::Tag(t)) if t.code == 93 => {
+                let n = hatch_num(&t.value) as usize;
+                i += 1;
+                for _ in 0..n {
+                    let (edge, adv) = hatch_parse_edge(&items[i..])?;
+                    edges.push(edge);
+                    i += adv;
+                }
+            }
+            _ => {
+                while let Some((edge, adv)) = hatch_parse_edge(&items[i..]) {
+                    edges.push(edge);
+                    i += adv;
+                }
+                if edges.is_empty() {
+                    return None;
+                }
+            }
+        }
+        let (handles, adv) = hatch_take_handles(&items[i..]);
+        i += adv;
+        Some((HatchPath::Edge { flags, edges, handles }, i))
+    }
+}
+
+/// Parse one 72-led edge; None for unsupported edge types.
+fn hatch_parse_edge(items: &[dxf_codec::text::CompiledItem]) -> Option<(HatchEdge, usize)> {
+    use dxf_codec::text::CompiledItem;
+    let kind = match items.first()? {
+        CompiledItem::Tag(t) if t.code == 72 => hatch_num(&t.value) as i64,
+        _ => return None,
+    };
+    let mut i = 1usize;
+    let take = |i: &mut usize, code: i32| -> Option<f64> {
+        match items.get(*i) {
+            Some(CompiledItem::Tag(t)) if t.code == code => {
+                let v = hatch_num(&t.value);
+                *i += 1;
+                Some(v)
+            }
+            Some(CompiledItem::Vertex(v)) if v.code == code => {
+                let val = v.coords.first().copied().unwrap_or(0.0);
+                *i += 1;
+                Some(val)
+            }
+            _ => None,
+        }
+    };
+    // 2D point pairs may arrive as Vertex items; read x then y.
+    let take_xy = |i: &mut usize, xcode: i32, ycode: i32| -> Option<(f64, f64)> {
+        let x = match items.get(*i) {
+            Some(CompiledItem::Tag(t)) if t.code == xcode => {
+                let v = hatch_num(&t.value);
+                *i += 1;
+                v
+            }
+            Some(CompiledItem::Vertex(v)) if v.code == xcode => {
+                let vv = (v.coords.first().copied().unwrap_or(0.0), v.coords.get(1).copied().unwrap_or(0.0));
+                *i += 1;
+                return Some(vv);
+            }
+            _ => return None,
+        };
+        let y = take(i, ycode)?;
+        Some((x, y))
+    };
+    match kind {
+        1 => {
+            // Missing tags keep oracle defaults (start/end origin).
+            let start = take_xy(&mut i, 10, 20).unwrap_or((0.0, 0.0));
+            let end = take_xy(&mut i, 11, 21).unwrap_or((0.0, 0.0));
+            Some((HatchEdge::Line { start, end }, i))
+        }
+        2 => {
+            let center = take_xy(&mut i, 10, 20).unwrap_or((0.0, 0.0));
+            let radius = take(&mut i, 40).unwrap_or(1.0);
+            let s = take(&mut i, 50).unwrap_or(0.0);
+            let e = take(&mut i, 51).unwrap_or(0.0);
+            let ccw = match items.get(i) {
+                Some(CompiledItem::Tag(t)) if t.code == 73 => {
+                    let v = hatch_num(&t.value) != 0.0;
+                    i += 1;
+                    v
+                }
+                _ => true,
+            };
+            // Clockwise-stored angles convert to ccw like the oracle.
+            let (start, end) = if ccw {
+                (s, e)
+            } else {
+                (360.0 - e, 360.0 - s)
+            };
+            Some((HatchEdge::Arc { center, radius, start, end, ccw }, i))
+        }
+        _ => None,
+    }
+}
+
+/// Take trailing 97 count + 330 handle tags.
+fn hatch_take_handles(items: &[dxf_codec::text::CompiledItem]) -> (Vec<String>, usize) {
+    use dxf_codec::text::CompiledItem;
+    let mut i = 0usize;
+    if !matches!(items.first(), Some(CompiledItem::Tag(t)) if t.code == 97) {
+        return (Vec::new(), 0);
+    }
+    i += 1;
+    let mut handles = Vec::new();
+    while let Some(CompiledItem::Tag(t)) = items.get(i) {
+        if t.code != 330 {
+            break;
+        }
+        handles.push(hatch_str(&t.value));
+        i += 1;
+    }
+    (handles, i)
+}
+
+/// Mirrors `BoundaryPaths.export_dxf`: 91 count then each path.
+pub fn hatch_paths_to_tags(data: &HatchData) -> Vec<serde_json::Value> {
+    use dxf_codec::tag::{DxfTag, TagValue};
+    use dxf_codec::text::CompiledItem;
+    let tag = |code: i32, v: TagValue| CompiledItem::Tag(DxfTag::new(code, v)).to_json();
+    let mut out = vec![tag(91, TagValue::Int(data.paths.len() as i64))];
+    for path in &data.paths {
+        match path {
+            HatchPath::Polyline { flags, closed, vertices, handles } => {
+                let has_bulge = vertices.iter().any(|(_, _, b)| *b != 0.0);
+                out.push(tag(92, TagValue::Int(*flags)));
+                out.push(tag(72, TagValue::Int(has_bulge as i64)));
+                out.push(tag(73, TagValue::Int(*closed as i64)));
+                out.push(tag(93, TagValue::Int(vertices.len() as i64)));
+                for (x, y, b) in vertices {
+                    out.push(tag(10, TagValue::Float(*x)));
+                    out.push(tag(20, TagValue::Float(*y)));
+                    if has_bulge {
+                        out.push(tag(42, TagValue::Float(*b)));
+                    }
+                }
+                out.push(tag(97, TagValue::Int(handles.len() as i64)));
+                for h in handles {
+                    out.push(tag(330, TagValue::Str(h.clone())));
+                }
+            }
+            HatchPath::Edge { flags, edges, handles } => {
+                out.push(tag(92, TagValue::Int(*flags)));
+                out.push(tag(93, TagValue::Int(edges.len() as i64)));
+                for edge in edges {
+                    match edge {
+                        HatchEdge::Line { start, end } => {
+                            out.push(tag(72, TagValue::Int(1)));
+                            out.push(tag(10, TagValue::Float(start.0)));
+                            out.push(tag(20, TagValue::Float(start.1)));
+                            out.push(tag(11, TagValue::Float(end.0)));
+                            out.push(tag(21, TagValue::Float(end.1)));
+                        }
+                        HatchEdge::Arc { center, radius, start, end, ccw } => {
+                            out.push(tag(72, TagValue::Int(2)));
+                            out.push(tag(10, TagValue::Float(center.0)));
+                            out.push(tag(20, TagValue::Float(center.1)));
+                            out.push(tag(40, TagValue::Float(*radius)));
+                            let (s, e) = if *ccw {
+                                (*start, *end)
+                            } else {
+                                (360.0 - end, 360.0 - start)
+                            };
+                            out.push(tag(50, TagValue::Float(s)));
+                            out.push(tag(51, TagValue::Float(e)));
+                            out.push(tag(73, TagValue::Int(*ccw as i64)));
+                        }
+                    }
+                }
+                out.push(tag(97, TagValue::Int(handles.len() as i64)));
+                for h in handles {
+                    out.push(tag(330, TagValue::Str(h.clone())));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Mirrors `Hatch.export_seeds`: 98 count then 10/20 pairs.
+pub fn hatch_seeds_to_tags(seeds: &[(f64, f64)]) -> Vec<serde_json::Value> {
+    use dxf_codec::tag::{DxfTag, TagValue};
+    use dxf_codec::text::CompiledItem;
+    let tag = |code: i32, v: TagValue| CompiledItem::Tag(DxfTag::new(code, v)).to_json();
+    let mut out = vec![tag(98, TagValue::Int(seeds.len() as i64))];
+    for (x, y) in seeds {
+        out.push(tag(10, TagValue::Float(*x)));
+        out.push(tag(20, TagValue::Float(*y)));
+    }
+    out
+}
+
+/// Result of a HATCH transform: remapped paths, elevation, extrusion.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HatchTransform {
+    pub paths: Vec<HatchPath>,
+    pub elevation: f64,
+    pub extrusion: Vec3,
+}
+
+/// Mirrors `DXFPolygon.transform` for solid-fill hatches: OCS path
+/// remap at the stored elevation, elevation/extrusion update. Pattern
+/// scaling is out of scope (no pattern cases).
+pub fn transform_hatch(
+    data: &HatchData,
+    elevation: f64,
+    extrusion: Vec3,
+    m: &Matrix44,
+) -> HatchTransform {
+    use dxf_math::{Ocs, OcsTransform};
+    let ocs = OcsTransform::new(Ocs::new(extrusion), m);
+    let vtx = |x: f64, y: f64| {
+        let v = ocs.transform_vertex(Vec3::from_xyz(x, y, elevation));
+        (v.x, v.y)
+    };
+    let v2 = |x: f64, y: f64| {
+        // transform_2d_vertex: z replaced by elevation, back to 2D.
+        let w = ocs.old_ocs.to_wcs(Vec3::from_xyz(x, y, elevation));
+        let t = ocs.m.transform(w.x, w.y, w.z);
+        let b = ocs.new_ocs.from_wcs(Vec3::from_xyz(t[0], t[1], t[2]));
+        (b.x, b.y)
+    };
+    let mut paths = Vec::with_capacity(data.paths.len());
+    for path in &data.paths {
+        match path {
+            HatchPath::Polyline { flags, closed, vertices, handles } => {
+                let vs = vertices
+                    .iter()
+                    .map(|(x, y, b)| {
+                        let (nx, ny) = vtx(*x, *y);
+                        (nx, ny, *b)
+                    })
+                    .collect();
+                paths.push(HatchPath::Polyline {
+                    flags: *flags,
+                    closed: *closed,
+                    vertices: vs,
+                    handles: handles.clone(),
+                });
+            }
+            HatchPath::Edge { flags, edges, handles } => {
+                let mut out = Vec::with_capacity(edges.len());
+                for edge in edges {
+                    match edge {
+                        HatchEdge::Line { start, end } => {
+                            out.push(HatchEdge::Line {
+                                start: v2(start.0, start.1),
+                                end: v2(end.0, end.1),
+                            });
+                        }
+                        HatchEdge::Arc { center, radius, start, end, ccw } => {
+                            let nc = v2(center.0, center.1);
+                            let nr = ocs.transform_length(Vec3::from_xyz(*radius, 0.0, 0.0), 1.0);
+                            let (ns, ne) = if dxf_math::ocs::arc_angle_span_deg(*start, *end) == 360.0 {
+                                let s = ocs.transform_deg_angle(*start);
+                                (s, s + 360.0)
+                            } else {
+                                let old = Ocs::new(extrusion);
+                                let (s, e) = transform_ccw_arc_angles_deg(
+                                    &old,
+                                    &ocs.new_ocs,
+                                    m,
+                                    *start,
+                                    *end,
+                                );
+                                let _ = ccw;
+                                (s, e)
+                            };
+                            out.push(HatchEdge::Arc {
+                                center: nc,
+                                radius: nr,
+                                start: ns,
+                                end: ne,
+                                ccw: *ccw,
+                            });
+                        }
+                    }
+                }
+                paths.push(HatchPath::Edge {
+                    flags: *flags,
+                    edges: out,
+                    handles: handles.clone(),
+                });
+            }
+        }
+    }
+    let ev = ocs.transform_vertex(Vec3::from_xyz(0.0, 0.0, elevation));
+    HatchTransform {
+        paths,
+        elevation: ev.z,
+        extrusion: ocs.new_extrusion(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

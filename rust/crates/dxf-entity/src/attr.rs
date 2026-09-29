@@ -27,6 +27,7 @@ pub enum ValidatorKind {
     FlowDirection,
     LineSpaceStyle,
     LineSpaceFactor,
+    NotNegative,
     ValidRatio,
     GreaterZero,
     Halignment,
@@ -53,6 +54,7 @@ impl ValidatorKind {
             "flow:1,3,5" => Some(Self::FlowDirection),
             "linespace:1,2" => Some(Self::LineSpaceStyle),
             "floatrange:0.25:4.0" => Some(Self::LineSpaceFactor),
+            "not_negative" => Some(Self::NotNegative),
             "is_valid_ratio" => Some(Self::ValidRatio),
             "is_greater_zero" => Some(Self::GreaterZero),
             "halign:0:6" => Some(Self::Halignment),
@@ -95,6 +97,8 @@ impl ValidatorKind {
             Self::LineSpaceStyle => Ok(v::is_one_of(value, &[1, 2])),
             // is_in_float_range(0.25, 4.0) for line_spacing_factor.
             Self::LineSpaceFactor => v::is_in_float_range(value, 0.25, 4.0),
+            // is_not_negative / is_greater_or_equal_zero: v >= 0.
+            Self::NotNegative => v::is_not_negative(value),
             Self::NotNullVector => match value {
                 Value::Array(coords) if coords.len() == 3 => {
                     let mut xyz = [0.0; 3];

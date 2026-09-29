@@ -919,6 +919,104 @@ CASES_LEADER = [
 ]
 
 
+def _hatch_schema() -> dict:
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dxfgfx import acdb_entity
+    from ezdxf.entities.hatch import acdb_hatch
+
+    names = [
+        "handle", "owner", "layer", "color", "linetype", "paperspace",
+        "material_handle", "lineweight", "ltscale", "invisible", "true_color",
+        "color_name", "transparency", "plotstyle_enum", "plotstyle_handle",
+        "shadow_mode", "visualstyle_handle", "elevation", "extrusion",
+        "pattern_name", "solid_fill", "associative", "hatch_style",
+        "pattern_type", "pattern_angle", "pattern_scale", "pattern_double",
+        "n_seed_points",
+    ]
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    hatch_attrs = [
+        "elevation", "extrusion", "pattern_name", "solid_fill", "associative",
+        "hatch_style", "pattern_type",
+    ]
+    defs = DXFAttributes(base_class, acdb_entity, acdb_hatch)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": (
+                [dxfattrib.default.x, dxfattrib.default.y, dxfattrib.default.z]
+                if hasattr(dxfattrib.default, "x")
+                else dxfattrib.default
+            ),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    from ezdxf.entities.dxfgfx import acdb_entity_group_codes
+    from ezdxf.entities.hatch import acdb_hatch_group_code
+    merged = {}
+    for m in (acdb_entity_group_codes, acdb_hatch_group_code):
+        for code, name in m.items():
+            merged.setdefault(code, name)
+    return schema, dict(merged), entity_attrs, hatch_attrs
+
+
+_HATCH_SCHEMA, _HATCH_MAPPING, _HATCH_ENTITY_ATTRS, _HATCH_ATTRS = _hatch_schema()
+
+
+def _hatch_case(id, dxfattribs, paths, seeds, steps):
+    return {
+        "id": id,
+        "ty": "hatch",
+        "dxftype": "HATCH",
+        "schema": _HATCH_SCHEMA,
+        "mapping": {str(k): v for k, v in _HATCH_MAPPING.items()},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": _HATCH_ENTITY_ATTRS},
+            {"marker": "AcDbHatch", "attrs": _HATCH_ATTRS},
+        ],
+        "text": None,
+        "dxfattribs": dxfattribs,
+        "paths": paths,
+        "seeds": seeds,
+        "steps": steps,
+    }
+
+
+CASES_HATCH = [
+    _hatch_case(
+        "load-polyline", {},
+        [{"kind": "polyline", "flags": 1, "closed": True,
+          "vertices": [[0, 0], [4, 0], [4, 3], [0, 3]]}],
+        None,
+        [{"op": "attrs"}, {"op": "paths"}, {"op": "export", "writer_version": "AC1015"}],
+    ),
+    _hatch_case(
+        "transform-scale", {},
+        [{"kind": "polyline", "flags": 1, "closed": True,
+          "vertices": [[0, 0], [4, 0], [4, 3], [0, 3]]}],
+        None,
+        [{"op": "transform", "matrix": [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]}],
+    ),
+]
+
+
 def _solid_case(id, dxftype, text, dxfattribs, steps):
     return {
         "id": id,
@@ -1035,6 +1133,7 @@ def main() -> None:
     (fixtures / "mtext.json").write_text(json.dumps({"cases": CASES_MTEXT}, indent=2) + "\n")
     (fixtures / "spline.json").write_text(json.dumps({"cases": CASES_SPLINE}, indent=2) + "\n")
     (fixtures / "leader.json").write_text(json.dumps({"cases": CASES_LEADER}, indent=2) + "\n")
+    (fixtures / "hatch.json").write_text(json.dumps({"cases": CASES_HATCH}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

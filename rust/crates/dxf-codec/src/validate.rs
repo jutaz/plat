@@ -397,6 +397,15 @@ pub fn fit_into_float_range(value: &Value, start: f64, end: f64) -> Value {
     }
 }
 
+/// Mirrors `is_not_negative` (aliased `is_greater_or_equal_zero`).
+pub fn is_not_negative(value: &Value) -> Result<bool, ()> {
+    match value {
+        Value::Number(n) => n.as_f64().map(|v| v >= 0.0).ok_or(()),
+        Value::Bool(_) => Ok(true),
+        _ => Err(()),
+    }
+}
+
 /// Mirrors `is_valid_one_line_text`: no line breaks, no trailing caret.
 pub fn is_valid_one_line_text(value: &Value) -> Result<bool, ()> {
     match value {

@@ -87,6 +87,10 @@ same cases; pytest asserts equality. No test logic is ever forked.
 - The `leader` runner arm carries vertices in side storage (76 count,
   min-2-vertex export gate, split scalar/vertex/handle export order);
   transform remaps WCS vertices plus normal/horizontal directions.
+- The `hatch` runner arm partitions AcDbHatch tags into scalars plus
+  boundary-path/seed side storage (polyline + line/arc edges, 91/97/98
+  counts from storage, bulge-aware export, OCS path transform);
+  ellipse/spline edges and pattern/gradient are out of scope.
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

@@ -104,6 +104,7 @@ fn run_case(case: &Value) -> Value {
         "mtext" => run_mtext_case(case),
         "spline" => run_spline_case(case),
         "leader" => run_leader_case(case),
+        "hatch" => run_hatch_case(case),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -740,6 +741,209 @@ fn run_leader_step(
                 }))
             }
             _ => Err(format!("unknown leader op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_hatch_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // HATCH carries boundary paths + seeds outside the namespace.
+    let mut data = graphic::HatchData::default();
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let mut structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        fn is_hatch(group: &Vec<dxf_codec::text::CompiledItem>) -> bool {
+            group.first().map(|t| match t {
+                dxf_codec::text::CompiledItem::Tag(tag) => {
+                    tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == "AcDbHatch")
+                }
+                _ => false,
+            }).unwrap_or(false)
+        }
+        // HATCH without AcDbHatch still loads (no structure error in the
+        // oracle path used here); paths are simply empty.
+        if let Some(idx) = structure.subclasses.iter().position(|s| is_hatch(s)) {
+            let group = structure.subclasses[idx].clone();
+            let (scalars, parsed) = graphic::hatch_partition(&group);
+            data = parsed;
+            structure.subclasses[idx] = scalars;
+        }
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        if let Some(ps) = case.get("paths").and_then(|v| v.as_array()) {
+            for p in ps {
+                // Fresh polyline paths OR in the polyline type bit (2)
+                // like PolylinePath.from_vertices does.
+                let flags = p.get("flags").and_then(|v| v.as_i64()).unwrap_or(1) | 2;
+                let closed = p.get("closed").and_then(|v| v.as_bool()).unwrap_or(true);
+                let vs = p.get("vertices").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+                let vertices = vs.iter().map(|v| {
+                    let n: Vec<f64> = v.as_array().expect("vertex").iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();
+                    (n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0), n.get(2).copied().unwrap_or(0.0))
+                }).collect();
+                data.paths.push(graphic::HatchPath::Polyline {
+                    flags,
+                    closed,
+                    vertices,
+                    handles: Vec::new(),
+                });
+            }
+        }
+        if let Some(ss) = case.get("seeds").and_then(|v| v.as_array()) {
+            for s in ss {
+                let n: Vec<f64> = s.as_array().expect("seed").iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();
+                data.seeds.push((n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0)));
+            }
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_hatch_step(&mut entity, &mut data, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn hatch_path_json(path: &graphic::HatchPath) -> Value {
+    match path {
+        graphic::HatchPath::Polyline { flags, closed, vertices, .. } => json!({
+            "kind": "polyline",
+            "flags": flags,
+            "closed": closed,
+            "vertices": vertices.iter().map(|(x, y, b)| json!([x, y, b])).collect::<Vec<_>>(),
+        }),
+        graphic::HatchPath::Edge { flags, edges, .. } => json!({
+            "kind": "edge",
+            "flags": flags,
+            "edges": edges.iter().map(|e| match e {
+                graphic::HatchEdge::Line { start, end } => json!({
+                    "kind": "line",
+                    "start": [start.0, start.1],
+                    "end": [end.0, end.1],
+                }),
+                graphic::HatchEdge::Arc { center, radius, start, end, ccw } => json!({
+                    "kind": "arc",
+                    "center": [center.0, center.1],
+                    "radius": radius,
+                    "start": start,
+                    "end": end,
+                    "ccw": ccw,
+                }),
+            }).collect::<Vec<_>>(),
+        }),
+    }
+}
+
+fn run_hatch_step(
+    entity: &mut dxf_entity::entity::Entity,
+    data: &mut graphic::HatchData,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "pattern_name": get("pattern_name")?,
+                    "solid_fill": get("solid_fill")?,
+                    "hatch_style": get("hatch_style")?,
+                    "n_paths": json!(data.paths.len() as i64),
+                    "n_seeds": json!(data.seeds.len() as i64),
+                    "seeds": data.seeds.iter().map(|(x, y)| json!([x, y])).collect::<Vec<_>>(),
+                }))
+            }
+            "paths" => {
+                Ok(Value::Array(data.paths.iter().map(hatch_path_json).collect()))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let mut tags = entity
+                    .export_without(&def.subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                // Oracle export order: leading scalars, 91 + paths,
+                // hatch_style/pattern_type, pattern, pixel_size, seeds.
+                // Splice paths after associative (71); seeds append last.
+                let code_of = |t: &Value| {
+                    t.as_array().and_then(|a| {
+                        (a.first() == Some(&json!("tag")))
+                            .then(|| a.get(1).and_then(|v| v.as_i64()))
+                            .flatten()
+                    })
+                };
+                let mut out = Vec::new();
+                let mut path_tags = graphic::hatch_paths_to_tags(data);
+                let seed_tags = graphic::hatch_seeds_to_tags(&data.seeds);
+                match tags.iter().position(|t| code_of(t) == Some(71)) {
+                    Some(p) => {
+                        out.extend(tags.drain(..=p));
+                        out.extend(path_tags.drain(..));
+                        out.extend(tags);
+                        out.extend(seed_tags);
+                    }
+                    None => {
+                        out.extend(tags);
+                        out.extend(path_tags);
+                        out.extend(seed_tags);
+                    }
+                }
+                Ok(Value::Array(out))
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                let elevation: f64 = json_vec(&entity.ns.attr("elevation").unwrap_or(Value::Null)).z;
+                let extrusion = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
+                let out = graphic::transform_hatch(data, elevation, extrusion, &m);
+                data.paths = out.paths.clone();
+                entity.ns.unprotected_set("elevation", json!([0.0, 0.0, out.elevation]));
+                entity.ns.unprotected_set(
+                    "extrusion",
+                    json!([out.extrusion.x, out.extrusion.y, out.extrusion.z]),
+                );
+                Ok(json!({
+                    "paths": data.paths.iter().map(hatch_path_json).collect::<Vec<_>>(),
+                    "elevation": entity.ns.attr("elevation").unwrap_or(Value::Null),
+                    "extrusion": [out.extrusion.x, out.extrusion.y, out.extrusion.z],
+                }))
+            }
+            _ => Err(format!("unknown hatch op: {op}")),
         }
     })();
     match outcome {
