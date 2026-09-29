@@ -120,6 +120,9 @@ same cases; pytest asserts equality. No test logic is ever forked.
   storage (3D values like the oracle, exported as 11/21 pairs, <2
   points reset to empty) and reuses `transform_insert` for the
   INSERT-system remap.
+- The `mesh` runner arm carries packed vertex/face/edge/crease arrays
+  in side storage (92/93/94/95 counts, edge-matched crease fixup,
+  trailing 90 override count, empty-mesh export gate).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

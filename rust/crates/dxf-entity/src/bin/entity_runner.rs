@@ -114,6 +114,7 @@ fn run_case(case: &Value) -> Value {
         "image" => run_image_case(case),
         "wipeout" => run_image_case(case),
         "underlay" => run_underlay_case(case),
+        "mesh" => run_mesh_case(case),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -2278,6 +2279,163 @@ fn run_underlay_step(
                 }))
             }
             _ => Err(format!("unknown underlay op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_mesh_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // MESH carries packed vertex/face/edge/crease arrays outside the
+    // namespace. Missing AcDbSubDMesh is a structure error, like the oracle.
+    let mut mesh = graphic::MeshData::default();
+    let marker = case.get("marker").and_then(|v| v.as_str()).unwrap_or("AcDbSubDMesh");
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let mut structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        let pos = structure.subclasses.iter().position(|s| {
+            s.first().map(|t| match t {
+                dxf_codec::text::CompiledItem::Tag(tag) => {
+                    tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == marker)
+                }
+                _ => false,
+            }).unwrap_or(false)
+        });
+        match pos {
+            None => {
+                let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+                let results: Vec<Value> = steps.iter().map(|_| json!({"error": "DXFStructureError"})).collect();
+                return json!(results);
+            }
+            Some(p) => {
+                let group = structure.subclasses[p].clone();
+                mesh = graphic::mesh_data_from_tags(&group);
+                structure.subclasses[p] = group
+                    .into_iter()
+                    .filter(|item| match item {
+                        dxf_codec::text::CompiledItem::Tag(t) => {
+                            t.code != 92 && t.code != 10 && t.code != 93 && t.code != 90
+                                && t.code != 94 && t.code != 95 && t.code != 140
+                        }
+                        dxf_codec::text::CompiledItem::Vertex(v) => v.code != 10,
+                        _ => true,
+                    })
+                    .collect();
+            }
+        }
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        if let Some(md) = case.get("meshdata").and_then(|v| v.as_object()) {
+            for v in md.get("vertices").and_then(|x| x.as_array()).map(|a| a.as_slice()).unwrap_or(&[]) {
+                let n: Vec<f64> = v.as_array().expect("vertex").iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();
+                mesh.vertices.push([
+                    n.first().copied().unwrap_or(0.0),
+                    n.get(1).copied().unwrap_or(0.0),
+                    n.get(2).copied().unwrap_or(0.0),
+                ]);
+            }
+            for f in md.get("faces").and_then(|x| x.as_array()).map(|a| a.as_slice()).unwrap_or(&[]) {
+                mesh.faces.push(
+                    f.as_array().expect("face").iter().map(|x| x.as_i64().unwrap_or(0)).collect(),
+                );
+            }
+            for e in md.get("edges").and_then(|x| x.as_array()).map(|a| a.as_slice()).unwrap_or(&[]) {
+                let n: Vec<i64> = e.as_array().expect("edge").iter().map(|x| x.as_i64().unwrap_or(0)).collect();
+                mesh.edges.push((n.first().copied().unwrap_or(0), n.get(1).copied().unwrap_or(0)));
+            }
+            for c in md.get("creases").and_then(|x| x.as_array()).map(|a| a.as_slice()).unwrap_or(&[]) {
+                mesh.creases.push(c.as_f64().unwrap_or(0.0));
+            }
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_mesh_step(&mut entity, &mut mesh, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_mesh_step(
+    entity: &mut dxf_entity::entity::Entity,
+    mesh: &mut graphic::MeshData,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "version": get("version")?,
+                    "blend_crease": get("blend_crease")?,
+                    "subdivision_levels": get("subdivision_levels")?,
+                    "n_vertices": json!(mesh.vertices.len() as i64),
+                    "vertices": mesh.vertices.iter().map(|v| json!([v[0], v[1], v[2]])).collect::<Vec<_>>(),
+                    "faces": mesh.faces.clone(),
+                    "edges": mesh.edges.iter().map(|(a, b)| json!([a, b])).collect::<Vec<_>>(),
+                    "creases": mesh.creases.clone(),
+                }))
+            }
+            "export" => {
+                // Empty meshes export nothing (preprocess_export).
+                if mesh.vertices.is_empty() || mesh.faces.is_empty() {
+                    return Ok(Value::Array(vec![]));
+                }
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let mut tags = entity
+                    .export_without(&def.subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                tags.extend(graphic::mesh_data_to_tags(mesh));
+                Ok(Value::Array(tags))
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                for v in &mut mesh.vertices {
+                    let t = m.transform(v[0], v[1], v[2]);
+                    *v = [t[0], t[1], t[2]];
+                }
+                Ok(json!({
+                    "vertices": mesh.vertices.iter().map(|v| json!([v[0], v[1], v[2]])).collect::<Vec<_>>(),
+                }))
+            }
+            _ => Err(format!("unknown mesh op: {op}")),
         }
     })();
     match outcome {

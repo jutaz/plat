@@ -1817,6 +1817,92 @@ CASES_UNDERLAY = [
 ]
 
 
+def _mesh_schema() -> dict:
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dxfgfx import acdb_entity
+    from ezdxf.entities.mesh import acdb_mesh
+
+    names = [
+        "handle", "owner", "layer", "color", "linetype", "paperspace",
+        "material_handle", "lineweight", "ltscale", "invisible", "true_color",
+        "color_name", "transparency", "plotstyle_enum", "plotstyle_handle",
+        "shadow_mode", "visualstyle_handle", "version", "blend_crease",
+        "subdivision_levels",
+    ]
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    mesh_attrs = ["version", "blend_crease", "subdivision_levels"]
+    defs = DXFAttributes(base_class, acdb_entity, acdb_mesh)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": dxfattrib.default,
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    from ezdxf.entities.dxfgfx import acdb_entity_group_codes
+    from ezdxf.entities.mesh import acdb_mesh_group_codes
+    merged = {}
+    for m in (acdb_entity_group_codes, acdb_mesh_group_codes):
+        for code, name in m.items():
+            merged.setdefault(code, name)
+    return schema, dict(merged), entity_attrs, mesh_attrs
+
+
+_MESH_SCHEMA, _MESH_MAPPING, _MESH_ENTITY_ATTRS, _MESH_ATTRS = _mesh_schema()
+
+
+def _mesh_case(id, dxfattribs, meshdata, steps):
+    return {
+        "id": id,
+        "ty": "mesh",
+        "dxftype": "MESH",
+        "marker": "AcDbSubDMesh",
+        "schema": _MESH_SCHEMA,
+        "mapping": {str(k): v for k, v in _MESH_MAPPING.items()},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": _MESH_ENTITY_ATTRS},
+            {"marker": "AcDbSubDMesh", "attrs": _MESH_ATTRS},
+        ],
+        "text": None,
+        "dxfattribs": dxfattribs,
+        "meshdata": meshdata,
+        "steps": steps,
+    }
+
+
+CASES_MESH = [
+    _mesh_case(
+        "load-quad",
+        {},
+        {
+            "vertices": [[0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0]],
+            "faces": [[0, 1, 2, 3]],
+            "edges": [[0, 1], [1, 2], [2, 3], [3, 0]],
+            "creases": [0, 0, 0, 0],
+        },
+        [{"op": "attrs"}, {"op": "export", "writer_version": "AC1015"}],
+    ),
+]
+
+
 def _solid_case(id, dxftype, text, dxfattribs, steps):
     return {
         "id": id,
@@ -1943,6 +2029,7 @@ def main() -> None:
     (fixtures / "image.json").write_text(json.dumps({"cases": CASES_IMAGE}, indent=2) + "\n")
     (fixtures / "wipeout.json").write_text(json.dumps({"cases": CASES_WIPEOUT}, indent=2) + "\n")
     (fixtures / "underlay.json").write_text(json.dumps({"cases": CASES_UNDERLAY}, indent=2) + "\n")
+    (fixtures / "mesh.json").write_text(json.dumps({"cases": CASES_MESH}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

@@ -1915,6 +1915,152 @@ pub fn underlay_boundary_to_tags(boundary: &[(f64, f64, f64)]) -> Vec<serde_json
     out
 }
 
+/// MESH packed data: vertices (92/10s), faces (93/90 leader+index runs),
+/// edges (94/90 pairs), creases (95/140 floats).
+#[derive(Debug, Clone, Default)]
+pub struct MeshData {
+    pub vertices: Vec<[f64; 3]>,
+    pub faces: Vec<Vec<i64>>,
+    pub edges: Vec<(i64, i64)>,
+    pub creases: Vec<f64>,
+}
+
+fn mesh_int(v: &dxf_codec::tag::TagValue) -> i64 {
+    use dxf_codec::tag::TagValue;
+    match v {
+        TagValue::Int(n) => *n,
+        TagValue::Float(x) => *x as i64,
+        TagValue::Str(s) => s.parse().unwrap_or(0),
+    }
+}
+
+/// Mirrors `Mesh.load_mesh_data`: consecutive-tag runs after each count.
+pub fn mesh_data_from_tags(items: &[dxf_codec::text::CompiledItem]) -> MeshData {
+    use dxf_codec::text::CompiledItem;
+    let mut data = MeshData::default();
+    // Flatten to (code, value) pairs; vertices arrive as Vertex items.
+    enum Flat<'a> {
+        Tag(i32, &'a dxf_codec::tag::TagValue),
+        Vtx(&'a Vec<f64>),
+    }
+    let mut flat: Vec<Flat> = Vec::new();
+    for item in items {
+        match item {
+            CompiledItem::Tag(t) => flat.push(Flat::Tag(t.code, &t.value)),
+            CompiledItem::Vertex(v) if v.code == 10 => flat.push(Flat::Vtx(&v.coords)),
+            _ => {}
+        }
+    }
+    let mut i = 0;
+    while i < flat.len() {
+        match &flat[i] {
+            Flat::Tag(92, v) => {
+                let n = mesh_int(v) as usize;
+                i += 1;
+                for _ in 0..n {
+                    if let Some(Flat::Vtx(c)) = flat.get(i) {
+                        data.vertices.push([
+                            c.first().copied().unwrap_or(0.0),
+                            c.get(1).copied().unwrap_or(0.0),
+                            c.get(2).copied().unwrap_or(0.0),
+                        ]);
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            Flat::Tag(93, _) => {
+                i += 1;
+                // Face list: leader 90 (count) then index 90s, to end of run.
+                let mut rest: Vec<i64> = Vec::new();
+                while let Some(Flat::Tag(90, v)) = flat.get(i) {
+                    rest.push(mesh_int(v));
+                    i += 1;
+                }
+                let mut j = 0;
+                while j < rest.len() {
+                    let n = rest[j] as usize;
+                    j += 1;
+                    let mut face = Vec::new();
+                    for _ in 0..n {
+                        if j < rest.len() {
+                            face.push(rest[j]);
+                            j += 1;
+                        }
+                    }
+                    if !face.is_empty() || n == 0 {
+                        data.faces.push(face);
+                    }
+                }
+            }
+            Flat::Tag(94, _) => {
+                i += 1;
+                let mut cur: Vec<i64> = Vec::new();
+                while let Some(Flat::Tag(90, v)) = flat.get(i) {
+                    cur.push(mesh_int(v));
+                    i += 1;
+                }
+                let mut j = 0;
+                while j + 1 < cur.len() {
+                    data.edges.push((cur[j], cur[j + 1]));
+                    j += 2;
+                }
+            }
+            Flat::Tag(95, _) => {
+                i += 1;
+                while let Some(Flat::Tag(140, v)) = flat.get(i) {
+                    data.creases.push(hatch_num(v));
+                    i += 1;
+                }
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    data
+}
+
+/// Mirrors `Mesh.export_mesh_data` + override count: 92/vertices,
+/// 93/faces, 94/edges, 95 + edge-matched 140s, trailing 90/0.
+pub fn mesh_data_to_tags(data: &MeshData) -> Vec<serde_json::Value> {
+    use dxf_codec::tag::{DxfTag, TagValue};
+    use dxf_codec::text::CompiledItem;
+    let mut out = Vec::new();
+    out.push(CompiledItem::Tag(DxfTag::new(92, TagValue::Int(data.vertices.len() as i64))).to_json());
+    for v in &data.vertices {
+        out.push(CompiledItem::Tag(DxfTag::new(10, TagValue::Float(v[0]))).to_json());
+        out.push(CompiledItem::Tag(DxfTag::new(20, TagValue::Float(v[1]))).to_json());
+        out.push(CompiledItem::Tag(DxfTag::new(30, TagValue::Float(v[2]))).to_json());
+    }
+    let tag_count: usize = data.faces.iter().map(|f| 1 + f.len()).sum();
+    out.push(CompiledItem::Tag(DxfTag::new(93, TagValue::Int(tag_count as i64))).to_json());
+    for face in &data.faces {
+        out.push(CompiledItem::Tag(DxfTag::new(90, TagValue::Int(face.len() as i64))).to_json());
+        for idx in face {
+            out.push(CompiledItem::Tag(DxfTag::new(90, TagValue::Int(*idx))).to_json());
+        }
+    }
+    out.push(CompiledItem::Tag(DxfTag::new(94, TagValue::Int(data.edges.len() as i64))).to_json());
+    for (a, b) in &data.edges {
+        out.push(CompiledItem::Tag(DxfTag::new(90, TagValue::Int(*a))).to_json());
+        out.push(CompiledItem::Tag(DxfTag::new(90, TagValue::Int(*b))).to_json());
+    }
+    // Edge-matched crease fixup like `_fixed_crease_values`.
+    let mut creases = data.creases.clone();
+    creases.truncate(data.edges.len());
+    while creases.len() < data.edges.len() {
+        creases.push(0.0);
+    }
+    out.push(CompiledItem::Tag(DxfTag::new(95, TagValue::Int(data.edges.len() as i64))).to_json());
+    for c in &creases {
+        out.push(CompiledItem::Tag(DxfTag::new(140, TagValue::Float(*c))).to_json());
+    }
+    out.push(CompiledItem::Tag(DxfTag::new(90, TagValue::Int(0))).to_json());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
