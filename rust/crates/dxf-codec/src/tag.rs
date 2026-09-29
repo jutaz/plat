@@ -213,10 +213,9 @@ impl DxfTag {
 pub fn cast_tag_value(code: i32, raw: &Value) -> Result<TagValue, TagError> {
     if is_double(code) {
         match raw {
-            Value::String(s) => s
-                .parse::<f64>()
+            Value::String(s) => crate::pynum::py_float_parse(s)
                 .map(TagValue::Float)
-                .map_err(|_| TagError::ValueError),
+                .ok_or(TagError::ValueError),
             Value::Number(n) => n
                 .as_f64()
                 .map(TagValue::Float)
@@ -227,7 +226,9 @@ pub fn cast_tag_value(code: i32, raw: &Value) -> Result<TagValue, TagError> {
     } else if is_int_code(code) {
         match raw {
             // Mirrors int(str): "5.0" fails just like Python.
-            Value::String(s) => s.parse::<i64>().map(TagValue::Int).map_err(|_| TagError::ValueError),
+            Value::String(s) => crate::pynum::py_int_parse(s)
+                .map(TagValue::Int)
+                .ok_or(TagError::ValueError),
             // Mirrors int(float) truncation.
             Value::Number(n) => {
                 if let Some(i) = n.as_i64() {

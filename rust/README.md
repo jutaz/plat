@@ -316,3 +316,13 @@ same cases; pytest asserts equality. No test logic is ever forked.
 - Known divergence: undecodable bytes become U+FFFD instead of Python's
   `surrogateescape` lone surrogates (absent from the corpus); integers beyond
   `i64` are not modelled.
+- `crates/dxf-doc` document layer. `header` mirrors `sections/header.py`
+  (`HeaderSection`, `HeaderVar`, `CustomVars`, `header_validator`); the
+  ~259-entry variable table is generated from `HEADER_VAR_MAP` by
+  `tools/export_header_vars.py` into `data/header_vars.json`, and
+  `test_header_parity.py` fails when the checked-in file drifts.
+  `pyval` models the Python values HEADER variables can hold.
+- Known divergences (HEADER): floats of magnitude >= 1e16 cast to an
+  integer group code and integers beyond `i64` are reported as
+  `Unsupported` (Python produces bigints); `repr()` of non-ASCII strings
+  treats every character as printable.

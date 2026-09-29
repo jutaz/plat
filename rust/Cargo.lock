@@ -63,6 +63,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dxf-doc"
+version = "0.1.0"
+dependencies = [
+ "dxf-codec",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "dxf-entity"
 version = "0.1.0"
 dependencies = [

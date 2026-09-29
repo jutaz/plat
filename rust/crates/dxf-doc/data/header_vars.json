@@ -1,0 +1,2441 @@
+[
+ {
+  "name": "$ACADVER",
+  "code": 1,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 0,
+  "default": "AC1032"
+ },
+ {
+  "name": "$ACADMAINTVER",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 100,
+  "default": 4
+ },
+ {
+  "name": "$DWGCODEPAGE",
+  "code": 3,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 200,
+  "default": "ANSI_1252"
+ },
+ {
+  "name": "$LASTSAVEDBY",
+  "code": 1,
+  "kind": "single",
+  "mindxf": "AC1018",
+  "maxdxf": "AC1032",
+  "priority": 300,
+  "default": "ezdxf"
+ },
+ {
+  "name": "$REQUIREDVERSIONS",
+  "code": 160,
+  "kind": "single",
+  "mindxf": "AC1027",
+  "maxdxf": "AC1032",
+  "priority": 400,
+  "default": 0
+ },
+ {
+  "name": "$INSBASE",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 500,
+  "default": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$EXTMIN",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 600,
+  "default": [
+   1e+20,
+   1e+20,
+   1e+20
+  ]
+ },
+ {
+  "name": "$EXTMAX",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 700,
+  "default": [
+   -1e+20,
+   -1e+20,
+   -1e+20
+  ]
+ },
+ {
+  "name": "$LIMMIN",
+  "code": 10,
+  "kind": "point2d",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 800,
+  "default": [
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$LIMMAX",
+  "code": 10,
+  "kind": "point2d",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 900,
+  "default": [
+   420.0,
+   297.0
+  ]
+ },
+ {
+  "name": "$ORTHOMODE",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 1000,
+  "default": 0
+ },
+ {
+  "name": "$REGENMODE",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 1100,
+  "default": 1
+ },
+ {
+  "name": "$FILLMODE",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 1200,
+  "default": 1
+ },
+ {
+  "name": "$DRAGMODE",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1009",
+  "priority": 1250,
+  "default": 2
+ },
+ {
+  "name": "$QTEXTMODE",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 1300,
+  "default": 0
+ },
+ {
+  "name": "$MIRRTEXT",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 1400,
+  "default": 1
+ },
+ {
+  "name": "$OSMODE",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1009",
+  "priority": 1400,
+  "default": 20583
+ },
+ {
+  "name": "$LTSCALE",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 1500,
+  "default": 1.0
+ },
+ {
+  "name": "$ATTMODE",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 1600,
+  "default": 1
+ },
+ {
+  "name": "$TEXTSIZE",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 1700,
+  "default": 2.5
+ },
+ {
+  "name": "$TRACEWID",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 1800,
+  "default": 1.0
+ },
+ {
+  "name": "$TEXTSTYLE",
+  "code": 7,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 1900,
+  "default": "Standard"
+ },
+ {
+  "name": "$CLAYER",
+  "code": 8,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 2000,
+  "default": "0"
+ },
+ {
+  "name": "$CELTYPE",
+  "code": 6,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 2100,
+  "default": "ByLayer"
+ },
+ {
+  "name": "$CECOLOR",
+  "code": 62,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 2200,
+  "default": 256
+ },
+ {
+  "name": "$CELTSCALE",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 2300,
+  "default": 1.0
+ },
+ {
+  "name": "$DISPSILH",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 2400,
+  "default": 0
+ },
+ {
+  "name": "$DIMSCALE",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 2500,
+  "default": 1.0
+ },
+ {
+  "name": "$DIMASZ",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 2600,
+  "default": 2.5
+ },
+ {
+  "name": "$DIMEXO",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 2700,
+  "default": 0.625
+ },
+ {
+  "name": "$DIMDLI",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 2800,
+  "default": 3.75
+ },
+ {
+  "name": "$DIMRND",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 2900,
+  "default": 0.0
+ },
+ {
+  "name": "$DIMDLE",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 3000,
+  "default": 0.0
+ },
+ {
+  "name": "$DIMEXE",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 3100,
+  "default": 1.25
+ },
+ {
+  "name": "$DIMTP",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 3200,
+  "default": 0.0
+ },
+ {
+  "name": "$DIMTM",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 3300,
+  "default": 0.0
+ },
+ {
+  "name": "$DIMTXT",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 3400,
+  "default": 2.5
+ },
+ {
+  "name": "$DIMCEN",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 3500,
+  "default": 2.5
+ },
+ {
+  "name": "$DIMTSZ",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 3600,
+  "default": 0.0
+ },
+ {
+  "name": "$DIMTOL",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 3700,
+  "default": 0
+ },
+ {
+  "name": "$DIMLIM",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 3800,
+  "default": 0
+ },
+ {
+  "name": "$DIMTIH",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 3900,
+  "default": 0
+ },
+ {
+  "name": "$DIMTOH",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 4000,
+  "default": 0
+ },
+ {
+  "name": "$DIMSE1",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 4100,
+  "default": 0
+ },
+ {
+  "name": "$DIMSE2",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 4200,
+  "default": 0
+ },
+ {
+  "name": "$DIMTAD",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 4300,
+  "default": 1
+ },
+ {
+  "name": "$DIMZIN",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 4400,
+  "default": 8
+ },
+ {
+  "name": "$DIMBLK",
+  "code": 1,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 4500,
+  "default": ""
+ },
+ {
+  "name": "$DIMASO",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 4600,
+  "default": 1
+ },
+ {
+  "name": "$DIMSHO",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 4700,
+  "default": 1
+ },
+ {
+  "name": "$DIMPOST",
+  "code": 1,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 4800,
+  "default": ""
+ },
+ {
+  "name": "$DIMAPOST",
+  "code": 1,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 4900,
+  "default": ""
+ },
+ {
+  "name": "$DIMALT",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 5000,
+  "default": 0
+ },
+ {
+  "name": "$DIMALTD",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 5100,
+  "default": 3
+ },
+ {
+  "name": "$DIMALTF",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 5200,
+  "default": 0.03937007874
+ },
+ {
+  "name": "$DIMLFAC",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 5300,
+  "default": 1.0
+ },
+ {
+  "name": "$DIMTOFL",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 5400,
+  "default": 1
+ },
+ {
+  "name": "$DIMTVP",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 5500,
+  "default": 0.0
+ },
+ {
+  "name": "$DIMTIX",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 5600,
+  "default": 0
+ },
+ {
+  "name": "$DIMSOXD",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 5700,
+  "default": 0
+ },
+ {
+  "name": "$DIMSAH",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 5800,
+  "default": 0
+ },
+ {
+  "name": "$DIMBLK1",
+  "code": 1,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 5900,
+  "default": ""
+ },
+ {
+  "name": "$DIMBLK2",
+  "code": 1,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 6000,
+  "default": ""
+ },
+ {
+  "name": "$DIMSTYLE",
+  "code": 2,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 6100,
+  "default": "ISO-25"
+ },
+ {
+  "name": "$DIMCLRD",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 6200,
+  "default": 0
+ },
+ {
+  "name": "$DIMCLRE",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 6300,
+  "default": 0
+ },
+ {
+  "name": "$DIMCLRT",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 6400,
+  "default": 0
+ },
+ {
+  "name": "$DIMTFAC",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 6500,
+  "default": 1.0
+ },
+ {
+  "name": "$DIMGAP",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 6600,
+  "default": 0.625
+ },
+ {
+  "name": "$DIMJUST",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 6700,
+  "default": 0
+ },
+ {
+  "name": "$DIMSD1",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 6800,
+  "default": 0
+ },
+ {
+  "name": "$DIMSD2",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 6900,
+  "default": 0
+ },
+ {
+  "name": "$DIMTOLJ",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 7000,
+  "default": 0
+ },
+ {
+  "name": "$DIMTZIN",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 7100,
+  "default": 8
+ },
+ {
+  "name": "$DIMALTZ",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 7200,
+  "default": 0
+ },
+ {
+  "name": "$DIMALTTZ",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 7300,
+  "default": 0
+ },
+ {
+  "name": "$DIMUPT",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 7400,
+  "default": 0
+ },
+ {
+  "name": "$DIMDEC",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 7500,
+  "default": 2
+ },
+ {
+  "name": "$DIMTDEC",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 7600,
+  "default": 2
+ },
+ {
+  "name": "$DIMALTU",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 7700,
+  "default": 2
+ },
+ {
+  "name": "$DIMALTTD",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 7800,
+  "default": 3
+ },
+ {
+  "name": "$DIMTXSTY",
+  "code": 7,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 7900,
+  "default": "Standard"
+ },
+ {
+  "name": "$DIMAUNIT",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 8000,
+  "default": 0
+ },
+ {
+  "name": "$DIMADEC",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 8100,
+  "default": 0
+ },
+ {
+  "name": "$DIMALTRND",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 8200,
+  "default": 0.0
+ },
+ {
+  "name": "$DIMAZIN",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 8300,
+  "default": 0
+ },
+ {
+  "name": "$DIMDSEP",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 8400,
+  "default": 44
+ },
+ {
+  "name": "$DIMATFIT",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 8500,
+  "default": 3
+ },
+ {
+  "name": "$DIMFRAC",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 8600,
+  "default": 0
+ },
+ {
+  "name": "$DIMLDRBLK",
+  "code": 1,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 8700,
+  "default": ""
+ },
+ {
+  "name": "$DIMLUNIT",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 8800,
+  "default": 2
+ },
+ {
+  "name": "$COORDS",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1009",
+  "priority": 8800,
+  "default": 1
+ },
+ {
+  "name": "$DIMLWD",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 8900,
+  "default": -2
+ },
+ {
+  "name": "$DIMLWE",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 9000,
+  "default": -2
+ },
+ {
+  "name": "$DIMTMOVE",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 9100,
+  "default": 0
+ },
+ {
+  "name": "$DIMFXL",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 9200,
+  "default": 1.0
+ },
+ {
+  "name": "$ATTDIA",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1009",
+  "priority": 9200,
+  "default": 0
+ },
+ {
+  "name": "$DIMFXLON",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 9300,
+  "default": 0
+ },
+ {
+  "name": "$ATTREQ",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1009",
+  "priority": 9300,
+  "default": 1
+ },
+ {
+  "name": "$DIMJOGANG",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 9400,
+  "default": 0.785398163397
+ },
+ {
+  "name": "$DIMTFILL",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 9500,
+  "default": 0
+ },
+ {
+  "name": "$DIMTFILLCLR",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 9600,
+  "default": 0
+ },
+ {
+  "name": "$DIMARCSYM",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 9700,
+  "default": 0
+ },
+ {
+  "name": "$DIMLTYPE",
+  "code": 6,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 9800,
+  "default": ""
+ },
+ {
+  "name": "$DIMLTEX1",
+  "code": 6,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 9900,
+  "default": ""
+ },
+ {
+  "name": "$DIMLTEX2",
+  "code": 6,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 10000,
+  "default": ""
+ },
+ {
+  "name": "$DIMTXTDIRECTION",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1024",
+  "maxdxf": "AC1032",
+  "priority": 10100,
+  "default": 0
+ },
+ {
+  "name": "$LUNITS",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 10200,
+  "default": 2
+ },
+ {
+  "name": "$LUPREC",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 10300,
+  "default": 4
+ },
+ {
+  "name": "$SKETCHINC",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 10400,
+  "default": 1.0
+ },
+ {
+  "name": "$FILLETRAD",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 10500,
+  "default": 10.0
+ },
+ {
+  "name": "$AUNITS",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 10600,
+  "default": 0
+ },
+ {
+  "name": "$AUPREC",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 10700,
+  "default": 2
+ },
+ {
+  "name": "$MENU",
+  "code": 1,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 10800,
+  "default": "."
+ },
+ {
+  "name": "$ELEVATION",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 10900,
+  "default": 0.0
+ },
+ {
+  "name": "$PELEVATION",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 11000,
+  "default": 0.0
+ },
+ {
+  "name": "$THICKNESS",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 11100,
+  "default": 0.0
+ },
+ {
+  "name": "$LIMCHECK",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 11200,
+  "default": 0
+ },
+ {
+  "name": "$CHAMFERA",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 11300,
+  "default": 0.0
+ },
+ {
+  "name": "$CHAMFERB",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 11400,
+  "default": 0.0
+ },
+ {
+  "name": "$CHAMFERC",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 11500,
+  "default": 0.0
+ },
+ {
+  "name": "$CHAMFERD",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 11600,
+  "default": 0.0
+ },
+ {
+  "name": "$SKPOLY",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 11700,
+  "default": 0
+ },
+ {
+  "name": "$TDCREATE",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 11800,
+  "default": 2458532.195663565
+ },
+ {
+  "name": "$TDUCREATE",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 11900,
+  "default": 2458532.153996898
+ },
+ {
+  "name": "$TDUPDATE",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 12000,
+  "default": 2458532.196097766
+ },
+ {
+  "name": "$TDUUPDATE",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 12100,
+  "default": 2458532.1544311
+ },
+ {
+  "name": "$TDINDWG",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 12200,
+  "default": 0.0
+ },
+ {
+  "name": "$TDUSRTIMER",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 12300,
+  "default": 0.0
+ },
+ {
+  "name": "$USRTIMER",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 12400,
+  "default": 1
+ },
+ {
+  "name": "$ANGBASE",
+  "code": 50,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 12500,
+  "default": 0.0
+ },
+ {
+  "name": "$ANGDIR",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 12600,
+  "default": 0
+ },
+ {
+  "name": "$PDMODE",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 12700,
+  "default": 0
+ },
+ {
+  "name": "$PDSIZE",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 12800,
+  "default": 0.0
+ },
+ {
+  "name": "$PLINEWID",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 12900,
+  "default": 0.0
+ },
+ {
+  "name": "$SPLFRAME",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 13000,
+  "default": 0
+ },
+ {
+  "name": "$SPLINETYPE",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 13100,
+  "default": 6
+ },
+ {
+  "name": "$SPLINESEGS",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 13200,
+  "default": 8
+ },
+ {
+  "name": "$HANDLING",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1009",
+  "priority": 9400,
+  "default": 1
+ },
+ {
+  "name": "$HANDSEED",
+  "code": 5,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 13300,
+  "default": "100"
+ },
+ {
+  "name": "$SURFTAB1",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 13400,
+  "default": 6
+ },
+ {
+  "name": "$SURFTAB2",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 13500,
+  "default": 6
+ },
+ {
+  "name": "$SURFTYPE",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 13600,
+  "default": 6
+ },
+ {
+  "name": "$SURFU",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 13700,
+  "default": 6
+ },
+ {
+  "name": "$SURFV",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 13800,
+  "default": 6
+ },
+ {
+  "name": "$UCSBASE",
+  "code": 2,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 13900,
+  "default": ""
+ },
+ {
+  "name": "$UCSNAME",
+  "code": 2,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 14000,
+  "default": ""
+ },
+ {
+  "name": "$UCSORG",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 14100,
+  "default": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$UCSXDIR",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 14200,
+  "default": [
+   1.0,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$UCSYDIR",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 14300,
+  "default": [
+   0.0,
+   1.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$UCSORTHOREF",
+  "code": 2,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 14400,
+  "default": ""
+ },
+ {
+  "name": "$UCSORTHOVIEW",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 14500,
+  "default": 0
+ },
+ {
+  "name": "$UCSORGTOP",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 14600,
+  "default": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$UCSORGBOTTOM",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 14700,
+  "default": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$UCSORGLEFT",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 14800,
+  "default": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$UCSORGRIGHT",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 14900,
+  "default": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$UCSORGFRONT",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 15000,
+  "default": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$UCSORGBACK",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 15100,
+  "default": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$PUCSBASE",
+  "code": 2,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 15200,
+  "default": ""
+ },
+ {
+  "name": "$PUCSNAME",
+  "code": 2,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 15300,
+  "default": ""
+ },
+ {
+  "name": "$PUCSORG",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 15400,
+  "default": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$PUCSXDIR",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 15500,
+  "default": [
+   1.0,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$PUCSYDIR",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 15600,
+  "default": [
+   0.0,
+   1.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$PUCSORTHOREF",
+  "code": 2,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 15700,
+  "default": ""
+ },
+ {
+  "name": "$PUCSORTHOVIEW",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 15800,
+  "default": 0
+ },
+ {
+  "name": "$PUCSORGTOP",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 15900,
+  "default": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$PUCSORGBOTTOM",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 16000,
+  "default": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$PUCSORGLEFT",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 16100,
+  "default": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$PUCSORGRIGHT",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 16200,
+  "default": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$PUCSORGFRONT",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 16300,
+  "default": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$PUCSORGBACK",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 16400,
+  "default": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$USERI1",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 16500,
+  "default": 0
+ },
+ {
+  "name": "$USERI2",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 16600,
+  "default": 0
+ },
+ {
+  "name": "$USERI3",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 16700,
+  "default": 0
+ },
+ {
+  "name": "$USERI4",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 16800,
+  "default": 0
+ },
+ {
+  "name": "$USERI5",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 16900,
+  "default": 0
+ },
+ {
+  "name": "$USERR1",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 17000,
+  "default": 0.0
+ },
+ {
+  "name": "$USERR2",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 17100,
+  "default": 0.0
+ },
+ {
+  "name": "$USERR3",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 17200,
+  "default": 0.0
+ },
+ {
+  "name": "$USERR4",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 17300,
+  "default": 0.0
+ },
+ {
+  "name": "$USERR5",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 17400,
+  "default": 0.0
+ },
+ {
+  "name": "$WORLDVIEW",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 17500,
+  "default": 1
+ },
+ {
+  "name": "$SHADEDGE",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 17600,
+  "default": 3
+ },
+ {
+  "name": "$SHADEDIF",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 17700,
+  "default": 70
+ },
+ {
+  "name": "$TILEMODE",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 17800,
+  "default": 1
+ },
+ {
+  "name": "$MAXACTVP",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 17900,
+  "default": 64
+ },
+ {
+  "name": "$PINSBASE",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 18000,
+  "default": [
+   0.0,
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$PLIMCHECK",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 18100,
+  "default": 0
+ },
+ {
+  "name": "$PEXTMIN",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 18200,
+  "default": [
+   1e+20,
+   1e+20,
+   1e+20
+  ]
+ },
+ {
+  "name": "$PEXTMAX",
+  "code": 10,
+  "kind": "point3d",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 18300,
+  "default": [
+   -1e+20,
+   -1e+20,
+   -1e+20
+  ]
+ },
+ {
+  "name": "$PLIMMIN",
+  "code": 10,
+  "kind": "point2d",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 18400,
+  "default": [
+   0.0,
+   0.0
+  ]
+ },
+ {
+  "name": "$PLIMMAX",
+  "code": 10,
+  "kind": "point2d",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 18500,
+  "default": [
+   420.0,
+   297.0
+  ]
+ },
+ {
+  "name": "$UNITMODE",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 18600,
+  "default": 0
+ },
+ {
+  "name": "$VISRETAIN",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 18700,
+  "default": 1
+ },
+ {
+  "name": "$PLINEGEN",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 18800,
+  "default": 0
+ },
+ {
+  "name": "$PSLTSCALE",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1009",
+  "maxdxf": "AC1032",
+  "priority": 18900,
+  "default": 1
+ },
+ {
+  "name": "$TREEDEPTH",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 19000,
+  "default": 3020
+ },
+ {
+  "name": "$CMLSTYLE",
+  "code": 2,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 19100,
+  "default": "Standard"
+ },
+ {
+  "name": "$CMLJUST",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 19200,
+  "default": 0
+ },
+ {
+  "name": "$CMLSCALE",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 19300,
+  "default": 20.0
+ },
+ {
+  "name": "$PROXYGRAPHICS",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 19400,
+  "default": 1
+ },
+ {
+  "name": "$MEASUREMENT",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 19500,
+  "default": 1
+ },
+ {
+  "name": "$CELWEIGHT",
+  "code": 370,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 19600,
+  "default": -1
+ },
+ {
+  "name": "$ENDCAPS",
+  "code": 280,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 19700,
+  "default": 0
+ },
+ {
+  "name": "$JOINSTYLE",
+  "code": 280,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 19800,
+  "default": 0
+ },
+ {
+  "name": "$LWDISPLAY",
+  "code": 290,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 19900,
+  "default": 0
+ },
+ {
+  "name": "$INSUNITS",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 20000,
+  "default": 6
+ },
+ {
+  "name": "$HYPERLINKBASE",
+  "code": 1,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 20100,
+  "default": ""
+ },
+ {
+  "name": "$STYLESHEET",
+  "code": 1,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 20200,
+  "default": ""
+ },
+ {
+  "name": "$XEDIT",
+  "code": 290,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 20300,
+  "default": 1
+ },
+ {
+  "name": "$CEPSNTYPE",
+  "code": 380,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 20400,
+  "default": 0
+ },
+ {
+  "name": "$PSTYLEMODE",
+  "code": 290,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 20500,
+  "default": 1
+ },
+ {
+  "name": "$FINGERPRINTGUID",
+  "code": 2,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 20600,
+  "default": "{00000000-0000-0000-0000-000000000000}"
+ },
+ {
+  "name": "$VERSIONGUID",
+  "code": 2,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 20700,
+  "default": "{00000000-0000-0000-0000-000000000000}"
+ },
+ {
+  "name": "$EXTNAMES",
+  "code": 290,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 20800,
+  "default": 1
+ },
+ {
+  "name": "$PSVPSCALE",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 20900,
+  "default": 0.0
+ },
+ {
+  "name": "$OLESTARTUP",
+  "code": 290,
+  "kind": "single",
+  "mindxf": "AC1015",
+  "maxdxf": "AC1032",
+  "priority": 21000,
+  "default": 0
+ },
+ {
+  "name": "$SORTENTS",
+  "code": 280,
+  "kind": "single",
+  "mindxf": "AC1018",
+  "maxdxf": "AC1032",
+  "priority": 21100,
+  "default": 127
+ },
+ {
+  "name": "$INDEXCTL",
+  "code": 280,
+  "kind": "single",
+  "mindxf": "AC1018",
+  "maxdxf": "AC1032",
+  "priority": 21200,
+  "default": 0
+ },
+ {
+  "name": "$HIDETEXT",
+  "code": 280,
+  "kind": "single",
+  "mindxf": "AC1018",
+  "maxdxf": "AC1032",
+  "priority": 21300,
+  "default": 1
+ },
+ {
+  "name": "$XCLIPFRAME",
+  "code": 280,
+  "kind": "single",
+  "mindxf": "AC1018",
+  "maxdxf": "AC1032",
+  "priority": 21400,
+  "default": 1
+ },
+ {
+  "name": "$HALOGAP",
+  "code": 280,
+  "kind": "single",
+  "mindxf": "AC1018",
+  "maxdxf": "AC1032",
+  "priority": 21500,
+  "default": 0
+ },
+ {
+  "name": "$OBSCOLOR",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1018",
+  "maxdxf": "AC1032",
+  "priority": 21600,
+  "default": 257
+ },
+ {
+  "name": "$OBSLTYPE",
+  "code": 280,
+  "kind": "single",
+  "mindxf": "AC1018",
+  "maxdxf": "AC1032",
+  "priority": 21700,
+  "default": 0
+ },
+ {
+  "name": "$INTERSECTIONDISPLAY",
+  "code": 280,
+  "kind": "single",
+  "mindxf": "AC1018",
+  "maxdxf": "AC1032",
+  "priority": 21800,
+  "default": 0
+ },
+ {
+  "name": "$INTERSECTIONCOLOR",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1018",
+  "maxdxf": "AC1032",
+  "priority": 21900,
+  "default": 257
+ },
+ {
+  "name": "$DIMASSOC",
+  "code": 280,
+  "kind": "single",
+  "mindxf": "AC1018",
+  "maxdxf": "AC1032",
+  "priority": 22000,
+  "default": 2
+ },
+ {
+  "name": "$PROJECTNAME",
+  "code": 1,
+  "kind": "single",
+  "mindxf": "AC1018",
+  "maxdxf": "AC1032",
+  "priority": 22100,
+  "default": ""
+ },
+ {
+  "name": "$CAMERADISPLAY",
+  "code": 290,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 22200,
+  "default": 0
+ },
+ {
+  "name": "$LENSLENGTH",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 22300,
+  "default": 50.0
+ },
+ {
+  "name": "$CAMERAHEIGHT",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 22400,
+  "default": 0.0
+ },
+ {
+  "name": "$STEPSPERSEC",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 22500,
+  "default": 24.0
+ },
+ {
+  "name": "$STEPSIZE",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 22600,
+  "default": 100.0
+ },
+ {
+  "name": "$3DDWFPREC",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 22700,
+  "default": 2.0
+ },
+ {
+  "name": "$PSOLWIDTH",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 22800,
+  "default": 0.005
+ },
+ {
+  "name": "$PSOLHEIGHT",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 22900,
+  "default": 0.08
+ },
+ {
+  "name": "$LOFTANG1",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 23000,
+  "default": 1.570796326795
+ },
+ {
+  "name": "$LOFTANG2",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 23100,
+  "default": 1.570796326795
+ },
+ {
+  "name": "$LOFTMAG1",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 23200,
+  "default": 0.0
+ },
+ {
+  "name": "$LOFTMAG2",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 23300,
+  "default": 0.0
+ },
+ {
+  "name": "$LOFTPARAM",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 23400,
+  "default": 7
+ },
+ {
+  "name": "$LOFTNORMALS",
+  "code": 280,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 23500,
+  "default": 1
+ },
+ {
+  "name": "$LATITUDE",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 23600,
+  "default": 37.795
+ },
+ {
+  "name": "$LONGITUDE",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 23700,
+  "default": -122.394
+ },
+ {
+  "name": "$NORTHDIRECTION",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 23800,
+  "default": 0.0
+ },
+ {
+  "name": "$TIMEZONE",
+  "code": 70,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 23900,
+  "default": -8000
+ },
+ {
+  "name": "$LIGHTGLYPHDISPLAY",
+  "code": 280,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 24000,
+  "default": 1
+ },
+ {
+  "name": "$TILEMODELIGHTSYNCH",
+  "code": 280,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 24100,
+  "default": 1
+ },
+ {
+  "name": "$CMATERIAL",
+  "code": 347,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 24200,
+  "default": "45"
+ },
+ {
+  "name": "$SOLIDHIST",
+  "code": 280,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 24300,
+  "default": 0
+ },
+ {
+  "name": "$SHOWHIST",
+  "code": 280,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 24400,
+  "default": 1
+ },
+ {
+  "name": "$DWFFRAME",
+  "code": 280,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 24500,
+  "default": 2
+ },
+ {
+  "name": "$DGNFRAME",
+  "code": 280,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 24600,
+  "default": 2
+ },
+ {
+  "name": "$REALWORLDSCALE",
+  "code": 290,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 24700,
+  "default": 1
+ },
+ {
+  "name": "$INTERFERECOLOR",
+  "code": 62,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 24800,
+  "default": 256
+ },
+ {
+  "name": "$INTERFEREOBJVS",
+  "code": 345,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 24810,
+  "default": null
+ },
+ {
+  "name": "$INTERFEREVPVS",
+  "code": 346,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 24820,
+  "default": null
+ },
+ {
+  "name": "$CSHADOW",
+  "code": 280,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 24900,
+  "default": 0
+ },
+ {
+  "name": "$SHADOWPLANELOCATION",
+  "code": 40,
+  "kind": "single",
+  "mindxf": "AC1021",
+  "maxdxf": "AC1032",
+  "priority": 25000,
+  "default": 0.0
+ }
+]
