@@ -118,6 +118,7 @@ fn run_case(case: &Value) -> Value {
         "mesh" => run_mesh_case(case),
         "viewport" => run_viewport_case(case),
         "multileader" => run_multileader_case(case),
+        "acad_proxy" => run_acad_proxy_case(case),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -2751,6 +2752,112 @@ fn run_multileader_step(
                 Ok(Value::Array(tags))
             }
             _ => Err(format!("unknown multileader op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_acad_proxy_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // ACAD_PROXY_ENTITY keeps the AcDbProxyEntity subclass (index 2, like
+    // the oracle's subclass_by_index(2)) as opaque verbatim triples; it
+    // never loads into the namespace. A missing subclass stays empty.
+    let mut raw: Vec<Value> = Vec::new();
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let mut structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        if structure.subclasses.len() > 2 {
+            let group = structure.subclasses.remove(2);
+            raw = group.iter().map(|t| t.to_json()).collect();
+        }
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_acad_proxy_step(&mut entity, &raw, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_acad_proxy_step(
+    entity: &mut dxf_entity::entity::Entity,
+    raw: &[Value],
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let graphic_len = graphic::proxy_graphic_len(raw);
+                Ok(json!({
+                    "has_proxy_graphic": graphic_len.is_some(),
+                    "proxy_graphic_len": graphic_len.unwrap_or(0),
+                    "n_raw": json!(raw.len() as i64),
+                    "raw": raw,
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let mut tags = entity
+                    .export_without(&def.subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                // Oracle order: AcDbEntity, stored subclass verbatim,
+                // XDATA last. Splice before the first 1001 marker. Below
+                // the R2000 gate the oracle exports nothing at all, so an
+                // empty shell stays empty.
+                if tags.is_empty() {
+                    return Ok(Value::Array(tags));
+                }
+                match tags.iter().position(|t| {
+                    t.as_array().map(|a| {
+                        a.first() == Some(&json!("tag"))
+                            && a.get(1).and_then(|v| v.as_i64()) == Some(1001)
+                    }).unwrap_or(false)
+                }) {
+                    Some(p) => {
+                        let mut tail = tags.split_off(p);
+                        tags.extend(raw.iter().cloned());
+                        tags.append(&mut tail);
+                    }
+                    None => tags.extend(raw.iter().cloned()),
+                }
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown acad_proxy op: {op}")),
         }
     })();
     match outcome {

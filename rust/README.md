@@ -136,6 +136,12 @@ same cases; pytest asserts equality. No test logic is ever forked.
   repeat groups, opaque CONTEXT_DATA 300..301 passthrough with the
   R2010 272/273 tail gate); structured context and transform are out
   of scope.
+- The `acad_proxy` runner arm covers ACAD_PROXY_ENTITY (AcDbProxyEntity
+  subclass index 2 as opaque verbatim triples incl. binary 310/311
+  tags, proxy_graphic length from the 92/160 + 310 run, verbatim
+  re-emit before XDATA, R2000 minimum version gate, fresh entities
+  carry no subclass); transform and virtual_entities/explode are out
+  of scope (need documents).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

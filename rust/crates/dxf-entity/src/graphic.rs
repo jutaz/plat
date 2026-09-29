@@ -2578,3 +2578,33 @@ pub fn mleader_context_for_version(
         .cloned()
         .collect()
 }
+
+/// Mirrors `ACADProxyEntity.load_proxy_graphic` + `load_proxy_data`:
+/// byte length of the 92/160-length + 310 graphic run inside the opaque
+/// AcDbProxyEntity triples, or `None` when absent (an empty run is
+/// falsy on the oracle side and falls through the same way).
+pub fn proxy_graphic_len(raw: &[serde_json::Value]) -> Option<usize> {
+    let code_of = |t: &serde_json::Value| -> Option<i64> {
+        t.as_array()
+            .and_then(|a| a.get(1))
+            .and_then(|c| c.as_i64())
+    };
+    for length_code in [92, 160] {
+        if let Some(pos) = raw.iter().position(|t| code_of(t) == Some(length_code)) {
+            let mut hex_len = 0usize;
+            for t in &raw[pos + 1..] {
+                if code_of(t) != Some(310) {
+                    break;
+                }
+                match t.as_array().and_then(|a| a.get(2)).and_then(|v| v.as_str()) {
+                    Some(s) => hex_len += s.len(),
+                    None => break,
+                }
+            }
+            if hex_len > 0 {
+                return Some(hex_len / 2);
+            }
+        }
+    }
+    None
+}

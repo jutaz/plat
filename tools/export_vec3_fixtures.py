@@ -2197,8 +2197,94 @@ def _multileader_case(id, dxfattribs, steps):
 CASES_MULTILEADER = [
     _multileader_case(
         "load-defaults",
-        {"leader_type": 1, "dogleg_length": 8.0},
+        {
+            "version": 2, "style_handle": "AB", "property_override_flags": 3,
+            "leader_type": 1, "leader_line_color": 256,
+            "leader_linetype_handle": "CD", "leader_lineweight": -2,
+            "has_landing": 1, "has_dogleg": 1, "dogleg_length": 8.0,
+            "arrow_head_size": 4.0, "content_type": 2,
+            "text_style_handle": "EF", "text_left_attachment_type": 1,
+            "text_right_attachment_type": 1, "text_angle_type": 1,
+            "text_alignment_type": 2, "text_color": 256, "has_text_frame": 0,
+            "block_color": 256, "block_scale_vector": [1.0, 1.0, 1.0],
+            "block_rotation": 0.0, "block_connection_type": 0,
+            "is_annotative": 0, "is_text_direction_negative": 0,
+            "text_IPE_align": 0, "text_attachment_point": 1, "scale": 1.0,
+        },
         [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+    ),
+]
+
+
+def _acad_proxy_schema() -> dict:
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dxfgfx import acdb_entity
+
+    names = [
+        "handle", "owner", "paperspace", "layer", "color", "linetype",
+        "material_handle", "lineweight", "ltscale", "invisible", "true_color",
+        "color_name", "transparency", "plotstyle_enum", "plotstyle_handle",
+        "shadow_mode", "visualstyle_handle",
+    ]
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    defs = DXFAttributes(base_class, acdb_entity)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        default = dxfattrib.default
+        if hasattr(default, "x"):
+            default = [default.x, default.y] + ([default.z] if hasattr(default, "z") else [])
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": default,
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    from ezdxf.entities.dxfgfx import acdb_entity_group_codes
+    return schema, dict(acdb_entity_group_codes), entity_attrs
+
+
+_ACAD_PROXY_SCHEMA, _ACAD_PROXY_MAPPING, _ACAD_PROXY_ENTITY_ATTRS = _acad_proxy_schema()
+
+
+def _acad_proxy_case(id, dxfattribs, steps):
+    return {
+        "id": id,
+        "ty": "acad_proxy",
+        "dxftype": "ACAD_PROXY_ENTITY",
+        "marker": "AcDbProxyEntity",
+        "schema": _ACAD_PROXY_SCHEMA,
+        "mapping": {str(k): v for k, v in _ACAD_PROXY_MAPPING.items()},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": _ACAD_PROXY_ENTITY_ATTRS},
+        ],
+        "text": None,
+        "dxfattribs": dxfattribs,
+        "steps": steps,
+    }
+
+
+CASES_ACAD_PROXY = [
+    _acad_proxy_case(
+        "load-defaults",
+        {"layer": "Walls", "color": 7},
+        [{"op": "attrs"}, {"op": "export", "writer_version": "AC1027"}],
     ),
 ]
 
@@ -2333,6 +2419,7 @@ def main() -> None:
     (fixtures / "mesh.json").write_text(json.dumps({"cases": CASES_MESH}, indent=2) + "\n")
     (fixtures / "viewport.json").write_text(json.dumps({"cases": CASES_VIEWPORT}, indent=2) + "\n")
     (fixtures / "multileader.json").write_text(json.dumps({"cases": CASES_MULTILEADER}, indent=2) + "\n")
+    (fixtures / "acad_proxy.json").write_text(json.dumps({"cases": CASES_ACAD_PROXY}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

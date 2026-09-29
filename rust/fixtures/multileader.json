@@ -588,8 +588,38 @@
       ],
       "text": null,
       "dxfattribs": {
+        "version": 2,
+        "style_handle": "AB",
+        "property_override_flags": 3,
         "leader_type": 1,
-        "dogleg_length": 8.0
+        "leader_line_color": 256,
+        "leader_linetype_handle": "CD",
+        "leader_lineweight": -2,
+        "has_landing": 1,
+        "has_dogleg": 1,
+        "dogleg_length": 8.0,
+        "arrow_head_size": 4.0,
+        "content_type": 2,
+        "text_style_handle": "EF",
+        "text_left_attachment_type": 1,
+        "text_right_attachment_type": 1,
+        "text_angle_type": 1,
+        "text_alignment_type": 2,
+        "text_color": 256,
+        "has_text_frame": 0,
+        "block_color": 256,
+        "block_scale_vector": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "block_rotation": 0.0,
+        "block_connection_type": 0,
+        "is_annotative": 0,
+        "is_text_direction_negative": 0,
+        "text_IPE_align": 0,
+        "text_attachment_point": 1,
+        "scale": 1.0
       },
       "steps": [
         {

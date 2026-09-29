@@ -208,6 +208,7 @@ impl Entity {
             "TOLERANCE" => "AC1015",
             "LIGHT" => "AC1021",
             "MULTILEADER" | "MLEADER" => "AC1015",
+            "ACAD_PROXY_ENTITY" => "AC1015",
             _ => DXF12,
         }
     }
