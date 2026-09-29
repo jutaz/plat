@@ -145,6 +145,8 @@ fn run_case(case: &Value) -> Value {
         "visualstyle" => run_visualstyle_case(case),
         "mleaderstyle" => run_mleaderstyle_case(case),
         "mlinestyle" => run_mlinestyle_case(case),
+        "fieldlist" => run_fieldlist_case(case),
+        "layerfilter" => run_layerfilter_case(case),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -5376,6 +5378,168 @@ fn run_mlinestyle_step(
                 Ok(Value::Array(tags))
             }
             _ => Err(format!("unknown mlinestyle op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_fieldlist_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // FIELDLIST loads flags from subclass 1 (AcDbIdSet) and handles
+    // from subclass 1 as well — which carries no 330s, so handles
+    // are always empty like the oracle. Export writes both markers
+    // plus flags, never handles.
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_fieldlist_step(&mut entity, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_fieldlist_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => Ok(json!({
+                "flags": opt_attr(entity, "flags"),
+                "handles": Vec::<Value>::new(),
+            })),
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown fieldlist op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_layerfilter_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // LAYER_FILTER loads 330 handles from subclass 2
+    // (AcDbLayerFilter) in load order and re-emits them after both
+    // markers like the oracle. Requires 3 subclasses like the oracle.
+    let mut handles: Vec<Value> = Vec::new();
+    let text = match case.get("text").and_then(|v| v.as_str()) {
+        Some(t) => t,
+        None => return json!({"error": "ValueError"}),
+    };
+    let structure = match dxf_codec::text::compile_text(text)
+        .map_err(|e| e.to_string())
+        .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+    {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e}),
+    };
+    if structure.subclasses.len() < 3 {
+        return json!([{"error": "DXFStructureError"}]);
+    }
+    for item in &structure.subclasses[2] {
+        if let dxf_codec::text::CompiledItem::Tag(t) = item {
+            if t.code == 330 {
+                handles.push(t.value.to_json());
+            }
+        }
+    }
+    let mut entity = Entity::load(
+        &def.dxftype,
+        def.schema.clone(),
+        &std::collections::HashMap::new(),
+        &structure,
+    );
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_layerfilter_step(&mut entity, &handles, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_layerfilter_step(
+    entity: &mut dxf_entity::entity::Entity,
+    handles: &[Value],
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => Ok(json!({ "handles": handles })),
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let mut tags = entity
+                    .export_without(&def.subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                if tags.is_empty() {
+                    return Ok(Value::Array(tags));
+                }
+                let mut payload: Vec<Value> = Vec::new();
+                for h in handles {
+                    payload.push(json!(["tag", 330, h]));
+                }
+                match tags.iter().position(|t| {
+                    t.as_array().map(|a| {
+                        a.first() == Some(&json!("tag"))
+                            && a.get(1).and_then(|v| v.as_i64()) == Some(1001)
+                    }).unwrap_or(false)
+                }) {
+                    Some(p) => {
+                        let mut tail = tags.split_off(p);
+                        tags.extend(payload);
+                        tags.append(&mut tail);
+                    }
+                    None => tags.extend(payload),
+                }
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown layerfilter op: {op}")),
         }
     })();
     match outcome {

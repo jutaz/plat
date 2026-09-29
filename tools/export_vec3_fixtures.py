@@ -2573,6 +2573,73 @@ def _mstyle_objects_cases():
     ]
 
 
+def _filter_objects_cases():
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.idbuffer import acdb_id_set, acdb_id_set_group_codes
+
+    defs = DXFAttributes(base_class, acdb_id_set)
+    schema = {}
+    for name in ["handle", "owner", "flags"]:
+        dxfattrib = defs.get(name)
+        assert dxfattrib is not None, name
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {"_return_default": "default"}.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        validator_name = (
+            None if validator is None else getattr(validator, "__name__", None)
+        )
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": _freeze_tables_default(dxfattrib.default),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": validator_name,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    return [
+        {
+            # FIELDLIST loads handles from subclass 1 (no 330s there):
+            # always empty, export writes no handles.
+            "id": "fieldlist-new",
+            "ty": "fieldlist",
+            "dxftype": "FIELDLIST",
+            "schema": schema,
+            "mapping": {str(k): v for k, v in acdb_id_set_group_codes.items()},
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbIdSet", "attrs": ["flags"]},
+                {"marker": "AcDbFieldList", "attrs": []},
+            ],
+            "text": (
+                "0\nFIELDLIST\n5\n0\n330\n0\n100\nAcDbIdSet\n90\n0\n"
+                "100\nAcDbFieldList\n330\nAA\n"
+            ),
+            "dxfattribs": None,
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+        {
+            "id": "layerfilter-new",
+            "ty": "layerfilter",
+            "dxftype": "LAYER_FILTER",
+            "schema": {},
+            "mapping": {},
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbFilter", "attrs": []},
+                {"marker": "AcDbLayerFilter", "attrs": []},
+            ],
+            "text": (
+                "0\nLAYER_FILTER\n5\n0\n330\n0\n100\nAcDbFilter\n"
+                "100\nAcDbLayerFilter\n330\nAA\n330\nBB\n"
+            ),
+            "dxfattribs": None,
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+    ]
+
+
 def _tablestyle_objects_cases():
     # TABLESTYLE has no registered oracle class: generic DXFTagStorage
     # keeps every subclass as opaque verbatim triples. Empty schema
@@ -2873,7 +2940,7 @@ CASES_TABLES = (
     + _acad_table_objects_cases() + _tablestyle_objects_cases()
     + _xrecord_objects_cases() + _idbuffer_objects_cases()
     + _field_objects_cases() + _visualstyle_objects_cases()
-    + _mstyle_objects_cases()
+    + _mstyle_objects_cases() + _filter_objects_cases()
 )
 
 

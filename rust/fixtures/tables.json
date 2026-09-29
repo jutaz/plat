@@ -6545,6 +6545,102 @@
           "writer_version": "AC1021"
         }
       ]
+    },
+    {
+      "id": "fieldlist-new",
+      "ty": "fieldlist",
+      "dxftype": "FIELDLIST",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "flags": {
+          "code": 90,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "90": "flags"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbIdSet",
+          "attrs": [
+            "flags"
+          ]
+        },
+        {
+          "marker": "AcDbFieldList",
+          "attrs": []
+        }
+      ],
+      "text": "0\nFIELDLIST\n5\n0\n330\n0\n100\nAcDbIdSet\n90\n0\n100\nAcDbFieldList\n330\nAA\n",
+      "dxfattribs": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ]
+    },
+    {
+      "id": "layerfilter-new",
+      "ty": "layerfilter",
+      "dxftype": "LAYER_FILTER",
+      "schema": {},
+      "mapping": {},
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbFilter",
+          "attrs": []
+        },
+        {
+          "marker": "AcDbLayerFilter",
+          "attrs": []
+        }
+      ],
+      "text": "0\nLAYER_FILTER\n5\n0\n330\n0\n100\nAcDbFilter\n100\nAcDbLayerFilter\n330\nAA\n330\nBB\n",
+      "dxfattribs": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ]
     }
   ]
 }

@@ -221,6 +221,11 @@ same cases; pytest asserts equality. No test logic is ever forked.
   in definition order, map-built attrs view, R2000 gate); the
   `mlinestyle` arm covers MLINESTYLE (6 scalars + 71-counted 49/62/6
   element triples as side storage, R2000 gate).
+- The `fieldlist` runner arm covers FIELDLIST (flags scalar, handles
+  loaded from subclass 1 which carries no 330s so always empty,
+  export writes no handles, R2000 gate); the `layerfilter` arm covers
+  LAYER_FILTER (330 handles from subclass 2 re-emitted after both
+  markers, 3-subclass structure gate, R2000 gate).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

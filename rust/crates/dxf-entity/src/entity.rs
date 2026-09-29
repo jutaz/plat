@@ -216,6 +216,7 @@ impl Entity {
             "RASTERVARIABLES" => "AC1015",
             "VISUALSTYLE" => "AC1015",
             "MLEADERSTYLE" | "MLINESTYLE" => "AC1015",
+            "FIELDLIST" | "LAYER_FILTER" => "AC1015",
             _ => DXF12,
         }
     }
