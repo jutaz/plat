@@ -303,3 +303,16 @@ same cases; pytest asserts equality. No test logic is ever forked.
 3. One case added in Python = one arm added in Rust, same PR.
 4. Future `dxf-py` (PyO3) replaces the JSON bridge with direct imports,
    keeping the same assertions; Node/WASM reuse the JSON ABI.
+
+## Drawing track
+
+- `crates/dxf-codec` file front end (`tagger`, `structure`, `info`,
+  `codepage`, `pynum`): ASCII/binary tag loaders, `tag_compiler`,
+  `load_dxf_structure`, `dxf_info`/`is_dxf_stream`, code page decoding and
+  Python float/int text semantics. `test_frontend_parity.py` compares the
+  per-section entity/tag counts and sha256 of every corpus DXF
+  (`examples_dxf/`, `integration_tests/data/`, ASCII + binary, R12-R2018)
+  plus error-path cases against `readfile()`'s pipeline.
+- Known divergence: undecodable bytes become U+FFFD instead of Python's
+  `surrogateescape` lone surrogates (absent from the corpus); integers beyond
+  `i64` are not modelled.

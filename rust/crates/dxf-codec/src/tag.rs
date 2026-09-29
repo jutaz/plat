@@ -105,19 +105,35 @@ fn is_hex_handle(code: i32) -> bool {
 
 // --- float rendering ---
 
-/// Renders like Python `str(float)` for ordinary magnitudes.
+/// Renders like Python `str(float)`, including exponent notation.
 pub fn py_float_str(v: f64) -> String {
-    if v.is_nan() {
-        return "nan".to_string();
-    }
-    if v.is_infinite() {
-        return if v > 0.0 { "inf".to_string() } else { "-inf".to_string() };
-    }
-    let s = format!("{v}");
-    if s.contains('.') {
-        s
+    crate::pynum::py_float_repr(v)
+}
+
+/// Value family of a group code, mirroring `TYPE_TABLE` in `lldxf/types.py`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodeKind {
+    Bytes,
+    Int16,
+    Int32,
+    Int64,
+    Double,
+    Str,
+}
+
+pub fn code_kind(code: i32) -> CodeKind {
+    if is_bytes(code) {
+        CodeKind::Bytes
+    } else if is_int16(code) {
+        CodeKind::Int16
+    } else if is_int32(code) {
+        CodeKind::Int32
+    } else if is_int64(code) {
+        CodeKind::Int64
+    } else if is_double(code) {
+        CodeKind::Double
     } else {
-        format!("{s}.0")
+        CodeKind::Str
     }
 }
 
