@@ -1460,6 +1460,48 @@ pub fn transform_hatch(
     }
 }
 
+/// DIMENSION state for the OCS/WCS split transform.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DimensionState {
+    pub text_midpoint: Option<Vec3>,
+    pub defpoint5: Option<Vec3>,
+    pub insert: Option<Vec3>,
+    pub text_rotation: Option<f64>,
+    pub horizontal_direction: Option<f64>,
+    pub angle: Option<f64>,
+    pub defpoint: Option<Vec3>,
+    pub defpoint2: Option<Vec3>,
+    pub defpoint3: Option<Vec3>,
+    pub defpoint4: Option<Vec3>,
+    pub extrusion: Vec3,
+}
+
+/// Mirrors `Dimension.transform(m)`: OCS remap of text_midpoint,
+/// defpoint5, insert + angles; WCS remap of defpoints; extrusion update.
+/// Block-content transform needs a document and is out of scope.
+pub fn transform_dimension(state: DimensionState, m: &Matrix44) -> DimensionState {
+    use dxf_math::{Ocs, OcsTransform};
+    let ocs = OcsTransform::new(Ocs::new(state.extrusion), m);
+    let vtx = |p: Vec3| ocs.transform_vertex(p);
+    let wcs = |p: Vec3| {
+        let t = m.transform(p.x, p.y, p.z);
+        Vec3::from_xyz(t[0], t[1], t[2])
+    };
+    DimensionState {
+        text_midpoint: state.text_midpoint.map(vtx),
+        defpoint5: state.defpoint5.map(vtx),
+        insert: state.insert.map(vtx),
+        text_rotation: state.text_rotation.map(|a| ocs.transform_deg_angle(a)),
+        horizontal_direction: state.horizontal_direction.map(|a| ocs.transform_deg_angle(a)),
+        angle: state.angle.map(|a| ocs.transform_deg_angle(a)),
+        defpoint: state.defpoint.map(wcs),
+        defpoint2: state.defpoint2.map(wcs),
+        defpoint3: state.defpoint3.map(wcs),
+        defpoint4: state.defpoint4.map(wcs),
+        extrusion: ocs.new_extrusion(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

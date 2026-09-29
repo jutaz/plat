@@ -105,6 +105,7 @@ fn run_case(case: &Value) -> Value {
         "spline" => run_spline_case(case),
         "leader" => run_leader_case(case),
         "hatch" => run_hatch_case(case),
+        "dimension" => run_line_case(case, run_dimension_step),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -944,6 +945,154 @@ fn run_hatch_step(
                 }))
             }
             _ => Err(format!("unknown hatch op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn dimension_state(entity: &dxf_entity::entity::Entity) -> Result<graphic::DimensionState, String> {
+    let opt_vec = |key: &str| {
+        if entity.ns.hasattr(key) {
+            entity.ns.attr(key).ok().map(|v| json_vec(&v))
+        } else {
+            None
+        }
+    };
+    let opt_f = |key: &str| {
+        if entity.ns.hasattr(key) {
+            entity.ns.attr(key).ok().and_then(|v| v.as_f64())
+        } else {
+            None
+        }
+    };
+    Ok(graphic::DimensionState {
+        text_midpoint: opt_vec("text_midpoint"),
+        defpoint5: opt_vec("defpoint5"),
+        insert: opt_vec("insert"),
+        text_rotation: opt_f("text_rotation"),
+        horizontal_direction: opt_f("horizontal_direction"),
+        angle: opt_f("angle"),
+        defpoint: opt_vec("defpoint"),
+        defpoint2: opt_vec("defpoint2"),
+        defpoint3: opt_vec("defpoint3"),
+        defpoint4: opt_vec("defpoint4"),
+        extrusion: json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?),
+    })
+}
+
+fn apply_dimension_state(entity: &mut dxf_entity::entity::Entity, state: graphic::DimensionState) {
+    let set_vec = |entity: &mut dxf_entity::entity::Entity, key: &str, v: Option<Vec3>| {
+        match v {
+            Some(p) => entity.ns.unprotected_set(key, json!([p.x, p.y, p.z])),
+            None => entity.ns.discard(key),
+        }
+    };
+    let set_f = |entity: &mut dxf_entity::entity::Entity, key: &str, v: Option<f64>| {
+        match v {
+            Some(x) => entity.ns.unprotected_set(key, json!(x)),
+            None => entity.ns.discard(key),
+        }
+    };
+    set_vec(entity, "text_midpoint", state.text_midpoint);
+    set_vec(entity, "defpoint5", state.defpoint5);
+    set_vec(entity, "insert", state.insert);
+    set_f(entity, "text_rotation", state.text_rotation);
+    set_f(entity, "horizontal_direction", state.horizontal_direction);
+    set_f(entity, "angle", state.angle);
+    set_vec(entity, "defpoint", state.defpoint);
+    set_vec(entity, "defpoint2", state.defpoint2);
+    set_vec(entity, "defpoint3", state.defpoint3);
+    set_vec(entity, "defpoint4", state.defpoint4);
+    entity.ns.unprotected_set(
+        "extrusion",
+        json!([state.extrusion.x, state.extrusion.y, state.extrusion.z]),
+    );
+}
+
+fn run_dimension_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                let opt_get = |key: &str| {
+                    if entity.ns.hasattr(key) {
+                        get(key).unwrap_or(Value::Null)
+                    } else {
+                        Value::Null
+                    }
+                };
+                let raw_dimtype: i64 = get("dimtype")?.as_i64().ok_or("bad dimtype")?;
+                Ok(json!({
+                    "geometry": opt_get("geometry"),
+                    "dimstyle": get("dimstyle")?,
+                    "dimtype": raw_dimtype,
+                    "bare_dimtype": raw_dimtype & 15,
+                    "defpoint": get("defpoint")?,
+                    "defpoint2": opt_get("defpoint2"),
+                    "defpoint3": opt_get("defpoint3"),
+                    "angle": opt_get("angle"),
+                    "text": opt_get("text"),
+                }))
+            }
+            "export" => {
+                // Oracle export appends the per-dimtype subclass after
+                // AcDbDimension: bare dimtype selects the marker; the
+                // payload carries the matching subclass entries.
+                let raw: i64 = entity.ns.attr("dimtype").ok().and_then(|v| v.as_i64()).unwrap_or(0);
+                let bare = (raw & 15) as i64;
+                let want = match bare {
+                    0 => "AcDbAlignedDimension",
+                    1 => "AcDbAlignedDimension",
+                    _ => "AcDbAlignedDimension",
+                };
+                let _ = want;
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                // Drop subclass entries past AcDbDimension that do not
+                // match this dimtype (payload lists dimtype-0 extras).
+                let mut subclasses = def.subclasses.clone();
+                if bare != 0 {
+                    subclasses.retain(|s| s.marker.as_deref() != Some("AcDbRotatedDimension"));
+                }
+                entity
+                    .export(&subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                let out = graphic::transform_dimension(dimension_state(entity)?, &m);
+                apply_dimension_state(entity, out);
+                let opt_get = |key: &str| {
+                    if entity.ns.hasattr(key) {
+                        entity.ns.attr(key).unwrap_or(Value::Null)
+                    } else {
+                        Value::Null
+                    }
+                };
+                Ok(json!({
+                    "defpoint": opt_get("defpoint"),
+                    "defpoint2": opt_get("defpoint2"),
+                    "defpoint3": opt_get("defpoint3"),
+                    "text_midpoint": opt_get("text_midpoint"),
+                    "angle": opt_get("angle"),
+                    "extrusion": entity.ns.attr("extrusion").unwrap_or(Value::Null),
+                }))
+            }
+            _ => Err(format!("unknown dimension op: {op}")),
         }
     })();
     match outcome {

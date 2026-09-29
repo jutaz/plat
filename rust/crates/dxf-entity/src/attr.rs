@@ -27,6 +27,8 @@ pub enum ValidatorKind {
     FlowDirection,
     LineSpaceStyle,
     LineSpaceFactor,
+    LineSpaceStyle2,
+    AttachPoint10,
     NotNegative,
     ValidRatio,
     GreaterZero,
@@ -50,6 +52,8 @@ impl ValidatorKind {
             "is_not_zero" => Some(Self::NotZero),
             "is_valid_block_name" => Some(Self::BlockName),
             "attribtype:1,2,4" => Some(Self::AttribType),
+            "valign:0:10" => Some(Self::AttachPoint10),
+            "linespace2:1:3" => Some(Self::LineSpaceStyle2),
             "attach:1:10" => Some(Self::AttachPoint),
             "flow:1,3,5" => Some(Self::FlowDirection),
             "linespace:1,2" => Some(Self::LineSpaceStyle),
@@ -97,6 +101,10 @@ impl ValidatorKind {
             Self::LineSpaceStyle => Ok(v::is_one_of(value, &[1, 2])),
             // is_in_float_range(0.25, 4.0) for line_spacing_factor.
             Self::LineSpaceFactor => v::is_in_float_range(value, 0.25, 4.0),
+            // is_in_integer_range(0, 10) for DIMENSION attachment_point.
+            Self::AttachPoint10 => v::is_in_integer_range(value, 0, 10),
+            // is_in_integer_range(1, 3) for DIMENSION line_spacing_style.
+            Self::LineSpaceStyle2 => v::is_in_integer_range(value, 1, 3),
             // is_not_negative / is_greater_or_equal_zero: v >= 0.
             Self::NotNegative => v::is_not_negative(value),
             Self::NotNullVector => match value {
@@ -119,6 +127,7 @@ pub enum FixerKind {
     FixLineweight,
     ClampRatio,
     FixText,
+    IntBool,
     FitFloatRange(f64, f64),
 }
 
@@ -129,6 +138,7 @@ impl FixerKind {
             "lineweight" => Some(Self::FixLineweight),
             "clamp_ratio" => Some(Self::ClampRatio),
             "fix_text" => Some(Self::FixText),
+            "int_bool" => Some(Self::IntBool),
             "floatrange:0.25:4.0" => Some(Self::FitFloatRange(0.25, 4.0)),
             _ => None,
         }

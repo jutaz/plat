@@ -91,6 +91,10 @@ same cases; pytest asserts equality. No test logic is ever forked.
   boundary-path/seed side storage (polyline + line/arc edges, 91/97/98
   counts from storage, bulge-aware export, OCS path transform);
   ellipse/spline edges and pattern/gradient are out of scope.
+- The `dimension` runner arm covers linear/aligned DIMENSION (bare
+  dimtype subclass selection with the empty AcDbRotatedDimension
+  marker, OCS/WCS split transform); other dimtypes, rendering, and
+  overrides are out of scope.
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

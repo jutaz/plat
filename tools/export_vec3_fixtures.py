@@ -1017,6 +1017,106 @@ CASES_HATCH = [
 ]
 
 
+def _dimension_schema() -> dict:
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dxfgfx import acdb_entity
+    from ezdxf.entities.dimension import acdb_dimension, acdb_dimension_dummy
+
+    names = [
+        "handle", "owner", "layer", "color", "linetype", "paperspace",
+        "material_handle", "lineweight", "ltscale", "invisible", "true_color",
+        "color_name", "transparency", "plotstyle_enum", "plotstyle_handle",
+        "shadow_mode", "visualstyle_handle", "version", "geometry", "dimstyle",
+        "defpoint", "text_midpoint", "insert", "dimtype", "attachment_point",
+        "line_spacing_style", "line_spacing_factor", "actual_measurement",
+        "unknown1", "flip_arrow_1", "flip_arrow_2", "text", "oblique_angle",
+        "text_rotation", "horizontal_direction", "extrusion", "defpoint2",
+        "defpoint3", "angle",
+    ]
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    dim_attrs = [
+        "version", "geometry", "dimstyle", "defpoint", "text_midpoint",
+        "insert", "dimtype", "attachment_point", "line_spacing_style",
+        "line_spacing_factor", "actual_measurement", "unknown1",
+        "flip_arrow_1", "flip_arrow_2", "text", "oblique_angle",
+        "text_rotation", "horizontal_direction", "extrusion",
+    ]
+    aligned_attrs = ["defpoint2", "defpoint3", "angle"]
+    defs = DXFAttributes(base_class, acdb_entity, acdb_dimension, acdb_dimension_dummy)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+            "fix_integer_bool": "int_bool",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": (
+                [dxfattrib.default.x, dxfattrib.default.y, dxfattrib.default.z]
+                if hasattr(dxfattrib.default, "x")
+                else dxfattrib.default
+            ),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    from ezdxf.entities.dxfgfx import acdb_entity_group_codes
+    from ezdxf.entities.dimension import acdb_dimension_group_codes, acdb_dimension_dummy_group_codes
+    merged = {}
+    for m in (acdb_entity_group_codes, acdb_dimension_group_codes, acdb_dimension_dummy_group_codes):
+        for code, name in m.items():
+            merged.setdefault(code, name)
+    return schema, dict(merged), entity_attrs, dim_attrs, aligned_attrs
+
+
+_DIM_SCHEMA, _DIM_MAPPING, _DIM_ENTITY_ATTRS, _DIM_ATTRS, _DIM_ALIGNED_ATTRS = _dimension_schema()
+
+
+def _dimension_case(id, dxfattribs, steps):
+    return {
+        "id": id,
+        "ty": "dimension",
+        "dxftype": "DIMENSION",
+        "schema": _DIM_SCHEMA,
+        "mapping": {str(k): v for k, v in _DIM_MAPPING.items()},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": _DIM_ENTITY_ATTRS},
+            {"marker": "AcDbDimension", "attrs": _DIM_ATTRS},
+            {"marker": "AcDbAlignedDimension", "attrs": _DIM_ALIGNED_ATTRS},
+        ],
+        "text": None,
+        "dxfattribs": dxfattribs,
+        "steps": steps,
+    }
+
+
+CASES_DIMENSION = [
+    _dimension_case(
+        "load-aligned",
+        {"geometry": "*D1", "dimtype": 1, "defpoint2": [0, 5, 0], "defpoint3": [10, 5, 0]},
+        [{"op": "attrs"}, {"op": "export", "writer_version": "AC1015"}],
+    ),
+    _dimension_case(
+        "transform-scale",
+        {"geometry": "*D2", "dimtype": 0, "defpoint": [1, 1, 0], "defpoint2": [0, 5, 0]},
+        [{"op": "transform", "matrix": [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]}],
+    ),
+]
+
+
 def _solid_case(id, dxftype, text, dxfattribs, steps):
     return {
         "id": id,
@@ -1134,6 +1234,7 @@ def main() -> None:
     (fixtures / "spline.json").write_text(json.dumps({"cases": CASES_SPLINE}, indent=2) + "\n")
     (fixtures / "leader.json").write_text(json.dumps({"cases": CASES_LEADER}, indent=2) + "\n")
     (fixtures / "hatch.json").write_text(json.dumps({"cases": CASES_HATCH}, indent=2) + "\n")
+    (fixtures / "dimension.json").write_text(json.dumps({"cases": CASES_DIMENSION}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

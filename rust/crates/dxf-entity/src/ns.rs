@@ -160,6 +160,15 @@ impl Namespace {
                         Some(FixerKind::FixText) => {
                             value = dxf_codec::validate::fix_one_line_text(&value);
                         }
+                        Some(FixerKind::IntBool) => {
+                            let truthy = match &value {
+                                Value::Bool(b) => *b,
+                                Value::Number(n) => n.as_i64().is_some_and(|v| v != 0) || n.as_f64().is_some_and(|v| v != 0.0),
+                                Value::String(s) => !s.is_empty(),
+                                _ => true,
+                            };
+                            value = serde_json::json!(if truthy { 1 } else { 0 });
+                        }
                         Some(FixerKind::FitFloatRange(lo, hi)) => {
                             value = dxf_codec::validate::fit_into_float_range(&value, lo, hi);
                         }
