@@ -130,6 +130,12 @@ same cases; pytest asserts equality. No test logic is ever forked.
 - The `viewport` runner arm covers VIEWPORT (AcDbViewport flat
   scalars, 331 frozen-layer side storage raw like the oracle
   pre-post_load_hook).
+- The `multileader` runner arm covers MULTILEADER/MLEADER (explicit
+  AcDbMLeader export order, unconditional handles written as "None"
+  when unset, arrow_heads 94/345 and block_attribs 330/177/44/302
+  repeat groups, opaque CONTEXT_DATA 300..301 passthrough with the
+  R2010 272/273 tail gate); structured context and transform are out
+  of scope.
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

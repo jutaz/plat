@@ -117,6 +117,7 @@ fn run_case(case: &Value) -> Value {
         "underlay" => run_underlay_case(case),
         "mesh" => run_mesh_case(case),
         "viewport" => run_viewport_case(case),
+        "multileader" => run_multileader_case(case),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -2559,6 +2560,197 @@ fn run_viewport_step(
                     .map(Value::Array)
             }
             _ => Err(format!("unknown viewport op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_multileader_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // MULTILEADER carries the CONTEXT_DATA block (300..301) as opaque
+    // triples plus the arrow_heads (94/345) and block_attribs
+    // (330/177/44/302) repeat groups outside the namespace. A missing
+    // AcDbMLeader subclass is a structure error, like the oracle.
+    let mut context: Vec<Value> = graphic::mleader_default_context();
+    let mut heads: Vec<graphic::MLeaderHead> = Vec::new();
+    let mut attribs: Vec<graphic::MLeaderAttrib> = Vec::new();
+    let marker = case.get("marker").and_then(|v| v.as_str()).unwrap_or("AcDbMLeader");
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let mut structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        let pos = structure.subclasses.iter().position(|s| {
+            s.first().map(|t| match t {
+                dxf_codec::text::CompiledItem::Tag(tag) => {
+                    tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == marker)
+                }
+                _ => false,
+            }).unwrap_or(false)
+        });
+        match pos {
+            None => {
+                let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+                let results: Vec<Value> = steps.iter().map(|_| json!({"error": "DXFStructureError"})).collect();
+                return json!(results);
+            }
+            Some(p) => {
+                let group = structure.subclasses[p].clone();
+                let (scalars, ctx, h, a) = graphic::mleader_partition(&group);
+                if !ctx.is_empty() {
+                    context = ctx;
+                }
+                heads = h;
+                attribs = a;
+                structure.subclasses[p] = scalars;
+            }
+        }
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_multileader_step(&mut entity, &context, &heads, &attribs, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn mleader_tag_code(t: &Value) -> Option<i64> {
+    t.as_array().and_then(|a| {
+        (a.first() == Some(&json!("tag")))
+            .then(|| a.get(1).and_then(|v| v.as_i64()))
+            .flatten()
+    })
+}
+
+fn run_multileader_step(
+    entity: &mut dxf_entity::entity::Entity,
+    context: &[Value],
+    heads: &[graphic::MLeaderHead],
+    attribs: &[graphic::MLeaderAttrib],
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                let opt_get = |key: &str| {
+                    if entity.ns.hasattr(key) {
+                        get(key).unwrap_or(Value::Null)
+                    } else {
+                        Value::Null
+                    }
+                };
+                Ok(json!({
+                    "version": get("version")?,
+                    "leader_type": get("leader_type")?,
+                    "content_type": get("content_type")?,
+                    "dogleg_length": get("dogleg_length")?,
+                    "arrow_head_size": get("arrow_head_size")?,
+                    "scale": opt_get("scale"),
+                    "text_attachment_direction": opt_get("text_attachment_direction"),
+                    "block_scale_vector": get("block_scale_vector")?,
+                    "block_rotation": get("block_rotation")?,
+                    "arrow_heads": heads.iter().map(|h| json!([h.index, h.handle])).collect::<Vec<_>>(),
+                    "block_attribs": attribs.iter().map(|a| json!([a.handle, a.index, a.width, a.text])).collect::<Vec<_>>(),
+                    "context": context,
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                // The unconditional handle attrs (340/341/343) ride the
+                // generic export when set; missing ones are written as
+                // "None" like the oracle write_tag2 does.
+                let mut tags = entity
+                    .export_without(
+                        &def.subclasses,
+                        &["style_handle", "leader_linetype_handle", "text_style_handle"],
+                        writer_version,
+                        true,
+                    )
+                    .map_err(|e| e)?;
+                for (name, code, before) in [
+                    ("style_handle", 340, 90),
+                    ("leader_linetype_handle", 341, 171),
+                    ("text_style_handle", 343, 173),
+                ] {
+                    let value = entity.ns.attr(name).unwrap_or(Value::Null);
+                    let value = if value.is_null() { json!("None") } else { value };
+                    if !tags.iter().any(|t| mleader_tag_code(t) == Some(code)) {
+                        let tag = json!(["tag", code, value]);
+                        match tags.iter().position(|t| mleader_tag_code(t) == Some(before)) {
+                            Some(p) => tags.insert(p, tag),
+                            None => tags.push(tag),
+                        }
+                    }
+                }
+                // Oracle order: 100 AcDbMLeader, 270 version, context,
+                // scalars, R2007+ repeats/tails, R2010+/R2013+ tails.
+                let ctx = graphic::mleader_context_for_version(context, writer_version);
+                match tags.iter().position(|t| mleader_tag_code(t) == Some(270)) {
+                    Some(p) => {
+                        let mut rest = tags.split_off(p + 1);
+                        tags.extend(ctx);
+                        tags.append(&mut rest);
+                    }
+                    None => tags.extend(ctx),
+                }
+                if writer_version >= "AC1021" {
+                    let mut extra = Vec::new();
+                    for h in heads {
+                        extra.push(json!(["tag", 94, h.index]));
+                        extra.push(json!(["tag", 345, h.handle]));
+                    }
+                    for a in attribs {
+                        extra.push(json!(["tag", 330, a.handle]));
+                        extra.push(json!(["tag", 177, a.index]));
+                        extra.push(json!(["tag", 44, a.width]));
+                        extra.push(json!(["tag", 302, a.text]));
+                    }
+                    match tags.iter().position(|t| mleader_tag_code(t) == Some(293)) {
+                        Some(p) => {
+                            let mut rest = tags.split_off(p + 1);
+                            tags.append(&mut extra);
+                            tags.append(&mut rest);
+                        }
+                        None => tags.extend(extra),
+                    }
+                }
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown multileader op: {op}")),
         }
     })();
     match outcome {

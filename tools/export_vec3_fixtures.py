@@ -2098,6 +2098,111 @@ CASES_VIEWPORT = [
 ]
 
 
+def _multileader_schema() -> dict:
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dxfgfx import acdb_entity
+    from ezdxf.entities.mleader import acdb_mleader
+
+    names = [
+        "handle", "owner", "paperspace", "layer", "color", "linetype",
+        "material_handle", "lineweight", "ltscale", "invisible", "true_color",
+        "color_name", "transparency", "plotstyle_enum", "plotstyle_handle",
+        "shadow_mode", "visualstyle_handle", "version", "style_handle",
+        "property_override_flags", "leader_type", "leader_line_color",
+        "leader_linetype_handle", "leader_lineweight", "has_landing",
+        "has_dogleg", "dogleg_length", "arrow_head_handle", "arrow_head_size",
+        "content_type", "text_style_handle", "text_left_attachment_type",
+        "text_right_attachment_type", "text_angle_type", "text_alignment_type",
+        "text_color", "has_text_frame", "block_record_handle", "block_color",
+        "block_scale_vector", "block_rotation", "block_connection_type",
+        "is_annotative", "is_text_direction_negative", "text_IPE_align",
+        "text_attachment_point", "scale", "text_attachment_direction",
+        "text_bottom_attachment_type", "text_top_attachment_type",
+        "leader_extend_to_text",
+    ]
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    mleader_attrs = [
+        "version", "style_handle", "property_override_flags", "leader_type",
+        "leader_line_color", "leader_linetype_handle", "leader_lineweight",
+        "has_landing", "has_dogleg", "dogleg_length", "arrow_head_handle",
+        "arrow_head_size", "content_type", "text_style_handle",
+        "text_left_attachment_type", "text_right_attachment_type",
+        "text_angle_type", "text_alignment_type", "text_color",
+        "has_text_frame", "block_record_handle", "block_color",
+        "block_scale_vector", "block_rotation", "block_connection_type",
+        "is_annotative", "is_text_direction_negative", "text_IPE_align",
+        "text_attachment_point", "scale", "text_attachment_direction",
+        "text_bottom_attachment_type", "text_top_attachment_type",
+        "leader_extend_to_text",
+    ]
+    defs = DXFAttributes(base_class, acdb_entity, acdb_mleader)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        default = dxfattrib.default
+        if hasattr(default, "x"):
+            default = [default.x, default.y] + ([default.z] if hasattr(default, "z") else [])
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": default,
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    from ezdxf.entities.dxfgfx import acdb_entity_group_codes
+    from ezdxf.entities.mleader import acdb_mleader_group_codes
+    merged = {}
+    for m in (acdb_entity_group_codes, acdb_mleader_group_codes):
+        for code, name in m.items():
+            merged.setdefault(code, name)
+    return schema, dict(merged), entity_attrs, mleader_attrs
+
+
+_MULTILEADER_SCHEMA, _MULTILEADER_MAPPING, _MULTILEADER_ENTITY_ATTRS, _MULTILEADER_ATTRS = _multileader_schema()
+
+
+def _multileader_case(id, dxfattribs, steps):
+    return {
+        "id": id,
+        "ty": "multileader",
+        "dxftype": "MULTILEADER",
+        "marker": "AcDbMLeader",
+        "schema": _MULTILEADER_SCHEMA,
+        "mapping": {str(k): v for k, v in _MULTILEADER_MAPPING.items()},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": _MULTILEADER_ENTITY_ATTRS},
+            {"marker": "AcDbMLeader", "attrs": _MULTILEADER_ATTRS},
+        ],
+        "text": None,
+        "dxfattribs": dxfattribs,
+        "steps": steps,
+    }
+
+
+CASES_MULTILEADER = [
+    _multileader_case(
+        "load-defaults",
+        {"leader_type": 1, "dogleg_length": 8.0},
+        [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+    ),
+]
+
+
 def _solid_case(id, dxftype, text, dxfattribs, steps):
     return {
         "id": id,
@@ -2227,6 +2332,7 @@ def main() -> None:
     (fixtures / "underlay.json").write_text(json.dumps({"cases": CASES_UNDERLAY}, indent=2) + "\n")
     (fixtures / "mesh.json").write_text(json.dumps({"cases": CASES_MESH}, indent=2) + "\n")
     (fixtures / "viewport.json").write_text(json.dumps({"cases": CASES_VIEWPORT}, indent=2) + "\n")
+    (fixtures / "multileader.json").write_text(json.dumps({"cases": CASES_MULTILEADER}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

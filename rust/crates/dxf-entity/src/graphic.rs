@@ -2337,3 +2337,244 @@ pub fn transform_lwpolyline(
         const_width: const_width.map(|w| ocs.transform_width(w)),
     })
 }
+
+/// MULTILEADER side storage: the CONTEXT_DATA block (300..301) rides
+/// through as opaque triples, verbatim like the oracle re-export; the
+/// arrow_heads (94/345) and block_attribs (330/177/44/302) repeat groups
+/// parse into packed structs. Mirrors `MultiLeader.extract_context_data`,
+/// `extract_arrow_heads` and `extract_block_attribs`
+/// (`src/ezdxf/entities/mleader.py`). Transform is out of scope: the
+/// geometry lives in the opaque context.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MLeaderHead {
+    pub index: i64,
+    pub handle: String,
+}
+
+/// Mirrors `AttribData(handle, index, width, text)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MLeaderAttrib {
+    pub handle: String,
+    pub index: i64,
+    pub width: f64,
+    pub text: String,
+}
+
+fn mleader_code(item: &dxf_codec::text::CompiledItem) -> i32 {
+    use dxf_codec::text::CompiledItem;
+    match item {
+        CompiledItem::Tag(t) => t.code,
+        CompiledItem::Vertex(v) => v.code,
+        CompiledItem::Binary(b) => b.code,
+    }
+}
+
+fn mleader_value(item: &dxf_codec::text::CompiledItem) -> Option<dxf_codec::tag::TagValue> {
+    use dxf_codec::text::CompiledItem;
+    match item {
+        CompiledItem::Tag(t) => Some(t.value.clone()),
+        _ => None,
+    }
+}
+
+fn mleader_int(value: &dxf_codec::tag::TagValue) -> i64 {
+    use dxf_codec::tag::TagValue;
+    match value {
+        TagValue::Int(n) => *n,
+        TagValue::Float(x) => *x as i64,
+        TagValue::Str(s) => s.parse().unwrap_or(0),
+    }
+}
+
+fn mleader_num(value: &dxf_codec::tag::TagValue) -> f64 {
+    use dxf_codec::tag::TagValue;
+    match value {
+        TagValue::Int(n) => *n as f64,
+        TagValue::Float(x) => *x,
+        TagValue::Str(s) => s.parse().unwrap_or(0.0),
+    }
+}
+
+fn mleader_str(value: &dxf_codec::tag::TagValue) -> String {
+    use dxf_codec::tag::TagValue;
+    match value {
+        TagValue::Str(s) => s.clone(),
+        TagValue::Int(n) => n.to_string(),
+        TagValue::Float(x) => x.to_string(),
+    }
+}
+
+/// Partition one AcDbMLeader group into (scalars, context triples,
+/// arrow heads, block attribs), removing the side storage from the
+/// generic load stream like the oracle extractors do.
+pub fn mleader_partition(
+    items: &[dxf_codec::text::CompiledItem],
+) -> (
+    Vec<dxf_codec::text::CompiledItem>,
+    Vec<serde_json::Value>,
+    Vec<MLeaderHead>,
+    Vec<MLeaderAttrib>,
+) {
+    let mut scalars: Vec<dxf_codec::text::CompiledItem> = items.to_vec();
+    // Context: first 300 through the next 301, verbatim. Vertices
+    // expand to component tags like TagCollector.write_vertex does, so
+    // the stored triples match the oracle freeze shape.
+    let mut context: Vec<serde_json::Value> = Vec::new();
+    if let Some(start) = scalars.iter().position(|i| mleader_code(i) == 300) {
+        if let Some(rel) = scalars[start..].iter().position(|i| mleader_code(i) == 301) {
+            let end = start + rel;
+            context = mleader_context_triples(&scalars[start..=end]);
+            scalars.drain(start..=end);
+        }
+    }
+    // Arrow heads: consecutive {94, 345} from the first 94; each 345
+    // closes one head (index defaults 0, handle defaults "0").
+    let mut heads: Vec<MLeaderHead> = Vec::new();
+    if let Some(start) = scalars.iter().position(|i| mleader_code(i) == 94) {
+        let mut len = 0;
+        while scalars
+            .get(start + len)
+            .is_some_and(|i| matches!(mleader_code(i), 94 | 345))
+        {
+            len += 1;
+        }
+        let mut index: i64 = 0;
+        for item in &scalars[start..start + len] {
+            if let Some(v) = mleader_value(item) {
+                match mleader_code(item) {
+                    94 => index = mleader_int(&v),
+                    345 => {
+                        // A 345 tag always carries the handle, like the
+                        // oracle collector read at store time.
+                        heads.push(MLeaderHead { index, handle: mleader_str(&v) });
+                        index = 0;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        scalars.drain(start..start + len);
+    }
+    // Block attribs: consecutive {330, 177, 44, 302} from the first 330;
+    // a new 330 with a pending collector closes one attrib, as does the
+    // end of the run.
+    let mut attribs: Vec<MLeaderAttrib> = Vec::new();
+    if let Some(start) = scalars.iter().position(|i| mleader_code(i) == 330) {
+        let mut len = 0;
+        while scalars
+            .get(start + len)
+            .is_some_and(|i| matches!(mleader_code(i), 330 | 177 | 44 | 302))
+        {
+            len += 1;
+        }
+        let mut pending: Option<MLeaderAttrib> = None;
+        let mut store = |slot: &mut Option<MLeaderAttrib>| {
+            if let Some(a) = slot.take() {
+                attribs.push(a);
+            }
+        };
+        for item in &scalars[start..start + len] {
+            let code = mleader_code(item);
+            let Some(v) = mleader_value(item) else { continue };
+            if code == 330 && pending.is_some() {
+                store(&mut pending);
+            }
+            let mut entry = pending.take().unwrap_or(MLeaderAttrib {
+                handle: "0".to_string(),
+                index: 0,
+                width: 1.0,
+                text: String::new(),
+            });
+            match code {
+                330 => entry.handle = mleader_str(&v),
+                177 => entry.index = mleader_int(&v),
+                44 => entry.width = mleader_num(&v),
+                302 => entry.text = mleader_str(&v),
+                _ => {}
+            }
+            pending = Some(entry);
+        }
+        store(&mut pending);
+        scalars.drain(start..start + len);
+    }
+    (scalars, context, heads, attribs)
+}
+
+/// Expand one context slice to freeze-shaped triples: plain tags map
+/// directly, vertices expand to code/code+10/code+20 component tags like
+/// `TagCollector.write_vertex` does on the oracle side.
+pub fn mleader_context_triples(
+    items: &[dxf_codec::text::CompiledItem],
+) -> Vec<serde_json::Value> {
+    use dxf_codec::text::CompiledItem;
+    use serde_json::json;
+    let mut out = Vec::new();
+    for item in items {
+        match item {
+            CompiledItem::Vertex(v) => {
+                for (i, x) in v.coords.iter().enumerate() {
+                    out.push(json!(["tag", v.code + 10 * i as i32, x]));
+                }
+            }
+            _ => out.push(item.to_json()),
+        }
+    }
+    out
+}
+
+/// Default MLeaderContext export triples (no leaders, no mtext/block
+/// content), matching a fresh oracle entity at the latest version; the
+/// runner strips 272/273 for writers below R2010.
+pub fn mleader_default_context() -> Vec<serde_json::Value> {
+    use serde_json::json;
+    vec![
+        json!(["tag", 300, "CONTEXT_DATA{"]),
+        json!(["tag", 40, 1.0]),
+        json!(["tag", 10, 0.0]),
+        json!(["tag", 20, 0.0]),
+        json!(["tag", 30, 0.0]),
+        json!(["tag", 41, 4.0]),
+        json!(["tag", 140, 4.0]),
+        json!(["tag", 145, 2.0]),
+        json!(["tag", 174, 1]),
+        json!(["tag", 175, 1]),
+        json!(["tag", 176, 0]),
+        json!(["tag", 177, 0]),
+        json!(["tag", 290, 0]),
+        json!(["tag", 296, 0]),
+        json!(["tag", 110, 0.0]),
+        json!(["tag", 120, 0.0]),
+        json!(["tag", 130, 0.0]),
+        json!(["tag", 111, 1.0]),
+        json!(["tag", 121, 0.0]),
+        json!(["tag", 131, 0.0]),
+        json!(["tag", 112, 0.0]),
+        json!(["tag", 122, 1.0]),
+        json!(["tag", 132, 0.0]),
+        json!(["tag", 297, 0]),
+        json!(["tag", 272, 9]),
+        json!(["tag", 273, 9]),
+        json!(["tag", 301, "}"]),
+    ]
+}
+
+/// Mirrors the R2010 gate on the context tail (`MLeaderContext.export_dxf`):
+/// 272/273 stay only for R2010+ writers.
+pub fn mleader_context_for_version(
+    context: &[serde_json::Value],
+    writer_version: &str,
+) -> Vec<serde_json::Value> {
+    if writer_version >= "AC1024" {
+        return context.to_vec();
+    }
+    context
+        .iter()
+        .filter(|t| {
+            t.as_array()
+                .and_then(|a| a.get(1))
+                .and_then(|c| c.as_i64())
+                .is_none_or(|c| c != 272 && c != 273)
+        })
+        .cloned()
+        .collect()
+}

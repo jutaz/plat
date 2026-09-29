@@ -207,6 +207,7 @@ impl Entity {
             "ELLIPSE" | "XLINE" | "RAY" => "AC1015",
             "TOLERANCE" => "AC1015",
             "LIGHT" => "AC1021",
+            "MULTILEADER" | "MLEADER" => "AC1015",
             _ => DXF12,
         }
     }
