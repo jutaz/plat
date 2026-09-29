@@ -111,6 +111,7 @@ fn run_case(case: &Value) -> Value {
         "tolerance" => run_line_case(case, run_tolerance_step),
         "mline" => run_mline_case(case),
         "light" => run_line_case(case, run_light_step),
+        "image" => run_image_case(case),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -1946,6 +1947,169 @@ fn run_light_step(
                 }))
             }
             _ => Err(format!("unknown light op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_image_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // IMAGE carries its clipping boundary outside the namespace.
+    let mut boundary: Vec<(f64, f64)> = Vec::new();
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let mut structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        fn is_image(group: &Vec<dxf_codec::text::CompiledItem>) -> bool {
+            group.first().map(|t| match t {
+                dxf_codec::text::CompiledItem::Tag(tag) => {
+                    tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == "AcDbRasterImage")
+                }
+                _ => false,
+            }).unwrap_or(false)
+        }
+        if let Some(pos) = structure.subclasses.iter().position(|s| is_image(s)) {
+            // Fold 14/24 boundary tags out of the generic load stream
+            // (they would misfile as elevation-like scalars).
+            let group = structure.subclasses[pos].clone();
+            boundary = graphic::image_boundary_from_tags(&group);
+            structure.subclasses[pos] = group
+                .into_iter()
+                .filter(|item| match item {
+                    dxf_codec::text::CompiledItem::Tag(t) => t.code != 14 && t.code != 24,
+                    dxf_codec::text::CompiledItem::Vertex(v) => v.code != 14,
+                    _ => true,
+                })
+                .collect();
+        }
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        // Fresh entities reset the boundary when image_size is known,
+        // like post_new_hook does.
+        if let Some(b) = case.get("boundary").and_then(|v| v.as_array()) {
+            for p in b {
+                let n: Vec<f64> = p.as_array().expect("point").iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();
+                boundary.push((n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0)));
+            }
+        } else if entity.ns.hasattr("image_size") {
+            let size = json_vec(&entity.ns.attr("image_size").unwrap_or(Value::Null));
+            boundary = vec![(-0.5, -0.5), (size.x - 0.5, size.y - 0.5)];
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_image_step(&mut entity, &mut boundary, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_image_step(
+    entity: &mut dxf_entity::entity::Entity,
+    boundary: &mut Vec<(f64, f64)>,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "insert": get("insert")?,
+                    "u_pixel": get("u_pixel")?,
+                    "v_pixel": get("v_pixel")?,
+                    "image_size": get("image_size")?,
+                    "flags": get("flags")?,
+                    "brightness": get("brightness")?,
+                    "n_boundary": json!(boundary.len() as i64),
+                    "boundary": boundary.iter().map(|(x, y)| json!([x, y])).collect::<Vec<_>>(),
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                // count_boundary_points (91) is a callback; the boundary
+                // tags splice after clipping_boundary_type (71), like the
+                // oracle export order.
+                let mut tags = entity
+                    .export_without(&def.subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                let mut extra = vec![json!(["tag", 91, boundary.len() as i64])];
+                extra.extend(graphic::image_boundary_to_tags(boundary));
+                let code_of = |t: &Value| {
+                    t.as_array().and_then(|a| {
+                        (a.first() == Some(&json!("tag")))
+                            .then(|| a.get(1).and_then(|v| v.as_i64()))
+                            .flatten()
+                    })
+                };
+                let mut out = Vec::new();
+                match tags.iter().position(|t| code_of(t) == Some(71)) {
+                    Some(p) => {
+                        out.extend(tags.drain(..=p));
+                        out.extend(extra);
+                        out.extend(tags);
+                    }
+                    None => {
+                        out.extend(tags);
+                        out.extend(extra);
+                    }
+                }
+                Ok(Value::Array(out))
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                for name in ["insert", "u_pixel", "v_pixel"] {
+                    let dir = name != "insert";
+                    let v = json_vec(&entity.ns.attr(name).map_err(|e| e.to_string())?);
+                    let t = if dir {
+                        m.transform_direction(v.x, v.y, v.z)
+                    } else {
+                        m.transform(v.x, v.y, v.z)
+                    };
+                    entity.ns.unprotected_set(name, json!([t[0], t[1], t[2]]));
+                }
+                Ok(json!({
+                    "insert": entity.ns.attr("insert").unwrap_or(Value::Null),
+                    "u_pixel": entity.ns.attr("u_pixel").unwrap_or(Value::Null),
+                    "v_pixel": entity.ns.attr("v_pixel").unwrap_or(Value::Null),
+                }))
+            }
+            _ => Err(format!("unknown image op: {op}")),
         }
     })();
     match outcome {

@@ -180,9 +180,11 @@ pub fn export_attribs(
             continue;
         }
         if def.is_point {
-            // Points expand to components like TagCollector does.
+            // Points expand to components like TagCollector does;
+            // 2D points write 2 components.
             let coords = value.as_array().ok_or_else(|| "TypeError".to_string())?;
-            for (i, x) in coords.iter().enumerate().take(3) {
+            let take_n = if def.is_point2d { 2 } else { 3 };
+            for (i, x) in coords.iter().enumerate().take(take_n) {
                 out.push(json!(["tag", def.code + 10 * i as i32, x]));
             }
         } else {

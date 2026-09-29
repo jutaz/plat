@@ -1612,6 +1612,98 @@ CASES_LIGHT = [
 ]
 
 
+def _image_schema() -> dict:
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dxfgfx import acdb_entity
+    from ezdxf.entities.image import acdb_image
+
+    names = [
+        "handle", "owner", "layer", "color", "linetype", "paperspace",
+        "material_handle", "lineweight", "ltscale", "invisible", "true_color",
+        "color_name", "transparency", "plotstyle_enum", "plotstyle_handle",
+        "shadow_mode", "visualstyle_handle", "class_version", "insert",
+        "u_pixel", "v_pixel", "image_size", "image_def_handle", "flags",
+        "clipping", "brightness", "contrast", "fade",
+        "image_def_reactor_handle", "clipping_boundary_type", "clip_mode",
+    ]
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    image_attrs = [
+        "class_version", "insert", "u_pixel", "v_pixel", "image_size",
+        "image_def_handle", "flags", "clipping", "brightness", "contrast",
+        "fade", "image_def_reactor_handle", "clipping_boundary_type",
+        "clip_mode",
+    ]
+    defs = DXFAttributes(base_class, acdb_entity, acdb_image)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": (
+                [dxfattrib.default.x, dxfattrib.default.y, dxfattrib.default.z]
+                if hasattr(dxfattrib.default, "x")
+                else dxfattrib.default
+            ),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    from ezdxf.entities.dxfgfx import acdb_entity_group_codes
+    from ezdxf.entities.image import acdb_image_group_codes
+    merged = {}
+    for m in (acdb_entity_group_codes, acdb_image_group_codes):
+        for code, name in m.items():
+            merged.setdefault(code, name)
+    return schema, dict(merged), entity_attrs, image_attrs
+
+
+_IMAGE_SCHEMA, _IMAGE_MAPPING, _IMAGE_ENTITY_ATTRS, _IMAGE_ATTRS = _image_schema()
+
+
+def _image_case(id, dxfattribs, boundary, steps):
+    return {
+        "id": id,
+        "ty": "image",
+        "dxftype": "IMAGE",
+        "schema": _IMAGE_SCHEMA,
+        "mapping": {str(k): v for k, v in _IMAGE_MAPPING.items()},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": _IMAGE_ENTITY_ATTRS},
+            {"marker": "AcDbRasterImage", "attrs": _IMAGE_ATTRS},
+        ],
+        "text": None,
+        "dxfattribs": dxfattribs,
+        "boundary": boundary,
+        "steps": steps,
+    }
+
+
+CASES_IMAGE = [
+    _image_case(
+        "load-placement",
+        {"insert": [1, 2, 0], "u_pixel": [0.5, 0, 0], "v_pixel": [0, 0.5, 0],
+         "image_size": [640, 480]},
+        [[-0.5, -0.5], [639.5, 479.5]],
+        [{"op": "attrs"}, {"op": "export", "writer_version": "AC1015"}],
+    ),
+]
+
+
 def _solid_case(id, dxftype, text, dxfattribs, steps):
     return {
         "id": id,
@@ -1735,6 +1827,7 @@ def main() -> None:
     (fixtures / "mline.json").write_text(json.dumps({"cases": CASES_MLINE}, indent=2) + "\n")
     (fixtures / "helix.json").write_text(json.dumps({"cases": CASES_HELIX}, indent=2) + "\n")
     (fixtures / "light.json").write_text(json.dumps({"cases": CASES_LIGHT}, indent=2) + "\n")
+    (fixtures / "image.json").write_text(json.dumps({"cases": CASES_IMAGE}, indent=2) + "\n")
     print("wrote " + ", ".join(sorted(p.name for p in fixtures.glob("*.json"))) + " into", fixtures)
 
 

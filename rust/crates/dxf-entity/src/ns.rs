@@ -172,6 +172,15 @@ impl Namespace {
                         Some(FixerKind::FitFloatRange(lo, hi)) => {
                             value = dxf_codec::validate::fit_into_float_range(&value, lo, hi);
                         }
+                        Some(FixerKind::FitIntRange(lo, hi)) => {
+                            // Mirrors fit_into_integer_range: clamp into [lo, hi).
+                            let v = match &value {
+                                Value::Number(n) => n.as_i64().unwrap_or(lo),
+                                Value::Bool(b) => *b as i64,
+                                _ => lo,
+                            };
+                            value = serde_json::json!(v.clamp(lo, hi - 1));
+                        }
                         None => return Err(NsError::DxfValue),
                     },
                     Err(()) => return Err(NsError::Type),

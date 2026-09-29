@@ -31,6 +31,8 @@ pub enum ValidatorKind {
     AttachPoint10,
     SmoothType,
     LightType,
+    PctRange,
+    ClipBoundary,
     NotNegative,
     ValidRatio,
     GreaterZero,
@@ -56,6 +58,8 @@ impl ValidatorKind {
             "attribtype:1,2,4" => Some(Self::AttribType),
             "valign:0:10" => Some(Self::AttachPoint10),
             "lighttype:1:4" => Some(Self::LightType),
+            "pctrange:0:101" => Some(Self::PctRange),
+            "clipb:1,2" => Some(Self::ClipBoundary),
             "linespace2:1:3" => Some(Self::LineSpaceStyle2),
             "smooth:0,5,6,8" => Some(Self::SmoothType),
             "attach:1:10" => Some(Self::AttachPoint),
@@ -113,6 +117,10 @@ impl ValidatorKind {
             Self::SmoothType => Ok(v::is_one_of(value, &[0, 5, 6, 8])),
             // is_in_integer_range(1, 4) for LIGHT type.
             Self::LightType => v::is_in_integer_range(value, 1, 4),
+            // fit_into_integer_range(0, 101) for IMAGE brightness etc.
+            Self::PctRange => v::is_in_integer_range(value, 0, 101),
+            // is_one_of({1, 2}) for clipping_boundary_type.
+            Self::ClipBoundary => Ok(v::is_one_of(value, &[1, 2])),
             // is_not_negative / is_greater_or_equal_zero: v >= 0.
             Self::NotNegative => v::is_not_negative(value),
             Self::NotNullVector => match value {
@@ -136,6 +144,7 @@ pub enum FixerKind {
     ClampRatio,
     FixText,
     IntBool,
+    FitIntRange(i64, i64),
     FitFloatRange(f64, f64),
 }
 
@@ -147,6 +156,7 @@ impl FixerKind {
             "clamp_ratio" => Some(Self::ClampRatio),
             "fix_text" => Some(Self::FixText),
             "int_bool" => Some(Self::IntBool),
+            "pctrange:0:101" => Some(Self::FitIntRange(0, 101)),
             "floatrange:0.25:4.0" => Some(Self::FitFloatRange(0.25, 4.0)),
             _ => None,
         }
@@ -159,6 +169,8 @@ pub struct DxfAttrDef {
     pub default: Option<Value>,
     pub optional: bool,
     pub is_point: bool,
+    /// True for 2D points (point2d): export writes 2 components.
+    pub is_point2d: bool,
     pub validator: Option<ValidatorKind>,
     pub fixer: Option<FixerKind>,
     /// Minimal DXF version, defaults to R12 ("AC1009") like the oracle.
@@ -175,6 +187,7 @@ impl DxfAttrDef {
         };
         let optional = get("optional")?.as_bool().ok_or("attr optional not bool")?;
         let is_point = matches!(get("xtype")?.as_str(), Some("point2d" | "point3d" | "any_point"));
+        let is_point2d = matches!(get("xtype")?.as_str(), Some("point2d"));
         let validator = match value.get("validator") {
             None | Some(Value::Null) => None,
             Some(Value::String(name)) => Some(
@@ -199,6 +212,7 @@ impl DxfAttrDef {
             default,
             optional,
             is_point,
+            is_point2d,
             validator,
             fixer,
             dxfversion,

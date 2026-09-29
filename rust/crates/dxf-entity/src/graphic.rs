@@ -1820,6 +1820,50 @@ pub fn mline_vertex_to_tags(v: &MLineVertex) -> Vec<serde_json::Value> {
     out
 }
 
+/// IMAGE boundary path: 2D pixel coordinates.
+pub fn image_boundary_from_tags(items: &[dxf_codec::text::CompiledItem]) -> Vec<(f64, f64)> {
+    use dxf_codec::text::CompiledItem;
+    let mut out = Vec::new();
+    let mut pending: Option<f64> = None;
+    for item in items {
+        match item {
+            CompiledItem::Tag(t) if t.code == 14 => {
+                if let Some(x) = pending.take() {
+                    out.push((x, 0.0));
+                }
+                pending = Some(hatch_num(&t.value));
+            }
+            CompiledItem::Tag(t) if t.code == 24 => {
+                let x = pending.take().unwrap_or(0.0);
+                out.push((x, hatch_num(&t.value)));
+            }
+            CompiledItem::Vertex(v) if v.code == 14 => {
+                out.push((
+                    v.coords.first().copied().unwrap_or(0.0),
+                    v.coords.get(1).copied().unwrap_or(0.0),
+                ));
+            }
+            _ => {}
+        }
+    }
+    if let Some(x) = pending.take() {
+        out.push((x, 0.0));
+    }
+    out
+}
+
+/// Mirrors `ImageBase.export_boundary_path`: 14/24 pairs.
+pub fn image_boundary_to_tags(boundary: &[(f64, f64)]) -> Vec<serde_json::Value> {
+    use dxf_codec::tag::{DxfTag, TagValue};
+    use dxf_codec::text::CompiledItem;
+    let mut out = Vec::new();
+    for (x, y) in boundary {
+        out.push(CompiledItem::Tag(DxfTag::new(14, TagValue::Float(*x))).to_json());
+        out.push(CompiledItem::Tag(DxfTag::new(24, TagValue::Float(*y))).to_json());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
