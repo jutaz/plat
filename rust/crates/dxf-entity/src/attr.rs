@@ -37,6 +37,8 @@ pub enum ValidatorKind {
     NotNegative,
     ValidRatio,
     GreaterZero,
+    /// is_one_of({0, 2, 5}) for IMAGEDEF resolution_units.
+    ResUnits,
     Halignment,
     Valignment,
     TextGenFlag,
@@ -86,6 +88,7 @@ impl ValidatorKind {
             "not_negative" => Some(Self::NotNegative),
             "is_not_negative" => Some(Self::NotNegative),
             "is_greater_or_equal_zero" => Some(Self::NotNegative),
+            "resunits:0:2:5" => Some(Self::ResUnits),
             "is_valid_ratio" => Some(Self::ValidRatio),
             "is_greater_zero" => Some(Self::GreaterZero),
             "halign:0:6" => Some(Self::Halignment),
@@ -181,6 +184,9 @@ impl ValidatorKind {
             Self::IntRange028 => v::is_in_integer_range(value, 0, 28),
             // is_in_integer_range(0, 1) for VISUALSTYLE face_modifiers.
             Self::IntRange01 => v::is_in_integer_range(value, 0, 1),
+            // is_not_negative / is_greater_or_equal_zero: v >= 0.
+            // is_one_of({0, 2, 5}) for IMAGEDEF resolution_units.
+            Self::ResUnits => Ok(v::is_one_of(value, &[0, 2, 5])),
             // is_not_negative / is_greater_or_equal_zero: v >= 0.
             Self::NotNegative => v::is_not_negative(value),
             Self::LayerColor => v::is_valid_layer_color_index(value),

@@ -6641,6 +6641,198 @@
           "writer_version": "AC1021"
         }
       ]
+    },
+    {
+      "id": "imagedef-new",
+      "ty": "imagedef",
+      "dxftype": "IMAGEDEF",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "class_version": {
+          "code": 90,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "filename": {
+          "code": 1,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "image_size": {
+          "code": 10,
+          "default": null,
+          "optional": false,
+          "xtype": "point2d",
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "pixel_size": {
+          "code": 11,
+          "default": [
+            0.01,
+            0.01
+          ],
+          "optional": false,
+          "xtype": "point2d",
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "loaded": {
+          "code": 280,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "resolution_units": {
+          "code": 281,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": "resunits:0:2:5",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "90": "class_version",
+        "1": "filename",
+        "10": "image_size",
+        "11": "pixel_size",
+        "280": "loaded",
+        "281": "resolution_units"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbRasterImageDef",
+          "attrs": [
+            "class_version",
+            "filename",
+            "image_size",
+            "pixel_size",
+            "loaded",
+            "resolution_units"
+          ]
+        }
+      ],
+      "text": null,
+      "dxfattribs": {},
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ]
+    },
+    {
+      "id": "pdfdefinition-new",
+      "ty": "underlaydef",
+      "dxftype": "PDFDEFINITION",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "filename": {
+          "code": 1,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "name": {
+          "code": 2,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "1": "filename",
+        "2": "name"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbUnderlayDefinition",
+          "attrs": [
+            "filename",
+            "name"
+          ]
+        }
+      ],
+      "text": null,
+      "dxfattribs": {
+        "filename": "x.pdf",
+        "name": "Model"
+      },
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ]
     }
   ]
 }

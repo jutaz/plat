@@ -148,6 +148,9 @@ fn run_case(case: &Value) -> Value {
         "fieldlist" => run_fieldlist_case(case),
         "layerfilter" => run_layerfilter_case(case),
         "insert" => run_line_case(case, run_insert_step),
+        "imagedef" => run_line_case(case, run_imagedef_step),
+        "imagedef_reactor" => run_line_case(case, run_imagedef_reactor_step),
+        "underlaydef" => run_underlaydef_case(case),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
     };
@@ -6495,6 +6498,165 @@ fn apply_insert_state(entity: &mut dxf_entity::entity::Entity, state: graphic::I
         "extrusion",
         json!([state.extrusion.x, state.extrusion.y, state.extrusion.z]),
     );
+}
+
+fn run_imagedef_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    // IMAGEDEF is a flat-scalar DXFObject: generic export in payload
+    // order (class_version, filename, image_size, pixel_size, loaded,
+    // resolution_units); absent filename/image_size are skipped and
+    // fresh entities export defaults like the oracle.
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let mut view = serde_json::Map::new();
+                for name in def.subclasses.iter().flat_map(|s| s.attrs.iter()) {
+                    view.insert(name.clone(), opt_attr(entity, name));
+                }
+                Ok(Value::Object(view))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown imagedef op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_imagedef_reactor_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    // IMAGEDEF_REACTOR writes 90 then 330 literally: an unset
+    // image_handle exports the string "None" like the oracle
+    // write_tag2 does.
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => Ok(json!({
+                "class_version": opt_attr(entity, "class_version"),
+                "image_handle": opt_attr(entity, "image_handle"),
+            })),
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let mut tags = entity
+                    .export_without(&def.subclasses, &["image_handle"], writer_version, true)
+                    .map_err(|e| e)?;
+                if tags.is_empty() {
+                    return Ok(Value::Array(tags));
+                }
+                let handle = entity.ns.attr("image_handle").unwrap_or(Value::Null);
+                let handle = match handle {
+                    Value::Null => json!("None"),
+                    v => v,
+                };
+                tags.push(json!(["tag", 330, handle]));
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown imagedef_reactor op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_underlaydef_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // UNDERLAYDEFINITION: flat filename/name scalars; fresh entities
+    // seed reactors=[owner] like post_new_hook does, so the generic
+    // export writes the 102 group exactly like the oracle.
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        // post_new_hook: set_reactors([owner]).
+        if entity.set_reactors(vec!["0".to_string()]).is_err() {
+            return json!({"error": "ValueError"});
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_underlaydef_step(&mut entity, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_underlaydef_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => Ok(json!({
+                "filename": opt_attr(entity, "filename"),
+                "name": opt_attr(entity, "name"),
+                "reactors": entity.get_reactors().unwrap_or_default(),
+            })),
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown underlaydef op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
 }
 
 fn run_insert_step(

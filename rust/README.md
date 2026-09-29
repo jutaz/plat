@@ -226,6 +226,14 @@ same cases; pytest asserts equality. No test logic is ever forked.
   export writes no handles, R2000 gate); the `layerfilter` arm covers
   LAYER_FILTER (330 handles from subclass 2 re-emitted after both
   markers, 3-subclass structure gate, R2000 gate).
+- The `imagedef` runner arm covers IMAGEDEF (6 flat scalars, null
+  filename/image_size omitted, fresh defaults, new
+  `resunits:0:2:5` validator with default fixer, R2000 gate); the
+  `imagedef_reactor` arm covers IMAGEDEF_REACTOR (90 then 330
+  written literally — unset image_handle exports the string "None",
+  R2000 gate); the `underlaydef` arm covers
+  PDF/DWF/DGNDEFINITION (filename/name omitted when absent, fresh
+  entities seed reactors=[owner] like post_new_hook, R2000 gate).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

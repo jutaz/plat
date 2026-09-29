@@ -2640,6 +2640,84 @@ def _filter_objects_cases():
     ]
 
 
+def _imagedef_objects_cases():
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.image import (
+        acdb_image_def,
+        acdb_image_def_group_codes,
+    )
+    from ezdxf.entities.underlay import (
+        acdb_underlay_def,
+        acdb_underlay_def_group_codes,
+    )
+
+    def schema_for(mod_defs, names, remap=None):
+        defs = DXFAttributes(base_class, mod_defs)
+        schema = {}
+        for name in ["handle", "owner"] + names:
+            dxfattrib = defs.get(name)
+            assert dxfattrib is not None, name
+            fixer = dxfattrib.fixer
+            fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+            fixer_kind = {"_return_default": "default"}.get(fixer_kind, fixer_kind)
+            validator = dxfattrib.validator
+            validator_name = (
+                None if validator is None else getattr(validator, "__name__", None)
+            )
+            if validator_name == "_validator":
+                validator_name = (remap or {}).get(name, validator_name)
+            schema[name] = {
+                "code": dxfattrib.code,
+                "default": _freeze_tables_default(dxfattrib.default),
+                "optional": bool(dxfattrib.optional),
+                "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+                "validator": validator_name,
+                "fixer": fixer_kind,
+                "dxfversion": dxfattrib.dxfversion,
+            }
+        return schema
+
+    img_attrs = [
+        "class_version", "filename", "image_size", "pixel_size",
+        "loaded", "resolution_units",
+    ]
+    return [
+        {
+            "id": "imagedef-new",
+            "ty": "imagedef",
+            "dxftype": "IMAGEDEF",
+            "schema": schema_for(
+                acdb_image_def, img_attrs,
+                {"resolution_units": "resunits:0:2:5"},
+            ),
+            "mapping": {str(k): v for k, v in acdb_image_def_group_codes.items()},
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbRasterImageDef", "attrs": img_attrs},
+            ],
+            "text": None,
+            "dxfattribs": {},
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+        {
+            "id": "pdfdefinition-new",
+            "ty": "underlaydef",
+            "dxftype": "PDFDEFINITION",
+            "schema": schema_for(acdb_underlay_def, ["filename", "name"]),
+            "mapping": {
+                str(k): v for k, v in acdb_underlay_def_group_codes.items()
+            },
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbUnderlayDefinition", "attrs": ["filename", "name"]},
+            ],
+            "text": None,
+            "dxfattribs": {"filename": "x.pdf", "name": "Model"},
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+    ]
+
+
 def _tablestyle_objects_cases():
     # TABLESTYLE has no registered oracle class: generic DXFTagStorage
     # keeps every subclass as opaque verbatim triples. Empty schema
@@ -2941,6 +3019,7 @@ CASES_TABLES = (
     + _xrecord_objects_cases() + _idbuffer_objects_cases()
     + _field_objects_cases() + _visualstyle_objects_cases()
     + _mstyle_objects_cases() + _filter_objects_cases()
+    + _imagedef_objects_cases()
 )
 
 
