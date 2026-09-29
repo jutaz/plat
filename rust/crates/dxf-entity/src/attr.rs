@@ -52,6 +52,8 @@ pub enum ValidatorKind {
     IntRange033,
     IntRangeDpi,
     IntRange09,
+    IntRange028,
+    IntRange01,
     LayerColor,
     LayerLineweight,
 }
@@ -102,6 +104,8 @@ impl ValidatorKind {
             "intrange:0:33" => Some(Self::IntRange033),
             "intrange:100:32768" => Some(Self::IntRangeDpi),
             "intrange:0:9" => Some(Self::IntRange09),
+            "intrange:0:28" => Some(Self::IntRange028),
+            "intrange:0:1" => Some(Self::IntRange01),
             "is_valid_layer_color_index" => Some(Self::LayerColor),
             "is_valid_layer_lineweight" => Some(Self::LayerLineweight),
             _ => None,
@@ -173,6 +177,10 @@ impl ValidatorKind {
             Self::IntRangeDpi => v::is_in_integer_range(value, 100, 32768),
             // is_in_integer_range(0, 9) for RASTERVARIABLES units.
             Self::IntRange09 => v::is_in_integer_range(value, 0, 9),
+            // is_in_integer_range(0, 28) for VISUALSTYLE style_type.
+            Self::IntRange028 => v::is_in_integer_range(value, 0, 28),
+            // is_in_integer_range(0, 1) for VISUALSTYLE face_modifiers.
+            Self::IntRange01 => v::is_in_integer_range(value, 0, 1),
             // is_not_negative / is_greater_or_equal_zero: v >= 0.
             Self::NotNegative => v::is_not_negative(value),
             Self::LayerColor => v::is_valid_layer_color_index(value),

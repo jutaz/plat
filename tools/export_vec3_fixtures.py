@@ -2409,6 +2409,78 @@ def _field_objects_cases():
     ]
 
 
+def _visualstyle_objects_cases():
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.visualstyle import (
+        acdb_visualstyle,
+        acdb_visualstyle_group_codes,
+    )
+
+    attrs = [
+        "description", "style_type", "face_lighting_model",
+        "face_lighting_quality", "face_color_mode", "face_modifiers",
+        "face_opacity_level", "face_specular_level", "color1", "color2",
+        "face_style_mono_color", "edge_style_model", "edge_style",
+        "edge_intersection_color", "edge_obscured_color",
+        "edge_obscured_linetype", "edge_intersection_linetype",
+        "edge_crease_angle", "edge_modifiers", "edge_color",
+        "edge_opacity_level", "edge_width", "edge_overhang", "edge_jitter",
+        "edge_silhouette_color", "edge_silhouette_width", "edge_halo_gap",
+        "edge_isoline_count", "edge_hide_precision", "edge_style_apply",
+        "style_display_settings", "brightness", "shadow_type", "unknown1",
+        "internal_use_only_flag",
+    ]
+    remap = {
+        "style_type": "intrange:0:28",
+        "face_lighting_model": "intrange:0:4",
+        "face_lighting_quality": "intrange:0:4",
+        "face_color_mode": "intrange:0:6",
+        "face_modifiers": "intrange:0:1",
+        "edge_style_model": "intrange:0:3",
+    }
+    defs = DXFAttributes(base_class, acdb_visualstyle)
+    schema = {}
+    for name in ["handle", "owner"] + attrs:
+        dxfattrib = defs.get(name)
+        assert dxfattrib is not None, name
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {"_return_default": "default"}.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        validator_name = (
+            None if validator is None else getattr(validator, "__name__", None)
+        )
+        if validator_name == "_validator":
+            validator_name = remap.get(name, validator_name)
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": _freeze_tables_default(dxfattrib.default),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": validator_name,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    return [
+        {
+            "id": "visualstyle-new",
+            "ty": "visualstyle",
+            "dxftype": "VISUALSTYLE",
+            "schema": schema,
+            "mapping": {
+                str(k): v for k, v in acdb_visualstyle_group_codes.items()
+            },
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbVisualStyle", "attrs": attrs},
+            ],
+            "text": None,
+            "dxfattribs": {},
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+    ]
+
+
 def _tablestyle_objects_cases():
     # TABLESTYLE has no registered oracle class: generic DXFTagStorage
     # keeps every subclass as opaque verbatim triples. Empty schema
@@ -2708,7 +2780,7 @@ CASES_TABLES = (
     + _geodata_objects_cases() + _layout_objects_cases()
     + _acad_table_objects_cases() + _tablestyle_objects_cases()
     + _xrecord_objects_cases() + _idbuffer_objects_cases()
-    + _field_objects_cases()
+    + _field_objects_cases() + _visualstyle_objects_cases()
 )
 
 

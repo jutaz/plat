@@ -214,6 +214,7 @@ impl Entity {
             "XRECORD" | "SORTENTSTABLE" => "AC1015",
             "IDBUFFER" | "DICTIONARYVAR" | "GROUP" => "AC1015",
             "RASTERVARIABLES" => "AC1015",
+            "VISUALSTYLE" => "AC1015",
             _ => DXF12,
         }
     }

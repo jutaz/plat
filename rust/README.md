@@ -212,6 +212,11 @@ same cases; pytest asserts equality. No test logic is ever forked.
   `rastervars` arm covers RASTERVARIABLES (class_version/frame/
   quality/units flat scalars with defaults forced at export, R2000
   gate, new `intrange:0:9` validator).
+- The `visualstyle` runner arm covers VISUALSTYLE (35 flat scalars in
+  oracle export order with new `intrange:0:28`/`intrange:0:1`
+  validators, optional 291-anchored acad xdata tail as opaque side
+  storage, None tail for fresh entities, R2000 gate, missing-subclass
+  structure error).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

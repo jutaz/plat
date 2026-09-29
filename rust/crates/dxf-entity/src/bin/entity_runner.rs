@@ -142,6 +142,7 @@ fn run_case(case: &Value) -> Value {
         "group" => run_group_case(case),
         "field" => run_tablestyle_case(case),
         "rastervars" => run_line_case(case, run_rastervars_step),
+        "visualstyle" => run_visualstyle_case(case),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -5028,6 +5029,147 @@ fn run_rastervars_step(
                     .map(Value::Array)
             }
             _ => Err(format!("unknown rastervars op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_visualstyle_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // VISUALSTYLE keeps the 291-anchored acad xdata tail (tags after
+    // the 291 internal_use_only_flag) as opaque verbatim triples;
+    // scalars load into the namespace. A missing AcDbVisualStyle
+    // subclass is a structure error like the oracle. Fresh entities
+    // carry acad_xdata None like the oracle __init__ default; loaded
+    // ones carry the (possibly empty) tail.
+    let mut xdata: Option<Vec<Value>> = None;
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let mut structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        if structure.subclasses.len() < 2 {
+            return json!([{"error": "DXFStructureError"}]);
+        }
+        let group = &mut structure.subclasses[1];
+        // Drop the leading 100 marker for the split scan.
+        let mut start = 0;
+        if let Some(dxf_codec::text::CompiledItem::Tag(t)) = group.first() {
+            if t.code == 100 {
+                start = 1;
+            }
+        }
+        if let Some(pos) = group.iter().skip(start).position(|item| match item {
+            dxf_codec::text::CompiledItem::Tag(t) => t.code == 291,
+            _ => false,
+        }) {
+            let cut = start + pos + 1;
+            let tail: Vec<_> = group.drain(cut..).collect();
+            xdata = Some(tail.iter().map(|t| t.to_json()).collect());
+        } else {
+            xdata = Some(Vec::new());
+        }
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_visualstyle_step(&mut entity, &xdata, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_visualstyle_step(
+    entity: &mut dxf_entity::entity::Entity,
+    xdata: &Option<Vec<Value>>,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                // Map-built view: 35 keys overflow json! recursion.
+                let mut view = serde_json::Map::new();
+                for name in def.subclasses.iter().flat_map(|s| s.attrs.iter()) {
+                    view.insert(name.clone(), opt_attr(entity, name));
+                }
+                view.insert(
+                    "xdata".to_string(),
+                    match xdata {
+                        Some(tail) => Value::Array(tail.clone()),
+                        None => Value::Null,
+                    },
+                );
+                Ok(Value::Object(view))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let exported = entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+                    .map_err(|e| e)?;
+                let mut tags = match exported {
+                    Value::Array(t) => t,
+                    other => return Ok(other),
+                };
+                if tags.is_empty() {
+                    return Ok(Value::Array(tags));
+                }
+                // Oracle order: scalars, then the acad xdata tail
+                // (absent for fresh entities like the oracle None).
+                match tags.iter().position(|t| {
+                    t.as_array().map(|a| {
+                        a.first() == Some(&json!("tag"))
+                            && a.get(1).and_then(|v| v.as_i64()) == Some(1001)
+                    }).unwrap_or(false)
+                }) {
+                    Some(p) => {
+                        let mut tail = tags.split_off(p);
+                        if let Some(xd) = xdata {
+                            tags.extend(xd.iter().cloned());
+                        }
+                        tags.append(&mut tail);
+                    }
+                    None => {
+                        if let Some(xd) = xdata {
+                            tags.extend(xd.iter().cloned());
+                        }
+                    }
+                }
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown visualstyle op: {op}")),
         }
     })();
     match outcome {
