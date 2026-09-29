@@ -414,6 +414,14 @@ XLINE_CASES = [
         "steps": [{"op": "attrs"}, {"op": "export", "writer_version": DXF2000}],
     },
     {
+        "id": "load-ray",
+        "ty": "xline",
+        "cls": "RAY",
+        "text": XLINE_TEXT.replace("XLINE", "RAY").replace("AcDbXline", "AcDbRay"),
+        "dxfattribs": None,
+        "steps": [{"op": "attrs"}, {"op": "export", "writer_version": DXF2000}],
+    },
+    {
         "id": "transform",
         "ty": "xline",
         "cls": "XLINE",
@@ -480,16 +488,17 @@ def test_rust_xline_matches_python_oracle(tmp_path):
 
     for case in XLINE_CASES:
         cls = _X if case["cls"] == "XLINE" else _R
+        marker = "AcDbXline" if case["cls"] == "XLINE" else "AcDbRay"
         payload = {
             "id": case["id"],
             "ty": "xline",
             "dxftype": case["cls"],
-            "schema": schema_for(XLINE_NAMES, base_class, acdb_entity, DefSubclass("AcDbXline", dict(acdb_xline.attribs))),
+            "schema": schema_for(XLINE_NAMES, base_class, acdb_entity, DefSubclass(marker, dict(acdb_xline.attribs))),
             "mapping": {str(k): v for k, v in merged_xline.items()},
             "subclasses": [
                 {"marker": None, "attrs": []},
                 {"marker": "AcDbEntity", "attrs": ENTITY_ATTRS},
-                {"marker": "AcDbXline", "attrs": ["start", "unit_vector"]},
+                {"marker": marker, "attrs": ["start", "unit_vector"]},
             ],
             "text": case["text"],
             "dxfattribs": case["dxfattribs"],
