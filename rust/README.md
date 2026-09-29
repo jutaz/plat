@@ -84,6 +84,9 @@ same cases; pytest asserts equality. No test logic is ever forked.
   in side storage (callback 72/73/74 counts from storage, null-tangent
   load filtering, knots/weights/control/fit export order); transform
   remaps WCS points and tangent/extrusion directions.
+- The `leader` runner arm carries vertices in side storage (76 count,
+  min-2-vertex export gate, split scalar/vertex/handle export order);
+  transform remaps WCS vertices plus normal/horizontal directions.
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

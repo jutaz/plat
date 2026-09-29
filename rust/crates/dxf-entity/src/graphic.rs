@@ -904,6 +904,49 @@ pub fn transform_spline_dir(v: Vec3, m: &Matrix44) -> Vec3 {
     Vec3::from_xyz(t[0], t[1], t[2])
 }
 
+/// LEADER side storage: WCS vertices.
+pub fn leader_vertices_from_tags(items: &[dxf_codec::text::CompiledItem]) -> Vec<Vec3> {
+    use dxf_codec::text::CompiledItem;
+    let mut out = Vec::new();
+    for item in items {
+        if let CompiledItem::Vertex(v) = item {
+            if v.code == 10 {
+                let c = &v.coords;
+                out.push(Vec3::from_xyz(
+                    c.first().copied().unwrap_or(0.0),
+                    c.get(1).copied().unwrap_or(0.0),
+                    c.get(2).copied().unwrap_or(0.0),
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Mirrors `Leader.export_vertices`: 76 count then 10/20/30 triples.
+pub fn leader_vertices_to_tags(vertices: &[Vec3]) -> Vec<serde_json::Value> {
+    use dxf_codec::tag::{DxfTag, TagValue};
+    use dxf_codec::text::CompiledItem;
+    let mut out = vec![CompiledItem::Tag(DxfTag::new(76, TagValue::Int(vertices.len() as i64))).to_json()];
+    for p in vertices {
+        out.push(CompiledItem::Tag(DxfTag::new(10, TagValue::Float(p.x))).to_json());
+        out.push(CompiledItem::Tag(DxfTag::new(20, TagValue::Float(p.y))).to_json());
+        out.push(CompiledItem::Tag(DxfTag::new(30, TagValue::Float(p.z))).to_json());
+    }
+    out
+}
+
+/// Mirrors `Leader.transform(m)`: WCS vertices through the matrix.
+pub fn transform_leader(vertices: &[Vec3], m: &Matrix44) -> Vec<Vec3> {
+    vertices
+        .iter()
+        .map(|p| {
+            let t = m.transform(p.x, p.y, p.z);
+            Vec3::from_xyz(t[0], t[1], t[2])
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

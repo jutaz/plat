@@ -103,6 +103,7 @@ fn run_case(case: &Value) -> Value {
         "lwpolyline" => run_lwpolyline_case(case),
         "mtext" => run_mtext_case(case),
         "spline" => run_spline_case(case),
+        "leader" => run_leader_case(case),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -584,6 +585,161 @@ fn run_spline_step(
                 }))
             }
             _ => Err(format!("unknown spline op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_leader_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // LEADER carries its vertices outside the namespace in side storage.
+    let mut vertices: Vec<Vec3> = Vec::new();
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        fn is_leader(group: &Vec<dxf_codec::text::CompiledItem>) -> bool {
+            group.first().map(|t| match t {
+                dxf_codec::text::CompiledItem::Tag(tag) => {
+                    tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == "AcDbLeader")
+                }
+                _ => false,
+            }).unwrap_or(false)
+        }
+        if !structure.subclasses.iter().any(is_leader) {
+            let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+            let results: Vec<Value> = steps.iter().map(|_| json!({"error": "DXFStructureError"})).collect();
+            return json!(results);
+        }
+        if let Some(group) = structure.subclasses.iter().find(|s| is_leader(s)) {
+            vertices = graphic::leader_vertices_from_tags(group);
+        }
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        if let Some(vs) = case.get("vertices").and_then(|v| v.as_array()) {
+            for p in vs {
+                let n: Vec<f64> = p.as_array().expect("vertex").iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();
+                vertices.push(Vec3::from_xyz(n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0), n.get(2).copied().unwrap_or(0.0)));
+            }
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_leader_step(&mut entity, &mut vertices, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_leader_step(
+    entity: &mut dxf_entity::entity::Entity,
+    vertices: &mut Vec<Vec3>,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "dimstyle": get("dimstyle")?,
+                    "has_arrowhead": get("has_arrowhead")?,
+                    "path_type": get("path_type")?,
+                    "annotation_type": get("annotation_type")?,
+                    "n_vertices": json!(vertices.len() as i64),
+                }))
+            }
+            "vertices" => {
+                Ok(Value::Array(vertices.iter().map(|p| json!([p.x, p.y, p.z])).collect()))
+            }
+            "export" => {
+                // Fewer than 2 vertices export nothing (preprocess_export).
+                if vertices.len() < 2 {
+                    return Ok(Value::Array(vec![]));
+                }
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let mut tags = entity
+                    .export_without(&def.subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                // Oracle export order: first scalar group, then 76 +
+                // vertices, then the handle/vector group. Splice after
+                // text_width (41); without it, after annotation_type (73).
+                let code_of = |t: &Value| {
+                    t.as_array().and_then(|a| {
+                        (a.first() == Some(&json!("tag")))
+                            .then(|| a.get(1).and_then(|v| v.as_i64()))
+                            .flatten()
+                    })
+                };
+                let pos = tags.iter().position(|t| code_of(t) == Some(41))
+                    .or_else(|| tags.iter().rposition(|t| code_of(t) == Some(73)));
+                let vertex_tags = graphic::leader_vertices_to_tags(vertices);
+                let mut out = Vec::new();
+                match pos {
+                    Some(p) => {
+                        out.extend(tags.drain(..=p));
+                        out.extend(vertex_tags);
+                        out.extend(tags);
+                    }
+                    None => {
+                        out.extend(tags);
+                        out.extend(vertex_tags);
+                    }
+                }
+                Ok(Value::Array(out))
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                *vertices = graphic::transform_leader(vertices, &m);
+                // normal_vector via transform_extrusion, horizontal via direction.
+                let nv = json_vec(&entity.ns.attr("normal_vector").map_err(|e| e.to_string())?);
+                let (new_nv, _) = dxf_math::ocs::transform_extrusion(nv, &m);
+                entity.ns.unprotected_set("normal_vector", json!([new_nv.x, new_nv.y, new_nv.z]));
+                let hd = json_vec(&entity.ns.attr("horizontal_direction").map_err(|e| e.to_string())?);
+                let ht = m.transform_direction(hd.x, hd.y, hd.z);
+                entity.ns.unprotected_set("horizontal_direction", json!([ht[0], ht[1], ht[2]]));
+                Ok(json!({
+                    "vertices": vertices.iter().map(|p| json!([p.x, p.y, p.z])).collect::<Vec<_>>(),
+                    "normal_vector": [new_nv.x, new_nv.y, new_nv.z],
+                    "horizontal_direction": [ht[0], ht[1], ht[2]],
+                }))
+            }
+            _ => Err(format!("unknown leader op: {op}")),
         }
     })();
     match outcome {
