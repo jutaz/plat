@@ -163,6 +163,10 @@ fn run_case(case: &Value) -> Value {
         "block" => run_block_case(case),
         "endblk" => run_endblk_case(case),
         "seqend" => run_line_case(case, run_seqend_step),
+        "dxfclass" => run_dxfclass_case(case),
+        "dictwdf" => run_dictwdf_case(case),
+        "placeholder" => run_placeholder_case(case),
+        "vbaproject" => run_vbaproject_case(case),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
     };
@@ -7722,6 +7726,360 @@ fn run_seqend_step(
                     .map(Value::Array)
             }
             _ => Err(format!("unknown seqend op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_dxfclass_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // CLASS is special: no handle/owner, flat export in oracle
+    // order, R2000 gate. Load reads the base group only.
+    let text = match case.get("text").and_then(|v| v.as_str()) {
+        Some(t) => t,
+        None => return json!({"error": "ValueError"}),
+    };
+    let structure = match dxf_codec::text::compile_text(text)
+        .map_err(|e| e.to_string())
+        .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+    {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e}),
+    };
+    let entity = Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure);
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_dxfclass_step(&mut entity.clone(), &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_dxfclass_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let mut view = serde_json::Map::new();
+                for name in def.subclasses.iter().flat_map(|s| s.attrs.iter()) {
+                    view.insert(name.clone(), opt_attr(entity, name));
+                }
+                Ok(Value::Object(view))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                if writer_version < "AC1015" {
+                    return Ok(Value::Array(Vec::new()));
+                }
+                // Oracle order: 0/CLASS then the flat attr list.
+                let mut tags = vec![json!(["tag", 0, "CLASS"])];
+                let schema = entity.ns.schema_clone();
+                let values = entity.ns.values_clone();
+                let owned: Vec<String> = def
+                    .subclasses
+                    .iter()
+                    .flat_map(|s| s.attrs.iter().cloned())
+                    .collect();
+                let mut out = export_attribs(&schema, &values, &owned, writer_version, true)
+                    .map_err(|e| e)?;
+                tags.append(&mut out);
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown dxfclass op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_dictwdf_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // ACDBDICTIONARYWDFLT: DICTIONARY entries side storage + the
+    // 340 default handle after the AcDbDictionaryWithDefault marker.
+    let text = match case.get("text").and_then(|v| v.as_str()) {
+        Some(t) => t,
+        None => return json!({"error": "ValueError"}),
+    };
+    let mut structure = match dxf_codec::text::compile_text(text)
+        .map_err(|e| e.to_string())
+        .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+    {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e}),
+    };
+    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut value_code: i64 = 350;
+    let mut default_handle: Option<String> = None;
+    let str_of = |t: &dxf_codec::tag::DxfTag| match &t.value {
+        dxf_codec::tag::TagValue::Str(s) => s.clone(),
+        dxf_codec::tag::TagValue::Int(n) => n.to_string(),
+        dxf_codec::tag::TagValue::Float(x) => x.to_string(),
+    };
+    for group in structure.subclasses.iter_mut() {
+        let is_wdf = group.first().map(|t| match t {
+            dxf_codec::text::CompiledItem::Tag(tag) => {
+                tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == "AcDbDictionaryWithDefault")
+            }
+            _ => false,
+        }).unwrap_or(false);
+        if is_wdf {
+            let mut kept = Vec::new();
+            for item in group.iter() {
+                match item {
+                    dxf_codec::text::CompiledItem::Tag(t) if t.code == 340 => {
+                        default_handle = Some(str_of(t));
+                    }
+                    _ => kept.push(item.clone()),
+                }
+            }
+            *group = kept;
+            continue;
+        }
+        let is_dict = group.first().map(|t| match t {
+            dxf_codec::text::CompiledItem::Tag(tag) => {
+                tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == "AcDbDictionary")
+            }
+            _ => false,
+        }).unwrap_or(false);
+        if is_dict {
+            let mut kept = Vec::new();
+            let mut key: Option<String> = None;
+            let mut handle: Option<String> = None;
+            for item in group.iter() {
+                match item {
+                    dxf_codec::text::CompiledItem::Tag(t) if t.code == 3 => {
+                        key = Some(str_of(t));
+                        kept.push(item.clone());
+                    }
+                    dxf_codec::text::CompiledItem::Tag(t) if t.code == 350 || t.code == 360 => {
+                        value_code = t.code as i64;
+                        handle = Some(str_of(t));
+                    }
+                    _ => kept.push(item.clone()),
+                }
+                if key.is_some() && handle.is_some() {
+                    entries.push((key.take().unwrap(), handle.take().unwrap()));
+                }
+            }
+            *group = kept;
+        }
+    }
+    let entity = Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure);
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_dictwdf_step(&mut entity.clone(), &entries, value_code, &default_handle, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_dictwdf_step(
+    entity: &mut dxf_entity::entity::Entity,
+    entries: &[(String, String)],
+    value_code: i64,
+    default_handle: &Option<String>,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => Ok(json!({
+                "hard_owned": opt_attr(entity, "hard_owned"),
+                "cloning": opt_attr(entity, "cloning"),
+                "entries": entries.iter().map(|(k, h)| json!([k, h])).collect::<Vec<_>>(),
+                "value_code": json!(value_code),
+                "default": default_handle.clone().map(Value::String).unwrap_or(Value::Null),
+            })),
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let mut tags = entity
+                    .export_without(&def.subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                if tags.is_empty() {
+                    return Ok(Value::Array(tags));
+                }
+                for (k, h) in entries {
+                    // Insert pairs before the WDFLT marker.
+                    let pos = tags.iter().position(|t| {
+                        t.as_array().map(|a| {
+                            a.first() == Some(&json!("tag"))
+                                && a.get(1).and_then(|v| v.as_i64()) == Some(100)
+                                && a.get(2).and_then(|v| v.as_str()) == Some("AcDbDictionaryWithDefault")
+                        }).unwrap_or(false)
+                    });
+                    let pair = vec![json!(["tag", 3, k]), json!(["tag", value_code, h])];
+                    match pos {
+                        Some(p) => {
+                            let mut tail = tags.split_off(p);
+                            tags.extend(pair);
+                            tags.append(&mut tail);
+                        }
+                        None => tags.extend(pair),
+                    }
+                }
+                if let Some(d) = default_handle {
+                    tags.push(json!(["tag", 340, d]));
+                }
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown dictwdf op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_placeholder_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // ACDBPLACEHOLDER: head only, no payload.
+    let text = match case.get("text").and_then(|v| v.as_str()) {
+        Some(t) => t,
+        None => return json!({"error": "ValueError"}),
+    };
+    let structure = match dxf_codec::text::compile_text(text)
+        .map_err(|e| e.to_string())
+        .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+    {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e}),
+    };
+    let entity = Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure);
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| {
+            let op = s.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+            let outcome: Result<Value, String> = (|| {
+                match op {
+                    "export" => {
+                        let writer_version = s
+                            .get("writer_version")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(pipeline::DXF12);
+                        entity
+                            .export(&def.subclasses, writer_version, true)
+                            .map(Value::Array)
+                    }
+                    _ => Err(format!("unknown placeholder op: {op}")),
+                }
+            })();
+            match outcome {
+                Ok(v) => json!({"ok": v}),
+                Err(e) => json!({"error": e}),
+            }
+        })
+        .collect();
+    json!(results)
+}
+
+fn run_vbaproject_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // VBA_PROJECT: 310 byte chunks as side storage; a missing
+    // payload subclass is IndexError like the oracle.
+    let text = match case.get("text").and_then(|v| v.as_str()) {
+        Some(t) => t,
+        None => return json!({"error": "ValueError"}),
+    };
+    let structure = match dxf_codec::text::compile_text(text)
+        .map_err(|e| e.to_string())
+        .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+    {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e}),
+    };
+    if structure.subclasses.len() < 2 {
+        let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+        return json!(steps.iter().map(|_| json!({"error": "IndexError"})).collect::<Vec<_>>());
+    }
+    let mut data: Vec<u8> = Vec::new();
+    for item in &structure.subclasses[1] {
+        if let dxf_codec::text::CompiledItem::Binary(b) = item {
+            data.extend(b.data.iter().cloned());
+        }
+    }
+    let entity = Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure);
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_vbaproject_step(&mut entity.clone(), &data, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn hex_upper(data: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut s = String::with_capacity(data.len() * 2);
+    for b in data {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 15) as usize] as char);
+    }
+    s
+}
+
+fn run_vbaproject_step(
+    entity: &mut dxf_entity::entity::Entity,
+    data: &[u8],
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => Ok(json!({
+                "data": hex_upper(data).to_lowercase(),
+            })),
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                let mut tags = entity
+                    .export_without(&def.subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                if tags.is_empty() {
+                    return Ok(Value::Array(tags));
+                }
+                tags.push(json!(["tag", 90, data.len() as i64]));
+                for chunk in data.chunks(127) {
+                    tags.push(json!(["binary", 310, hex_upper(chunk)]));
+                }
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown vbaproject op: {op}")),
         }
     })();
     match outcome {

@@ -3202,6 +3202,67 @@ def _blockseq_objects_cases():
     ]
 
 
+def _struct_objects_cases():
+    from ezdxf.entities.dxfclass import class_def, class_def_group_codes
+    from ezdxf.entities.dxfentity import DXFAttributes
+
+    defs = DXFAttributes(class_def)
+    schema = {}
+    for name in [
+        "name", "cpp_class_name", "app_name", "flags", "instance_count",
+        "was_a_proxy", "is_an_entity",
+    ]:
+        dxfattrib = defs.get(name)
+        assert dxfattrib is not None, name
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": _freeze_tables_default(dxfattrib.default),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None,
+            "fixer": None,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    return [
+        {
+            "id": "class-new",
+            "ty": "dxfclass",
+            "dxftype": "CLASS",
+            "schema": schema,
+            "mapping": {str(k): v for k, v in class_def_group_codes.items()},
+            "subclasses": [
+                {"marker": None, "attrs": [
+                    "name", "cpp_class_name", "app_name", "flags",
+                    "instance_count", "was_a_proxy", "is_an_entity",
+                ]},
+            ],
+            "text": (
+                "0\nCLASS\n1\nAcDbMLeader\n2\nAcMLeader\n3\nMLeader\n"
+                "90\n1153\n91\n0\n280\n0\n281\n0\n"
+            ),
+            "dxfattribs": None,
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+        {
+            "id": "vba-new",
+            "ty": "vbaproject",
+            "dxftype": "VBA_PROJECT",
+            "schema": {},
+            "mapping": {},
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbVbaProject", "attrs": []},
+            ],
+            "text": (
+                "0\nVBA_PROJECT\n5\n0\n330\n0\n100\nAcDbVbaProject\n"
+                "90\n3\n310\nAABBCC\n"
+            ),
+            "dxfattribs": None,
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+    ]
+
+
 def _tablestyle_objects_cases():
     # TABLESTYLE has no registered oracle class: generic DXFTagStorage
     # keeps every subclass as opaque verbatim triples. Empty schema
@@ -3505,7 +3566,7 @@ CASES_TABLES = (
     + _mstyle_objects_cases() + _filter_objects_cases()
     + _imagedef_objects_cases() + _miscobj_objects_cases()
     + _acis_objects_cases() + _tabledim_objects_cases()
-    + _blockseq_objects_cases()
+    + _blockseq_objects_cases() + _struct_objects_cases()
 )
 
 

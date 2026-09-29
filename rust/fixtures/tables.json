@@ -9354,6 +9354,138 @@
           "writer_version": "AC1021"
         }
       ]
+    },
+    {
+      "id": "class-new",
+      "ty": "dxfclass",
+      "dxftype": "CLASS",
+      "schema": {
+        "name": {
+          "code": 1,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "cpp_class_name": {
+          "code": 2,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "app_name": {
+          "code": 3,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "flags": {
+          "code": 90,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "instance_count": {
+          "code": 91,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1018"
+        },
+        "was_a_proxy": {
+          "code": 280,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "is_an_entity": {
+          "code": 281,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "1": "name",
+        "2": "cpp_class_name",
+        "3": "app_name",
+        "90": "flags",
+        "91": "instance_count",
+        "280": "was_a_proxy",
+        "281": "is_an_entity"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": [
+            "name",
+            "cpp_class_name",
+            "app_name",
+            "flags",
+            "instance_count",
+            "was_a_proxy",
+            "is_an_entity"
+          ]
+        }
+      ],
+      "text": "0\nCLASS\n1\nAcDbMLeader\n2\nAcMLeader\n3\nMLeader\n90\n1153\n91\n0\n280\n0\n281\n0\n",
+      "dxfattribs": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ]
+    },
+    {
+      "id": "vba-new",
+      "ty": "vbaproject",
+      "dxftype": "VBA_PROJECT",
+      "schema": {},
+      "mapping": {},
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbVbaProject",
+          "attrs": []
+        }
+      ],
+      "text": "0\nVBA_PROJECT\n5\n0\n330\n0\n100\nAcDbVbaProject\n90\n3\n310\nAABBCC\n",
+      "dxfattribs": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ]
     }
   ]
 }

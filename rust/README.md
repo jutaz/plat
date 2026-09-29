@@ -270,6 +270,13 @@ same cases; pytest asserts equality. No test logic is ever forked.
   with no gate); the `endblk` arm covers ENDBLK (AcDbBlockEnd
   marker + layer, same paperspace quirk); the `seqend` arm covers
   SEQEND (no extra marker, generic full AcDbEntity gfx export).
+- The `dxfclass` runner arm covers CLASS (no handle/owner, flat
+  oracle-order export, R2000 gate); the `dictwdf` arm covers
+  ACDBDICTIONARYWDFLT (DICTIONARY entries side storage + 340
+  default handle after the WDFLT marker); the `placeholder` arm
+  covers ACDBPLACEHOLDER (head only, R2000 gate); the `vbaproject`
+  arm covers VBA_PROJECT (310 byte chunks as side storage,
+  IndexError on missing payload subclass, R2000 gate).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

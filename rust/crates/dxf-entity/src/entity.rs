@@ -223,6 +223,7 @@ impl Entity {
             | "LOFTEDSURFACE" | "REVOLVEDSURFACE" | "SWEPTSURFACE" => "AC1015",
             "ARC_DIMENSION" => "AC1015",
             "LARGE_RADIAL_DIMENSION" => "AC1018",
+            "CLASS" | "ACDBDICTIONARYWDFLT" | "ACDBPLACEHOLDER" | "VBA_PROJECT" => "AC1015",
             "FIELDLIST" | "LAYER_FILTER" => "AC1015",
             _ => DXF12,
         }
