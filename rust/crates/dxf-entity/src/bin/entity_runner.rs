@@ -123,6 +123,7 @@ fn run_case(case: &Value) -> Value {
         "material" => run_material_case(case),
         "appid" => run_line_case(case, run_appid_step),
         "geodata" => run_geodata_case(case),
+        "layout" => run_layout_case(case),
         "dimstyle" => run_dimstyle_case(case),
         "ltype" => run_ltype_case(case),
         "image" => run_image_case(case),
@@ -3065,6 +3066,193 @@ fn run_geodata_step(
                 Ok(Value::Array(tags))
             }
             _ => Err(format!("unknown geodata op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_layout_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // Codes 1/70/76 collide across subclasses: 1 is page_setup_name
+    // in AcDbPlotSettings but name in AcDbLayout; 70 is
+    // plot_layout_flags in settings but layout_flags in layout; 76 is
+    // shade_plot_mode in settings but ucs_type in layout. Fold all
+    // three out of the generic stream and assign per subclass like the
+    // oracle loaders do.
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let mut structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        let str_of = |t: &dxf_codec::tag::DxfTag| match &t.value {
+            dxf_codec::tag::TagValue::Str(s) => s.clone(),
+            dxf_codec::tag::TagValue::Int(n) => n.to_string(),
+            dxf_codec::tag::TagValue::Float(x) => x.to_string(),
+        };
+        let num_of = |t: &dxf_codec::tag::DxfTag| match &t.value {
+            dxf_codec::tag::TagValue::Int(n) => serde_json::json!(n),
+            dxf_codec::tag::TagValue::Float(x) => serde_json::json!(x),
+            dxf_codec::tag::TagValue::Str(s) => s
+                .parse::<i64>()
+                .map(|n| serde_json::json!(n))
+                .unwrap_or(serde_json::json!(s.clone())),
+        };
+        let mut plot_name: Option<String> = None;
+        let mut layout_name: Option<String> = None;
+        let mut plot_flags: Option<Value> = None;
+        let mut layout_flags: Option<Value> = None;
+        let mut plot_shade: Option<Value> = None;
+        let mut layout_ucs_type: Option<Value> = None;
+        for (gi, group) in structure.subclasses.iter().enumerate() {
+            for item in group {
+                if let dxf_codec::text::CompiledItem::Tag(t) = item {
+                    match t.code {
+                        // Group 0 = base, 1 = AcDbPlotSettings,
+                        // 2 = AcDbLayout.
+                        1 if gi == 2 => layout_name = Some(str_of(t)),
+                        1 => plot_name = Some(str_of(t)),
+                        70 if gi == 2 => layout_flags = Some(num_of(t)),
+                        70 => plot_flags = Some(num_of(t)),
+                        76 if gi == 2 => layout_ucs_type = Some(num_of(t)),
+                        76 => plot_shade = Some(num_of(t)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+        for group in structure.subclasses.iter_mut() {
+            group.retain(|item| match item {
+                dxf_codec::text::CompiledItem::Tag(t) => {
+                    t.code != 1 && t.code != 70 && t.code != 76
+                }
+                _ => true,
+            });
+        }
+        let mut entity = Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure);
+        if let Some(v) = plot_name {
+            entity.ns.unprotected_set("page_setup_name", serde_json::json!(v));
+        }
+        if let Some(v) = layout_name {
+            entity.ns.unprotected_set("name", serde_json::json!(v));
+        }
+        if let Some(v) = plot_flags {
+            entity.ns.unprotected_set("plot_layout_flags", v);
+        }
+        if let Some(v) = layout_flags {
+            entity.ns.unprotected_set("layout_flags", v);
+        }
+        if let Some(v) = plot_shade {
+            entity.ns.unprotected_set("shade_plot_mode", v);
+        }
+        if let Some(v) = layout_ucs_type {
+            entity.ns.unprotected_set("ucs_type", v);
+        }
+        entity
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_layout_step(&mut entity, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_layout_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                // Map-built view: ~50 keys overflow json! recursion.
+                // Hasattr-gated like dxf.get: unset reads null, and 2D
+                // limmin/limmax truncate to the exported truth.
+                let mut view = serde_json::Map::new();
+                view.insert(
+                    "handle".to_string(),
+                    entity.ns.attr("handle").unwrap_or(Value::Null),
+                );
+                view.insert(
+                    "owner".to_string(),
+                    entity.ns.attr("owner").unwrap_or(Value::Null),
+                );
+                for name in def.subclasses.iter().flat_map(|s| s.attrs.iter()) {
+                    let v = opt_attr(entity, name);
+                    let v = if name == "limmin" || name == "limmax" {
+                        pt2_of(&v)
+                    } else {
+                        v
+                    };
+                    view.insert(name.clone(), v);
+                }
+                view.insert(
+                    "shade_plot_handle".to_string(),
+                    opt_attr(entity, "shade_plot_handle"),
+                );
+                Ok(Value::Object(view))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                // Oracle sets flag 1024 when the layout is MODEL;
+                // set_flag_state reads dxf.get(name, 0) — the STORED
+                // value or 0, never the schema default — so export
+                // stores the computed value back either way.
+                let is_model = entity
+                    .ns
+                    .attr("name")
+                    .ok()
+                    .and_then(|v| v.as_str().map(|s| s.to_string()))
+                    .map(|s| s.to_uppercase() == "MODEL")
+                    .unwrap_or(false);
+                let flags: i64 = if entity.ns.hasattr("plot_layout_flags") {
+                    entity
+                        .ns
+                        .attr("plot_layout_flags")
+                        .ok()
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                let flags = if is_model { flags | 1024 } else { flags & !1024 };
+                entity.ns.unprotected_set("plot_layout_flags", json!(flags));
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown layout op: {op}")),
         }
     })();
     match outcome {

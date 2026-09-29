@@ -2125,6 +2125,98 @@ def _geodata_objects_cases():
     ]
 
 
+def _layout_objects_cases():
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.layout import (
+        acdb_layout,
+        acdb_layout_group_codes,
+        acdb_plot_settings,
+        acdb_plot_settings_group_codes,
+    )
+
+    # Full DXFLayout namespace in oracle export order (shade_plot_handle
+    # loads but is never exported). limmin/limmax are 2D points.
+    plot_attrs = [
+        "page_setup_name", "plot_configuration_file", "paper_size",
+        "plot_view_name", "left_margin", "bottom_margin", "right_margin",
+        "top_margin", "paper_width", "paper_height", "plot_origin_x_offset",
+        "plot_origin_y_offset", "plot_window_x1", "plot_window_y1",
+        "plot_window_x2", "plot_window_y2", "scale_numerator",
+        "scale_denominator", "plot_layout_flags", "plot_paper_units",
+        "plot_rotation", "plot_type", "current_style_sheet",
+        "standard_scale_type", "shade_plot_mode",
+        "shade_plot_resolution_level", "shade_plot_custom_dpi", "unit_factor",
+        "paper_image_origin_x", "paper_image_origin_y",
+    ]
+    layout_attrs = [
+        "name", "layout_flags", "taborder", "limmin", "limmax",
+        "insert_base", "extmin", "extmax", "elevation", "ucs_origin",
+        "ucs_xaxis", "ucs_yaxis", "ucs_type",
+    ]
+    names = ["handle", "owner"] + plot_attrs + layout_attrs + ["shade_plot_handle"]
+    remap = {
+        "plot_paper_units": "intrange:0:3",
+        "plot_rotation": "intrange:0:4",
+        "plot_type": "intrange:0:6",
+        "standard_scale_type": "intrange:0:33",
+        "shade_plot_mode": "intrange:0:4",
+        "shade_plot_resolution_level": "intrange:0:6",
+        "shade_plot_custom_dpi": "intrange:100:32768",
+        "ucs_type": "intrange:0:7",
+    }
+    defs = DXFAttributes(base_class, acdb_plot_settings, acdb_layout)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fit_shade_plot_custom_dpi": "fitint:100:32768",
+        }.get(fixer_kind, fixer_kind)
+        if fixer_kind == "_fixer":
+            fixer_kind = {
+                "shade_plot_custom_dpi": "fitint:100:32768",
+            }.get(name, fixer_kind)
+        validator = dxfattrib.validator
+        validator_name = (
+            None if validator is None else getattr(validator, "__name__", None)
+        )
+        if validator_name == "_validator":
+            validator_name = remap.get(name, validator_name)
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": _freeze_tables_default(dxfattrib.default),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": validator_name,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    merged = {}
+    for m in (acdb_plot_settings_group_codes, acdb_layout_group_codes):
+        for code, name in m.items():
+            merged.setdefault(code, name)
+    return [
+        {
+            "id": "layout-new",
+            "ty": "layout",
+            "dxftype": "LAYOUT",
+            "marker": "AcDbLayout",
+            "schema": schema,
+            "mapping": {str(k): v for k, v in merged.items()},
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbPlotSettings", "attrs": plot_attrs},
+                {"marker": "AcDbLayout", "attrs": layout_attrs},
+            ],
+            "text": None,
+            "dxfattribs": {},
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+    ]
+
+
 def _vport_tables_cases():
     from ezdxf.entities.vport import acdb_vport, acdb_vport_group_codes
 
@@ -2306,7 +2398,7 @@ CASES_TABLES = (
     + _vport_tables_cases() + _dimstyle_tables_cases()
     + _view_tables_cases() + _dict_objects_cases()
     + _material_objects_cases() + _appid_tables_cases()
-    + _geodata_objects_cases()
+    + _geodata_objects_cases() + _layout_objects_cases()
 )
 
 

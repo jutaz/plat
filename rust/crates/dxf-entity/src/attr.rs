@@ -48,6 +48,9 @@ pub enum ValidatorKind {
     IntRange025,
     IntRange06,
     IntRange05,
+    IntRange03,
+    IntRange033,
+    IntRangeDpi,
     LayerColor,
     LayerLineweight,
 }
@@ -94,6 +97,9 @@ impl ValidatorKind {
             "intrange:0:6" => Some(Self::IntRange06),
             "intrange:0:4" => Some(Self::IntRange04),
             "intrange:0:5" => Some(Self::IntRange05),
+            "intrange:0:3" => Some(Self::IntRange03),
+            "intrange:0:33" => Some(Self::IntRange033),
+            "intrange:100:32768" => Some(Self::IntRangeDpi),
             "is_valid_layer_color_index" => Some(Self::LayerColor),
             "is_valid_layer_lineweight" => Some(Self::LayerLineweight),
             _ => None,
@@ -159,6 +165,10 @@ impl ValidatorKind {
             Self::IntRange06 => v::is_in_integer_range(value, 0, 6),
             // is_in_integer_range(0, 5) for GEODATA scale_estimation_method.
             Self::IntRange05 => v::is_in_integer_range(value, 0, 5),
+            // LAYOUT plot validators.
+            Self::IntRange03 => v::is_in_integer_range(value, 0, 3),
+            Self::IntRange033 => v::is_in_integer_range(value, 0, 33),
+            Self::IntRangeDpi => v::is_in_integer_range(value, 100, 32768),
             // is_not_negative / is_greater_or_equal_zero: v >= 0.
             Self::NotNegative => v::is_not_negative(value),
             Self::LayerColor => v::is_valid_layer_color_index(value),
@@ -205,6 +215,7 @@ impl FixerKind {
             "pctrange:0:101" => Some(Self::FitIntRange(0, 101)),
             "fitint:20:101" => Some(Self::FitIntRange(20, 101)),
             "fitint:0:81" => Some(Self::FitIntRange(0, 81)),
+            "fitint:100:32768" => Some(Self::FitIntRange(100, 32768)),
             "floatrange:0.25:4.0" => Some(Self::FitFloatRange(0.25, 4.0)),
             _ => None,
         }

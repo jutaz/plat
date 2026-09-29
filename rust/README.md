@@ -166,6 +166,12 @@ same cases; pytest asserts equality. No test logic is ever forked.
 - The `appid` runner arm covers APPID (name/flags table entry); the
   `geodata` arm carries the XML definition chunks, 2D mesh vertices
   and faces in side storage with the R2010 export gate.
+- The `layout` runner arm covers LAYOUT (AcDbPlotSettings + AcDbLayout
+  flat scalars as a DXFObject: 0/handle/330-owner head with no
+  AcDbEntity block, colliding 1/70/76 codes folded out of the generic
+  stream and assigned per subclass, `shade_plot_handle` loads but is
+  never exported, 1024 model-type bit recomputed at export); transform
+  and document paths are out of scope (the oracle has none).
 - The `multileader` runner arm covers MULTILEADER/MLEADER (explicit
   AcDbMLeader export order, unconditional handles written as "None"
   when unset, arrow_heads 94/345 and block_attribs 330/177/44/302

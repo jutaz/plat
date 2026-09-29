@@ -210,6 +210,7 @@ impl Entity {
             "SUN" => "AC1021",
             "MULTILEADER" | "MLEADER" => "AC1015",
             "ACAD_PROXY_ENTITY" => "AC1015",
+            "LAYOUT" => "AC1015",
             _ => DXF12,
         }
     }
