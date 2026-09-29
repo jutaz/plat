@@ -163,6 +163,9 @@ same cases; pytest asserts equality. No test logic is ever forked.
 - The `material` runner arm covers MATERIAL (83 flat scalars in oracle
   export order with @slot markers, 7 optional 16-float mapper matrices
   as side storage, code-43 double slot).
+- The `appid` runner arm covers APPID (name/flags table entry); the
+  `geodata` arm carries the XML definition chunks, 2D mesh vertices
+  and faces in side storage with the R2010 export gate.
 - The `multileader` runner arm covers MULTILEADER/MLEADER (explicit
   AcDbMLeader export order, unconditional handles written as "None"
   when unset, arrow_heads 94/345 and block_attribs 330/177/44/302

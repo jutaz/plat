@@ -121,6 +121,8 @@ fn run_case(case: &Value) -> Value {
         "view" => run_line_case(case, run_view_step),
         "dictionary" => run_dictionary_case(case),
         "material" => run_material_case(case),
+        "appid" => run_line_case(case, run_appid_step),
+        "geodata" => run_geodata_case(case),
         "dimstyle" => run_dimstyle_case(case),
         "ltype" => run_ltype_case(case),
         "image" => run_image_case(case),
@@ -2870,6 +2872,199 @@ fn run_material_step(
                 Ok(Value::Array(out))
             }
             _ => Err(format!("unknown material op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_appid_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "name": get("name")?,
+                    "flags": get("flags")?,
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown appid op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_geodata_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // GEODATA carries the XML definition string (301/303 chunks),
+    // mesh vertices and faces outside the namespace.
+    let mut csd = String::new();
+    let mut source: Vec<(f64, f64)> = Vec::new();
+    let mut target: Vec<(f64, f64)> = Vec::new();
+    let mut faces: Vec<[i64; 3]> = Vec::new();
+    let mut version: i64 = 2;
+    let marker = case.get("marker").and_then(|v| v.as_str()).unwrap_or("AcDbGeoData");
+    let mut entity = if let Some(text) = case.get("text").and_then(|v| v.as_str()) {
+        let mut structure = match dxf_codec::text::compile_text(text)
+            .map_err(|e| e.to_string())
+            .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+        {
+            Ok(s) => s,
+            Err(e) => return json!({"error": e}),
+        };
+        if let Some(pos) = structure.subclasses.iter().position(|s| {
+            s.first().map(|t| match t {
+                dxf_codec::text::CompiledItem::Tag(tag) => {
+                    tag.code == 100 && matches!(&tag.value, dxf_codec::tag::TagValue::Str(n) if n == marker)
+                }
+                _ => false,
+            }).unwrap_or(false)
+        }) {
+            let group = structure.subclasses[pos].clone();
+            let parsed = graphic::geodata_mesh_from_tags(&group);
+            version = parsed.version;
+            csd = parsed.csd;
+            source = parsed.source;
+            target = parsed.target;
+            faces = parsed.faces;
+            structure.subclasses[pos] = parsed.scalars;
+        }
+        Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure)
+    } else {
+        let mut entity = Entity::load(
+            &def.dxftype,
+            def.schema.clone(),
+            &def.mapping,
+            &dxf_codec::xtags::XTags::empty(),
+        );
+        entity.ns.unprotected_set("handle", serde_json::json!("ABBA"));
+        entity.ns.unprotected_set("owner", serde_json::json!("0"));
+        if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
+            for (key, value) in attrs {
+                if entity.ns.set(key, value.clone()).is_err() {
+                    return json!({"error": "ValueError"});
+                }
+            }
+        }
+        if let Some(m) = case.get("meshdata").and_then(|v| v.as_object()) {
+            csd = m.get("csd").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let pts = |key: &str| -> Vec<(f64, f64)> {
+                m.get(key).and_then(|v| v.as_array()).map(|a| {
+                    a.iter().map(|p| {
+                        let n: Vec<f64> = p.as_array().expect("point").iter().map(|x| x.as_f64().unwrap_or(0.0)).collect();
+                        (
+                            n.first().copied().unwrap_or(0.0),
+                            n.get(1).copied().unwrap_or(0.0),
+                        )
+                    }).collect()
+                }).unwrap_or_default()
+            };
+            source = pts("source");
+            target = pts("target");
+            faces = m.get("faces").and_then(|v| v.as_array()).map(|a| {
+                a.iter().map(|f| {
+                    let n: Vec<i64> = f.as_array().expect("face").iter().map(|x| x.as_i64().unwrap_or(0)).collect();
+                    [
+                        n.first().copied().unwrap_or(0),
+                        n.get(1).copied().unwrap_or(0),
+                        n.get(2).copied().unwrap_or(0),
+                    ]
+                }).collect()
+            }).unwrap_or_default();
+        }
+        entity
+    };
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_geodata_step(&mut entity, &csd, &source, &target, &faces, version, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_geodata_step(
+    entity: &mut dxf_entity::entity::Entity,
+    csd: &str,
+    source: &[(f64, f64)],
+    target: &[(f64, f64)],
+    faces: &[[i64; 3]],
+    version: i64,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "version": get("version")?,
+                    "coordinate_type": get("coordinate_type")?,
+                    "design_point": get("design_point")?,
+                    "csd": json!(csd),
+                    "source": source.iter().map(|v| json!([v.0, v.1])).collect::<Vec<_>>(),
+                    "target": target.iter().map(|v| json!([v.0, v.1])).collect::<Vec<_>>(),
+                    "faces": faces.iter().map(|f| json!([f[0], f[1], f[2]])).collect::<Vec<_>>(),
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                // Mesh data appends after the scalar block in oracle
+                // order: version group first, then CSD chunks splice
+                // after coordinate_projection_radius (143), tags after.
+                let mut tags = entity
+                    .export_without(&def.subclasses, &[], writer_version, true)
+                    .map_err(|e| e)?;
+                if tags.is_empty() {
+                    return Ok(Value::Array(tags));
+                }
+                let mut mesh = graphic::geodata_mesh_to_tags(csd, source, target, faces, version);
+                // Splice: CSD + tags go right after 143, like the oracle
+                // (scalars, CSD, rss/observation tags, mesh data).
+                let code_of = |t: &Value| {
+                    t.as_array().and_then(|a| {
+                        (a.first() == Some(&json!("tag")))
+                            .then(|| a.get(1).and_then(|v| v.as_i64()))
+                            .flatten()
+                    })
+                };
+                match tags.iter().position(|t| code_of(t) == Some(143)) {
+                    Some(p) => {
+                        let mut rest = tags.split_off(p + 1);
+                        tags.append(&mut mesh);
+                        tags.append(&mut rest);
+                    }
+                    None => tags.extend(mesh),
+                }
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown geodata op: {op}")),
         }
     })();
     match outcome {

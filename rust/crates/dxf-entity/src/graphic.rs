@@ -2649,6 +2649,133 @@ pub fn material_matrices_from_tags(
     (scalars, out)
 }
 
+/// GEODATA mesh data: XML definition string (301/303 chunks),
+/// 2D source/target vertices and triangular faces.
+pub struct GeoDataMesh {
+    pub version: i64,
+    pub csd: String,
+    pub source: Vec<(f64, f64)>,
+    pub target: Vec<(f64, f64)>,
+    pub faces: Vec<[i64; 3]>,
+    pub scalars: Vec<dxf_codec::text::CompiledItem>,
+}
+
+/// Mirrors `GeoData.load_coordinate_system_definition` + `load_mesh_data`
+/// (version-2 codes; version 1 is unsupported on both sides).
+pub fn geodata_mesh_from_tags(items: &[dxf_codec::text::CompiledItem]) -> GeoDataMesh {
+    use dxf_codec::text::CompiledItem;
+    let mut version = 2i64;
+    let mut lines: Vec<String> = Vec::new();
+    let mut scalars = Vec::new();
+    let mut source: Vec<(f64, f64)> = Vec::new();
+    let mut target: Vec<(f64, f64)> = Vec::new();
+    let mut faces = Vec::new();
+    let mut face: Vec<i64> = Vec::new();
+    let num = |v: &dxf_codec::tag::TagValue| hatch_num(v);
+    let int = |v: &dxf_codec::tag::TagValue| mesh_int(v);
+    let flush_face = |face: &mut Vec<i64>, faces: &mut Vec<[i64; 3]>| {
+        if face.len() == 3 {
+            faces.push([face[0], face[1], face[2]]);
+        }
+        face.clear();
+    };
+    for item in items {
+        match item {
+            CompiledItem::Tag(t) if t.code == 90 => {
+                version = int(&t.value);
+                scalars.push(item.clone());
+            }
+            CompiledItem::Tag(t) if t.code == 301 || t.code == 303 => {
+                lines.push(hatch_str(&t.value).replace("^J", "\n"));
+            }
+            CompiledItem::Vertex(v) if v.code == 13 => {
+                source.push((
+                    v.coords.first().copied().unwrap_or(0.0),
+                    v.coords.get(1).copied().unwrap_or(0.0),
+                ));
+            }
+            CompiledItem::Vertex(v) if v.code == 14 => {
+                target.push((
+                    v.coords.first().copied().unwrap_or(0.0),
+                    v.coords.get(1).copied().unwrap_or(0.0),
+                ));
+            }
+            CompiledItem::Tag(t) if t.code == 13 || t.code == 14 => {
+                // Scalar vertex components when not compiled as Vertex.
+                let _ = num(&t.value);
+                scalars.push(item.clone());
+            }
+            CompiledItem::Tag(t) if t.code == 93 || t.code == 96 => {
+                // Counts regenerate at export.
+            }
+            CompiledItem::Tag(t) if t.code == 97 => {
+                flush_face(&mut face, &mut faces);
+                face.push(int(&t.value));
+            }
+            CompiledItem::Tag(t) if t.code == 98 || t.code == 99 => {
+                face.push(int(&t.value));
+            }
+            _ => scalars.push(item.clone()),
+        }
+    }
+    flush_face(&mut face, &mut faces);
+    GeoDataMesh {
+        version,
+        csd: lines.concat(),
+        source,
+        target,
+        faces,
+        scalars,
+    }
+}
+
+/// Mirrors `export_coordinate_system_definition` + `export_mesh_data`:
+/// 303 chunks then 301 tail, 93 count + 2D vertex pairs, 96 + 97/98/99 faces.
+pub fn geodata_mesh_to_tags(
+    csd: &str,
+    source: &[(f64, f64)],
+    target: &[(f64, f64)],
+    faces: &[[i64; 3]],
+    version: i64,
+) -> Vec<serde_json::Value> {
+    use dxf_codec::tag::{DxfTag, TagValue};
+    use dxf_codec::text::CompiledItem;
+    let tag = |code: i32, v: TagValue| CompiledItem::Tag(DxfTag::new(code, v)).to_json();
+    let mut out = Vec::new();
+    // CSD chunks of 255 chars; empty becomes a single "" 301.
+    let flat = csd.replace('\n', "^J");
+    let mut chunks: Vec<String> = flat
+        .chars()
+        .collect::<Vec<_>>()
+        .chunks(255)
+        .map(|c| c.iter().collect())
+        .collect();
+    if chunks.is_empty() {
+        chunks.push(String::new());
+    }
+    let last = chunks.pop().unwrap();
+    for c in &chunks {
+        out.push(tag(303, TagValue::Str(c.clone())));
+    }
+    out.push(tag(301, TagValue::Str(last)));
+    // geo_rss/observation tags (302/305/306/307) ride the generic export.
+    let (src, tgt) = if version < 2 { (12, 13) } else { (13, 14) };
+    out.push(tag(93, TagValue::Int(source.len() as i64)));
+    for (s, t) in source.iter().zip(target.iter()) {
+        out.push(tag(src, TagValue::Float(s.0)));
+        out.push(tag(src + 10, TagValue::Float(s.1)));
+        out.push(tag(tgt, TagValue::Float(t.0)));
+        out.push(tag(tgt + 10, TagValue::Float(t.1)));
+    }
+    out.push(tag(96, TagValue::Int(faces.len() as i64)));
+    for f in faces {
+        out.push(tag(97, TagValue::Int(f[0])));
+        out.push(tag(98, TagValue::Int(f[1])));
+        out.push(tag(99, TagValue::Int(f[2])));
+    }
+    out
+}
+
 /// Mirrors `ACADProxyEntity.load_proxy_graphic` + `load_proxy_data`:
 /// byte length of the 92/160-length + 310 graphic run inside the opaque
 /// AcDbProxyEntity triples, or `None` when absent (an empty run is

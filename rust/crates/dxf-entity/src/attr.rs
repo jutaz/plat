@@ -47,6 +47,7 @@ pub enum ValidatorKind {
     IntRange04,
     IntRange025,
     IntRange06,
+    IntRange05,
     LayerColor,
     LayerLineweight,
 }
@@ -91,6 +92,8 @@ impl ValidatorKind {
             "intrange:0:4" => Some(Self::IntRange04),
             "intrange:0:25" => Some(Self::IntRange025),
             "intrange:0:6" => Some(Self::IntRange06),
+            "intrange:0:4" => Some(Self::IntRange04),
+            "intrange:0:5" => Some(Self::IntRange05),
             "is_valid_layer_color_index" => Some(Self::LayerColor),
             "is_valid_layer_lineweight" => Some(Self::LayerLineweight),
             _ => None,
@@ -154,6 +157,8 @@ impl ValidatorKind {
             Self::IntRange025 => v::is_in_integer_range(value, 0, 25),
             // is_in_integer_range(0, 6) for DICTIONARY cloning.
             Self::IntRange06 => v::is_in_integer_range(value, 0, 6),
+            // is_in_integer_range(0, 5) for GEODATA scale_estimation_method.
+            Self::IntRange05 => v::is_in_integer_range(value, 0, 5),
             // is_not_negative / is_greater_or_equal_zero: v >= 0.
             Self::NotNegative => v::is_not_negative(value),
             Self::LayerColor => v::is_valid_layer_color_index(value),

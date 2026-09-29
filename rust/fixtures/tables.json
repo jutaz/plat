@@ -3827,6 +3827,393 @@
           "writer_version": "AC1021"
         }
       ]
+    },
+    {
+      "id": "appid-new",
+      "ty": "appid",
+      "dxftype": "APPID",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "name": {
+          "code": 2,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_table_name",
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "flags": {
+          "code": 70,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "2": "name",
+        "70": "flags"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbSymbolTableRecord",
+          "attrs": []
+        },
+        {
+          "marker": "AcDbRegAppTableRecord",
+          "attrs": [
+            "name",
+            "flags"
+          ]
+        }
+      ],
+      "text": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1015"
+        }
+      ],
+      "dxfattribs": {
+        "name": "TestApp"
+      }
+    },
+    {
+      "id": "geodata-new",
+      "ty": "geodata",
+      "dxftype": "GEODATA",
+      "marker": "AcDbGeoData",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "version": {
+          "code": 90,
+          "default": 2,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "block_record_handle": {
+          "code": 330,
+          "default": "0",
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "coordinate_type": {
+          "code": 70,
+          "default": 3,
+          "optional": false,
+          "xtype": null,
+          "validator": "intrange:0:4",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "design_point": {
+          "code": 10,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "reference_point": {
+          "code": 11,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "horizontal_unit_scale": {
+          "code": 40,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_not_zero",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "horizontal_units": {
+          "code": 91,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "vertical_unit_scale": {
+          "code": 41,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "vertical_units": {
+          "code": 92,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "up_direction": {
+          "code": 210,
+          "default": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "validator": "is_not_null_vector",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "north_direction": {
+          "code": 12,
+          "default": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point2d",
+          "validator": "is_not_null_vector",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "scale_estimation_method": {
+          "code": 95,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": "intrange:0:5",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "user_scale_factor": {
+          "code": 141,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_not_zero",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "sea_level_correction": {
+          "code": 294,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "sea_level_elevation": {
+          "code": 142,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "coordinate_projection_radius": {
+          "code": 143,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "geo_rss_tag": {
+          "code": 302,
+          "default": "",
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "observation_from_tag": {
+          "code": 305,
+          "default": "",
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "observation_to_tag": {
+          "code": 306,
+          "default": "",
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "observation_coverage_tag": {
+          "code": 307,
+          "default": "",
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "90": "version",
+        "330": "block_record_handle",
+        "70": "coordinate_type",
+        "10": "design_point",
+        "11": "reference_point",
+        "40": "horizontal_unit_scale",
+        "91": "horizontal_units",
+        "41": "vertical_unit_scale",
+        "92": "vertical_units",
+        "210": "up_direction",
+        "12": "north_direction",
+        "95": "scale_estimation_method",
+        "141": "user_scale_factor",
+        "294": "sea_level_correction",
+        "142": "sea_level_elevation",
+        "143": "coordinate_projection_radius",
+        "302": "geo_rss_tag",
+        "305": "observation_from_tag",
+        "306": "observation_to_tag",
+        "307": "observation_coverage_tag"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbGeoData",
+          "attrs": [
+            "version",
+            "block_record_handle",
+            "coordinate_type",
+            "design_point",
+            "reference_point",
+            "horizontal_unit_scale",
+            "horizontal_units",
+            "vertical_unit_scale",
+            "vertical_units",
+            "up_direction",
+            "north_direction",
+            "scale_estimation_method",
+            "user_scale_factor",
+            "sea_level_correction",
+            "sea_level_elevation",
+            "coordinate_projection_radius",
+            "geo_rss_tag",
+            "observation_from_tag",
+            "observation_to_tag",
+            "observation_coverage_tag"
+          ]
+        }
+      ],
+      "text": null,
+      "dxfattribs": {},
+      "meshdata": {
+        "csd": "COORD_SYS",
+        "source": [
+          [
+            1,
+            2
+          ],
+          [
+            4,
+            5
+          ]
+        ],
+        "target": [
+          [
+            1,
+            2
+          ],
+          [
+            4,
+            5
+          ]
+        ],
+        "faces": []
+      },
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1024"
+        }
+      ]
     }
   ]
 }

@@ -2037,6 +2037,94 @@ def _dict_objects_cases():
     ]
 
 
+def _appid_tables_cases():
+    from ezdxf.entities.appid import acdb_appid, acdb_appid_group_codes
+
+    names = ["handle", "owner", "name", "flags"]
+    attrs = ["name", "flags"]
+    schema, mapping, _ = _tables_schema(
+        acdb_appid_group_codes, acdb_appid, names, attrs,
+    )
+    return [
+        _tables_case(
+            "appid", "APPID", "AcDbRegAppTableRecord", schema, mapping,
+            attrs,
+            {"dxfattribs": {"name": "TestApp"}},
+            [{"op": "attrs"}, {"op": "export", "writer_version": "AC1015"}],
+        ),
+    ]
+
+
+def _geodata_objects_cases():
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.geodata import acdb_geo_data, acdb_geo_data_group_codes
+
+    names = [
+        "handle", "owner", "version", "block_record_handle",
+        "coordinate_type", "design_point", "reference_point",
+        "horizontal_unit_scale", "horizontal_units", "vertical_unit_scale",
+        "vertical_units", "up_direction", "north_direction",
+        "scale_estimation_method", "user_scale_factor",
+        "sea_level_correction", "sea_level_elevation",
+        "coordinate_projection_radius", "geo_rss_tag",
+        "observation_from_tag", "observation_to_tag",
+        "observation_coverage_tag",
+    ]
+    attrs = [n for n in names if n not in ("handle", "owner")]
+    defs = DXFAttributes(base_class, acdb_geo_data)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        validator_name = None if validator is None else validator.__name__
+        if validator_name == "_validator":
+            validator_name = {
+                "coordinate_type": "intrange:0:4",
+                "scale_estimation_method": "intrange:0:5",
+            }.get(name, validator_name)
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": _freeze_tables_default(dxfattrib.default),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": validator_name,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    merged = {}
+    for code, name in acdb_geo_data_group_codes.items():
+        merged.setdefault(code, name)
+    return [
+        {
+            "id": "geodata-new",
+            "ty": "geodata",
+            "dxftype": "GEODATA",
+            "marker": "AcDbGeoData",
+            "schema": schema,
+            "mapping": {str(k): v for k, v in merged.items()},
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbGeoData", "attrs": attrs},
+            ],
+            "text": None,
+            "dxfattribs": {},
+            "meshdata": {
+                "csd": "COORD_SYS",
+                "source": [[1, 2], [4, 5]],
+                "target": [[1, 2], [4, 5]],
+                "faces": [],
+            },
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1024"}],
+        },
+    ]
+
+
 def _vport_tables_cases():
     from ezdxf.entities.vport import acdb_vport, acdb_vport_group_codes
 
@@ -2217,7 +2305,8 @@ CASES_TABLES = (
     + _blockrecord_tables_cases() + _ucs_tables_cases()
     + _vport_tables_cases() + _dimstyle_tables_cases()
     + _view_tables_cases() + _dict_objects_cases()
-    + _material_objects_cases()
+    + _material_objects_cases() + _appid_tables_cases()
+    + _geodata_objects_cases()
 )
 
 
