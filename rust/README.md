@@ -91,6 +91,10 @@ same cases; pytest asserts equality. No test logic is ever forked.
   boundary-path/seed side storage (polyline + line/arc edges, 91/97/98
   counts from storage, bulge-aware export, OCS path transform);
   ellipse/spline edges and pattern/gradient are out of scope.
+- The `mpolygon` runner arm reuses the HATCH side storage for MPOLYGON
+  (AcDbMPolygon scalars, 92/73/72 polyline order without 97 handles,
+  seed-free partition keeping 98 `n_seed_points` scalar, OCS path
+  transform); edge paths, pattern/gradient, and seeds are out of scope.
 - The `dimension` runner arm covers linear/aligned DIMENSION (bare
   dimtype subclass selection with the empty AcDbRotatedDimension
   marker, OCS/WCS split transform); other dimtypes, rendering, and

@@ -1017,6 +1017,100 @@ CASES_HATCH = [
 ]
 
 
+def _mpolygon_schema() -> dict:
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.dxfgfx import acdb_entity
+    from ezdxf.entities.mpolygon import acdb_mpolygon
+
+    names = [
+        "handle", "owner", "layer", "color", "linetype", "paperspace",
+        "material_handle", "lineweight", "ltscale", "invisible", "true_color",
+        "color_name", "transparency", "plotstyle_enum", "plotstyle_handle",
+        "shadow_mode", "visualstyle_handle", "version", "elevation",
+        "extrusion", "pattern_name", "solid_fill", "pattern_type",
+        "offset_vector", "degenerated_loops",
+    ]
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    mpolygon_attrs = [
+        "version", "elevation", "extrusion", "pattern_name", "solid_fill",
+        "pattern_type", "offset_vector", "degenerated_loops",
+    ]
+    defs = DXFAttributes(base_class, acdb_entity, acdb_mpolygon)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": (
+                [dxfattrib.default.x, dxfattrib.default.y, dxfattrib.default.z]
+                if hasattr(dxfattrib.default, "x")
+                else dxfattrib.default
+            ),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    from ezdxf.entities.dxfgfx import acdb_entity_group_codes
+    from ezdxf.entities.mpolygon import acdb_mpolygon_group_code
+    merged = {}
+    for m in (acdb_entity_group_codes, acdb_mpolygon_group_code):
+        for code, name in m.items():
+            merged.setdefault(code, name)
+    return schema, dict(merged), entity_attrs, mpolygon_attrs
+
+
+_MPOLYGON_SCHEMA, _MPOLYGON_MAPPING, _MPOLYGON_ENTITY_ATTRS, _MPOLYGON_ATTRS = _mpolygon_schema()
+
+
+def _mpolygon_case(id, dxfattribs, paths, steps):
+    return {
+        "id": id,
+        "ty": "mpolygon",
+        "dxftype": "MPOLYGON",
+        "schema": _MPOLYGON_SCHEMA,
+        "mapping": {str(k): v for k, v in _MPOLYGON_MAPPING.items()},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": _MPOLYGON_ENTITY_ATTRS},
+            {"marker": "AcDbMPolygon", "attrs": _MPOLYGON_ATTRS},
+        ],
+        "text": None,
+        "dxfattribs": dxfattribs,
+        "paths": paths,
+        "steps": steps,
+    }
+
+
+CASES_MPOLYGON = [
+    _mpolygon_case(
+        "load-polyline", {"pattern_name": "SOLID", "solid_fill": 1},
+        [{"kind": "polyline", "flags": 1, "closed": True,
+          "vertices": [[0, 0], [4, 0], [4, 3], [0, 3]]}],
+        [{"op": "attrs"}, {"op": "paths"}, {"op": "export", "writer_version": "AC1015"}],
+    ),
+    _mpolygon_case(
+        "transform-scale", {"pattern_name": "SOLID", "solid_fill": 1},
+        [{"kind": "polyline", "flags": 1, "closed": True,
+          "vertices": [[0, 0], [4, 0], [4, 3], [0, 3]]}],
+        [{"op": "transform", "matrix": [2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1]}],
+    ),
+]
+
+
 def _dimension_schema() -> dict:
     from ezdxf.entities.dxfentity import DXFAttributes, base_class
     from ezdxf.entities.dxfgfx import acdb_entity
@@ -2121,6 +2215,7 @@ def main() -> None:
     (fixtures / "spline.json").write_text(json.dumps({"cases": CASES_SPLINE}, indent=2) + "\n")
     (fixtures / "leader.json").write_text(json.dumps({"cases": CASES_LEADER}, indent=2) + "\n")
     (fixtures / "hatch.json").write_text(json.dumps({"cases": CASES_HATCH}, indent=2) + "\n")
+    (fixtures / "mpolygon.json").write_text(json.dumps({"cases": CASES_MPOLYGON}, indent=2) + "\n")
     (fixtures / "dimension.json").write_text(json.dumps({"cases": CASES_DIMENSION}, indent=2) + "\n")
     (fixtures / "polyline.json").write_text(json.dumps({"cases": CASES_POLYLINE}, indent=2) + "\n")
     (fixtures / "tolerance.json").write_text(json.dumps({"cases": CASES_TOLERANCE}, indent=2) + "\n")

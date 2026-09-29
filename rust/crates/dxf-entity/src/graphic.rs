@@ -1001,14 +1001,31 @@ fn hatch_str(v: &dxf_codec::tag::TagValue) -> String {
 pub fn hatch_partition(
     items: &[dxf_codec::text::CompiledItem],
 ) -> (Vec<dxf_codec::text::CompiledItem>, HatchData) {
+    hatch_partition_impl(items, true)
+}
+
+/// Partition AcDbMPolygon items into (scalars, paths). Same path layout
+/// as HATCH, but MPOLYGON has no seeds: group code 98 (`n_seed_points`)
+/// stays a scalar.
+pub fn mpolygon_partition(
+    items: &[dxf_codec::text::CompiledItem],
+) -> (Vec<dxf_codec::text::CompiledItem>, HatchData) {
+    hatch_partition_impl(items, false)
+}
+
+fn hatch_partition_impl(
+    items: &[dxf_codec::text::CompiledItem],
+    parse_seeds: bool,
+) -> (Vec<dxf_codec::text::CompiledItem>, HatchData) {
     use dxf_codec::text::CompiledItem;
     let mut scalars = Vec::new();
     let mut data = HatchData::default();
     let mut i = 0;
-    // Scalars run until the first path marker (92) or seeds marker (98).
+    // Scalars run until the first path marker (92); HATCH seeds (98)
+    // fold out of the tail below, MPOLYGON keeps 98 as a scalar.
     while i < items.len() {
         match &items[i] {
-            CompiledItem::Tag(t) if t.code == 92 || t.code == 98 => break,
+            CompiledItem::Tag(t) if t.code == 92 || (parse_seeds && t.code == 98) => break,
             _ => {
                 scalars.push(items[i].clone());
                 i += 1;
@@ -1039,11 +1056,11 @@ pub fn hatch_partition(
             }
         }
     }
-    // Tail scalars with seeds folded out.
+    // Tail scalars with seeds folded out (HATCH only).
     let mut j = i;
     while j < items.len() {
         match &items[j] {
-            CompiledItem::Tag(t) if t.code == 98 => {
+            CompiledItem::Tag(t) if parse_seeds && t.code == 98 => {
                 // 98 count, then 10/20 seed vertices.
                 j += 1;
                 let mut pending_x: Option<f64> = None;
@@ -1338,6 +1355,66 @@ pub fn hatch_paths_to_tags(data: &HatchData) -> Vec<serde_json::Value> {
                 out.push(tag(97, TagValue::Int(handles.len() as i64)));
                 for h in handles {
                     out.push(tag(330, TagValue::Str(h.clone())));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Mirrors `BoundaryPaths.export_dxf` for MPOLYGON: 91 count then each
+/// polyline path as 92, 73 (closed), 72 (has_bulge), 93, vertices.
+/// Unlike HATCH there are no 97/330 source handles.
+pub fn mpolygon_paths_to_tags(data: &HatchData) -> Vec<serde_json::Value> {
+    use dxf_codec::tag::{DxfTag, TagValue};
+    use dxf_codec::text::CompiledItem;
+    let tag = |code: i32, v: TagValue| CompiledItem::Tag(DxfTag::new(code, v)).to_json();
+    let mut out = vec![tag(91, TagValue::Int(data.paths.len() as i64))];
+    for path in &data.paths {
+        match path {
+            HatchPath::Polyline { flags, closed, vertices, .. } => {
+                let has_bulge = vertices.iter().any(|(_, _, b)| *b != 0.0);
+                out.push(tag(92, TagValue::Int(*flags)));
+                out.push(tag(73, TagValue::Int(*closed as i64)));
+                out.push(tag(72, TagValue::Int(has_bulge as i64)));
+                out.push(tag(93, TagValue::Int(vertices.len() as i64)));
+                for (x, y, b) in vertices {
+                    out.push(tag(10, TagValue::Float(*x)));
+                    out.push(tag(20, TagValue::Float(*y)));
+                    if has_bulge {
+                        out.push(tag(42, TagValue::Float(*b)));
+                    }
+                }
+            }
+            // Edge paths hit the preprocess_export gate (out of scope);
+            // encode them HATCH-style without handles as a fallback.
+            HatchPath::Edge { flags, edges, .. } => {
+                out.push(tag(92, TagValue::Int(*flags)));
+                out.push(tag(93, TagValue::Int(edges.len() as i64)));
+                for edge in edges {
+                    match edge {
+                        HatchEdge::Line { start, end } => {
+                            out.push(tag(72, TagValue::Int(1)));
+                            out.push(tag(10, TagValue::Float(start.0)));
+                            out.push(tag(20, TagValue::Float(start.1)));
+                            out.push(tag(11, TagValue::Float(end.0)));
+                            out.push(tag(21, TagValue::Float(end.1)));
+                        }
+                        HatchEdge::Arc { center, radius, start, end, ccw } => {
+                            out.push(tag(72, TagValue::Int(2)));
+                            out.push(tag(10, TagValue::Float(center.0)));
+                            out.push(tag(20, TagValue::Float(center.1)));
+                            out.push(tag(40, TagValue::Float(*radius)));
+                            let (s, e) = if *ccw {
+                                (*start, *end)
+                            } else {
+                                (360.0 - end, 360.0 - start)
+                            };
+                            out.push(tag(50, TagValue::Float(s)));
+                            out.push(tag(51, TagValue::Float(e)));
+                            out.push(tag(73, TagValue::Int(*ccw as i64)));
+                        }
+                    }
                 }
             }
         }
