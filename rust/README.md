@@ -105,6 +105,9 @@ same cases; pytest asserts equality. No test logic is ever forked.
   (11-split groups, 74/41 + 75/42 param runs, callback 72 count, 2-
   vertex export gate); geometry-regenerating transform is out of
   scope.
+- The `helix` runner arm reuses the SPLINE side storage plus the
+  AcDbHelix subclass (colliding 42/12 codes re-read with helix names,
+  WCS axis/radius transform).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT
