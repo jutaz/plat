@@ -1,0 +1,363 @@
+{
+  "cases": [
+    {
+      "id": "new-defaults",
+      "ty": "sun",
+      "dxftype": "SUN",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "version": {
+          "code": 90,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "status": {
+          "code": 290,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "color": {
+          "code": 63,
+          "default": 7,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_aci_color",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "true_color": {
+          "code": 421,
+          "default": 16777215,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "intensity": {
+          "code": 40,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "shadows": {
+          "code": 291,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "julian_day": {
+          "code": 91,
+          "default": 2456922,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "time": {
+          "code": 92,
+          "default": 43200,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "daylight_savings_time": {
+          "code": 292,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "shadow_type": {
+          "code": 70,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "shadow_map_size": {
+          "code": 71,
+          "default": 256,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "shadow_softness": {
+          "code": 280,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "90": "version",
+        "290": "status",
+        "63": "color",
+        "421": "true_color",
+        "40": "intensity",
+        "291": "shadows",
+        "91": "julian_day",
+        "92": "time",
+        "292": "daylight_savings_time",
+        "70": "shadow_type",
+        "71": "shadow_map_size",
+        "280": "shadow_softness"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbSun",
+          "attrs": [
+            "version",
+            "status",
+            "color",
+            "true_color",
+            "intensity",
+            "shadows",
+            "julian_day",
+            "time",
+            "daylight_savings_time",
+            "shadow_type",
+            "shadow_map_size",
+            "shadow_softness"
+          ]
+        }
+      ],
+      "text": null,
+      "dxfattribs": {},
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ]
+    },
+    {
+      "id": "below-gate",
+      "ty": "sun",
+      "dxftype": "SUN",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "version": {
+          "code": 90,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "status": {
+          "code": 290,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "color": {
+          "code": 63,
+          "default": 7,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_aci_color",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "true_color": {
+          "code": 421,
+          "default": 16777215,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "intensity": {
+          "code": 40,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "shadows": {
+          "code": 291,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "julian_day": {
+          "code": 91,
+          "default": 2456922,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "time": {
+          "code": 92,
+          "default": 43200,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "daylight_savings_time": {
+          "code": 292,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "shadow_type": {
+          "code": 70,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "shadow_map_size": {
+          "code": 71,
+          "default": 256,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "shadow_softness": {
+          "code": 280,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "90": "version",
+        "290": "status",
+        "63": "color",
+        "421": "true_color",
+        "40": "intensity",
+        "291": "shadows",
+        "91": "julian_day",
+        "92": "time",
+        "292": "daylight_savings_time",
+        "70": "shadow_type",
+        "71": "shadow_map_size",
+        "280": "shadow_softness"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbSun",
+          "attrs": [
+            "version",
+            "status",
+            "color",
+            "true_color",
+            "intensity",
+            "shadows",
+            "julian_day",
+            "time",
+            "daylight_savings_time",
+            "shadow_type",
+            "shadow_map_size",
+            "shadow_softness"
+          ]
+        }
+      ],
+      "text": null,
+      "dxfattribs": {},
+      "steps": [
+        {
+          "op": "export",
+          "writer_version": "AC1015"
+        }
+      ]
+    }
+  ]
+}

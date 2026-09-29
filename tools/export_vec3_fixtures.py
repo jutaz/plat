@@ -1706,6 +1706,81 @@ CASES_LIGHT = [
 ]
 
 
+def _sun_schema() -> dict:
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.sun import acdb_sun
+
+    names = [
+        "handle", "owner", "version", "status", "color", "true_color",
+        "intensity", "shadows", "julian_day", "time",
+        "daylight_savings_time", "shadow_type", "shadow_map_size",
+        "shadow_softness",
+    ]
+    sun_attrs = [
+        "version", "status", "color", "true_color", "intensity",
+        "shadows", "julian_day", "time", "daylight_savings_time",
+        "shadow_type", "shadow_map_size", "shadow_softness",
+    ]
+    defs = DXFAttributes(base_class, acdb_sun)
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {
+            "_return_default": "default",
+            "fix_lineweight": "lineweight",
+        }.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": dxfattrib.default,
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": None if validator is None else validator.__name__,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    from ezdxf.entities.sun import acdb_sun_group_codes
+    merged = {}
+    for m in (acdb_sun_group_codes,):
+        for code, name in m.items():
+            merged.setdefault(code, name)
+    return schema, dict(merged), sun_attrs
+
+
+_SUN_SCHEMA, _SUN_MAPPING, _SUN_ATTRS = _sun_schema()
+
+
+def _sun_case(id, dxfattribs, steps):
+    return {
+        "id": id,
+        "ty": "sun",
+        "dxftype": "SUN",
+        "schema": _SUN_SCHEMA,
+        "mapping": {str(k): v for k, v in _SUN_MAPPING.items()},
+        "subclasses": [
+            {"marker": None, "attrs": []},
+            {"marker": "AcDbSun", "attrs": _SUN_ATTRS},
+        ],
+        "text": None,
+        "dxfattribs": dxfattribs,
+        "steps": steps,
+    }
+
+
+CASES_SUN = [
+    _sun_case(
+        "new-defaults", {},
+        [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+    ),
+    _sun_case(
+        "below-gate", {},
+        [{"op": "export", "writer_version": "AC1015"}],
+    ),
+]
+
+
 def _image_schema() -> dict:
     from ezdxf.entities.dxfentity import DXFAttributes, base_class
     from ezdxf.entities.dxfgfx import acdb_entity
@@ -2413,6 +2488,7 @@ def main() -> None:
     (fixtures / "mline.json").write_text(json.dumps({"cases": CASES_MLINE}, indent=2) + "\n")
     (fixtures / "helix.json").write_text(json.dumps({"cases": CASES_HELIX}, indent=2) + "\n")
     (fixtures / "light.json").write_text(json.dumps({"cases": CASES_LIGHT}, indent=2) + "\n")
+    (fixtures / "sun.json").write_text(json.dumps({"cases": CASES_SUN}, indent=2) + "\n")
     (fixtures / "image.json").write_text(json.dumps({"cases": CASES_IMAGE}, indent=2) + "\n")
     (fixtures / "wipeout.json").write_text(json.dumps({"cases": CASES_WIPEOUT}, indent=2) + "\n")
     (fixtures / "underlay.json").write_text(json.dumps({"cases": CASES_UNDERLAY}, indent=2) + "\n")

@@ -112,6 +112,7 @@ fn run_case(case: &Value) -> Value {
         "tolerance" => run_line_case(case, run_tolerance_step),
         "mline" => run_mline_case(case),
         "light" => run_line_case(case, run_light_step),
+        "sun" => run_line_case(case, run_sun_step),
         "image" => run_image_case(case),
         "wipeout" => run_image_case(case),
         "underlay" => run_underlay_case(case),
@@ -2116,6 +2117,54 @@ fn run_light_step(
                 }))
             }
             _ => Err(format!("unknown light op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_sun_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "version": get("version")?,
+                    "status": get("status")?,
+                    "color": get("color")?,
+                    "true_color": get("true_color")?,
+                    "intensity": get("intensity")?,
+                    "shadows": get("shadows")?,
+                    "julian_day": get("julian_day")?,
+                    "time": get("time")?,
+                    "daylight_savings_time": get("daylight_savings_time")?,
+                    "shadow_type": get("shadow_type")?,
+                    "shadow_map_size": get("shadow_map_size")?,
+                    "shadow_softness": get("shadow_softness")?,
+                }))
+            }
+            "export" => {
+                // SUN is a DXFObject: the generic export with
+                // defs [base, AcDbSun] already writes the object head
+                // (0/handle/330-owner, no AcDbEntity block) and the
+                // payload subclass order is authoritative. The R2007
+                // gate lives in Entity::min_version.
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown sun op: {op}")),
         }
     })();
     match outcome {

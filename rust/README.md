@@ -114,6 +114,10 @@ same cases; pytest asserts equality. No test logic is ever forked.
   WCS axis/radius transform).
 - The `light` runner arm covers LIGHT (AcDbLight layout, WCS
   location/target transform).
+- The `sun` runner arm covers SUN (AcDbSun flat scalars as a
+  DXFObject: 0/handle/330-owner head with no AcDbEntity block,
+  R2007 minimum version gate); transform is out of scope (the
+  oracle has none).
 - The `image` runner arm carries the 14/24 clipping boundary in side
   storage (callback 91 count, WCS insert/direction transform); the
   shared export path distinguishes point2d (2 components) via a new
