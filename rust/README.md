@@ -108,6 +108,8 @@ same cases; pytest asserts equality. No test logic is ever forked.
 - The `helix` runner arm reuses the SPLINE side storage plus the
   AcDbHelix subclass (colliding 42/12 codes re-read with helix names,
   WCS axis/radius transform).
+- The `light` runner arm covers LIGHT (AcDbLight layout, WCS
+  location/target transform).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

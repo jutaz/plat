@@ -110,6 +110,7 @@ fn run_case(case: &Value) -> Value {
         "polyline" => run_polyline_case(case),
         "tolerance" => run_line_case(case, run_tolerance_step),
         "mline" => run_mline_case(case),
+        "light" => run_line_case(case, run_light_step),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -1888,6 +1889,63 @@ fn run_helix_step(
                 }))
             }
             _ => Err(format!("unknown helix op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_light_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "name": get("name")?,
+                    "type": get("type")?,
+                    "intensity": get("intensity")?,
+                    "location": get("location")?,
+                    "target": get("target")?,
+                    "hotspot_angle": if entity.ns.hasattr("hotspot_angle") {
+                        get("hotspot_angle")?
+                    } else {
+                        Value::Null
+                    },
+                }))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            "transform" => {
+                let m = Matrix44::from_slice(
+                    &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
+                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                )
+                .map_err(|e| e.to_string())?;
+                for name in ["location", "target"] {
+                    let v = json_vec(&entity.ns.attr(name).map_err(|e| e.to_string())?);
+                    let t = m.transform(v.x, v.y, v.z);
+                    entity.ns.unprotected_set(name, json!([t[0], t[1], t[2]]));
+                }
+                Ok(json!({
+                    "location": entity.ns.attr("location").unwrap_or(Value::Null),
+                    "target": entity.ns.attr("target").unwrap_or(Value::Null),
+                }))
+            }
+            _ => Err(format!("unknown light op: {op}")),
         }
     })();
     match outcome {

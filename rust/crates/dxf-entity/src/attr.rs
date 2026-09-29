@@ -30,6 +30,7 @@ pub enum ValidatorKind {
     LineSpaceStyle2,
     AttachPoint10,
     SmoothType,
+    LightType,
     NotNegative,
     ValidRatio,
     GreaterZero,
@@ -54,6 +55,7 @@ impl ValidatorKind {
             "is_valid_block_name" => Some(Self::BlockName),
             "attribtype:1,2,4" => Some(Self::AttribType),
             "valign:0:10" => Some(Self::AttachPoint10),
+            "lighttype:1:4" => Some(Self::LightType),
             "linespace2:1:3" => Some(Self::LineSpaceStyle2),
             "smooth:0,5,6,8" => Some(Self::SmoothType),
             "attach:1:10" => Some(Self::AttachPoint),
@@ -109,6 +111,8 @@ impl ValidatorKind {
             Self::LineSpaceStyle2 => v::is_in_integer_range(value, 1, 3),
             // is_one_of({0, 5, 6, 8}) for POLYLINE smooth_type.
             Self::SmoothType => Ok(v::is_one_of(value, &[0, 5, 6, 8])),
+            // is_in_integer_range(1, 4) for LIGHT type.
+            Self::LightType => v::is_in_integer_range(value, 1, 4),
             // is_not_negative / is_greater_or_equal_zero: v >= 0.
             Self::NotNegative => v::is_not_negative(value),
             Self::NotNullVector => match value {

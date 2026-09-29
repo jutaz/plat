@@ -206,6 +206,7 @@ impl Entity {
             "LWPOLYLINE" => "AC1015",
             "ELLIPSE" | "XLINE" | "RAY" => "AC1015",
             "TOLERANCE" => "AC1015",
+            "LIGHT" => "AC1021",
             _ => DXF12,
         }
     }
