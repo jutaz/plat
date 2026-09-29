@@ -1904,8 +1904,103 @@ def _style_tables_cases():
     ]
 
 
+def _freeze_tables_default(value):
+    if hasattr(value, "x") and hasattr(value, "y"):
+        parts = [value.x, value.y]
+        if hasattr(value, "z"):
+            parts.append(value.z)
+        return parts
+    return value
+
+
+def _blockrecord_tables_cases():
+    from ezdxf.entities.blockrecord import (
+        acdb_blockrec,
+        acdb_blockrec_group_codes,
+    )
+
+    names = [
+        "handle", "owner", "name", "layout", "explode", "scale", "units",
+    ]
+    # Oracle export order: name, layout, units, explode, scale.
+    attrs = ["name", "layout", "units", "explode", "scale"]
+    schema, mapping, _ = _tables_schema(
+        acdb_blockrec_group_codes, acdb_blockrec, names, attrs,
+    )
+    schema["units"]["validator"] = "intrange:0:25"
+    return [
+        _tables_case(
+            "blockrecord", "BLOCK_RECORD", "AcDbBlockTableRecord",
+            schema, mapping, attrs,
+            {"dxfattribs": {"name": "MyBlock", "units": 4}},
+            [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        ),
+    ]
+
+
+def _ucs_tables_cases():
+    from ezdxf.entities.ucs import acdb_ucs, acdb_ucs_group_codes
+
+    names = ["handle", "owner", "name", "flags", "origin", "xaxis", "yaxis"]
+    attrs = ["name", "flags", "origin", "xaxis", "yaxis"]
+    schema, mapping, _ = _tables_schema(
+        acdb_ucs_group_codes, acdb_ucs, names, attrs,
+    )
+    for key in ("origin", "xaxis", "yaxis"):
+        schema[key]["default"] = _freeze_tables_default(schema[key]["default"])
+    return [
+        _tables_case(
+            "ucs", "UCS", "AcDbUCSTableRecord", schema, mapping, attrs,
+            {"dxfattribs": {"name": "Test", "origin": [1, 2, 3]}},
+            [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        ),
+    ]
+
+
+def _vport_tables_cases():
+    from ezdxf.entities.vport import acdb_vport, acdb_vport_group_codes
+
+    names = [
+        "handle", "owner", "name", "flags", "lower_left", "upper_right",
+        "center", "snap_base", "snap_spacing", "grid_spacing", "direction",
+        "target", "height", "aspect_ratio", "focal_length",
+        "front_clipping", "back_clipping", "snap_rotation", "view_twist",
+        "view_mode", "circle_sides", "fast_zoom", "ucs_icon", "snap_on",
+        "grid_on", "snap_style", "snap_isopair", "plot_style_sheet",
+        "render_mode", "ucs_vp", "ucs_origin", "ucs_xaxis", "ucs_yaxis",
+        "ucs_handle", "base_ucs_handle", "ucs_ortho_type", "elevation",
+        "unknown1", "shade_plot_setting", "major_grid_lines",
+        "background_handle", "shade_plot_handle", "visual_style_handle",
+        "default_lighting_on", "default_lighting_type", "brightness",
+        "contrast", "ambient_color_aci", "ambient_true_color",
+        "ambient_color_name", "sun_handle",
+    ]
+    # Oracle export order: sun_handle loads but is never exported.
+    attrs = [name for name in names if name not in ("handle", "owner", "sun_handle")]
+    schema, mapping, _ = _tables_schema(
+        acdb_vport_group_codes, acdb_vport, names, attrs,
+    )
+    schema["render_mode"]["validator"] = "intrange:0:7"
+    schema["ucs_ortho_type"]["validator"] = "intrange:0:7"
+    for key in (
+        "lower_left", "upper_right", "center", "snap_base",
+        "snap_spacing", "grid_spacing", "direction", "target",
+    ):
+        schema[key]["default"] = _freeze_tables_default(schema[key]["default"])
+    return [
+        _tables_case(
+            "vport", "VPORT", "AcDbViewportTableRecord", schema, mapping,
+            attrs,
+            {"dxfattribs": {"name": "Test"}},
+            [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        ),
+    ]
+
+
 CASES_TABLES = (
     _layer_tables_cases() + _ltype_tables_cases() + _style_tables_cases()
+    + _blockrecord_tables_cases() + _ucs_tables_cases()
+    + _vport_tables_cases()
 )
 
 

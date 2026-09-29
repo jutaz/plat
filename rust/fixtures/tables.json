@@ -422,6 +422,863 @@
         "name": "Test",
         "font": "arial.ttf"
       }
+    },
+    {
+      "id": "blockrecord-new",
+      "ty": "blockrecord",
+      "dxftype": "BLOCK_RECORD",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "name": {
+          "code": 2,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_block_name",
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "layout": {
+          "code": 340,
+          "default": "0",
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "explode": {
+          "code": 280,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1021"
+        },
+        "scale": {
+          "code": 281,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1021"
+        },
+        "units": {
+          "code": 70,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": "intrange:0:25",
+          "fixer": "default",
+          "dxfversion": "AC1021"
+        }
+      },
+      "mapping": {
+        "2": "name",
+        "340": "layout",
+        "280": "explode",
+        "281": "scale",
+        "70": "units"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbSymbolTableRecord",
+          "attrs": []
+        },
+        {
+          "marker": "AcDbBlockTableRecord",
+          "attrs": [
+            "name",
+            "layout",
+            "units",
+            "explode",
+            "scale"
+          ]
+        }
+      ],
+      "text": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ],
+      "dxfattribs": {
+        "name": "MyBlock",
+        "units": 4
+      }
+    },
+    {
+      "id": "ucs-new",
+      "ty": "ucs",
+      "dxftype": "UCS",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "name": {
+          "code": 2,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_table_name",
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "flags": {
+          "code": 70,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "origin": {
+          "code": 10,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "xaxis": {
+          "code": 11,
+          "default": [
+            1.0,
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "validator": "is_not_null_vector",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "yaxis": {
+          "code": 12,
+          "default": [
+            0.0,
+            1.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "validator": "is_not_null_vector",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "2": "name",
+        "70": "flags",
+        "10": "origin",
+        "11": "xaxis",
+        "12": "yaxis"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbSymbolTableRecord",
+          "attrs": []
+        },
+        {
+          "marker": "AcDbUCSTableRecord",
+          "attrs": [
+            "name",
+            "flags",
+            "origin",
+            "xaxis",
+            "yaxis"
+          ]
+        }
+      ],
+      "text": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ],
+      "dxfattribs": {
+        "name": "Test",
+        "origin": [
+          1,
+          2,
+          3
+        ]
+      }
+    },
+    {
+      "id": "vport-new",
+      "ty": "vport",
+      "dxftype": "VPORT",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "name": {
+          "code": 2,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_valid_vport_name",
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "flags": {
+          "code": 70,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "lower_left": {
+          "code": 10,
+          "default": [
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point2d",
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "upper_right": {
+          "code": 11,
+          "default": [
+            1.0,
+            1.0
+          ],
+          "optional": false,
+          "xtype": "point2d",
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "center": {
+          "code": 12,
+          "default": [
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point2d",
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "snap_base": {
+          "code": 13,
+          "default": [
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point2d",
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "snap_spacing": {
+          "code": 14,
+          "default": [
+            0.5,
+            0.5
+          ],
+          "optional": false,
+          "xtype": "point2d",
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "grid_spacing": {
+          "code": 15,
+          "default": [
+            0.5,
+            0.5
+          ],
+          "optional": false,
+          "xtype": "point2d",
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "direction": {
+          "code": 16,
+          "default": [
+            0.0,
+            0.0,
+            1.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "validator": "is_not_null_vector",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "target": {
+          "code": 17,
+          "default": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "optional": false,
+          "xtype": "point3d",
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "height": {
+          "code": 40,
+          "default": 1000,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "aspect_ratio": {
+          "code": 41,
+          "default": 1.34,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "focal_length": {
+          "code": 42,
+          "default": 50,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "front_clipping": {
+          "code": 43,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "back_clipping": {
+          "code": 44,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "snap_rotation": {
+          "code": 50,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "view_twist": {
+          "code": 51,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "view_mode": {
+          "code": 71,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "circle_sides": {
+          "code": 72,
+          "default": 1000,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "fast_zoom": {
+          "code": 73,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "ucs_icon": {
+          "code": 74,
+          "default": 3,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "snap_on": {
+          "code": 75,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "grid_on": {
+          "code": 76,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "snap_style": {
+          "code": 77,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "snap_isopair": {
+          "code": 78,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "plot_style_sheet": {
+          "code": 1,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "render_mode": {
+          "code": 281,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": "intrange:0:7",
+          "fixer": "default",
+          "dxfversion": "AC1015"
+        },
+        "ucs_vp": {
+          "code": 65,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1015"
+        },
+        "ucs_origin": {
+          "code": 110,
+          "default": null,
+          "optional": false,
+          "xtype": "point3d",
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1015"
+        },
+        "ucs_xaxis": {
+          "code": 111,
+          "default": null,
+          "optional": false,
+          "xtype": "point3d",
+          "validator": "is_not_null_vector",
+          "fixer": null,
+          "dxfversion": "AC1015"
+        },
+        "ucs_yaxis": {
+          "code": 112,
+          "default": null,
+          "optional": false,
+          "xtype": "point3d",
+          "validator": "is_not_null_vector",
+          "fixer": null,
+          "dxfversion": "AC1015"
+        },
+        "ucs_handle": {
+          "code": 345,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1015"
+        },
+        "base_ucs_handle": {
+          "code": 346,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1015"
+        },
+        "ucs_ortho_type": {
+          "code": 79,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": "intrange:0:7",
+          "fixer": null,
+          "dxfversion": "AC1015"
+        },
+        "elevation": {
+          "code": 146,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1015"
+        },
+        "unknown1": {
+          "code": 60,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1015"
+        },
+        "shade_plot_setting": {
+          "code": 170,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "major_grid_lines": {
+          "code": 61,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "background_handle": {
+          "code": 332,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "shade_plot_handle": {
+          "code": 333,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "visual_style_handle": {
+          "code": 348,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "default_lighting_on": {
+          "code": 292,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "default_lighting_type": {
+          "code": 282,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": null,
+          "dxfversion": "AC1021"
+        },
+        "brightness": {
+          "code": 141,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1015"
+        },
+        "contrast": {
+          "code": 142,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1015"
+        },
+        "ambient_color_aci": {
+          "code": 63,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1015"
+        },
+        "ambient_true_color": {
+          "code": 421,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1015"
+        },
+        "ambient_color_name": {
+          "code": 431,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1015"
+        },
+        "sun_handle": {
+          "code": 361,
+          "default": null,
+          "optional": true,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1021"
+        }
+      },
+      "mapping": {
+        "2": "name",
+        "70": "flags",
+        "10": "lower_left",
+        "11": "upper_right",
+        "12": "center",
+        "13": "snap_base",
+        "14": "snap_spacing",
+        "15": "grid_spacing",
+        "16": "direction",
+        "17": "target",
+        "40": "height",
+        "41": "aspect_ratio",
+        "42": "focal_length",
+        "43": "front_clipping",
+        "44": "back_clipping",
+        "50": "snap_rotation",
+        "51": "view_twist",
+        "71": "view_mode",
+        "72": "circle_sides",
+        "73": "fast_zoom",
+        "74": "ucs_icon",
+        "75": "snap_on",
+        "76": "grid_on",
+        "77": "snap_style",
+        "78": "snap_isopair",
+        "1": "plot_style_sheet",
+        "281": "render_mode",
+        "65": "ucs_vp",
+        "110": "ucs_origin",
+        "111": "ucs_xaxis",
+        "112": "ucs_yaxis",
+        "345": "ucs_handle",
+        "346": "base_ucs_handle",
+        "79": "ucs_ortho_type",
+        "146": "elevation",
+        "60": "unknown1",
+        "170": "shade_plot_setting",
+        "61": "major_grid_lines",
+        "332": "background_handle",
+        "333": "shade_plot_handle",
+        "348": "visual_style_handle",
+        "292": "default_lighting_on",
+        "282": "default_lighting_type",
+        "141": "brightness",
+        "142": "contrast",
+        "63": "ambient_color_aci",
+        "421": "ambient_true_color",
+        "431": "ambient_color_name",
+        "361": "sun_handle"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbSymbolTableRecord",
+          "attrs": []
+        },
+        {
+          "marker": "AcDbViewportTableRecord",
+          "attrs": [
+            "name",
+            "flags",
+            "lower_left",
+            "upper_right",
+            "center",
+            "snap_base",
+            "snap_spacing",
+            "grid_spacing",
+            "direction",
+            "target",
+            "height",
+            "aspect_ratio",
+            "focal_length",
+            "front_clipping",
+            "back_clipping",
+            "snap_rotation",
+            "view_twist",
+            "view_mode",
+            "circle_sides",
+            "fast_zoom",
+            "ucs_icon",
+            "snap_on",
+            "grid_on",
+            "snap_style",
+            "snap_isopair",
+            "plot_style_sheet",
+            "render_mode",
+            "ucs_vp",
+            "ucs_origin",
+            "ucs_xaxis",
+            "ucs_yaxis",
+            "ucs_handle",
+            "base_ucs_handle",
+            "ucs_ortho_type",
+            "elevation",
+            "unknown1",
+            "shade_plot_setting",
+            "major_grid_lines",
+            "background_handle",
+            "shade_plot_handle",
+            "visual_style_handle",
+            "default_lighting_on",
+            "default_lighting_type",
+            "brightness",
+            "contrast",
+            "ambient_color_aci",
+            "ambient_true_color",
+            "ambient_color_name"
+          ]
+        }
+      ],
+      "text": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ],
+      "dxfattribs": {
+        "name": "Test"
+      }
     }
   ]
 }

@@ -115,6 +115,9 @@ fn run_case(case: &Value) -> Value {
         "sun" => run_line_case(case, run_sun_step),
         "layer" => run_line_case(case, run_layer_step),
         "textstyle" => run_line_case(case, run_style_step),
+        "blockrecord" => run_line_case(case, run_blockrecord_step),
+        "ucs" => run_line_case(case, run_ucs_step),
+        "vport" => run_line_case(case, run_vport_step),
         "ltype" => run_ltype_case(case),
         "image" => run_image_case(case),
         "wipeout" => run_image_case(case),
@@ -2255,6 +2258,161 @@ fn run_style_step(
                     .map(Value::Array)
             }
             _ => Err(format!("unknown textstyle op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_blockrecord_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "name": get("name")?,
+                    "layout": get("layout")?,
+                    "units": get("units")?,
+                    "explode": get("explode")?,
+                    "scale": get("scale")?,
+                }))
+            }
+            "export" => {
+                // BLOCK_RECORD rides the same TABLES-section head as
+                // LAYER, but the oracle raises DXFInternalEzdxfError
+                // for R12 (BLOCK_RECORDs do not exist there).
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                if writer_version <= pipeline::DXF12 {
+                    return Err("DXFInternalEzdxfError".to_string());
+                }
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown blockrecord op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_ucs_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                Ok(json!({
+                    "name": get("name")?,
+                    "flags": get("flags")?,
+                    "origin": get("origin")?,
+                    "xaxis": get("xaxis")?,
+                    "yaxis": get("yaxis")?,
+                }))
+            }
+            "export" => {
+                // UCS rides the same TABLES-section head as LAYER; R12
+                // drops both subclass markers like the oracle.
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown ucs op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+/// The namespace stores every point with 3 components; the oracle keeps
+/// Vec2 for 2D points, so the VPORT view truncates those to 2.
+fn pt2_of(value: &Value) -> Value {
+    match value.as_array() {
+        Some(coords) if coords.len() >= 2 => Value::Array(coords[..2].to_vec()),
+        _ => value.clone(),
+    }
+}
+
+fn run_vport_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                // 50 keys overflow the json! macro recursion limit, so
+                // the view is built as a map (order is irrelevant: the
+                // bridge compares objects, not text).
+                let get = |key: &str| entity.ns.attr(key).map_err(|e| e.to_string());
+                let mut view = serde_json::Map::with_capacity(50);
+                for key in [
+                    "name", "flags", "direction", "target", "height",
+                    "aspect_ratio", "focal_length", "front_clipping",
+                    "back_clipping", "snap_rotation", "view_twist",
+                    "view_mode", "circle_sides", "fast_zoom", "ucs_icon",
+                    "snap_on", "grid_on", "snap_style", "snap_isopair",
+                    "render_mode", "ucs_vp", "elevation",
+                ] {
+                    view.insert(key.to_string(), get(key)?);
+                }
+                for key in [
+                    "lower_left", "upper_right", "center", "snap_base",
+                    "snap_spacing", "grid_spacing",
+                ] {
+                    view.insert(key.to_string(), pt2_of(&get(key)?));
+                }
+                for key in [
+                    "plot_style_sheet", "ucs_origin", "ucs_xaxis",
+                    "ucs_yaxis", "ucs_handle", "base_ucs_handle",
+                    "ucs_ortho_type", "unknown1", "shade_plot_setting",
+                    "major_grid_lines", "background_handle",
+                    "shade_plot_handle", "visual_style_handle",
+                    "default_lighting_on", "default_lighting_type",
+                    "brightness", "contrast", "ambient_color_aci",
+                    "ambient_true_color", "ambient_color_name",
+                    "sun_handle",
+                ] {
+                    view.insert(key.to_string(), opt_attr(entity, key));
+                }
+                Ok(Value::Object(view))
+            }
+            "export" => {
+                // VPORT rides the same TABLES-section head as LAYER.
+                // sun_handle loads but is never exported (it is not in
+                // the payload attrs, mirroring the oracle order).
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown vport op: {op}")),
         }
     })();
     match outcome {

@@ -127,6 +127,17 @@ same cases; pytest asserts equality. No test logic is ever forked.
   `is_valid_layer_color_index`/`fix_layer_color` and
   `is_valid_layer_lineweight`/`fix_layer_lineweight`; complex
   linetypes and document paths are out of scope.
+- The `blockrecord`/`ucs`/`vport` runner arms cover BLOCK_RECORD/UCS/
+  VPORT table entries through `run_line_case` with the same TABLES-
+  section head: BLOCK_RECORD reuses `BlockName` with the oracle export
+  order (name, layout, units, explode, scale) and raises
+  `DXFInternalEzdxfError` for R12; UCS drops both subclass markers at
+  R12; VPORT carries the 49-attr `AcDbViewportTableRecord` layout with
+  2D points truncated to 2 components in the view while `sun_handle`
+  loads but is never exported. `dxf-codec::validate` grew
+  `is_valid_vport_name` (`*Active`-only `*` rule) and `attr.rs` maps
+  `intrange:0:25`; BLOCK_RECORD contents and document paths are out
+  of scope.
 - The `image` runner arm carries the 14/24 clipping boundary in side
   storage (callback 91 count, WCS insert/direction transform); the
   shared export path distinguishes point2d (2 components) via a new

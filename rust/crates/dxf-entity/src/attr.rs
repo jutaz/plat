@@ -20,6 +20,7 @@ pub enum ValidatorKind {
     Positive,
     Transparency,
     NotNullVector,
+    VportName,
     NotZero,
     BlockName,
     AttribType,
@@ -44,6 +45,7 @@ pub enum ValidatorKind {
     FadeRange,
     IntRange07,
     IntRange04,
+    IntRange025,
     LayerColor,
     LayerLineweight,
 }
@@ -61,6 +63,7 @@ impl ValidatorKind {
             "is_not_null_vector" => Some(Self::NotNullVector),
             "is_not_zero" => Some(Self::NotZero),
             "is_valid_block_name" => Some(Self::BlockName),
+            "is_valid_vport_name" => Some(Self::VportName),
             "attribtype:1,2,4" => Some(Self::AttribType),
             "valign:0:10" => Some(Self::AttachPoint10),
             "lighttype:1:4" => Some(Self::LightType),
@@ -85,6 +88,7 @@ impl ValidatorKind {
             "intrange:0:81" => Some(Self::FadeRange),
             "intrange:0:7" => Some(Self::IntRange07),
             "intrange:0:4" => Some(Self::IntRange04),
+            "intrange:0:25" => Some(Self::IntRange025),
             "is_valid_layer_color_index" => Some(Self::LayerColor),
             "is_valid_layer_lineweight" => Some(Self::LayerLineweight),
             _ => None,
@@ -113,6 +117,7 @@ impl ValidatorKind {
             Self::OneLineText => v::is_valid_one_line_text(value),
             Self::NotZero => v::is_not_zero(value),
             Self::BlockName => v::is_valid_block_name(value),
+            Self::VportName => v::is_valid_vport_name(value),
             // is_one_of({1, 2, 4}) for attribute_type.
             Self::AttribType => Ok(v::is_one_of(value, &[1, 2, 4])),
             // is_in_integer_range(1, 10) for attachment_point.
@@ -143,6 +148,8 @@ impl ValidatorKind {
             Self::IntRange07 => v::is_in_integer_range(value, 0, 7),
             // is_in_integer_range(0, 4) for VIEWPORT shade_plot_mode.
             Self::IntRange04 => v::is_in_integer_range(value, 0, 4),
+            // is_in_integer_range(0, 25) for BLOCK_RECORD units.
+            Self::IntRange025 => v::is_in_integer_range(value, 0, 25),
             // is_not_negative / is_greater_or_equal_zero: v >= 0.
             Self::NotNegative => v::is_not_negative(value),
             Self::LayerColor => v::is_valid_layer_color_index(value),

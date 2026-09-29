@@ -231,6 +231,17 @@ mod tests {
         assert_eq!(fix_layer_lineweight(&json!(-2)), json!(-3));
         assert_eq!(fix_layer_lineweight(&json!(26)), json!(30));
     }
+
+    #[test]
+    fn vport_name_validation() {
+        use serde_json::json;
+        assert_eq!(is_valid_vport_name(&json!("*Active")), Ok(true));
+        assert_eq!(is_valid_vport_name(&json!("*ACTIVE")), Ok(true));
+        assert_eq!(is_valid_vport_name(&json!("*Model")), Ok(false));
+        assert_eq!(is_valid_vport_name(&json!("Plan")), Ok(true));
+        assert_eq!(is_valid_vport_name(&json!("a<b")), Ok(false));
+        assert_eq!(is_valid_vport_name(&json!(7)), Err(()));
+    }
 }
 
 // --- scalar attribute validators (mirrors lldxf/validator.py) ---
@@ -286,6 +297,19 @@ pub fn is_valid_block_name(value: &Value) -> Result<bool, ()> {
             // invalid '*'; strip exactly one like the oracle.
             let inner = name.strip_prefix('*').unwrap_or(name);
             is_valid_table_name(&Value::String(inner.to_string()))
+        }
+        _ => Err(()),
+    }
+}
+
+pub fn is_valid_vport_name(value: &Value) -> Result<bool, ()> {
+    match value {
+        Value::String(name) => {
+            // Only "*Active" may start with '*', like the oracle.
+            if name.starts_with('*') {
+                return Ok(name.to_uppercase() == "*ACTIVE");
+            }
+            is_valid_table_name(value)
         }
         _ => Err(()),
     }
