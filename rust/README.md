@@ -207,6 +207,11 @@ same cases; pytest asserts equality. No test logic is ever forked.
   handles in load order) with export as an AssertionError kind like
   the oracle asserting doc; FieldList/LayerFilter and all
   document-dependent GROUP paths are out of scope.
+- The `field` runner arm covers FIELD (unregistered: generic
+  DXFTagStorage verbatim triples, reusing the tablestyle arm); the
+  `rastervars` arm covers RASTERVARIABLES (class_version/frame/
+  quality/units flat scalars with defaults forced at export, R2000
+  gate, new `intrange:0:9` validator).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

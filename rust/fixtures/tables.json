@@ -5324,6 +5324,123 @@
           "writer_version": "AC1021"
         }
       ]
+    },
+    {
+      "id": "field-new",
+      "ty": "field",
+      "dxftype": "FIELD",
+      "schema": {},
+      "mapping": {},
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        }
+      ],
+      "text": "0\nFIELD\n5\n0\n330\n0\n100\nAcDbField\n1\nAcObj\n2\n%<Test>% \n90\n0\n",
+      "dxfattribs": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ]
+    },
+    {
+      "id": "rastervars-new",
+      "ty": "rastervars",
+      "dxftype": "RASTERVARIABLES",
+      "schema": {
+        "handle": {
+          "code": 5,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "owner": {
+          "code": 330,
+          "default": null,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "class_version": {
+          "code": 90,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": null,
+          "fixer": null,
+          "dxfversion": "AC1009"
+        },
+        "frame": {
+          "code": 70,
+          "default": 0,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "quality": {
+          "code": 71,
+          "default": 1,
+          "optional": false,
+          "xtype": null,
+          "validator": "is_integer_bool",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        },
+        "units": {
+          "code": 72,
+          "default": 3,
+          "optional": false,
+          "xtype": null,
+          "validator": "intrange:0:9",
+          "fixer": "default",
+          "dxfversion": "AC1009"
+        }
+      },
+      "mapping": {
+        "90": "class_version",
+        "70": "frame",
+        "71": "quality",
+        "72": "units"
+      },
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        },
+        {
+          "marker": "AcDbRasterVariables",
+          "attrs": [
+            "class_version",
+            "frame",
+            "quality",
+            "units"
+          ]
+        }
+      ],
+      "text": null,
+      "dxfattribs": {},
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ]
     }
   ]
 }

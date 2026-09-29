@@ -140,6 +140,8 @@ fn run_case(case: &Value) -> Value {
         "idbuffer" => run_idbuffer_case(case),
         "dictvar" => run_line_case(case, run_dictvar_step),
         "group" => run_group_case(case),
+        "field" => run_tablestyle_case(case),
+        "rastervars" => run_line_case(case, run_rastervars_step),
         "insert" => run_line_case(case, run_insert_step),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
@@ -4992,6 +4994,40 @@ fn run_group_step(
             // document this is an AssertionError kind.
             "export" => Err("AssertionError".to_string()),
             _ => Err(format!("unknown group op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_rastervars_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => Ok(json!({
+                "class_version": opt_attr(entity, "class_version"),
+                "frame": opt_attr(entity, "frame"),
+                "quality": opt_attr(entity, "quality"),
+                "units": opt_attr(entity, "units"),
+            })),
+            "export" => {
+                // RASTERVARIABLES is a flat-scalar DXFObject with
+                // defaults forced at export (non-optional attrs).
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                entity
+                    .export(&def.subclasses, writer_version, true)
+                    .map(Value::Array)
+            }
+            _ => Err(format!("unknown rastervars op: {op}")),
         }
     })();
     match outcome {

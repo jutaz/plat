@@ -2343,6 +2343,72 @@ def _idbuffer_objects_cases():
     ]
 
 
+def _field_objects_cases():
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.image import acdb_raster_variables, acdb_raster_variables_group_codes
+
+    defs = DXFAttributes(base_class, acdb_raster_variables)
+    names = ["handle", "owner", "class_version", "frame", "quality", "units"]
+    schema = {}
+    for name in names:
+        dxfattrib = defs.get(name)
+        assert dxfattrib is not None, name
+        fixer = dxfattrib.fixer
+        fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+        fixer_kind = {"_return_default": "default"}.get(fixer_kind, fixer_kind)
+        validator = dxfattrib.validator
+        validator_name = (
+            None if validator is None else getattr(validator, "__name__", None)
+        )
+        if validator_name == "_validator":
+            validator_name = {"units": "intrange:0:9"}.get(name, validator_name)
+        schema[name] = {
+            "code": dxfattrib.code,
+            "default": _freeze_tables_default(dxfattrib.default),
+            "optional": bool(dxfattrib.optional),
+            "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+            "validator": validator_name,
+            "fixer": fixer_kind,
+            "dxfversion": dxfattrib.dxfversion,
+        }
+    return [
+        {
+            # FIELD is unregistered: generic DXFTagStorage verbatim.
+            "id": "field-new",
+            "ty": "field",
+            "dxftype": "FIELD",
+            "schema": {},
+            "mapping": {},
+            "subclasses": [{"marker": None, "attrs": []}],
+            "text": (
+                "0\nFIELD\n5\n0\n330\n0\n100\nAcDbField\n1\nAcObj\n"
+                "2\n%<Test>% \n90\n0\n"
+            ),
+            "dxfattribs": None,
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+        {
+            "id": "rastervars-new",
+            "ty": "rastervars",
+            "dxftype": "RASTERVARIABLES",
+            "schema": schema,
+            "mapping": {
+                str(k): v for k, v in acdb_raster_variables_group_codes.items()
+            },
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {
+                    "marker": "AcDbRasterVariables",
+                    "attrs": ["class_version", "frame", "quality", "units"],
+                },
+            ],
+            "text": None,
+            "dxfattribs": {},
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+    ]
+
+
 def _tablestyle_objects_cases():
     # TABLESTYLE has no registered oracle class: generic DXFTagStorage
     # keeps every subclass as opaque verbatim triples. Empty schema
@@ -2642,6 +2708,7 @@ CASES_TABLES = (
     + _geodata_objects_cases() + _layout_objects_cases()
     + _acad_table_objects_cases() + _tablestyle_objects_cases()
     + _xrecord_objects_cases() + _idbuffer_objects_cases()
+    + _field_objects_cases()
 )
 
 
