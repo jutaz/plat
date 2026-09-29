@@ -2184,6 +2184,29 @@ def _acad_table_objects_cases():
     ]
 
 
+def _tablestyle_objects_cases():
+    # TABLESTYLE has no registered oracle class: generic DXFTagStorage
+    # keeps every subclass as opaque verbatim triples. Empty schema
+    # and mapping; only the object head loads into the namespace.
+    return [
+        {
+            "id": "tablestyle-new",
+            "ty": "tablestyle",
+            "dxftype": "TABLESTYLE",
+            "schema": {},
+            "mapping": {},
+            "subclasses": [{"marker": None, "attrs": []}],
+            "text": (
+                "0\nTABLESTYLE\n5\n0\n330\n0\n100\nAcDbTableStyle\n"
+                "280\n0\n3\nStandard\n7\n0\n7\n0\n40\n0.06\n41\n0.06\n"
+                "280\n0\n281\n0\n"
+            ),
+            "dxfattribs": None,
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+    ]
+
+
 def _layout_objects_cases():
     from ezdxf.entities.dxfentity import DXFAttributes, base_class
     from ezdxf.entities.layout import (
@@ -2458,7 +2481,7 @@ CASES_TABLES = (
     + _view_tables_cases() + _dict_objects_cases()
     + _material_objects_cases() + _appid_tables_cases()
     + _geodata_objects_cases() + _layout_objects_cases()
-    + _acad_table_objects_cases()
+    + _acad_table_objects_cases() + _tablestyle_objects_cases()
 )
 
 

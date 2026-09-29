@@ -4997,6 +4997,30 @@
           "writer_version": "AC1021"
         }
       ]
+    },
+    {
+      "id": "tablestyle-new",
+      "ty": "tablestyle",
+      "dxftype": "TABLESTYLE",
+      "schema": {},
+      "mapping": {},
+      "subclasses": [
+        {
+          "marker": null,
+          "attrs": []
+        }
+      ],
+      "text": "0\nTABLESTYLE\n5\n0\n330\n0\n100\nAcDbTableStyle\n280\n0\n3\nStandard\n7\n0\n7\n0\n40\n0.06\n41\n0.06\n280\n0\n281\n0\n",
+      "dxfattribs": null,
+      "steps": [
+        {
+          "op": "attrs"
+        },
+        {
+          "op": "export",
+          "writer_version": "AC1021"
+        }
+      ]
     }
   ]
 }

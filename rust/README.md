@@ -191,6 +191,9 @@ same cases; pytest asserts equality. No test logic is ever forked.
   export, empty dxf namespace on load, head-only export for fresh
   entities; transform and block content are out of scope (need
   documents).
+- The `tablestyle` runner arm covers TABLESTYLE (no registered oracle
+  class: generic DXFTagStorage keeps every subclass as opaque
+  verbatim triples re-emitted in order after the object head).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT
