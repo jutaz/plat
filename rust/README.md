@@ -255,6 +255,14 @@ same cases; pytest asserts equality. No test logic is ever forked.
   runs, subtype tails rebuilt in oracle order, 3DSOLID tail gated
   on writer > R2004, empty-SAT preprocess gate, R2000 gate; the
   R2013/SAB path needs doc.acdsdata and is out of scope).
+- The `tablehead` runner arm covers the TABLE head (name from base
+  code 2, count forced 0, handle AssertionError, R2000+ vs R12
+  branches, DIMSTYLE extra marker, DXF12 with no gate); the
+  `arcdim` arm covers ARC_DIMENSION (per-subclass 41/70/71
+  collision fold, dimtype versioned |5 pre-R2018 / |8 R2018+,
+  R2000 gate); the `largeradial` arm covers
+  LARGE_RADIAL_DIMENSION (generic load, no dimtype versioning,
+  R2004 gate).
 - `crates/dxf-math::ocs` grew `OcsTransform` (old/new OCS pair with the
   uniform-scale flag, `transform_vertex/direction/length/angle/thickness`)
   backing `Text.transform`; `graphic.rs` implements TEXT

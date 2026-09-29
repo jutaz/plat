@@ -2994,6 +2994,130 @@ def _acis_objects_cases():
     ]
 
 
+def _tabledim_objects_cases():
+    from ezdxf.entities.dimension import (
+        acdb_arc_dimension,
+        acdb_arc_dimension_group_codes,
+        acdb_dimension,
+        acdb_dimension_group_codes,
+    )
+    from ezdxf.entities.dxfentity import DXFAttributes, base_class
+    from ezdxf.entities.solid import acdb_entity, acdb_entity_group_codes
+
+    entity_attrs = [
+        "paperspace", "layer", "linetype", "material_handle", "color",
+        "lineweight", "ltscale", "invisible", "true_color", "color_name",
+        "transparency", "plotstyle_enum", "plotstyle_handle", "shadow_mode",
+        "visualstyle_handle",
+    ]
+    dim_attrs = [
+        "version", "geometry", "dimstyle", "defpoint", "text_midpoint",
+        "insert", "dimtype", "attachment_point", "line_spacing_style",
+        "line_spacing_factor", "actual_measurement", "unknown1",
+        "flip_arrow_1", "flip_arrow_2", "text", "oblique_angle",
+        "text_rotation", "horizontal_direction", "extrusion",
+    ]
+    arc_attrs = [
+        "defpoint2", "defpoint3", "defpoint4", "start_angle", "end_angle",
+        "is_partial", "has_leader", "leader_point1", "leader_point2",
+    ]
+    remap = {
+        "attachment_point": "valign:0:10",
+        "line_spacing_style": "linespace2:1:3",
+        "line_spacing_factor": "floatrange:0.25:4.0",
+    }
+
+    def schema_for(mod_defs, names):
+        defs = DXFAttributes(base_class, *mod_defs)
+        schema = {}
+        for name in ["handle", "owner"] + names:
+            dxfattrib = defs.get(name)
+            assert dxfattrib is not None, name
+            fixer = dxfattrib.fixer
+            fixer_kind = None if fixer is None else getattr(fixer, "__name__", None)
+            fixer_kind = {
+                "_return_default": "default",
+                "fix_lineweight": "lineweight",
+                "fix_integer_bool": "int_bool",
+            }.get(fixer_kind, fixer_kind)
+            if fixer_kind == "_fixer":
+                fixer_kind = "floatrange:0.25:4.0"
+            validator = dxfattrib.validator
+            validator_name = (
+                None if validator is None else getattr(validator, "__name__", None)
+            )
+            if validator_name == "_validator":
+                validator_name = remap.get(name, validator_name)
+            schema[name] = {
+                "code": dxfattrib.code,
+                "default": _freeze_tables_default(dxfattrib.default),
+                "optional": bool(dxfattrib.optional),
+                "xtype": None if dxfattrib.xtype is None else dxfattrib.xtype.name,
+                "validator": validator_name,
+                "fixer": fixer_kind,
+                "dxfversion": dxfattrib.dxfversion,
+            }
+        return schema
+
+    arc_codes = {str(k): v for k, v in acdb_entity_group_codes.items()}
+    for mod in (acdb_dimension, acdb_arc_dimension):
+        from ezdxf.lldxf.attributes import group_code_mapping
+
+        for code, name in group_code_mapping(mod).items():
+            arc_codes.setdefault(str(code), name)
+    from ezdxf.entities.table import acdb_symbol_table
+
+    table_schema = schema_for([acdb_symbol_table], ["count"])
+    return [
+        {
+            # name is not a DXFAttr: manual code-2 entry like the
+            # parity test builds.
+            "id": "tablehead-new",
+            "ty": "tablehead",
+            "dxftype": "TABLE",
+            "schema": {
+                **table_schema,
+                "name": {
+                    "code": 2, "default": None, "optional": False,
+                    "xtype": None, "validator": None, "fixer": None,
+                    "dxfversion": "AC1009",
+                },
+            },
+            "mapping": {"2": "name", "70": "count"},
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbSymbolTable", "attrs": ["count"]},
+            ],
+            "text": "0\nTABLE\n2\nVPORT\n5\n0\n330\n0\n100\nAcDbSymbolTable\n70\n5\n",
+            "dxfattribs": None,
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+        {
+            "id": "arcdim-new",
+            "ty": "arcdim",
+            "dxftype": "ARC_DIMENSION",
+            "schema": schema_for(
+                [acdb_entity, acdb_dimension, acdb_arc_dimension],
+                entity_attrs + dim_attrs + arc_attrs,
+            ),
+            "mapping": arc_codes,
+            "subclasses": [
+                {"marker": None, "attrs": []},
+                {"marker": "AcDbEntity", "attrs": entity_attrs},
+                {"marker": "AcDbDimension", "attrs": dim_attrs},
+                {"marker": "AcDbArcDimension", "attrs": arc_attrs},
+            ],
+            "text": (
+                "0\nARC_DIMENSION\n5\n0\n330\n0\n100\nAcDbEntity\n8\n0\n"
+                "100\nAcDbDimension\n1\nt\n70\n32\n"
+                "100\nAcDbArcDimension\n40\n10.0\n41\n90.0\n70\n1\n71\n0\n"
+            ),
+            "dxfattribs": None,
+            "steps": [{"op": "attrs"}, {"op": "export", "writer_version": "AC1021"}],
+        },
+    ]
+
+
 def _tablestyle_objects_cases():
     # TABLESTYLE has no registered oracle class: generic DXFTagStorage
     # keeps every subclass as opaque verbatim triples. Empty schema
@@ -3296,7 +3420,7 @@ CASES_TABLES = (
     + _field_objects_cases() + _visualstyle_objects_cases()
     + _mstyle_objects_cases() + _filter_objects_cases()
     + _imagedef_objects_cases() + _miscobj_objects_cases()
-    + _acis_objects_cases()
+    + _acis_objects_cases() + _tabledim_objects_cases()
 )
 
 

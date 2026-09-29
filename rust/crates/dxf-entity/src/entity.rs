@@ -221,6 +221,8 @@ impl Entity {
             "WIPEOUTVARIABLES" | "OLE2FRAME" | "SPATIAL_FILTER" | "PLOTSETTINGS" => "AC1015",
             "BODY" | "REGION" | "3DSOLID" | "SURFACE" | "EXTRUDEDSURFACE"
             | "LOFTEDSURFACE" | "REVOLVEDSURFACE" | "SWEPTSURFACE" => "AC1015",
+            "ARC_DIMENSION" => "AC1015",
+            "LARGE_RADIAL_DIMENSION" => "AC1018",
             "FIELDLIST" | "LAYER_FILTER" => "AC1015",
             _ => DXF12,
         }

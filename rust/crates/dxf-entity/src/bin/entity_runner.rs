@@ -157,6 +157,9 @@ fn run_case(case: &Value) -> Value {
         "spatialfilter" => run_spatialfilter_case(case),
         "plotsettings" => run_line_case(case, run_plotsettings_step),
         "acis" => run_acis_case(case),
+        "tablehead" => run_tablehead_case(case),
+        "arcdim" => run_arcdim_case(case),
+        "largeradial" => run_largeradial_case(case),
         "attrib" => run_line_case(case, run_attrib_step),
         _ => run_ns_case(case),
     };
@@ -7494,6 +7497,396 @@ fn run_acis_step(
                 Ok(Value::Array(tags))
             }
             _ => Err(format!("unknown acis op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn run_tablehead_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // TABLE head: name from base code 2, count forced 0 at load.
+    // Export asserts a handle, always writes 0/TABLE + 2/name;
+    // R2000+ adds handle/owner/markers (+AcDbDimStyleTable for
+    // DIMSTYLE), R12 writes only the 70 count.
+    let text = match case.get("text").and_then(|v| v.as_str()) {
+        Some(t) => t,
+        None => return json!({"error": "ValueError"}),
+    };
+    let structure = match dxf_codec::text::compile_text(text)
+        .map_err(|e| e.to_string())
+        .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+    {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e}),
+    };
+    let mut name: Option<Value> = None;
+    if let Some(base) = structure.subclasses.first() {
+        for item in base {
+            if let dxf_codec::text::CompiledItem::Tag(t) = item {
+                if t.code == 2 {
+                    if let dxf_codec::tag::TagValue::Str(s) = &t.value {
+                        name = Some(json!(s.clone()));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    let mut entity = Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure);
+    if let Some(n) = name.clone() {
+        entity.ns.unprotected_set("name", n);
+    }
+    entity.ns.unprotected_set("count", json!(0));
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_tablehead_step(&mut entity, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_tablehead_step(
+    entity: &mut dxf_entity::entity::Entity,
+    _def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => Ok(json!({
+                "name": opt_attr(entity, "name"),
+                "count": opt_attr(entity, "count"),
+            })),
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                // Oracle asserts a handle first.
+                let handle = entity.ns.attr("handle").map_err(|e| e.to_string())?;
+                let handle_missing = handle.is_null()
+                    || matches!(&handle, Value::String(s) if s.is_empty());
+                if handle_missing {
+                    return Err("AssertionError".to_string());
+                }
+                let name = entity.ns.attr("name").unwrap_or(Value::Null);
+                let mut tags = vec![
+                    json!(["tag", 0, "TABLE"]),
+                    json!(["tag", 2, name]),
+                ];
+                if writer_version >= "AC1015" {
+                    tags.push(json!(["tag", 5, handle]));
+                    for (_, group) in &entity.appdata {
+                        tags.extend(group.iter().map(|t| t.to_json()));
+                    }
+                    let owner = entity.ns.get("owner", Value::Null).unwrap_or(Value::Null);
+                    tags.push(json!(["tag", 330, if owner.is_null() { json!("0") } else { owner }]));
+                    tags.push(json!(["tag", 100, "AcDbSymbolTable"]));
+                    let count = entity
+                        .ns
+                        .attr("count")
+                        .ok()
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    tags.push(json!(["tag", 70, count]));
+                    let is_dimstyle = entity
+                        .ns
+                        .attr("name")
+                        .ok()
+                        .and_then(|v| v.as_str().map(|s| s.to_string()))
+                        .map(|s| s == "DIMSTYLE")
+                        .unwrap_or(false);
+                    if is_dimstyle {
+                        tags.push(json!(["tag", 100, "AcDbDimStyleTable"]));
+                    }
+                } else {
+                    let count = entity
+                        .ns
+                        .attr("count")
+                        .ok()
+                        .and_then(|v| v.as_i64())
+                        .unwrap_or(0);
+                    tags.push(json!(["tag", 70, count]));
+                }
+                Ok(Value::Array(tags))
+            }
+            _ => Err(format!("unknown tablehead op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+/// AcDbDimension payload order for the R2000+ export (oracle
+/// Dimension.export_entity list).
+const DIM_ATTRS: &[&str] = &[
+    "version", "geometry", "dimstyle", "defpoint", "text_midpoint",
+    "insert", "dimtype", "attachment_point", "line_spacing_style",
+    "line_spacing_factor", "actual_measurement", "unknown1",
+    "flip_arrow_1", "flip_arrow_2", "text", "oblique_angle",
+    "text_rotation", "horizontal_direction", "extrusion",
+];
+
+fn run_arcdim_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // ARC_DIMENSION: codes 41/70/71 collide across AcDbDimension
+    // (subclass 2) and AcDbArcDimension (subclass 3); fold them out
+    // and assign per subclass like the oracle loaders do.
+    let text = match case.get("text").and_then(|v| v.as_str()) {
+        Some(t) => t,
+        None => return json!({"error": "ValueError"}),
+    };
+    let mut structure = match dxf_codec::text::compile_text(text)
+        .map_err(|e| e.to_string())
+        .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+    {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e}),
+    };
+    let num_of = |t: &dxf_codec::tag::DxfTag| match &t.value {
+        dxf_codec::tag::TagValue::Int(n) => json!(n),
+        dxf_codec::tag::TagValue::Float(x) => json!(x),
+        dxf_codec::tag::TagValue::Str(s) => s
+            .parse::<i64>()
+            .map(|n| json!(n))
+            .unwrap_or(json!(s.clone())),
+    };
+    // Per-subclass colliding values: (dim41, dim70, dim71, arc41,
+    // arc70, arc71).
+    let mut dim41: Option<Value> = None;
+    let mut dim70: Option<Value> = None;
+    let mut dim71: Option<Value> = None;
+    let mut arc41: Option<Value> = None;
+    let mut arc70: Option<Value> = None;
+    let mut arc71: Option<Value> = None;
+    for (gi, group) in structure.subclasses.iter().enumerate() {
+        for item in group {
+            if let dxf_codec::text::CompiledItem::Tag(t) = item {
+                match (gi, t.code) {
+                    (2, 41) => dim41 = Some(num_of(t)),
+                    (2, 70) => dim70 = Some(num_of(t)),
+                    (2, 71) => dim71 = Some(num_of(t)),
+                    (3, 41) => arc41 = Some(num_of(t)),
+                    (3, 70) => arc70 = Some(num_of(t)),
+                    (3, 71) => arc71 = Some(num_of(t)),
+                    _ => {}
+                }
+            }
+        }
+    }
+    for group in structure.subclasses.iter_mut() {
+        group.retain(|item| match item {
+            dxf_codec::text::CompiledItem::Tag(t) => {
+                t.code != 41 && t.code != 70 && t.code != 71
+            }
+            _ => true,
+        });
+    }
+    let mut entity = Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure);
+    // Dimension-side colliding codes resolve through the payload
+    // schema (dimtype/attachment_point/line_spacing_factor).
+    if let Some(v) = dim41 {
+        entity.ns.unprotected_set("line_spacing_factor", v);
+    }
+    if let Some(v) = dim70 {
+        entity.ns.unprotected_set("dimtype", v);
+    }
+    if let Some(v) = dim71 {
+        entity.ns.unprotected_set("attachment_point", v);
+    }
+    if let Some(v) = arc41 {
+        entity.ns.unprotected_set("end_angle", v);
+    }
+    if let Some(v) = arc70 {
+        entity.ns.unprotected_set("is_partial", v);
+    }
+    if let Some(v) = arc71 {
+        entity.ns.unprotected_set("has_leader", v);
+    }
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_arcdim_step(&mut entity, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_arcdim_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let mut view = serde_json::Map::new();
+                for name in def.subclasses.iter().flat_map(|s| s.attrs.iter()) {
+                    view.insert(name.clone(), opt_attr(entity, name));
+                }
+                Ok(Value::Object(view))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                // Oracle versioned_dimtype + restore.
+                let raw: i64 = entity
+                    .ns
+                    .attr("dimtype")
+                    .ok()
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                let versioned = if writer_version > "AC1027" {
+                    (raw & 0xFFF0) | 8
+                } else {
+                    (raw & 0xFFF0) | 5
+                };
+                entity.ns.unprotected_set("dimtype", json!(versioned));
+                let out = dim_subtype_export(entity, def, writer_version, "AcDbArcDimension", &[
+                    "defpoint2", "defpoint3", "defpoint4", "start_angle",
+                    "end_angle", "is_partial", "has_leader",
+                    "leader_point1", "leader_point2",
+                ]);
+                entity.ns.unprotected_set("dimtype", json!(raw));
+                out
+            }
+            _ => Err(format!("unknown arcdim op: {op}")),
+        }
+    })();
+    match outcome {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
+/// Shared R2000+ export for the dimension subtypes: base head +
+/// AcDbEntity + AcDbDimension payload, then the subtype marker +
+/// tail attrs. Below the type gate emits nothing.
+fn dim_subtype_export(
+    entity: &dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    writer_version: &str,
+    tail_marker: &str,
+    tail_attrs: &[&str],
+) -> Result<Value, String> {
+    // Generic pass for base + entity + dimension; skip the tail
+    // attrs (written explicitly below in oracle order).
+    let tail_skip: Vec<&str> = tail_attrs.to_vec();
+    let mut skip: Vec<&str> = vec!["version"];
+    let dim_skip: Vec<&str> = DIM_ATTRS.to_vec();
+    skip.extend(dim_skip);
+    skip.extend(tail_skip);
+    let mut tags = entity
+        .export_without(&def.subclasses, &skip, writer_version, true)
+        .map_err(|e| e)?;
+    if tags.is_empty() {
+        return Ok(Value::Array(tags));
+    }
+    let xpos = tags.iter().position(|t| {
+        t.as_array().map(|a| {
+            a.first() == Some(&json!("tag"))
+                && a.get(1).and_then(|v| v.as_i64()) == Some(1001)
+        }).unwrap_or(false)
+    });
+    let mut xdata = match xpos {
+        Some(p) => tags.split_off(p),
+        None => Vec::new(),
+    };
+    // The generic pass wrote base + AcDbEntity + AcDbDimension
+    // markers (dimension scalars skipped); append the dimension
+    // payload in oracle order, then the tail.
+    let schema = entity.ns.schema_clone();
+    let values = entity.ns.values_clone();
+    let scalars = |names: &[&str]| {
+        let owned: Vec<String> = names.iter().map(|s| s.to_string()).collect();
+        export_attribs(&schema, &values, &owned, writer_version, true).unwrap_or_default()
+    };
+    // The generic pass also emitted the (empty) tail marker; drop
+    // it so the tail is written exactly once below.
+    if let Some(p) = tags.iter().rposition(|t| {
+        t.as_array().map(|a| {
+            a.first() == Some(&json!("tag"))
+                && a.get(1).and_then(|v| v.as_i64()) == Some(100)
+                && a.get(2).and_then(|v| v.as_str()) == Some(tail_marker)
+        }).unwrap_or(false)
+    }) {
+        tags.truncate(p);
+    }
+    tags.extend(scalars(DIM_ATTRS));
+    tags.push(json!(["tag", 100, tail_marker]));
+    tags.extend(scalars(tail_attrs));
+    tags.append(&mut xdata);
+    Ok(Value::Array(tags))
+}
+
+fn run_largeradial_case(case: &Value) -> Value {
+    use dxf_entity::entity::{Entity, EntityDef};
+    let def = match EntityDef::from_case(case) {
+        Ok(d) => d,
+        Err(e) => return json!({"error": e}),
+    };
+    // LARGE_RADIAL_DIMENSION: no colliding codes, generic single-map
+    // load is safe; no dimtype versioning.
+    let text = match case.get("text").and_then(|v| v.as_str()) {
+        Some(t) => t,
+        None => return json!({"error": "ValueError"}),
+    };
+    let structure = match dxf_codec::text::compile_text(text)
+        .map_err(|e| e.to_string())
+        .and_then(|items| dxf_codec::xtags::XTags::split(items).map_err(|e| e.to_string()))
+    {
+        Ok(s) => s,
+        Err(e) => return json!({"error": e}),
+    };
+    let mut entity = Entity::load(&def.dxftype, def.schema.clone(), &def.mapping, &structure);
+    let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
+    let results: Vec<Value> = steps
+        .iter()
+        .map(|s| run_largeradial_step(&mut entity, &def, s))
+        .collect();
+    json!(results)
+}
+
+fn run_largeradial_step(
+    entity: &mut dxf_entity::entity::Entity,
+    def: &dxf_entity::entity::EntityDef,
+    step: &Value,
+) -> Value {
+    let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
+    let outcome: Result<Value, String> = (|| {
+        match op {
+            "attrs" => {
+                let mut view = serde_json::Map::new();
+                for name in def.subclasses.iter().flat_map(|s| s.attrs.iter()) {
+                    view.insert(name.clone(), opt_attr(entity, name));
+                }
+                Ok(Value::Object(view))
+            }
+            "export" => {
+                let writer_version = step
+                    .get("writer_version")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(pipeline::DXF12);
+                dim_subtype_export(entity, def, writer_version, "AcDbRadialDimensionLarge", &[
+                    "chord_point", "override_center", "jog_point", "unknown2",
+                ])
+            }
+            _ => Err(format!("unknown largeradial op: {op}")),
         }
     })();
     match outcome {
