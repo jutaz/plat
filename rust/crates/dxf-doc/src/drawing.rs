@@ -547,8 +547,46 @@ impl Drawing {
         Err(PyErr::DxfStructureError)
     }
 
+    /// `R12MetaData.__setitem__`: all pairs live as XDATA of the modelspace BLOCK.
+    fn update_r12_metadata(&mut self) -> Res<()> {
+        use dxf_codec::tag::{DxfTag, TagValue};
+        let model = self.layout_object(|l| l.name.to_uppercase() == "MODEL").ok_or(PyErr::Unsupported)?;
+        let record = self.layouts.iter().map(|(_, l)| l).find(|l| l.object == model).ok_or(PyErr::Unsupported)?.block_record;
+        let block = self.db().alive(record)?.extra.block.ok_or(PyErr::Unsupported)?;
+        let text = |value: &str| CompiledItem::Tag(DxfTag::new(1000, TagValue::Str(value.to_string())));
+        let mut pairs: Vec<(String, String)> = Vec::new();
+        if let Some((_, group)) = self.db().alive(block)?.entity.xdata.iter().find(|(appid, _)| appid == "EZDXF") {
+            let values: Vec<&CompiledItem> = group.iter().skip(1).collect();
+            let mut index = 0;
+            while index + 1 < values.len() {
+                let (CompiledItem::Tag(k), CompiledItem::Tag(v)) = (values[index], values[index + 1]) else { return Err(PyErr::Unsupported) };
+                let (TagValue::Str(k), TagValue::Str(v)) = (&k.value, &v.value) else { return Err(PyErr::Unsupported) };
+                pairs.push((k.clone(), v.clone()));
+                index += 2;
+            }
+        }
+        match pairs.iter_mut().find(|(k, _)| k == WRITTEN_BY_EZDXF) {
+            Some(slot) => slot.1 = CONST_MARKER_STRING.to_string(),
+            None => pairs.push((WRITTEN_BY_EZDXF.to_string(), CONST_MARKER_STRING.to_string())),
+        }
+        let mut group = vec![CompiledItem::Tag(DxfTag::new(1001, TagValue::Str("EZDXF".into())))];
+        for (k, v) in &pairs {
+            group.push(text(k));
+            group.push(text(v));
+        }
+        let entity = &mut self.db().alive_mut(block)?.entity;
+        match entity.xdata.iter_mut().find(|(appid, _)| appid == "EZDXF") {
+            Some(slot) => slot.1 = group,
+            None => entity.xdata.push(("EZDXF".into(), group)),
+        }
+        Ok(())
+    }
+
     /// `R2000MetaData.__setitem__` for the WRITTEN_BY_EZDXF marker.
     fn update_ezdxf_metadata(&mut self) -> Res<()> {
+        if self.version.as_str() <= DXF12 {
+            return self.update_r12_metadata();
+        }
         let root = self.rootdict;
         let existing = entry_of(self.db(), root, EZDXF_META)?.and_then(|h| self.tables.db.get(&h)).filter(|&id| self.tables.db.records[id].entity.alive);
         let meta = match existing {
@@ -573,12 +611,12 @@ impl Drawing {
 
     /// `Drawing.update_all` with `options.write_fixed_meta_data_for_testing`.
     pub fn update_all_fixed(&mut self) -> Res<()> {
-        if self.version.as_str() <= DXF12 {
-            return Err(PyErr::Unsupported);
-        }
-        self.refresh_class_doc();
         let version = self.version.clone();
-        self.classes.add_required_classes(&version);
+        let r12 = version.as_str() <= DXF12;
+        if !r12 {
+            self.refresh_class_doc();
+            self.classes.add_required_classes(&version);
+        }
 
         let appid = index_of("APPID").ok_or(PyErr::Unsupported)?;
         for name in ["HATCHBACKGROUNDCOLOR", "EZDXF"] {
@@ -588,6 +626,11 @@ impl Drawing {
             }
         }
 
+        self.update_header_and_layout_vars(&version)?;
+        Ok(())
+    }
+
+    fn update_header_and_layout_vars(&mut self, version: &str) -> Res<()> {
         let current = match self.header.get("$CMATERIAL", PyVal::None) {
             PyVal::Str(handle) => self.db().get(&handle).filter(|&id| self.tables.db.records[id].entity.alive),
             _ => None,
@@ -604,7 +647,7 @@ impl Drawing {
             }
             self.header.set_item("$CMATERIAL", &PyVal::Str(handle))?;
         }
-        self.header.set_item("$ACADMAINTVER", &PyVal::Int(acad_maint_ver(&version)))?;
+        self.header.set_item("$ACADMAINTVER", &PyVal::Int(acad_maint_ver(version)))?;
 
         let model = self.layout_object(|l| l.name.to_uppercase() == "MODEL").ok_or(PyErr::Unsupported)?;
         let active = self.active_layout_object()?;
@@ -624,6 +667,10 @@ impl Drawing {
         }
 
         self.update_ezdxf_metadata()?;
+        self.update_header_metadata()
+    }
+
+    fn update_header_metadata(&mut self) -> Res<()> {
         for name in ["$TDCREATE", "$TDUCREATE", "$TDUPDATE", "$TDUUPDATE"] {
             self.header.set_item(name, &PyVal::Float(FIXED_JULIAN_DATE))?;
         }
@@ -648,14 +695,20 @@ impl Drawing {
 
     /// `Drawing.write` for ASCII DXF R2000+ with fixed metadata.
     pub fn write_string(&mut self) -> Res<String> {
-        self.update_all_fixed()?;
         let version = self.version.clone();
-        let mut out = self.header.export_dxf(&version, true)?;
-        out.push_str(&self.classes.export_dxf(&version)?);
+        let handles = version.as_str() > DXF12 || matches!(self.header.get("$HANDLING", PyVal::Int(0)), PyVal::Int(n) if n != 0);
+        self.tables.db.write_handles = handles;
+        self.update_all_fixed()?;
+        let mut out = self.header.export_dxf(&version, handles)?;
+        if version.as_str() > DXF12 {
+            out.push_str(&self.classes.export_dxf(&version)?);
+        }
         out.push_str(&self.export_tables()?);
         out.push_str(&self.export_blocks()?);
         out.push_str(&self.export_entities()?);
-        out.push_str(&self.export_objects()?);
+        if version.as_str() > DXF12 {
+            out.push_str(&self.export_objects()?);
+        }
         let has_records = self.acdsdata.iter().any(|e| matches!(e.first(), Some(CompiledItem::Tag(t)) if matches!(&t.value, dxf_codec::tag::TagValue::Str(s) if s == "ACDSRECORD")));
         if !self.acdsdata.is_empty() && has_records {
             for entity in &self.acdsdata {

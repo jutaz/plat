@@ -327,11 +327,13 @@ pub struct EntityDb {
     pub groups_resolved: bool,
     /// A real `Drawing` owns the database (`doc.acdsdata` exists).
     pub has_doc: bool,
+    /// `TagWriter.write_handles`; only DXF R12 can switch handles off.
+    pub write_handles: bool,
 }
 
 impl EntityDb {
     pub fn new(seed: &str) -> Res<Self> {
-        Ok(Self { records: Vec::new(), handles: HandleGenerator::from_seed(seed)?, map: OrdMap::default(), layer_handles: HashMap::new(), xdicts_resolved: false, groups_resolved: false, has_doc: false })
+        Ok(Self { records: Vec::new(), handles: HandleGenerator::from_seed(seed)?, map: OrdMap::default(), layer_handles: HashMap::new(), xdicts_resolved: false, groups_resolved: false, has_doc: false, write_handles: true })
     }
 
     pub fn push(&mut self, record: Record) -> Id {

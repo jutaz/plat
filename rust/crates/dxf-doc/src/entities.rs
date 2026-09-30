@@ -1494,7 +1494,9 @@ pub(crate) fn write_base(db: &EntityDb, id: Id, version: &str, out: &mut String)
     let entity = &record.entity;
     let ns = &entity.ns;
     line(out, 0, &entity.dxftype);
-    line(out, 5, &value_text(&ns.get("handle", Value::Null).map_err(ns_err)?)?);
+    if db.write_handles || version >= DXF2000 {
+        line(out, 5, &value_text(&ns.get("handle", Value::Null).map_err(ns_err)?)?);
+    }
     if version < DXF2000 {
         return Ok(());
     }

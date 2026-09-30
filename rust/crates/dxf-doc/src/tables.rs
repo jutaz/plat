@@ -825,7 +825,9 @@ impl TablesSection {
         let ns = &entity.ns;
         line(out, 0, &def.dxftype);
         let handle = ns.get("handle", Value::Null).map_err(ns_err)?;
-        line(out, def.handle_code, &value_text(&handle)?);
+        if self.db.write_handles || version >= DXF2000 {
+            line(out, def.handle_code, &value_text(&handle)?);
+        }
         if version >= DXF2000 {
             for (_, group) in &entity.appdata {
                 out.push_str(&write_items(group));

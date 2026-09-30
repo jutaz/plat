@@ -98,13 +98,15 @@ def test_readfile_sections_match(tmp_path: Path):
     assert compared >= MIN_COMPARED_FILES, compared
 
 
-MIN_WRITTEN_FILES = 50
+MIN_WRITTEN_FILES = 64
 CLASS_HEAD = "  0\nSECTION\n  2\nCLASSES\n"
 
 
 def sort_classes(text: str) -> str:
     """Python registers required classes from a set: the CLASS order depends
     on the hash seed, Rust writes them sorted."""
+    if CLASS_HEAD not in text:
+        return text
     start = text.index(CLASS_HEAD)
     end = text.index("  0\nENDSEC\n", start)
     body = sorted(x for x in text[start + len(CLASS_HEAD) : end].split("  0\nCLASS\n") if x)
