@@ -7,13 +7,15 @@
 use crate::entitydb::{ns_err, EntityDb, Extra, Id, Kind, Record, Res};
 use crate::pyval::PyErr;
 use crate::tables::{
-    extract_xdict, finish_appdata, first_tag_type, is_truthy, line, load_record, sorted_reactors, value_text,
-    write_names,
+    code_of, extract_xdict, finish_appdata, first_tag_type, is_truthy, line, load_record, py_err, sorted_reactors,
+    value_text, write_names,
 };
-use dxf_codec::text::write_items;
+use dxf_codec::pynum::py_float_repr;
+use dxf_codec::tag::TagValue;
+use dxf_codec::text::{write_items, CompiledItem};
 use dxf_codec::xtags::XTags;
 use dxf_entity::attr::Schema;
-use dxf_entity::entity::Entity;
+use dxf_entity::entity::{loaded_value, Entity};
 use dxf_entity::ns::Namespace;
 use dxf_entity::pipeline::{is_r12, MappingEntry};
 use serde_json::{json, Value};
@@ -54,7 +56,34 @@ pub struct EntityDef {
     pub min_version: String,
     /// r12, r2000, r2007; `None` for entities with a custom export.
     pub export: [Option<Vec<Ev>>; 3],
+    /// Loaded by the full `DXFGraphic.load_dxf_attribs` (AcDbEntity subclass
+    /// plus one entity subclass); `mapping` is the entity subclass mapping.
+    pub graphic: bool,
 }
+
+/// Group codes of misplaced graphic attributes that `recover=True` accepts.
+const RECOVER: [(i32, &str); 15] = [
+    (8, "layer"),
+    (6, "linetype"),
+    (62, "color"),
+    (67, "paperspace"),
+    (370, "lineweight"),
+    (48, "ltscale"),
+    (60, "invisible"),
+    (420, "true_color"),
+    (430, "color_name"),
+    (440, "transparency"),
+    (284, "shadow_mode"),
+    (347, "material_handle"),
+    (348, "visualstyle_handle"),
+    (380, "plotstyle_enum"),
+    (390, "plotstyle_handle"),
+];
+/// `BASE_CLASS_CODES`: never copied into the AcDbEntity subclass.
+const BASE_CLASS_CODES: [i32; 4] = [0, 5, 102, 330];
+const MTEXT_COLUMN_APPID: &str = "ACAD";
+const MTEXT_CHUNK_SIZE: usize = 250;
+const PROXY_GRAPHIC_DATA: i32 = 310;
 
 fn strings(v: &Value) -> Vec<String> {
     v.as_array().expect("string list").iter().map(|s| s.as_str().expect("string").to_string()).collect()
@@ -72,19 +101,33 @@ fn events(v: &Value) -> Option<Vec<Ev>> {
     )
 }
 
+fn mapping_of(pairs: &Value) -> HashMap<i32, MappingEntry> {
+    let mut mapping = HashMap::new();
+    for pair in pairs.as_array().expect("mapping") {
+        let code = pair[0].as_i64().expect("code") as i32;
+        let entry = match &pair[1] {
+            Value::String(s) => MappingEntry::Single(s.clone()),
+            other => MappingEntry::Multi(strings(other)),
+        };
+        mapping.insert(code, entry);
+    }
+    mapping
+}
+
+/// `acdb_entity_group_codes`: the AcDbEntity subclass mapping.
+fn entity_mapping() -> &'static HashMap<i32, MappingEntry> {
+    static MAPPING: OnceLock<HashMap<i32, MappingEntry>> = OnceLock::new();
+    MAPPING.get_or_init(|| {
+        let raw: Value = serde_json::from_str(RAW).expect("entity_defs.json");
+        mapping_of(&raw["graphic_mapping"])
+    })
+}
+
 fn build() -> HashMap<String, EntityDef> {
     let raw: Value = serde_json::from_str(RAW).expect("entity_defs.json");
     let mut out = HashMap::new();
     for (dxftype, e) in raw["entries"].as_object().expect("entries") {
-        let mut mapping = HashMap::new();
-        for pair in e["mapping"].as_array().expect("mapping") {
-            let code = pair[0].as_i64().expect("code") as i32;
-            let entry = match &pair[1] {
-                Value::String(s) => MappingEntry::Single(s.clone()),
-                other => MappingEntry::Multi(strings(other)),
-            };
-            mapping.insert(code, entry);
-        }
+        let mapping = mapping_of(&e["mapping"]);
         out.insert(
             dxftype.clone(),
             EntityDef {
@@ -94,6 +137,7 @@ fn build() -> HashMap<String, EntityDef> {
                 elevation: strings(&e["elevation"]),
                 min_version: e["min_version"].as_str().expect("min_version").to_string(),
                 export: [events(&e["export"]["r12"]), events(&e["export"]["r2000"]), events(&e["export"]["r2007"])],
+                graphic: e["loader"].as_str() == Some("graphic"),
             },
         );
     }
@@ -168,8 +212,17 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
     }
     let xdict = extract_xdict(tags)?;
     let def = def_of(&dxftype).ok_or(PyErr::Unsupported)?;
-    let mut entity = Entity::load(&dxftype, def.schema.clone(), &def.mapping, tags);
-    finish_appdata(&mut entity);
+    let mut extra = Extra::default();
+    let mut entity = if def.graphic {
+        let mut entity = Entity::load(&dxftype, def.schema.clone(), &HashMap::new(), tags);
+        finish_appdata(&mut entity);
+        load_graphic(def, version, tags, &mut entity, &mut extra)?;
+        entity
+    } else {
+        let mut entity = Entity::load(&dxftype, def.schema.clone(), &def.mapping, tags);
+        finish_appdata(&mut entity);
+        entity
+    };
     let r12 = is_r12(tags.subclasses.len(), Some(version));
     if r12 {
         if !def.elevation.is_empty() {
@@ -179,7 +232,164 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
             fix_block_name(&mut entity.ns)?;
         }
     }
-    Ok(Record { kind: Kind::Gfx, entity, pattern: None, xdict, base: Vec::new(), extra: Extra::default() })
+    Ok(Record { kind: Kind::Gfx, entity, pattern: None, xdict, base: Vec::new(), extra })
+}
+
+fn is_entity_marker(item: &CompiledItem) -> bool {
+    matches!(item, CompiledItem::Tag(t) if t.code == 100 && matches!(&t.value, TagValue::Str(s) if s == "AcDbEntity"))
+}
+
+/// `SubclassProcessor.fast_load_dxfattribs`: loads `tags` into the namespace
+/// and returns the unprocessed tags.
+fn load_group(
+    ns: &mut Namespace,
+    mapping: &HashMap<i32, MappingEntry>,
+    tags: &[CompiledItem],
+    r12: bool,
+    recover: bool,
+) -> Res<Vec<CompiledItem>> {
+    let mut unprocessed = Vec::new();
+    if tags.is_empty() {
+        return Ok(unprocessed);
+    }
+    let mut processed: HashSet<&str> = HashSet::new();
+    let start = usize::from(matches!(code_of(&tags[0]), 0 | 100));
+    for item in &tags[start..] {
+        let name = match mapping.get(&code_of(item)) {
+            None => None,
+            Some(MappingEntry::Single(name)) => Some(name.as_str()),
+            Some(MappingEntry::Multi(names)) => {
+                let pick = names.iter().find(|n| !processed.contains(n.as_str()));
+                if let Some(pick) = pick {
+                    processed.insert(pick.as_str());
+                }
+                pick.map(|n| n.as_str())
+            }
+        };
+        match name {
+            Some(name) if name.starts_with('*') => {}
+            Some(name) => ns.unprotected_set(name, loaded_value(item).map_err(|e| py_err(&e))?),
+            None => unprocessed.push(item.clone()),
+        }
+    }
+    if r12 || !recover {
+        return Ok(unprocessed);
+    }
+    let mut rest = Vec::new();
+    for item in unprocessed {
+        let name = RECOVER.iter().find(|(code, _)| *code == code_of(&item)).map(|(_, name)| *name);
+        match (name, &item) {
+            (Some(name), CompiledItem::Tag(t)) if !ns.hasattr(name) => {
+                ns.set(name, t.value.to_json()).map_err(ns_err)?;
+            }
+            _ => rest.push(item),
+        }
+    }
+    Ok(rest)
+}
+
+fn number_of(item: &CompiledItem) -> Res<f64> {
+    match item {
+        CompiledItem::Tag(t) => match &t.value {
+            TagValue::Int(n) => Ok(*n as f64),
+            TagValue::Float(x) => Ok(*x),
+            TagValue::Str(_) => Err(PyErr::Unsupported),
+        },
+        _ => Err(PyErr::Unsupported),
+    }
+}
+
+/// `LWPolylinePoints.from_tags`: (vertices, unprocessed tags).
+fn load_vertices(tags: &[CompiledItem]) -> Res<(Vec<[f64; 5]>, Vec<CompiledItem>)> {
+    let mut vertices = Vec::new();
+    let mut rest = Vec::new();
+    let mut point: Option<[f64; 2]> = None;
+    let mut attribs: HashMap<i32, f64> = HashMap::new();
+    let build = |point: [f64; 2], attribs: &HashMap<i32, f64>| {
+        let get = |code| attribs.get(&code).copied().unwrap_or(0.0);
+        [point[0], point[1], get(40), get(41), get(42)]
+    };
+    for item in tags {
+        let code = code_of(item);
+        if !matches!(code, 10 | 20 | 40 | 41 | 42) {
+            rest.push(item.clone());
+        } else if code == 10 {
+            let CompiledItem::Vertex(v) = item else {
+                return Err(PyErr::Unsupported);
+            };
+            if v.coords.len() < 2 {
+                return Err(PyErr::Unsupported);
+            }
+            if let Some(previous) = point {
+                vertices.push(build(previous, &attribs));
+            }
+            point = Some([v.coords[0], v.coords[1]]);
+            attribs.clear();
+        } else {
+            attribs.insert(code, number_of(item)?);
+        }
+    }
+    if let Some(last) = point {
+        vertices.push(build(last, &attribs));
+    }
+    Ok((vertices, rest))
+}
+
+/// Loader of the types using the full `DXFGraphic.load_dxf_attribs`.
+fn load_graphic(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
+    let r12 = is_r12(tags.subclasses.len(), Some(version));
+    let mut subclasses = tags.subclasses.clone();
+    if !r12 {
+        let moved: Vec<CompiledItem> =
+            subclasses[0].iter().filter(|i| !BASE_CLASS_CODES.contains(&code_of(i))).cloned().collect();
+        let first = subclasses[1].first().ok_or(PyErr::IndexError)?;
+        if is_entity_marker(first) {
+            subclasses[1].extend(moved);
+        }
+    }
+    let acdb_entity = &subclasses[usize::from(!r12)];
+    if acdb_entity.iter().any(|i| code_of(i) == PROXY_GRAPHIC_DATA) {
+        return Err(PyErr::Unsupported);
+    }
+    load_group(&mut entity.ns, entity_mapping(), acdb_entity, r12, false)?;
+
+    let own = subclasses.get(2).filter(|s| !s.is_empty()).ok_or(PyErr::DxfStructureError)?;
+    let own: Vec<CompiledItem> = match def.dxftype.as_str() {
+        "LWPOLYLINE" => {
+            let (points, rest) = load_vertices(own)?;
+            extra.lw = points;
+            rest
+        }
+        _ => {
+            let mut parts = Vec::new();
+            let mut tail = String::new();
+            let mut rest = Vec::new();
+            for item in own {
+                match (code_of(item), item) {
+                    (1, CompiledItem::Tag(t)) => tail = item_text_of(t)?,
+                    (3, CompiledItem::Tag(t)) => parts.push(item_text_of(t)?),
+                    _ => rest.push(item.clone()),
+                }
+            }
+            parts.push(tail);
+            extra.text = Some(parts.concat().replace('\r', "").replace('\n', "\\P"));
+            let embedded = tags.embedded.as_ref().is_some_and(|e| !e.is_empty());
+            if embedded || entity.xdata.iter().any(|(appid, _)| appid == MTEXT_COLUMN_APPID) {
+                return Err(PyErr::Unsupported);
+            }
+            rest
+        }
+    };
+    let source: &[CompiledItem] = if r12 { &subclasses[0] } else { &own };
+    load_group(&mut entity.ns, &def.mapping, source, r12, true)?;
+    Ok(())
+}
+
+fn item_text_of(tag: &dxf_codec::tag::DxfTag) -> Res<String> {
+    match &tag.value {
+        TagValue::Str(s) => Ok(s.clone()),
+        _ => Err(PyErr::Unsupported),
+    }
 }
 
 /// `factory.new(dxftype, dxfattribs)` without a document.
@@ -416,6 +626,9 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
     if version < def.min_version.as_str() {
         return Ok(());
     }
+    if dxftype == "LWPOLYLINE" && db.records[id].extra.lw.is_empty() {
+        return Ok(());
+    }
     let slot = slot(version);
     let not_r12 = version > DXF12;
     write_base(db, id, version, out)?;
@@ -559,10 +772,87 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                 ]);
                 write_names(ns, &list, version, out)?;
             }
+            "LWPOLYLINE" => {
+                write_events(ns, &graphic_prefix(slot), version, out)?;
+                line(out, 100, "AcDbPolyline");
+                line(out, 90, &db.records[id].extra.lw.len().to_string());
+                write_names(ns, &names(&["flags", "const_width", "elevation", "thickness"]), version, out)?;
+                for [x, y, start_width, end_width, bulge] in &db.records[id].extra.lw {
+                    line(out, 10, &py_float_repr(*x));
+                    line(out, 20, &py_float_repr(*y));
+                    if *start_width != 0.0 || *end_width != 0.0 {
+                        line(out, 40, &py_float_repr(*start_width));
+                        line(out, 41, &py_float_repr(*end_width));
+                    }
+                    if *bulge != 0.0 {
+                        line(out, 42, &py_float_repr(*bulge));
+                    }
+                }
+                write_names(ns, &names(&["extrusion"]), version, out)?;
+            }
+            "MTEXT" => {
+                write_events(ns, &graphic_prefix(slot), version, out)?;
+                line(out, 100, "AcDbMText");
+                let first = names(&["insert", "char_height", "width", "defined_height", "attachment_point", "flow_direction"]);
+                write_names(ns, &first, version, out)?;
+                let text = db.records[id].extra.text.as_deref().unwrap_or("");
+                let mut chunks = split_mtext(&text.replace('\r', "").replace('\n', "\\P"));
+                if chunks.is_empty() {
+                    chunks.push(String::new());
+                }
+                let tail = chunks.pop().unwrap_or_default();
+                for chunk in chunks {
+                    line(out, 3, &chunk);
+                }
+                line(out, 1, &tail);
+                let rest = names(&[
+                    "style",
+                    "extrusion",
+                    "text_direction",
+                    "rect_width",
+                    "rect_height",
+                    "rotation",
+                    "line_spacing_style",
+                    "line_spacing_factor",
+                    "box_fill_scale",
+                    "bg_fill",
+                    "bg_fill_color",
+                    "bg_fill_true_color",
+                    "bg_fill_color_name",
+                    "bg_fill_transparency",
+                ]);
+                write_names(ns, &rest, version, out)?;
+            }
             _ => return Err(PyErr::Unsupported),
         }
     }
     write_tail(db, id, version, out)
+}
+
+/// `split_mtext_string`: chunks of at most 250 characters, never ending in
+/// '^' (a full chunk hands that character to the next one).
+fn split_mtext(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut chunks = Vec::new();
+    let mut pos = 0;
+    loop {
+        let end = (pos + MTEXT_CHUNK_SIZE).min(chars.len());
+        let chunk = &chars[pos.min(chars.len())..end];
+        if chunk.is_empty() {
+            return chunks;
+        }
+        if chunk.len() < MTEXT_CHUNK_SIZE {
+            chunks.push(chunk.iter().collect());
+            return chunks;
+        }
+        pos += MTEXT_CHUNK_SIZE;
+        if chunk[chunk.len() - 1] == '^' {
+            pos -= 1;
+            chunks.push(chunk[..chunk.len() - 1].iter().collect());
+        } else {
+            chunks.push(chunk.iter().collect());
+        }
+    }
 }
 
 /// XDATA is written at the end of the entity.

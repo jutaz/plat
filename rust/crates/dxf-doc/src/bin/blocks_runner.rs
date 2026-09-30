@@ -160,6 +160,11 @@ fn alive_view(tables: &TablesSection, id: Option<Id>) -> Res<Value> {
 fn entity_view(tables: &TablesSection, id: Id) -> Res<Value> {
     let mut out = view::view(&tables.db, id)?;
     let extra = &tables.db.records[id].extra;
+    match tables.db.records[id].entity.dxftype.as_str() {
+        "LWPOLYLINE" => out["lwpoints"] = json!(extra.lw),
+        "MTEXT" => out["text"] = json!(extra.text.as_deref().unwrap_or("")),
+        _ => {}
+    }
     if matches!(tables.db.records[id].entity.dxftype.as_str(), "INSERT" | "POLYLINE") {
         let mut subs = Vec::new();
         for &sub in &extra.subs {

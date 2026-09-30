@@ -9,6 +9,8 @@
 use serde_json::Value;
 use std::collections::HashMap;
 
+const BG_FILL_MASK: i64 = 1 + 2 + 16;
+
 /// Validator by the Python function name, implemented in `dxf-codec`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ValidatorKind {
@@ -58,6 +60,8 @@ pub enum ValidatorKind {
     IntRange01,
     LayerColor,
     LayerLineweight,
+    /// is_valid_bitmask(1 + 2 + 16) for MTEXT bg_fill.
+    BgFillMask,
 }
 
 impl ValidatorKind {
@@ -111,6 +115,7 @@ impl ValidatorKind {
             "intrange:0:1" => Some(Self::IntRange01),
             "is_valid_layer_color_index" => Some(Self::LayerColor),
             "is_valid_layer_lineweight" => Some(Self::LayerLineweight),
+            "bitmask:19" => Some(Self::BgFillMask),
             _ => None,
         }
     }
@@ -191,6 +196,11 @@ impl ValidatorKind {
             Self::NotNegative => v::is_not_negative(value),
             Self::LayerColor => v::is_valid_layer_color_index(value),
             Self::LayerLineweight => v::is_valid_layer_lineweight(value),
+            Self::BgFillMask => match value {
+                Value::Number(n) if n.is_i64() => Ok(n.as_i64().unwrap_or(0) & !BG_FILL_MASK == 0),
+                Value::Bool(b) => Ok((*b as i64) & !BG_FILL_MASK == 0),
+                _ => Err(()),
+            },
             Self::NotNullVector => match value {
                 Value::Array(coords) if coords.len() == 3 => {
                     let mut xyz = [0.0; 3];
@@ -217,6 +227,8 @@ pub enum FixerKind {
     IntBool,
     FitIntRange(i64, i64),
     FitFloatRange(f64, f64),
+    /// fix_bitmask(1 + 2 + 16) for MTEXT bg_fill.
+    BgFillMask,
 }
 
 impl FixerKind {
@@ -235,6 +247,7 @@ impl FixerKind {
             "fitint:0:81" => Some(Self::FitIntRange(0, 81)),
             "fitint:100:32768" => Some(Self::FitIntRange(100, 32768)),
             "floatrange:0.25:4.0" => Some(Self::FitFloatRange(0.25, 4.0)),
+            "bitmask:19" => Some(Self::BgFillMask),
             _ => None,
         }
     }

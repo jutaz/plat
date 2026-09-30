@@ -474,7 +474,7 @@ fn code_of(item: &CompiledItem) -> i32 {
 }
 
 /// Casts a loaded value like `cast_value(tag.code, tag.value)`.
-fn loaded_value(item: &CompiledItem) -> Result<Value, String> {
+pub fn loaded_value(item: &CompiledItem) -> Result<Value, String> {
     match item {
         CompiledItem::Tag(t) => dxf_codec::tag::cast_tag_value(t.code, &t.value.to_json())
             .map(|v| v.to_json())

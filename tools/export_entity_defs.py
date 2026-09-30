@@ -64,6 +64,16 @@ CLOSURE_VALIDATORS = {
     "valign": "valign:0:4",
     "text_generation_flag": "textgen:0,2,4,6",
     "smooth_type": "smooth:0,5,6,8",
+    "attachment_point": "attach:1:10",
+    "flow_direction": "flow:1,3,5",
+    "line_spacing_style": "linespace:1,2",
+    "line_spacing_factor": "floatrange:0.25:4.0",
+    "bg_fill": "bitmask:19",
+}
+
+CLOSURE_FIXERS = {
+    "line_spacing_factor": "floatrange:0.25:4.0",
+    "bg_fill": "bitmask:19",
 }
 
 FIXERS = {
@@ -88,7 +98,12 @@ def _schema(cls) -> dict:
         if validator_name == "_validator":
             validator_name = CLOSURE_VALIDATORS[name]
         fixer = attrib.fixer
-        fixer_name = None if fixer is None else FIXERS[fixer.__name__]
+        if fixer is None:
+            fixer_name = None
+        elif fixer.__name__ == "_fixer":
+            fixer_name = CLOSURE_FIXERS[name]
+        else:
+            fixer_name = FIXERS[fixer.__name__]
         schema[name] = {
             "code": attrib.code,
             "default": tabledefs._freeze(attrib.default),
@@ -185,6 +200,21 @@ def _record_static(cls) -> dict:
     return result
 
 
+def _mapping_pairs(mapping: dict) -> list:
+    return [[code, name] for code, name in mapping.items()]
+
+
+def _graphic_mappings() -> dict:
+    """Entity subclass group code mappings of the types using the complex
+    `DXFGraphic` loader (AcDbEntity subclass + one entity subclass)."""
+    from ezdxf.entities import dxfgfx, lwpolyline, mtext
+
+    return {
+        "LWPOLYLINE": lwpolyline.acdb_lwpolyline_group_codes,
+        "MTEXT": mtext.acdb_mtext_group_codes,
+    }, dxfgfx.acdb_entity_group_codes
+
+
 def export_entities() -> dict:
     elevation = _elevation_names()
     entries = {}
@@ -198,7 +228,18 @@ def export_entities() -> dict:
             "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
             "export": _record_static(cls) if static else None,
         }
-    return {"entries": entries}
+    subclass_mappings, entity_mapping = _graphic_mappings()
+    for dxftype, mapping in subclass_mappings.items():
+        cls = factory.cls(dxftype)
+        entries[dxftype] = {
+            "loader": "graphic",
+            "schema": _schema(cls),
+            "mapping": _mapping_pairs(mapping),
+            "elevation": [],
+            "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+            "export": None,
+        }
+    return {"graphic_mapping": _mapping_pairs(entity_mapping), "entries": entries}
 
 
 def render() -> str:

@@ -182,6 +182,10 @@ impl Namespace {
                         Some(FixerKind::FitFloatRange(lo, hi)) => {
                             value = dxf_codec::validate::fit_into_float_range(&value, lo, hi);
                         }
+                        Some(FixerKind::BgFillMask) => {
+                            let v = value.as_i64().unwrap_or(0);
+                            value = serde_json::json!(v & 19);
+                        }
                         Some(FixerKind::FitIntRange(lo, hi)) => {
                             // Mirrors fit_into_integer_range: clamp into [lo, hi).
                             let v = match &value {

@@ -95,6 +95,10 @@ def build(spec: dict) -> BlocksSection:
 
 def entity_view(e) -> dict:
     out = view(e)
+    if e.dxftype() == "LWPOLYLINE":
+        out["lwpoints"] = [[float(v) for v in p] for p in e.lwpoints]
+    elif e.dxftype() == "MTEXT":
+        out["text"] = e.text
     if isinstance(e, LinkedEntities):
         out["subs"] = [view(s) for s in e._sub_entities if s.is_alive]
         out["seqend"] = view(e.seqend) if e.seqend is not None and e.seqend.is_alive else None
@@ -351,7 +355,45 @@ POLYMESH = poly(16, vertices=[(0.0, 0.0, 0.0), (1.0, 0.0, 1.0)], vertex_flags=64
 POLYFACE = poly(64, vertices=[(0.0, 0.0, 0.0), (1.0, 0.0, 1.0)], vertex_flags=192) + poly(64, vertices=[(0.0, 0.0, 0.0)], vertex_flags=128)
 POLY_EMPTY = [ent("POLYLINE", ("AcDb2dPolyline", [(66, 1), (70, 0)])), seqend()]
 
+LW_POINTS = [(10, 0.0), (20, 0.0), (10, 1.0), (20, 0.0), (40, 0.1), (41, 0.2), (42, 0.5), (10, 1.0), (20, 1.0), (42, -1.0)]
+LWPOLY = ent("LWPOLYLINE", ("AcDbPolyline", [(90, 3), (70, 1), (43, 0.5), (38, 1.5), (39, 2.0), *LW_POINTS, (210, 0.0), (220, 0.0), (230, -1.0)]))
+LWPOLY_MIN = ent("LWPOLYLINE", ("AcDbPolyline", [(90, 1), (10, 5.0), (20, 6.0)]))
+LWPOLY_EMPTY = ent("LWPOLYLINE", ("AcDbPolyline", [(90, 0), (70, 0)]))
+LWPOLY_STRAY = ent("LWPOLYLINE", ("AcDbPolyline", [(90, 1), (40, 9.0), (10, 5.0), (20, 6.0), (41, 3.0)]))
+LWPOLY_RECOVER = ent("LWPOLYLINE", ("AcDbPolyline", [(90, 1), (62, 3), (8, "Late"), (10, 5.0), (20, 6.0)]))
+LWPOLY_NOSUB = ent("LWPOLYLINE")
+LWPOLY_PROXY = ent("LWPOLYLINE", ("AcDbPolyline", [(90, 1), (10, 5.0), (20, 6.0)]), common=[(160, 2), (310, "AABB")])
+MTEXT_TEXT = ent("MTEXT", ("AcDbMText", [*P1, (40, 2.5), (41, 10.0), (71, 5), (72, 1), (1, "hello\\Pworld"), (7, "Standard"), (50, 15.0), (73, 1), (44, 1.5)]))
+MTEXT_MIN = ent("MTEXT", ("AcDbMText", [(10, 0.0), (20, 0.0), (30, 0.0), (1, "")]))
+MTEXT_LONG = ent("MTEXT", ("AcDbMText", [*P1, (40, 2.5), (3, "a" * 250), (3, "b" * 250), (1, "tail"), (7, "Standard")]))
+MTEXT_CARET = ent("MTEXT", ("AcDbMText", [*P1, (40, 2.5), (3, "c" * 249 + "^"), (1, "d" * 10)]))
+MTEXT_CARET_LAST = ent("MTEXT", ("AcDbMText", [*P1, (40, 2.5), (1, "e" * 249 + "^")]))
+MTEXT_CR = ent("MTEXT", ("AcDbMText", [*P1, (40, 2.5), (1, "one\r\ntwo\nthree")]))
+MTEXT_BADATTR = ent("MTEXT", ("AcDbMText", [*P1, (40, -1.0), (71, 11), (72, 2), (73, 3), (44, 9.0), (90, 99)]))
+MTEXT_BG = ent("MTEXT", ("AcDbMText", [*P1, (40, 2.5), (1, "bg"), (90, 3), (63, 2), (45, 1.5), (421, 255), (441, 0)]))
+MTEXT_NOSUB = ent("MTEXT")
+MTEXT_RECOVER = ent("MTEXT", ("AcDbMText", [*P1, (40, 2.5), (1, "r"), (62, 5)]))
+MTEXT_COLUMNS = ent("MTEXT", ("AcDbMText", [*P1, (40, 2.5), (1, "c"), (75, 1), (76, 2)]))
+MTEXT_PROXY = ent("MTEXT", ("AcDbMText", [*P1, (40, 2.5), (1, "p")]), common=[(160, 2), (310, "AABB")])
+
 SINGLE = {
+    "LWPOLYLINE": [LWPOLY],
+    "LWPOLYLINE-min": [LWPOLY_MIN],
+    "LWPOLYLINE-empty": [LWPOLY_EMPTY],
+    "LWPOLYLINE-stray": [LWPOLY_STRAY],
+    "LWPOLYLINE-recover": [LWPOLY_RECOVER],
+    "LWPOLYLINE-nosub": [LWPOLY_NOSUB],
+    "MTEXT": [MTEXT_TEXT],
+    "MTEXT-min": [MTEXT_MIN],
+    "MTEXT-long": [MTEXT_LONG],
+    "MTEXT-caret": [MTEXT_CARET],
+    "MTEXT-caret-last": [MTEXT_CARET_LAST],
+    "MTEXT-cr": [MTEXT_CR],
+    "MTEXT-badattr": [MTEXT_BADATTR],
+    "MTEXT-bg": [MTEXT_BG],
+    "MTEXT-nosub": [MTEXT_NOSUB],
+    "MTEXT-recover": [MTEXT_RECOVER],
+    "MTEXT-columns": [MTEXT_COLUMNS],
     "LINE": [LINE],
     "LINE-styled": [LINE_STYLED],
     "POINT": [POINT],
@@ -617,8 +659,18 @@ def blocks_supported(path: str) -> bool:
         sections = tag_lists_of_file(path)
     except Exception:  # noqa: BLE001 - rejected files compare the error instead
         return True
-    types = {e[0].value for e in sections.get("BLOCKS", [])}
-    return types <= supported_types()
+    entities = sections.get("BLOCKS", [])
+    if not {e[0].value for e in entities} <= supported_types():
+        return False
+    for e in entities:
+        if e[0].value not in ("MTEXT", "LWPOLYLINE"):
+            continue
+        # proxy graphic data, columns (embedded object / ACAD xdata) stay Unsupported
+        if any(t.code == 310 for t in e) or any(t.code == 1001 and t.value == "ACAD" for t in e):
+            return False
+        if e[0].value == "MTEXT" and any(t.code == 101 for t in e):
+            return False
+    return True
 
 
 def test_corpus_blocks(tmp_path):

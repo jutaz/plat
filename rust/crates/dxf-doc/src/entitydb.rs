@@ -173,6 +173,10 @@ pub struct Extra {
     /// Linked entities (INSERT/POLYLINE): attached ATTRIB/VERTEX entities.
     pub subs: Vec<Id>,
     pub seqend: Option<Id>,
+    /// LWPOLYLINE: packed vertices `[x, y, start_width, end_width, bulge]`.
+    pub lw: Vec<[f64; 5]>,
+    /// MTEXT: the content (`MText.text`), stored with escaped line endings.
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone)]
