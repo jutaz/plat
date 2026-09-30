@@ -211,6 +211,8 @@ pub struct Extra {
     pub vertices: Vec<Vec<f64>>,
     /// OLE2FRAME, ACAD_PROXY_ENTITY: the tags of subclass 2 as they are.
     pub raw: Option<Vec<dxf_codec::text::CompiledItem>>,
+    /// Transformation matrices of the SURFACE subclasses in load order.
+    pub matrices: Vec<[f64; 16]>,
     /// MLINE vertices.
     pub mline: Vec<MlineVertex>,
     /// MESH data.

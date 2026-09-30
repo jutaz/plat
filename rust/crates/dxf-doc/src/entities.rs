@@ -68,6 +68,9 @@ pub struct EntityDef {
     /// `mapping` (AcDbAttribute / AcDbAttributeDefinition).
     pub attrib: bool,
     pub text_mapping: HashMap<i32, MappingEntry>,
+    /// Surface types: subclass 4 mapping and the codes of its matrices.
+    pub mapping4: HashMap<i32, MappingEntry>,
+    pub matrix_codes: Vec<i32>,
     /// Loaded by the VIEWPORT loader (frozen layers, R12 MVIEW xdata).
     pub viewport: bool,
     /// Loaded by the HATCH loader (paths, pattern, gradient, seeds).
@@ -175,6 +178,12 @@ fn build() -> HashMap<String, EntityDef> {
                 graphic: e["loader"].as_str() == Some("graphic"),
                 attrib: e["loader"].as_str() == Some("attrib"),
                 text_mapping: e.get("text_mapping").map(mapping_of).unwrap_or_default(),
+                mapping4: e.get("mapping4").map(mapping_of).unwrap_or_default(),
+                matrix_codes: e
+                    .get("matrix_codes")
+                    .and_then(Value::as_array)
+                    .map(|a| a.iter().map(|c| c.as_i64().expect("matrix code") as i32).collect())
+                    .unwrap_or_default(),
                 viewport: e["loader"].as_str() == Some("viewport"),
                 hatch: e["loader"].as_str() == Some("hatch"),
                 gfx2: e["loader"].as_str() == Some("gfx2"),
@@ -860,7 +869,74 @@ fn load_modeler(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entit
     }
     let source = if r12 { &subclasses[0] } else { subclasses.get(3).unwrap_or(&empty) };
     load_group(&mut entity.ns, &def.text_mapping, source, r12, false)?;
+    if !def.matrix_codes.is_empty() {
+        let source = if r12 { &subclasses[0] } else { subclasses.get(4).unwrap_or(&empty) };
+        load_group(&mut entity.ns, &def.mapping4, source, r12, false)?;
+        let own = subclasses.get(4).ok_or(PyErr::IndexError)?;
+        for code in &def.matrix_codes {
+            let values = own.iter().filter(|i| code_of(i) == *code).map(number_of).collect::<Res<Vec<f64>>>()?;
+            let matrix: [f64; 16] = values.try_into().map_err(|_| PyErr::DxfStructureError)?;
+            extra.matrices.push(matrix);
+        }
+    }
     Ok(())
+}
+
+/// The subclass 4 export of the SURFACE subclasses.
+fn write_surface_subclass(ns: &Namespace, m: &[[f64; 16]], dxftype: &str, version: &str, out: &mut String) -> Res<()> {
+    let sweep = ["draft_angle", "draft_start_distance", "draft_end_distance", "twist_angle", "scale_factor", "align_angle"];
+    let flags = [
+        "solid", "sweep_alignment_flags", "unknown1", "align_start", "bank", "base_point_set",
+        "sweep_entity_transform_computed", "path_entity_transform_computed", "reference_vector_for_controlling_twist",
+    ];
+    match dxftype {
+        "EXTRUDEDSURFACE" => {
+            line(out, 100, "AcDbExtrudedSurface");
+            write_names(ns, &names(&["class_id", "sweep_vector"]), version, out)?;
+            write_matrix(&m[0], 40, out);
+            write_names(ns, &names(&sweep), version, out)?;
+            write_matrix(&m[1], 46, out);
+            write_matrix(&m[2], 47, out);
+            write_names(ns, &names(&flags), version, out)?;
+        }
+        "LOFTEDSURFACE" => {
+            line(out, 100, "AcDbLoftedSurface");
+            write_matrix(&m[0], 40, out);
+            let all = [
+                "plane_normal_lofting_type", "start_draft_angle", "end_draft_angle", "start_draft_magnitude",
+                "end_draft_magnitude", "arc_length_parameterization", "no_twist", "align_direction", "simple_surfaces",
+                "closed_surfaces", "solid", "ruled_surface", "virtual_guide",
+            ];
+            write_names(ns, &names(&all), version, out)?;
+        }
+        "REVOLVEDSURFACE" => {
+            line(out, 100, "AcDbRevolvedSurface");
+            write_names(ns, &names(&["class_id", "axis_point", "axis_vector", "revolve_angle", "start_angle"]), version, out)?;
+            write_matrix(&m[0], 42, out);
+            let tail = ["draft_angle", "start_draft_distance", "end_draft_distance", "twist_angle", "solid", "close_to_axis"];
+            write_names(ns, &names(&tail), version, out)?;
+        }
+        _ => {
+            line(out, 100, "AcDbSweptSurface");
+            write_names(ns, &names(&["swept_entity_id", "path_entity_id"]), version, out)?;
+            write_matrix(&m[0], 40, out);
+            write_matrix(&m[1], 41, out);
+            write_names(ns, &names(&sweep), version, out)?;
+            write_matrix(&m[2], 46, out);
+            write_matrix(&m[3], 47, out);
+            let mut tail = flags;
+            tail[1] = "sweep_alignment";
+            write_names(ns, &names(&tail), version, out)?;
+        }
+    }
+    Ok(())
+}
+
+/// `export_matrix`: 16 values of one group code.
+fn write_matrix(matrix: &[f64; 16], code: i32, out: &mut String) {
+    for value in matrix {
+        line(out, code, &py_float_repr(*value));
+    }
 }
 
 /// `Body.export_sat_data`.
@@ -1581,7 +1657,8 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                     write_names(ns, &names(&["clip_mode"]), version, out)?;
                 }
             }
-            "BODY" | "REGION" | "3DSOLID" | "SURFACE" => {
+            "BODY" | "REGION" | "3DSOLID" | "SURFACE" | "EXTRUDEDSURFACE" | "LOFTEDSURFACE" | "REVOLVEDSURFACE"
+            | "SWEPTSURFACE" => {
                 write_events(ns, &graphic_prefix(slot), version, out)?;
                 line(out, 100, "AcDbModelerGeometry");
                 write_names(ns, &names(&["version"]), version, out)?;
@@ -1589,9 +1666,12 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                 if dxftype == "3DSOLID" && version > "AC1018" {
                     line(out, 100, "AcDb3dSolid");
                     write_names(ns, &names(&["history_handle"]), version, out)?;
-                } else if dxftype == "SURFACE" {
+                } else if dxftype.ends_with("SURFACE") {
                     line(out, 100, "AcDbSurface");
                     write_names(ns, &names(&["u_count", "v_count"]), version, out)?;
+                    if dxftype != "SURFACE" {
+                        write_surface_subclass(ns, &db.records[id].extra.matrices, &dxftype, version, out)?;
+                    }
                 }
             }
             "MESH" => {

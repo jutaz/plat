@@ -330,6 +330,28 @@ def export_entities() -> dict:
             "export": None,
         }
 
+    # SURFACE subclasses: subclass 4 mapping and the codes of the 16 float
+    # transformation matrices in load order.
+    surfaces = {
+        "EXTRUDEDSURFACE": (acis.acdb_extruded_surface_group_codes, [40, 46, 47]),
+        "LOFTEDSURFACE": (acis.acdb_lofted_surface_group_codes, [40]),
+        "REVOLVEDSURFACE": (acis.acdb_revolved_surface_group_codes, [42]),
+        "SWEPTSURFACE": (acis.acdb_swept_surface_group_codes, [40, 41, 46, 47]),
+    }
+    for dxftype, (mapping4, matrices) in surfaces.items():
+        cls = factory.cls(dxftype)
+        entries[dxftype] = {
+            "loader": "modeler",
+            "schema": _schema(cls),
+            "mapping": _mapping_pairs(acis.acdb_modeler_geometry_group_codes),
+            "text_mapping": _mapping_pairs(acis.acdb_surface_group_codes),
+            "mapping4": _mapping_pairs(mapping4),
+            "matrix_codes": matrices,
+            "elevation": [],
+            "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+            "export": None,
+        }
+
     entries["MESH"] = {
         "loader": "mesh",
         "schema": _schema(factory.cls("MESH")),

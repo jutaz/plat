@@ -167,6 +167,17 @@ def hatch_view(e) -> dict:
     return {"paths": paths, "pattern": pattern, "gradient": gradient, "seeds": [_pt(s) for s in e.seeds]}
 
 
+SURFACE_MATRICES = {
+    "EXTRUDEDSURFACE": ["transformation_matrix_extruded_entity", "sweep_entity_transformation_matrix", "path_entity_transformation_matrix"],
+    "LOFTEDSURFACE": ["transformation_matrix_lofted_entity"],
+    "REVOLVEDSURFACE": ["transformation_matrix_revolved_entity"],
+    "SWEPTSURFACE": [
+        "transformation_matrix_sweep_entity", "transformation_matrix_path_entity",
+        "sweep_entity_transformation_matrix", "path_entity_transformation_matrix",
+    ],
+}
+
+
 def entity_view(e) -> dict:
     out = view(e)
     if e.dxftype() == "LWPOLYLINE":
@@ -185,6 +196,9 @@ def entity_view(e) -> dict:
         out["embedded"] = None if e.embedded_objects is None else [freeze_tags(t) for t in e.embedded_objects]
     elif e.dxftype() in ("BODY", "REGION", "3DSOLID", "SURFACE"):
         out["sat"] = list(e.sat)
+    elif e.dxftype() in SURFACE_MATRICES:
+        out["sat"] = list(e.sat)
+        out["matrices"] = [[float(x) for x in getattr(e, name)] for name in SURFACE_MATRICES[e.dxftype()]]
     elif e.dxftype() in ("OLE2FRAME", "ACAD_PROXY_ENTITY"):
         raw = e.acdb_ole2frame if e.dxftype() == "OLE2FRAME" else e.acdb_proxy_entity
         out["raw"] = None if raw is None else freeze_tags(raw)
@@ -853,11 +867,33 @@ def sat_tags(lines):
 SAT = ["ASM BinaryFile4 ", "1 0 1 0", "body $-1 -1 $-1 $1 $-1 #", "long " + "AZaz_@ " * 60 + "   ", "end\t "]
 
 
-def modeler(dxftype, sat=SAT, head=((70, 1),), tail=(), sub3=None, before=()):
+def modeler(dxftype, sat=SAT, head=((70, 1),), tail=(), sub3=None, before=(), sub4=None):
     subs = [("AcDbModelerGeometry", [*head, *before, *sat_tags(sat)])]
     if sub3 is not None:
         subs.append(sub3)
+    if sub4 is not None:
+        subs.append(sub4)
     return ent(dxftype, *subs)
+
+
+def matrix(code, start=1.0):
+    return [(code, start + i) for i in range(16)]
+
+
+MAT40, MAT41, MAT42, MAT46, MAT47 = (matrix(c, float(c)) for c in (40, 41, 42, 46, 47))
+SURFACE4 = [
+    ("EXTRUDEDSURFACE", "AcDbExtrudedSurface", [
+        (90, 3), (10, 1.0), (20, 2.0), (30, 3.0), *MAT40, (42, 0.1), (43, 0.2), (44, 0.3), (45, 0.4), (48, 0.5), (49, 0.6),
+        *MAT46, *MAT47, (290, 1), (70, 1), (71, 2), (292, 1), (293, 1), (294, 1), (295, 1), (296, 1), (11, 0.0), (21, 1.0), (31, 0.0)]),
+    ("LOFTEDSURFACE", "AcDbLoftedSurface", [
+        *MAT40, (70, 2), (41, 0.1), (42, 0.2), (43, 0.3), (44, 0.4), (290, 1), (291, 0), (292, 0), (293, 0), (294, 1), (295, 1), (296, 1), (297, 1)]),
+    ("REVOLVEDSURFACE", "AcDbRevolvedSurface", [
+        (90, 7), (10, 1.0), (20, 2.0), (30, 3.0), (11, 0.0), (21, 0.0), (31, 1.0), (40, 6.28), (41, 0.5), *MAT42,
+        (43, 0.1), (44, 1.0), (45, 2.0), (46, 0.3), (290, 1), (291, 1)]),
+    ("SWEPTSURFACE", "AcDbSweptSurface", [
+        (90, 5), (91, 6), *MAT40, *MAT41, (42, 0.1), (43, 0.2), (44, 0.3), (45, 0.4), (48, 2.0), (49, 0.6), *MAT46, *MAT47,
+        (290, 1), (70, 1), (71, 2), (292, 1), (293, 1), (294, 1), (295, 1), (296, 1), (11, 0.0), (21, 1.0), (31, 0.0)]),
+]
 
 
 SOLIDS = {
@@ -869,6 +905,14 @@ SOLIDS = {
     "3DSOLID-binary-header": [modeler("3DSOLID", head=((290, 1), (2, "{uid}")), sat=[], sub3=("AcDb3dSolid", [(350, "AB")]))],
     "SURFACE": [modeler("SURFACE", sub3=("AcDbSurface", [(71, 4), (72, 5)]))],
     "SURFACE-no-counts": [modeler("SURFACE", sub3=("AcDbSurface", []))],
+    **{
+        t: [modeler(t, sub3=("AcDbSurface", [(71, 4), (72, 5)]), sub4=(name, body))]
+        for t, name, body in SURFACE4
+    },
+    "EXTRUDEDSURFACE-bad-matrix": [modeler("EXTRUDEDSURFACE", sub3=("AcDbSurface", []), sub4=("AcDbExtrudedSurface", [(90, 1), *[(40, 1.0)] * 15, *MAT46, *MAT47]))],
+    "LOFTEDSURFACE-no-sub4": [modeler("LOFTEDSURFACE", sub3=("AcDbSurface", []))],
+    "LOFTEDSURFACE-empty-sub4": [modeler("LOFTEDSURFACE", sub3=("AcDbSurface", []), sub4=("AcDbLoftedSurface", []))],
+    "SWEPTSURFACE-defaults": [modeler("SWEPTSURFACE", sub3=("AcDbSurface", []), sub4=("AcDbSweptSurface", [*MAT40, *MAT41, *MAT46, *MAT47]))],
     "BODY-empty": [modeler("BODY", sat=[])],
     "BODY-no-sat-subclass": [ent("BODY")],
     "BODY-continuation-first": [ent("BODY", ("AcDbModelerGeometry", [(70, 1), (3, "abc")]))],
