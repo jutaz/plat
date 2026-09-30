@@ -30,6 +30,31 @@ impl GeoError {
 
 const ABS_TOL: f64 = 1e-12;
 
+/// `math.hypot(x, y)` of CPython >= 3.10: (nearly) correctly rounded, unlike
+/// libm `hypot`. Uses an fma two-product residual and one Newton correction.
+pub fn py_hypot(x: f64, y: f64) -> f64 {
+    let (ax, ay) = (x.abs(), y.abs());
+    if !ax.is_finite() || !ay.is_finite() {
+        return if ax.is_infinite() || ay.is_infinite() { f64::INFINITY } else { f64::NAN };
+    }
+    let (big, small) = if ax >= ay { (ax, ay) } else { (ay, ax) };
+    if big == 0.0 {
+        return 0.0;
+    }
+    let exp = big.log2().floor() as i32;
+    let scale = 2f64.powi(-exp);
+    let (a, b) = (big * scale, small * scale);
+    let (a2, a2e) = (a * a, a.mul_add(a, -(a * a)));
+    let (b2, b2e) = (b * b, b.mul_add(b, -(b * b)));
+    let sum = a2 + b2;
+    let sum_err = (a2 - sum) + b2 + a2e + b2e;
+    let h = sum.sqrt();
+    let h2 = h * h;
+    let h2e = h.mul_add(h, -h2);
+    let resid = (sum - h2) + (sum_err - h2e);
+    (h + resid / (2.0 * h)) / scale
+}
+
 fn sub(a: V, b: V) -> V {
     (a.0 - b.0, a.1 - b.1)
 }
@@ -400,3 +425,130 @@ pub fn offset_vertices_2d(vertices: &[V], offset: f64, closed: bool) -> Result<V
 }
 
 pub const DEFAULT_TOL: f64 = TOLERANCE;
+
+const DEG2RAD: f64 = PI / 180.0;
+
+/// `ezdxf.math.ConstructionBox`; corners are recomputed on demand.
+#[derive(Debug, Clone, Copy)]
+pub struct BBox {
+    pub center: V,
+    pub width: f64,
+    pub height: f64,
+    pub angle: f64,
+}
+
+impl BBox {
+    pub fn new(center: V, width: f64, height: f64, angle: f64) -> BBox {
+        BBox { center, width: width.abs(), height: height.abs(), angle }
+    }
+
+    pub fn from_points(p1: V, p2: V) -> BBox {
+        BBox::new(lerp(p1, p2, 0.5), (p2.0 - p1.0).abs(), (p2.1 - p1.1).abs(), 0.0)
+    }
+
+    pub fn corners(&self) -> [V; 4] {
+        let w2 = from_angle(self.angle * DEG2RAD, self.width / 2.0);
+        let h2 = from_angle((self.angle + 90.0) * DEG2RAD, self.height / 2.0);
+        let c = self.center;
+        [sub(sub(c, w2), h2), sub(add(c, w2), h2), add(add(c, w2), h2), add(sub(c, w2), h2)]
+    }
+
+    pub fn incircle_radius(&self) -> f64 {
+        self.width.min(self.height) * 0.5
+    }
+
+    pub fn circumcircle_radius(&self) -> f64 {
+        py_hypot(self.width, self.height) * 0.5
+    }
+
+    pub fn bounding_box(&self) -> (V, V) {
+        let c = self.corners();
+        let lo = c.iter().fold((f64::INFINITY, f64::INFINITY), |a, p| (a.0.min(p.0), a.1.min(p.1)));
+        let hi = c.iter().fold((f64::NEG_INFINITY, f64::NEG_INFINITY), |a, p| (a.0.max(p.0), a.1.max(p.1)));
+        (lo, hi)
+    }
+
+    pub fn apply(&mut self, op: &str, x: f64, y: f64) {
+        match op {
+            "translate" => self.center = add(self.center, (x, y)),
+            "expand" => {
+                self.width = (self.width + x).abs();
+                self.height = (self.height + y).abs();
+            }
+            "scale" => {
+                self.width = (self.width * x).abs();
+                self.height = (self.height * y).abs();
+            }
+            "rotate" => self.angle += x,
+            "set_center" => self.center = (x, y),
+            "set_width" => self.width = x.abs(),
+            "set_height" => self.height = x.abs(),
+            "set_angle" => self.angle = x,
+            other => panic!("box op {other}"),
+        }
+    }
+
+    pub fn is_inside(&self, point: V) -> bool {
+        let delta = sub(self.center, point);
+        if self.angle.abs() < ABS_TOL {
+            return delta.0.abs() <= self.width / 2.0 && delta.1.abs() <= self.height / 2.0;
+        }
+        let distance = mag(delta);
+        if distance > self.circumcircle_radius() {
+            return false;
+        }
+        if distance <= self.incircle_radius() {
+            return true;
+        }
+        let [p1, p2, p3, p4] = self.corners();
+        [(p1, p2), (p2, p3), (p3, p4), (p4, p1)]
+            .iter()
+            .all(|(a, b)| crate::construct2d::point_to_line_relation(point, *a, *b, TOLERANCE) < 1)
+    }
+
+    pub fn is_any_corner_inside(&self, other: &BBox) -> bool {
+        other.corners().iter().any(|p| self.is_inside(*p))
+    }
+
+    pub fn is_overlapping(&self, other: &BBox) -> bool {
+        let distance = mag(sub(self.center, other.center));
+        if distance > self.circumcircle_radius() + other.circumcircle_radius() {
+            return false;
+        }
+        if distance <= self.incircle_radius() + other.incircle_radius() {
+            return true;
+        }
+        if self.is_any_corner_inside(other) || other.is_any_corner_inside(self) {
+            return true;
+        }
+        let [c1, c2, c3, c4] = self.corners();
+        let diag1 = Line { start: c1, end: c3 };
+        let diag2 = Line { start: c2, end: c4 };
+        let [t1, t2, t3, t4] = other.corners();
+        for test in [Line { start: t1, end: t3 }, Line { start: t2, end: t4 }] {
+            if test.intersect(&diag1, TOLERANCE).is_some() || test.intersect(&diag2, TOLERANCE).is_some() {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn border_lines(&self) -> [Line; 4] {
+        let [p1, p2, p3, p4] = self.corners();
+        [Line { start: p1, end: p2 }, Line { start: p2, end: p3 }, Line { start: p3, end: p4 }, Line { start: p4, end: p1 }]
+    }
+
+    /// Distinct intersection points sorted like `sorted(set(...))`.
+    pub fn intersect(&self, line: &Line) -> Vec<V> {
+        let mut out: Vec<V> = vec![];
+        for border in self.border_lines() {
+            if let Some(p) = line.intersect(&border, TOLERANCE) {
+                if !out.iter().any(|q| q.0 == p.0 && q.1 == p.1) {
+                    out.push(p);
+                }
+            }
+        }
+        out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.partial_cmp(&b.1).unwrap()));
+        out
+    }
+}

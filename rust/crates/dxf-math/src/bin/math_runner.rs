@@ -8,7 +8,7 @@ use dxf_math::bulge::{self, Point, ZeroDivision};
 use dxf_math::construct2d::{self as c2, MathError};
 use dxf_math::construct as c1;
 use dxf_math::construct3d as c3;
-use dxf_math::constructions::{self as cc, Circle, GeoError, Line, Ray};
+use dxf_math::constructions::{self as cc, BBox, Circle, GeoError, Line, Ray};
 use dxf_math::Vec3;
 use serde_json::{json, Value};
 use std::fs;
@@ -136,6 +136,34 @@ fn run_circle(a: &[Value]) -> Value {
     })())
 }
 
+fn box_of(v: &Value) -> BBox {
+    BBox::new(point(&v[0]), num(&v[1]), num(&v[2]), num(&v[3]))
+}
+
+/// `["box", spec, ops, query, arg]`: build, mutate, query.
+fn run_box(a: &[Value]) -> Value {
+    let mut b = if a[0].as_str() == Some("from_points") { BBox::from_points(point(&a[1][0]), point(&a[1][1])) } else { box_of(&a[1]) };
+    for op in a[2].as_array().expect("ops") {
+        let o = op.as_array().expect("op");
+        let x = num(&o[1]);
+        let y = o.get(2).map_or(0.0, num);
+        b.apply(o[0].as_str().expect("name"), x, y);
+    }
+    match a[3].as_str().expect("query") {
+        "state" => json!([pt(b.center), b.width, b.height, b.angle, b.incircle_radius(), b.circumcircle_radius()]),
+        "corners" => pts(b.corners().to_vec()),
+        "bounding_box" => {
+            let (lo, hi) = b.bounding_box();
+            json!([pt(lo), pt(hi)])
+        }
+        "is_inside" => json!(b.is_inside(point(&a[4]))),
+        "is_overlapping" => json!(b.is_overlapping(&box_of(&a[4]))),
+        "is_any_corner_inside" => json!(b.is_any_corner_inside(&box_of(&a[4]))),
+        "intersect" => pts(b.intersect(&line_of(&a[4]))),
+        q => panic!("box query {q}"),
+    }
+}
+
 fn points(v: &Value) -> Vec<Point> {
     v.as_array().expect("points").iter().map(point).collect()
 }
@@ -231,6 +259,7 @@ fn run(case: &Value) -> Value {
         "ray" => run_ray(a),
         "line" => run_line(a),
         "circle" => run_circle(a),
+        "box" => run_box(a),
         "offset_vertices_2d" => geo(cc::offset_vertices_2d(&points(&a[0]), num(&a[1]), flag(a.get(2), false)).map(pts)),
         other => panic!("unknown fn {other}"),
     }
