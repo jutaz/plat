@@ -28,6 +28,7 @@ const RAW: &str = include_str!("../data/entity_defs.json");
 const DXF12: &str = "AC1009";
 const DXF2000: &str = "AC1015";
 const DXF2010: &str = "AC1024";
+const DXF2013: &str = "AC1027";
 const DXF2018: &str = "AC1032";
 const MODEL_SPACE: &str = "*Model_Space";
 const PAPER_SPACE: &str = "*Paper_Space";
@@ -74,6 +75,9 @@ pub struct EntityDef {
     pub gfx2: bool,
     pub spline: bool,
     pub image: bool,
+    /// DIMENSION types: `text_mapping` is AcDbDimension (subclass 2), `mapping`
+    /// the type specific subclass 3.
+    pub dimension: bool,
 }
 
 /// Group codes of misplaced graphic attributes that `recover=True` accepts.
@@ -166,6 +170,7 @@ fn build() -> HashMap<String, EntityDef> {
                 gfx2: e["loader"].as_str() == Some("gfx2"),
                 spline: e["loader"].as_str() == Some("spline"),
                 image: e["loader"].as_str() == Some("image"),
+                dimension: e["loader"].as_str() == Some("dimension"),
             },
         );
     }
@@ -241,10 +246,12 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
     let xdict = extract_xdict(tags)?;
     let def = def_of(&dxftype).ok_or(PyErr::Unsupported)?;
     let mut extra = Extra::default();
-    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image {
+    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image || def.dimension {
         let mut entity = Entity::load(&dxftype, def.schema.clone(), &HashMap::new(), tags);
         finish_appdata(&mut entity);
-        if def.image {
+        if def.dimension {
+            load_dimension(def, version, tags, &mut entity)?;
+        } else if def.image {
             load_image(def, version, tags, &mut entity, &mut extra)?;
         } else if def.spline {
             load_spline(def, version, tags, &mut entity, &mut extra)?;
@@ -671,6 +678,63 @@ fn load_spline(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity
     Ok(())
 }
 
+/// `Dimension.load_dxf_attribs` and the ARC_DIMENSION / LARGE_RADIAL_DIMENSION
+/// variants, which recover misplaced graphic attributes in subclass 3.
+fn load_dimension(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity) -> Res<()> {
+    let (subclasses, r12) = load_acdb_entity(version, tags, entity)?;
+    let empty = Vec::new();
+    let recover_own = def.dxftype != "DIMENSION";
+    for (index, mapping, recover) in [(2, &def.text_mapping, true), (3, &def.mapping, recover_own)] {
+        let source = if r12 { &subclasses[0] } else { subclasses.get(index).unwrap_or(&empty) };
+        load_group(&mut entity.ns, mapping, source, r12, recover)?;
+    }
+    Ok(())
+}
+
+/// `Dimension.export_entity` up to the type specific subclass; returns the
+/// dimtype without binary flags.
+fn write_dimension_head(ns: &Namespace, slot: usize, version: &str, out: &mut String) -> Res<i64> {
+    write_events(ns, &graphic_prefix(slot), version, out)?;
+    if version == DXF12 {
+        write_names(ns, &names(DIMENSION_R12), version, out)?;
+        return Ok(0);
+    }
+    line(out, 100, "AcDbDimension");
+    let dimtype = int_attr(ns, "dimtype")? & 15;
+    write_names(ns, &names(DIMENSION_R2000), version, out)?;
+    Ok(dimtype)
+}
+
+const DIMENSION_R12: &[&str] = &[
+    "geometry", "dimstyle", "defpoint", "text_midpoint", "insert", "dimtype", "text", "defpoint2", "defpoint3",
+    "defpoint4", "defpoint5", "leader_length", "angle", "horizontal_direction", "oblique_angle", "text_rotation",
+];
+const DIMENSION_R2000: &[&str] = &[
+    "version", "geometry", "dimstyle", "defpoint", "text_midpoint", "insert", "dimtype", "attachment_point",
+    "line_spacing_style", "line_spacing_factor", "actual_measurement", "unknown1", "flip_arrow_1", "flip_arrow_2",
+    "text", "oblique_angle", "text_rotation", "horizontal_direction", "extrusion",
+];
+
+/// The subclass of a DIMENSION selected by its dimtype.
+fn write_dimension_body(ns: &Namespace, dimtype: i64, version: &str, out: &mut String) -> Res<()> {
+    let (marker, list, empty_tail): (&str, &[&str], bool) = match dimtype {
+        0 => ("AcDbAlignedDimension", &["defpoint2", "defpoint3", "angle"], true),
+        1 => ("AcDbAlignedDimension", &["defpoint2", "defpoint3", "angle"], false),
+        2 => ("AcDb2LineAngularDimension", &["defpoint2", "defpoint3", "defpoint4", "defpoint5"], false),
+        3 => ("AcDbDiametricDimension", &["defpoint4", "leader_length"], false),
+        4 => ("AcDbRadialDimension", &["defpoint4", "leader_length"], false),
+        5 => ("AcDb3PointAngularDimension", &["defpoint2", "defpoint3", "defpoint4", "defpoint5"], false),
+        6 => ("AcDbOrdinateDimension", &["defpoint2", "defpoint3"], false),
+        _ => return Ok(()),
+    };
+    line(out, 100, marker);
+    write_names(ns, &names(list), version, out)?;
+    if empty_tail {
+        line(out, 100, "AcDbRotatedDimension");
+    }
+    Ok(())
+}
+
 /// XLINE/RAY: the own subclass is taken by index, a missing one loads nothing.
 fn load_gfx2(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity) -> Res<()> {
     let (subclasses, r12) = load_acdb_entity(version, tags, entity)?;
@@ -974,6 +1038,22 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
             ns.set("vtx3", vtx2).map_err(ns_err)?;
         }
     }
+    if dxftype == "ELLIPSE" {
+        let ratio = db.records[id].entity.ns.attr("ratio").map_err(ns_err)?;
+        let valid = ratio.as_f64().map(dxf_math::ellipse::is_valid_ratio).ok_or(PyErr::TypeError)?;
+        if !valid {
+            return Err(PyErr::AssertionError);
+        }
+    }
+    let arc_dimtype = if dxftype == "ARC_DIMENSION" {
+        let ns = &mut db.records[id].entity.ns;
+        let original = int_attr(ns, "dimtype")?;
+        let bits = if version > DXF2013 { 8 } else { 5 };
+        ns.set("dimtype", json!((original & !0xF) | bits)).map_err(ns_err)?;
+        Some(original)
+    } else {
+        None
+    };
     let ns = &db.records[id].entity.ns;
     if let Some(events) = &def.export[slot] {
         write_events(ns, events, version, out)?;
@@ -1106,6 +1186,26 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                     "vertex_identifier",
                 ]);
                 write_names(ns, &list, version, out)?;
+            }
+            "DIMENSION" => {
+                let dimtype = write_dimension_head(ns, slot, version, out)?;
+                if not_r12 {
+                    write_dimension_body(ns, dimtype, version, out)?;
+                }
+            }
+            "ARC_DIMENSION" | "LARGE_RADIAL_DIMENSION" => {
+                write_dimension_head(ns, slot, version, out)?;
+                if dxftype == "ARC_DIMENSION" {
+                    line(out, 100, "AcDbArcDimension");
+                    let list = [
+                        "defpoint2", "defpoint3", "defpoint4", "start_angle", "end_angle", "is_partial", "has_leader",
+                        "leader_point1", "leader_point2",
+                    ];
+                    write_names(ns, &names(&list), version, out)?;
+                } else {
+                    line(out, 100, "AcDbRadialDimensionLarge");
+                    write_names(ns, &names(&["chord_point", "override_center", "jog_point", "unknown2"]), version, out)?;
+                }
             }
             "IMAGE" | "WIPEOUT" => {
                 let boundary = db.records[id].extra.boundary.clone();
@@ -1291,6 +1391,9 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
             }
             _ => return Err(PyErr::Unsupported),
         }
+    }
+    if let Some(original) = arc_dimtype {
+        db.records[id].entity.ns.set("dimtype", json!(original)).map_err(ns_err)?;
     }
     write_tail(db, id, version, out)
 }

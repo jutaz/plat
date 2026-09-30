@@ -63,6 +63,8 @@ CUSTOM_TYPES = ["BLOCK", "ENDBLK", "INSERT", "POLYLINE", "VERTEX"]
 # XRECORD and embedded MTEXT); the Rust port implements the export by hand.
 ATTRIB_TYPES = ["ATTRIB", "ATTDEF"]
 
+DIMENSION_TYPES = ["DIMENSION", "ARC_DIMENSION", "LARGE_RADIAL_DIMENSION"]
+
 EXPORT_VERSIONS = {"r12": "AC1009", "r2000": "AC1015", "r2007": "AC1021"}
 
 
@@ -106,6 +108,14 @@ FIXERS = {
     "fix_lineweight": "lineweight",
     "clamp_axis_ratio": "clamp_ratio",
     "fix_one_line_text": "fix_text",
+    "fix_integer_bool": "int_bool",
+}
+
+
+# DIMENSION types reuse the names of the MTEXT closures with other bounds.
+DIMENSION_CLOSURE_VALIDATORS = {
+    "attachment_point": "valign:0:10",
+    "line_spacing_style": "linespace2:1:3",
 }
 
 
@@ -122,7 +132,8 @@ def _schema(cls) -> dict:
         validator_name = None if validator is None else validator.__name__
         validator_name = VALIDATOR_ALIASES.get(validator_name, validator_name)
         if validator_name == "_validator":
-            validator_name = CLOSURE_VALIDATORS[name]
+            table = DIMENSION_CLOSURE_VALIDATORS if cls.DXFTYPE in DIMENSION_TYPES else CLOSURE_VALIDATORS
+            validator_name = table.get(name) or CLOSURE_VALIDATORS[name]
         fixer = attrib.fixer
         if fixer is None:
             fixer_name = None
@@ -286,6 +297,25 @@ def export_entities() -> dict:
         "min_version": factory.cls("SPLINE").MIN_DXF_VERSION_FOR_EXPORT,
         "export": None,
     }
+
+    from ezdxf.entities import dimension
+
+    sub3 = {
+        "DIMENSION": dimension.acdb_dimension_dummy_group_codes,
+        "ARC_DIMENSION": dimension.acdb_arc_dimension_group_codes,
+        "LARGE_RADIAL_DIMENSION": dimension.acdb_radial_dimension_large_group_codes,
+    }
+    for dxftype in DIMENSION_TYPES:
+        cls = factory.cls(dxftype)
+        entries[dxftype] = {
+            "loader": "dimension",
+            "schema": _schema(cls),
+            "mapping": _mapping_pairs(sub3[dxftype]),
+            "text_mapping": _mapping_pairs(dimension.acdb_dimension_group_codes),
+            "elevation": [],
+            "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+            "export": None,
+        }
 
     for dxftype in GFX2_TYPES:
         cls = factory.cls(dxftype)

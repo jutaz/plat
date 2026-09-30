@@ -758,7 +758,40 @@ IMAGE_BAD_RANGE = ent("IMAGE", ("AcDbRasterImage", [*IMG_HEAD[:15], (281, 300), 
 WIPEOUT = ent("WIPEOUT", ("AcDbWipeout", [*IMG_HEAD, *IMG_RECT]))
 WIPEOUT_POLY = ent("WIPEOUT", ("AcDbWipeout", [*IMG_HEAD[:-1], (91, 4), *IMG_POLY]), layer="Cover", common=[(62, 2)])
 WIPEOUT_NO_PATH = ent("WIPEOUT", ("AcDbWipeout", IMG_HEAD))
+DIM_HEAD = [(280, 0), (2, "*D1"), (3, "Standard"), (10, 5.0), (20, 5.0), (30, 0.0), (11, 2.0), (21, 3.0), (31, 0.0), (71, 5), (42, 12.5), (1, "<>")]
+DIM_SUB = {
+    0: ("AcDbAlignedDimension", [(13, 1.0), (23, 2.0), (33, 0.0), (14, 3.0), (24, 4.0), (34, 0.0), (50, 15.0)]),
+    1: ("AcDbAlignedDimension", [(13, 1.0), (23, 2.0), (33, 0.0), (14, 3.0), (24, 4.0), (34, 0.0), (50, 15.0)]),
+    2: ("AcDb2LineAngularDimension", [(13, 1.0), (23, 2.0), (33, 0.0), (14, 3.0), (24, 4.0), (34, 0.0), (15, 5.0), (25, 6.0), (35, 0.0), (16, 7.0), (26, 8.0), (36, 0.0)]),
+    3: ("AcDbDiametricDimension", [(15, 1.0), (25, 2.0), (35, 0.0), (40, 0.5)]),
+    4: ("AcDbRadialDimension", [(15, 1.0), (25, 2.0), (35, 0.0), (40, 0.5)]),
+    5: ("AcDb3PointAngularDimension", [(13, 1.0), (23, 2.0), (33, 0.0), (14, 3.0), (24, 4.0), (34, 0.0), (15, 5.0), (25, 6.0), (35, 0.0), (16, 7.0), (26, 8.0), (36, 0.0)]),
+    6: ("AcDbOrdinateDimension", [(13, 1.0), (23, 2.0), (33, 0.0), (14, 3.0), (24, 4.0), (34, 0.0)]),
+}
+def dim(dimtype, *extra):
+    kind, tags = DIM_SUB[dimtype]
+    head = [t for t in DIM_HEAD if t[0] != 71]
+    head.insert(9, (70, dimtype))
+    head.insert(10, (71, 5))
+    return ent("DIMENSION", ("AcDbDimension", head + list(extra)), (kind, tags))
+DIMENSIONS = {f"DIMENSION-{t}": [dim(t)] for t in DIM_SUB}
+DIMENSIONS["DIMENSION-flags"] = [dim(0, (51, 0.5))]
+DIMENSIONS["DIMENSION-empty"] = [ent("DIMENSION")]
+DIMENSIONS["DIMENSION-bad-attach"] = [dim(0, (71, 99), (72, 7), (41, 9.0), (74, 3))]
+DIMENSIONS["DIMENSION-linear-rotated"] = [ent("DIMENSION", ("AcDbDimension", [(70, 0), (2, "*D2")]), DIM_SUB[0], ("AcDbRotatedDimension", []))]
+DIMENSIONS["DIMENSION-ext"] = [dim(1, (210, 0.0), (220, 1.0), (230, 0.0), (51, 0.5), (52, 0.1), (53, 0.2))]
+DIMENSIONS["DIMENSION-null-extrusion"] = [dim(1, (210, 0.0), (220, 0.0), (230, 0.0))]
+ARC_DIM = ent("ARC_DIMENSION", ("AcDbDimension", [(2, "*D3"), (10, 1.0), (20, 1.0), (30, 0.0), (11, 2.0), (21, 2.0), (31, 0.0), (70, 5), (71, 5)]),
+              ("AcDbArcDimension", [(13, 1.0), (23, 2.0), (33, 0.0), (14, 3.0), (24, 4.0), (34, 0.0), (15, 5.0), (25, 6.0), (35, 0.0), (40, 0.1), (41, 0.2), (70, 1), (71, 0), (16, 1.0), (26, 1.0), (36, 0.0), (17, 2.0), (27, 2.0), (37, 0.0)]))
+LARGE_DIM = ent("LARGE_RADIAL_DIMENSION", ("AcDbDimension", [(2, "*D4"), (10, 1.0), (20, 1.0), (30, 0.0), (11, 2.0), (21, 2.0), (31, 0.0), (70, 4)]),
+                ("AcDbRadialDimensionLarge", [(13, 1.0), (23, 1.0), (33, 0.0), (14, 2.0), (24, 2.0), (34, 0.0), (15, 3.0), (25, 3.0), (35, 0.0), (40, 0.5)]))
+DIMENSIONS["ARC_DIMENSION"] = [ARC_DIM]
+DIMENSIONS["LARGE_RADIAL_DIMENSION"] = [LARGE_DIM]
 SINGLE = {
+    "ELLIPSE-ratio-too-big": [ent("ELLIPSE", ("AcDbEllipse", [*P1, (11, 2.0), (21, 0.0), (31, 0.0), (40, 1.5), (41, 0.0), (42, 6.28)]))],
+    "ELLIPSE-ratio-negative": [ent("ELLIPSE", ("AcDbEllipse", [*P1, (11, 2.0), (21, 0.0), (31, 0.0), (40, -0.5), (41, 0.0), (42, 6.28)]))],
+    "ELLIPSE-ratio-zero": [ent("ELLIPSE", ("AcDbEllipse", [*P1, (11, 2.0), (21, 0.0), (31, 0.0), (40, 0.0), (41, 0.0), (42, 6.28)]))],
+    **DIMENSIONS,
     "IMAGE": [IMAGE],
     "IMAGE-poly": [IMAGE_POLY],
     "IMAGE-no-path": [IMAGE_NO_PATH],
