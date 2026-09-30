@@ -571,6 +571,34 @@ fn run(case: &Value) -> Value {
         "circle" => run_circle(a),
         "box" => run_box(a),
         "bbox" => run_bbox(a),
+        "wcs" => geo((|| {
+            let m = dxf_math::Matrix44::from_slice(&nums(&a[0])).map_err(|_| GeoError::Value)?;
+            let t = dxf_math::ocs::WcsTransform::new(&m);
+            Ok(match a[1].as_str().expect("query") {
+                "props" => json!([t.has_uniform_xy_scaling, t.has_uniform_xyz_scaling, t.uniform_scale]),
+                "transform_length" => json!(t.transform_length(num(&a[2][0]), a[2][1].as_str().expect("axis"))?),
+                q => panic!("wcs query {q}"),
+            })
+        })()),
+        "insert_transform" => {
+            let s = &a[0];
+            let e = dxf_math::ocs::InsertSystem {
+                insert: vec3(&s[0]),
+                scale: [num(&s[1][0]), num(&s[1][1]), num(&s[1][2])],
+                rotation: num(&s[2]),
+                extrusion: vec3(&s[3]),
+            };
+            let m = dxf_math::Matrix44::from_slice(&nums(&a[1])).map_err(|_| GeoError::Value);
+            let m = match m {
+                Ok(m) => m,
+                Err(_) => return json!({"error": "ValueError"}),
+            };
+            let tol = a.get(2).map_or(1e-9, num);
+            match e.transform(&m, tol) {
+                Ok(o) => json!([[o.insert.x, o.insert.y, o.insert.z], o.scale, o.rotation, v3j(o.extrusion)]),
+                Err(e) => json!({"error": e.name()}),
+            }
+        },
         "beziern" => geo((|| {
             // Oracle accepts 2D points (Vec3 pads z=0).
             let v3any = |v: &Value| {

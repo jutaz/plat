@@ -414,3 +414,114 @@ pub fn arc_angle_span_deg(start: f64, end: f64) -> f64 {
 pub fn arc_angle_span_rad(start: f64, end: f64) -> f64 {
     arc_angle_span(start, end, std::f64::consts::TAU, 1e-15)
 }
+
+/// Mirrors `transformtools.WCSTransform`.
+#[derive(Debug, Clone, Copy)]
+pub struct WcsTransform {
+    pub m: Matrix44,
+    pub has_uniform_xy_scaling: bool,
+    pub has_uniform_xyz_scaling: bool,
+    pub uniform_scale: f64,
+}
+
+impl WcsTransform {
+    pub fn new(m: &Matrix44) -> WcsTransform {
+        let t = |v: Vec3| {
+            let r = m.transform_direction(v.x, v.y, v.z);
+            Vec3::from_xyz(r[0], r[1], r[2])
+        };
+        let (nx, ny, nz) = (
+            t(Vec3::from_xyz(1.0, 0.0, 0.0)),
+            t(Vec3::from_xyz(0.0, 1.0, 0.0)),
+            t(Vec3::from_xyz(0.0, 0.0, 1.0)),
+        );
+        // Oracle: math.isclose with defaults (rel 1e-9, abs 0).
+        let xy = py_isclose(nx.magnitude_square(), ny.magnitude_square(), 0.0);
+        let xyz = xy && py_isclose(nx.magnitude_square(), nz.magnitude_square(), 0.0);
+        let r = m.transform_direction(1.0, 0.0, 0.0);
+        let uniform_scale = Vec3::from_xyz(r[0], r[1], r[2]).magnitude();
+        WcsTransform { m: *m, has_uniform_xy_scaling: xy, has_uniform_xyz_scaling: xyz, uniform_scale }
+    }
+
+    /// Mirrors `transform_length(value, axis)`; invalid axis is ValueError.
+    pub fn transform_length(&self, value: f64, axis: &str) -> Result<f64, GeoError> {
+        let v = match axis {
+            "x" => Vec3::from_xyz(value, 0.0, 0.0),
+            "y" => Vec3::from_xyz(0.0, value, 0.0),
+            "z" => Vec3::from_xyz(0.0, 0.0, value),
+            _ => return Err(GeoError::Value),
+        };
+        let r = self.m.transform_direction(v.x, v.y, v.z);
+        Ok(Vec3::from_xyz(r[0], r[1], r[2]).magnitude())
+    }
+}
+
+impl OcsTransform {
+    /// Mirrors `OCSTransform.from_ocs(old, new, m, scale_uniform)`.
+    pub fn from_ocs(old: Ocs, new: Ocs, m: &Matrix44, scale_uniform: bool) -> OcsTransform {
+        OcsTransform { old_ocs: old, new_ocs: new, m: *m, scale_uniform }
+    }
+}
+
+/// Mirrors `transformtools.InsertCoordinateSystem`.
+#[derive(Debug, Clone, Copy)]
+pub struct InsertSystem {
+    pub insert: Vec3,
+    pub scale: [f64; 3],
+    pub rotation: f64,
+    pub extrusion: Vec3,
+}
+
+impl InsertSystem {
+    /// Mirrors `transform(m, tol)`. The non-orthogonal error has no
+    /// `GeoError` counterpart; the runner renders it by name.
+    pub fn transform(&self, m: &Matrix44, tol: f64) -> Result<InsertSystem, TransformSystemError> {
+        // Oracle: `OCS(null)` raises ZeroDivisionError via normalize().
+        if self.extrusion.magnitude() == 0.0 {
+            return Err(TransformSystemError::ZeroDivision);
+        }
+        let ocs = Ocs::new(self.extrusion);
+        let t = |v: Vec3| {
+            let r = m.transform_direction(v.x, v.y, v.z);
+            Vec3::from_xyz(r[0], r[1], r[2])
+        };
+        let (ux, uy, uz) = (t(ocs.ux()), t(ocs.uy()), t(ocs.uz()));
+        let (x_scale, mut y_scale, z_scale) =
+            (ux.magnitude() * self.scale[0], uy.magnitude() * self.scale[1], uz.magnitude() * self.scale[2]);
+        // Oracle: `normalize()` raises ZeroDivisionError on null vectors.
+        if ux.magnitude() == 0.0 || uy.magnitude() == 0.0 || uz.magnitude() == 0.0 {
+            return Err(TransformSystemError::ZeroDivision);
+        }
+        let (ux, uy, uz) = (ux.normalize(1.0), uy.normalize(1.0), uz.normalize(1.0));
+        if ux.dot(uz).abs() > tol || ux.dot(uy).abs() > tol || uz.dot(uy).abs() > tol {
+            return Err(TransformSystemError::NonOrthogonal);
+        }
+        let expected_uy = uz.cross(ux);
+        if !expected_uy.isclose(uy, 1e-9, tol) {
+            y_scale = -y_scale;
+        }
+        let ot = OcsTransform::from_ocs(Ocs::new(self.extrusion), Ocs::new(uz), m, true);
+        Ok(InsertSystem {
+            insert: ot.transform_vertex(self.insert),
+            scale: [x_scale, y_scale, z_scale],
+            rotation: ot.transform_deg_angle(self.rotation),
+            extrusion: uz,
+        })
+    }
+}
+
+/// Error space of `InsertSystem::transform`: oracle exception names.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TransformSystemError {
+    ZeroDivision,
+    NonOrthogonal,
+}
+
+impl TransformSystemError {
+    pub fn name(self) -> &'static str {
+        match self {
+            TransformSystemError::ZeroDivision => "ZeroDivisionError",
+            TransformSystemError::NonOrthogonal => "InsertTransformationError",
+        }
+    }
+}

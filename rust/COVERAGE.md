@@ -163,8 +163,9 @@ Not shown to be non-portable; it is queued behind the API.
   648/650 (ConstructionEllipse + module helpers; entity `transform` lane
   untouched) and 615 (`rytz_axis_construction`); `test_plane_parity`
   616/659/660 (Plane, split_polygon_by_plane, line/ray-polygon intersections);
-  `test_ocstransform_parity` covers 647 (`OCSTransform` only; `WCSTransform`
-  and `InsertCoordinateSystem` are **not ported**); `test_euler_parity`
+  `test_ocstransform_parity` covers 647 (`OCSTransform`);
+  `test_wcs_insert_parity` covers the `WCSTransform`/`InsertCoordinateSystem`
+  remainder of `transformtools.py` (no dedicated `test_06_math` module); `test_euler_parity`
   covers 631 without `bspline()` (needs the unported knot solver);
   `test_bezier_parity`
   the Bezier3P/Bezier4P (3D) and cubic arc parts of 630/632 (Cython classes are
