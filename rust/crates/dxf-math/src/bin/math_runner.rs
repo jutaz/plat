@@ -571,6 +571,39 @@ fn run(case: &Value) -> Value {
         "circle" => run_circle(a),
         "box" => run_box(a),
         "bbox" => run_bbox(a),
+        "beziern" => geo((|| {
+            // Oracle accepts 2D points (Vec3 pads z=0).
+            let v3any = |v: &Value| {
+                let a = v.as_array().expect("pt");
+                if a.len() == 2 {
+                    Vec3::from_xyz(num(&a[0]), num(&a[1]), 0.0)
+                } else {
+                    vec3(v)
+                }
+            };
+            let cps: Vec<Vec3> = a[0].as_array().expect("cps").iter().map(v3any).collect();
+            let b = dxf_math::gbezier::BezierN::new(cps);
+            let curve = |b: &dxf_math::gbezier::BezierN| Value::Array(b.control_points().into_iter().map(v3j).collect());
+            Ok(match a[1].as_str().expect("op") {
+                "control_points" => curve(&b),
+                "point" => v3j(b.point(num(&a[2]))?),
+                "derivative" => {
+                    let (p, d1, d2) = b.derivative(num(&a[2]))?;
+                    json!([v3j(p), v3j(d1), v3j(d2)])
+                }
+                "approximate" => Value::Array(b.approximate(a[2].as_i64().expect("n"))?.into_iter().map(v3j).collect()),
+                "params" => json!(b.params(a[2].as_i64().expect("n"))),
+                "flattening" => Value::Array(
+                    b.flattening(num(&a[2]), a[3].as_i64().expect("segments"))?.into_iter().map(v3j).collect(),
+                ),
+                "reverse" => curve(&b.reverse()),
+                "transform" => {
+                    let m = dxf_math::Matrix44::from_slice(&nums(&a[2])).map_err(|_| GeoError::Value)?;
+                    curve(&b.transform(&m))
+                }
+                op => panic!("beziern op {op}"),
+            })
+        })()),
         "euler" => geo((|| {
             let e = dxf_math::euler::EulerSpiral::new(num(&a[0]));
             Ok(match a[1].as_str().expect("query") {

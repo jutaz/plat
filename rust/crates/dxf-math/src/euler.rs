@@ -13,7 +13,7 @@ extern "C" {
     fn pow(x: f64, y: f64) -> f64;
 }
 
-fn c_pow(x: f64, n: i64) -> f64 {
+pub(crate) fn c_pow(x: f64, n: i64) -> f64 {
     // SAFETY: pure function.
     unsafe { pow(x, std::hint::black_box(n as f64)) }
 }

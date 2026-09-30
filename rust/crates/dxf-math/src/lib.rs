@@ -8,6 +8,7 @@ pub mod construct3d;
 pub mod constructions;
 pub mod ellipse;
 pub mod euler;
+pub mod gbezier;
 pub mod mat4;
 pub mod ocs;
 pub mod vec2;

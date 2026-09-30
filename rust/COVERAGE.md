@@ -168,7 +168,9 @@ Not shown to be non-portable; it is queued behind the API.
   covers 631 without `bspline()` (needs the unported knot solver);
   `test_bezier_parity`
   the Bezier3P/Bezier4P (3D) and cubic arc parts of 630/632 (Cython classes are
-  the oracle). The rest (banded matrix, linalg, plane, clipping, bspline,
+  the oracle); `test_beziern_parity` covers the generic 629 `Bezier`
+  (2D/3D points, `t ** n` via C `pow`; tuple-immutability is Python API
+  surface and is not ported). The rest (banded matrix, linalg, plane, clipping, bspline,
   euler spiral (except 631 core), generic Bezier, rtree, dbscan, k-means,
   earcut, ...) is **not ported**.
 - `test_05_tools`: `test_acis_parity` covers the SAT text codec of
