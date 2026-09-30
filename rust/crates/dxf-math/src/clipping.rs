@@ -483,3 +483,273 @@ pub fn make_inverted_polygon(
     result.push(first);
     Ok(result)
 }
+
+/// Greiner-Hormann `line_intersection` (excludes segment endpoints).
+/// Returns `(point, us, uc)`; `None` when parallel or touching endpoints.
+pub fn gh_line_intersection(s1: P2, s2: P2, c1: P2, c2: P2, tol: f64) -> Option<(P2, f64, f64)> {
+    let den = (c2.1 - c1.1) * (s2.0 - s1.0) - (c2.0 - c1.0) * (s2.1 - s1.1);
+    if den.abs() < tol {
+        return None;
+    }
+    let us = ((c2.0 - c1.0) * (s1.1 - c1.1) - (c2.1 - c1.1) * (s1.0 - c1.0)) / den;
+    let (lwr, upr) = (tol, 1.0 - tol);
+    if !(lwr < us && us < upr) {
+        return None;
+    }
+    let uc = ((s2.0 - s1.0) * (s1.1 - c1.1) - (s2.1 - s1.1) * (s1.0 - c1.0)) / den;
+    if lwr < uc && uc < upr {
+        return Some(((s1.0 + us * (s2.0 - s1.0), s1.1 + us * (s2.1 - s1.1)), us, uc));
+    }
+    None
+}
+
+#[derive(Debug, Clone)]
+struct GhNode {
+    vtx: P2,
+    alpha: f64,
+    intersect: bool,
+    entry: bool,
+    checked: bool,
+    next: usize,
+    prev: usize,
+    neighbor: Option<usize>,
+}
+
+/// Arena-based doubly-linked circular vertex lists (index 0 of each
+/// polygon is its `first`). Insertion order and traversal match the
+/// oracle's linked-list walk exactly.
+struct GhArena {
+    nodes: Vec<GhNode>,
+}
+
+impl GhArena {
+    fn add(&mut self, first: &mut Option<usize>, vtx: P2) -> usize {
+        let id = self.nodes.len();
+        self.nodes.push(GhNode {
+            vtx,
+            alpha: 0.0,
+            intersect: false,
+            entry: true,
+            checked: false,
+            next: id,
+            prev: id,
+            neighbor: None,
+        });
+        match *first {
+            None => *first = Some(id),
+            Some(f) => {
+                let last = self.nodes[f].prev;
+                self.nodes[id].next = f;
+                self.nodes[id].prev = last;
+                self.nodes[f].prev = id;
+                self.nodes[last].next = id;
+            }
+        }
+        id
+    }
+
+    fn next_non_intersect(&self, mut v: usize) -> usize {
+        while self.nodes[v].intersect {
+            v = self.nodes[v].next;
+        }
+        v
+    }
+
+    /// Oracle `GHPolygon.insert`: walk from `start` while
+    /// `curr != end and curr.alpha < vertex.alpha`.
+    fn insert_sorted(&mut self, vertex_id: usize, start: usize, end: usize) {
+        let alpha = self.nodes[vertex_id].alpha;
+        let mut curr = start;
+        while curr != end && self.nodes[curr].alpha < alpha {
+            curr = self.nodes[curr].next;
+        }
+        let prev = self.nodes[curr].prev;
+        self.nodes[vertex_id].next = curr;
+        self.nodes[vertex_id].prev = prev;
+        self.nodes[prev].next = vertex_id;
+        self.nodes[curr].prev = vertex_id;
+    }
+
+    fn iter_from(&self, first: usize) -> Vec<usize> {
+        let mut out = vec![];
+        let mut s = first;
+        loop {
+            out.push(s);
+            s = self.nodes[s].next;
+            if s == first {
+                break;
+            }
+        }
+        out
+    }
+}
+
+/// Mirrors `GHPolygon` as an index into the shared arena.
+#[derive(Debug, Clone, Copy)]
+struct GhPoly {
+    first: Option<usize>,
+    max_x: f64,
+}
+
+impl GhPoly {
+    fn points(&self, arena: &GhArena) -> Vec<P2> {
+        match self.first {
+            None => vec![],
+            Some(f) => {
+                let mut pts: Vec<P2> = arena.iter_from(f).iter().map(|id| arena.nodes[*id].vtx).collect();
+                // Oracle closes the ring when ends are not close.
+                if !pts.is_empty() && !close(pts[0], *pts.last().unwrap(), 1e-9) {
+                    let first = pts[0];
+                    pts.push(first);
+                }
+                pts
+            }
+        }
+    }
+}
+
+fn gh_is_inside(vertex: P2, poly: &GhPoly, arena: &GhArena, abs_tol: f64) -> bool {
+    is_point_in_polygon_2d(vertex, &poly.points(arena), abs_tol) >= 0
+}
+
+/// Greiner-Hormann boolean op over two polygons.
+/// `s_entry`/`c_entry` select union/intersection/difference like the oracle.
+fn gh_clip(p1: &[P2], p2: &[P2], s_entry: bool, c_entry: bool, abs_tol: f64) -> Vec<Vec<P2>> {
+    let mut arena = GhArena { nodes: vec![] };
+    let mut subj = GhPoly { first: None, max_x: 1e6 };
+    let mut clip = GhPoly { first: None, max_x: 1e6 };
+    for v in p1 {
+        let id = arena.add(&mut subj.first, *v);
+        subj.max_x = subj.max_x.max(v.0);
+    }
+    for v in p2 {
+        let id = arena.add(&mut clip.first, *v);
+        clip.max_x = clip.max_x.max(v.0);
+    }
+    let (Some(sf), Some(cf)) = (subj.first, clip.first) else {
+        return vec![];
+    };
+    // Phase 1: find intersections.
+    for sv in arena.iter_from(sf) {
+        if arena.nodes[sv].intersect {
+            continue;
+        }
+        for cv in arena.iter_from(cf) {
+            if arena.nodes[cv].intersect {
+                continue;
+            }
+            let sv_next = arena.next_non_intersect(arena.nodes[sv].next);
+            let cv_next = arena.next_non_intersect(arena.nodes[cv].next);
+            let r = gh_line_intersection(
+                arena.nodes[sv].vtx,
+                arena.nodes[sv_next].vtx,
+                arena.nodes[cv].vtx,
+                arena.nodes[cv_next].vtx,
+                abs_tol,
+            );
+            let Some((ip, us, uc)) = r else {
+                continue;
+            };
+            let sid = arena.nodes.len();
+            arena.nodes.push(GhNode {
+                vtx: ip,
+                alpha: us,
+                intersect: true,
+                entry: false,
+                checked: false,
+                next: sid,
+                prev: sid,
+                neighbor: None,
+            });
+            let cid = arena.nodes.len();
+            arena.nodes.push(GhNode {
+                vtx: ip,
+                alpha: uc,
+                intersect: true,
+                entry: false,
+                checked: false,
+                next: sid,
+                prev: sid,
+                neighbor: None,
+            });
+            arena.nodes[sid].neighbor = Some(cid);
+            arena.nodes[cid].neighbor = Some(sid);
+            arena.insert_sorted(sid, sv, sv_next);
+            arena.insert_sorted(cid, cv, cv_next);
+        }
+    }
+    // Phase 2: entry/exit flags.
+    let mut se = s_entry ^ gh_is_inside(arena.nodes[sf].vtx, &clip, &arena, abs_tol);
+    for sv in arena.iter_from(sf) {
+        if arena.nodes[sv].intersect {
+            arena.nodes[sv].entry = se;
+            se = !se;
+        }
+    }
+    let mut ce = c_entry ^ gh_is_inside(arena.nodes[cf].vtx, &subj, &arena, abs_tol);
+    for cv in arena.iter_from(cf) {
+        if arena.nodes[cv].intersect {
+            arena.nodes[cv].entry = ce;
+            ce = !ce;
+        }
+    }
+    // Phase 3: walk clipped polygons.
+    let mut out = vec![];
+    loop {
+        let start = arena.iter_from(sf).into_iter().find(|id| {
+            let n = &arena.nodes[*id];
+            n.intersect && !n.checked
+        });
+        let Some(mut current) = start else {
+            break;
+        };
+        let mut clipped = vec![arena.nodes[current].vtx];
+        loop {
+            // set_checked with neighbor propagation.
+            arena.nodes[current].checked = true;
+            if let Some(nb) = arena.nodes[current].neighbor {
+                if !arena.nodes[nb].checked {
+                    arena.nodes[nb].checked = true;
+                }
+            }
+            if arena.nodes[current].entry {
+                loop {
+                    current = arena.nodes[current].next;
+                    clipped.push(arena.nodes[current].vtx);
+                    if arena.nodes[current].intersect {
+                        break;
+                    }
+                }
+            } else {
+                loop {
+                    current = arena.nodes[current].prev;
+                    clipped.push(arena.nodes[current].vtx);
+                    if arena.nodes[current].intersect {
+                        break;
+                    }
+                }
+            }
+            current = arena.nodes[current].neighbor.unwrap();
+            if arena.nodes[current].checked {
+                break;
+            }
+        }
+        out.push(clipped);
+    }
+    out
+}
+
+/// Mirrors `greiner_hormann_union`.
+pub fn greiner_hormann_union(p1: &[P2], p2: &[P2], abs_tol: f64) -> Vec<Vec<P2>> {
+    gh_clip(p1, p2, false, false, abs_tol)
+}
+
+/// Mirrors `greiner_hormann_intersection`.
+pub fn greiner_hormann_intersection(p1: &[P2], p2: &[P2], abs_tol: f64) -> Vec<Vec<P2>> {
+    gh_clip(p1, p2, true, true, abs_tol)
+}
+
+/// Mirrors `greiner_hormann_difference` (p1 - p2).
+pub fn greiner_hormann_difference(p1: &[P2], p2: &[P2], abs_tol: f64) -> Vec<Vec<P2>> {
+    gh_clip(p1, p2, false, true, abs_tol)
+}

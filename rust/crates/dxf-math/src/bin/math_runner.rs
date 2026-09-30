@@ -656,6 +656,29 @@ fn run(case: &Value) -> Value {
             json!(cs.clip_line(point(&a[2][0]), point(&a[2][1]))
                 .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>())
         }
+        "greiner_hormann" => {
+            // Args: [p1, p2, op, abs_tol]; result order matches the oracle
+            // walk order (tests compare structure, not vertex order).
+            let p1 = points(&a[0]);
+            let p2 = points(&a[1]);
+            let tol = a.get(3).map_or(c2::TOLERANCE, num);
+            let out = match a[2].as_str().expect("op") {
+                "union" => dxf_math::clipping::greiner_hormann_union(&p1, &p2, tol),
+                "intersection" => dxf_math::clipping::greiner_hormann_intersection(&p1, &p2, tol),
+                "difference" => dxf_math::clipping::greiner_hormann_difference(&p1, &p2, tol),
+                q => panic!("greiner_hormann op {q}"),
+            };
+            json!(out.into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>())
+        }
+        "gh_line_intersection" => {
+            let r = dxf_math::clipping::gh_line_intersection(
+                point(&a[0]), point(&a[1]), point(&a[2]), point(&a[3]), a.get(4).map_or(c2::TOLERANCE, num),
+            );
+            match r {
+                None => Value::Null,
+                Some((p, us, uc)) => json!([pt(p), us, uc]),
+            }
+        }
         "clip_helpers" => {
             let r: Result<Value, GeoError> = (|| {
                 Ok(match a[0].as_str().expect("op") {
