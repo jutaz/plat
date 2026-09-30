@@ -45,6 +45,23 @@ pub fn frozen(groups: &[(String, Vec<CompiledItem>)]) -> Value {
     )
 }
 
+/// Sorted `[name, typed value]` pairs of a namespace without handle/owner.
+pub fn attribs_view(ns: &dxf_entity::ns::Namespace) -> Vec<Value> {
+    let schema = ns.schema_clone();
+    let values = ns.values_clone();
+    let mut names: Vec<&String> = values.keys().collect();
+    names.sort();
+    let mut attribs = Vec::new();
+    for name in names {
+        if name == "handle" || name == "owner" {
+            continue;
+        }
+        let (point, point2d) = schema.get(name).map(|d| (d.is_point, d.is_point2d)).unwrap_or((false, false));
+        attribs.push(json!([name, typed_attr(point, point2d, &values[name])]));
+    }
+    attribs
+}
+
 pub fn view(db: &EntityDb, id: Id) -> Res<Value> {
     let record = db.alive(id)?;
     let entity = &record.entity;

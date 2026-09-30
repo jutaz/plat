@@ -163,13 +163,23 @@ fn entity_view(tables: &TablesSection, id: Id) -> Res<Value> {
     match tables.db.records[id].entity.dxftype.as_str() {
         "LWPOLYLINE" => out["lwpoints"] = json!(extra.lw),
         "MTEXT" => out["text"] = json!(extra.text.as_deref().unwrap_or("")),
+        "ATTRIB" | "ATTDEF" => {
+            out["xrecord"] = match &extra.xrecord {
+                Some(tags) => json!(tags.iter().map(dxf_codec::text::CompiledItem::to_json).collect::<Vec<_>>()),
+                None => Value::Null,
+            };
+            out["embedded"] = match &extra.embedded {
+                Some(e) => json!({"attribs": view::attribs_view(&e.ns), "text": e.text}),
+                None => Value::Null,
+            };
+        }
         _ => {}
     }
     if matches!(tables.db.records[id].entity.dxftype.as_str(), "INSERT" | "POLYLINE") {
         let mut subs = Vec::new();
         for &sub in &extra.subs {
             if tables.db.records[sub].entity.alive {
-                subs.push(view::view(&tables.db, sub)?);
+                subs.push(entity_view(tables, sub)?);
             }
         }
         out["subs"] = Value::Array(subs);

@@ -2,7 +2,7 @@
 //! BLOCK_RECORD table. The section owns no entities: the `TablesSection`
 //! (which owns the entity database) is passed to every operation.
 
-use crate::entities::{create_db_entry, export_entity, Linker, BLK_NON_CONSTANT_ATTRIBUTES};
+use crate::entities::{create_db_entry, export_entity, Linker, ATTRIB_CONST, BLK_NON_CONSTANT_ATTRIBUTES};
 use crate::entitydb::{ns_err, EntityDb, Id, Res};
 use crate::pyval::{PyErr, PyVal};
 use crate::tables::{dxf_type_error, line, put, to_json, TablesSection, BLOCK_RECORD};
@@ -315,9 +315,19 @@ impl BlocksSection {
         let block = extra.block.ok_or(PyErr::AssertionError)?;
         let endblk = extra.endblk.ok_or(PyErr::AssertionError)?;
         if extra.has_layout {
+            let mut non_const = false;
+            for &entity in &extra.space {
+                let record = &tables.db.records[entity];
+                if !record.entity.alive || record.entity.dxftype != "ATTDEF" {
+                    continue;
+                }
+                let flags = record.entity.ns.attr("flags").map_err(ns_err)?;
+                non_const |= flags.as_i64().ok_or(PyErr::Unsupported)? & ATTRIB_CONST == 0;
+            }
             let flags = tables.db.alive(block)?.entity.ns.get("flags", json!(0)).map_err(ns_err)?;
             let flags = flags.as_i64().ok_or(PyErr::Unsupported)?;
-            tables.db.set_ns(block, "flags", json!(flags & !BLK_NON_CONSTANT_ATTRIBUTES))?;
+            let flags = if non_const { flags | BLK_NON_CONSTANT_ATTRIBUTES } else { flags & !BLK_NON_CONSTANT_ATTRIBUTES };
+            tables.db.set_ns(block, "flags", json!(flags))?;
         }
         export_entity(&mut tables.db, block, version, out)?;
         let lower = name_of(&tables.db, record)?.to_lowercase();

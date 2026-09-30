@@ -55,6 +55,10 @@ STATIC_TYPES = [
 # implements their export by hand.
 CUSTOM_TYPES = ["BLOCK", "ENDBLK", "INSERT", "POLYLINE", "VERTEX"]
 
+# Types with the ATTRIB/ATTDEF loader (text + attribute subclass mappings,
+# XRECORD and embedded MTEXT); the Rust port implements the export by hand.
+ATTRIB_TYPES = ["ATTRIB", "ATTDEF"]
+
 EXPORT_VERSIONS = {"r12": "AC1009", "r2000": "AC1015", "r2007": "AC1021"}
 
 
@@ -69,6 +73,7 @@ CLOSURE_VALIDATORS = {
     "line_spacing_style": "linespace:1,2",
     "line_spacing_factor": "floatrange:0.25:4.0",
     "bg_fill": "bitmask:19",
+    "attribute_type": "attribtype:1,2,4",
 }
 
 CLOSURE_FIXERS = {
@@ -76,7 +81,11 @@ CLOSURE_FIXERS = {
     "bg_fill": "bitmask:19",
 }
 
+# The ATTRIB tag shares the one line text predicates.
+VALIDATOR_ALIASES = {"is_valid_attrib_tag": "is_valid_one_line_text"}
+
 FIXERS = {
+    "fix_attrib_tag": "fix_text",
     "_return_default": "default",
     "fix_lineweight": "lineweight",
     "clamp_axis_ratio": "clamp_ratio",
@@ -95,6 +104,7 @@ def _schema(cls) -> dict:
             continue
         validator = attrib.validator
         validator_name = None if validator is None else validator.__name__
+        validator_name = VALIDATOR_ALIASES.get(validator_name, validator_name)
         if validator_name == "_validator":
             validator_name = CLOSURE_VALIDATORS[name]
         fixer = attrib.fixer
@@ -140,7 +150,7 @@ def _elevation_names() -> dict[str, list[str]]:
         module.elevation_to_z_axis = recorder
     result = {}
     try:
-        for dxftype in STATIC_TYPES + CUSTOM_TYPES:
+        for dxftype in STATIC_TYPES + CUSTOM_TYPES + ATTRIB_TYPES:
             calls.clear()
             text = f"  0\n{dxftype}\n"
             factory.cls(dxftype).load(ExtendedTags.from_text(text), None)
@@ -236,6 +246,22 @@ def export_entities() -> dict:
             "schema": _schema(cls),
             "mapping": _mapping_pairs(mapping),
             "elevation": [],
+            "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+            "export": None,
+        }
+    from ezdxf.entities import attrib, text
+
+    for dxftype, mapping in (
+        ("ATTRIB", attrib.acdb_attrib_group_codes),
+        ("ATTDEF", attrib.acdb_attdef_group_codes),
+    ):
+        cls = factory.cls(dxftype)
+        entries[dxftype] = {
+            "loader": "attrib",
+            "schema": _schema(cls),
+            "mapping": _mapping_pairs(mapping),
+            "text_mapping": _mapping_pairs(text.acdb_text_group_codes),
+            "elevation": elevation[dxftype],
             "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
             "export": None,
         }

@@ -4,7 +4,7 @@
 //! handling of `LinkedEntities`. Types without a definition are reported
 //! as `Unsupported`.
 
-use crate::entitydb::{ns_err, EntityDb, Extra, Id, Kind, Record, Res};
+use crate::entitydb::{ns_err, Embedded, EntityDb, Extra, Id, Kind, Record, Res};
 use crate::pyval::PyErr;
 use crate::tables::{
     code_of, extract_xdict, finish_appdata, first_tag_type, is_truthy, line, load_record, py_err, sorted_reactors,
@@ -26,6 +26,7 @@ const RAW: &str = include_str!("../data/entity_defs.json");
 
 const DXF12: &str = "AC1009";
 const DXF2000: &str = "AC1015";
+const DXF2018: &str = "AC1032";
 const MODEL_SPACE: &str = "*Model_Space";
 const PAPER_SPACE: &str = "*Paper_Space";
 const MODEL_SPACE_R12: &str = "$Model_Space";
@@ -39,6 +40,7 @@ const VERTEX_POLYGON_MESH: i64 = 64;
 const VERTEX_POLYFACE_MESH: i64 = 128;
 const VERTEX_FACE_FLAGS: i64 = VERTEX_POLYGON_MESH + VERTEX_POLYFACE_MESH;
 pub const BLK_NON_CONSTANT_ATTRIBUTES: i64 = 2;
+pub const ATTRIB_CONST: i64 = 2;
 
 #[derive(Debug, Clone)]
 pub enum Ev {
@@ -59,6 +61,10 @@ pub struct EntityDef {
     /// Loaded by the full `DXFGraphic.load_dxf_attribs` (AcDbEntity subclass
     /// plus one entity subclass); `mapping` is the entity subclass mapping.
     pub graphic: bool,
+    /// Loaded by the ATTRIB/ATTDEF loader: `text_mapping` (AcDbText) then
+    /// `mapping` (AcDbAttribute / AcDbAttributeDefinition).
+    pub attrib: bool,
+    pub text_mapping: HashMap<i32, MappingEntry>,
 }
 
 /// Group codes of misplaced graphic attributes that `recover=True` accepts.
@@ -138,6 +144,8 @@ fn build() -> HashMap<String, EntityDef> {
                 min_version: e["min_version"].as_str().expect("min_version").to_string(),
                 export: [events(&e["export"]["r12"]), events(&e["export"]["r2000"]), events(&e["export"]["r2007"])],
                 graphic: e["loader"].as_str() == Some("graphic"),
+                attrib: e["loader"].as_str() == Some("attrib"),
+                text_mapping: e.get("text_mapping").map(mapping_of).unwrap_or_default(),
             },
         );
     }
@@ -213,10 +221,14 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
     let xdict = extract_xdict(tags)?;
     let def = def_of(&dxftype).ok_or(PyErr::Unsupported)?;
     let mut extra = Extra::default();
-    let mut entity = if def.graphic {
+    let mut entity = if def.graphic || def.attrib {
         let mut entity = Entity::load(&dxftype, def.schema.clone(), &HashMap::new(), tags);
         finish_appdata(&mut entity);
-        load_graphic(def, version, tags, &mut entity, &mut extra)?;
+        if def.attrib {
+            load_attrib(def, version, tags, &mut entity, &mut extra)?;
+        } else {
+            load_graphic(def, version, tags, &mut entity, &mut extra)?;
+        }
         entity
     } else {
         let mut entity = Entity::load(&dxftype, def.schema.clone(), &def.mapping, tags);
@@ -335,8 +347,9 @@ fn load_vertices(tags: &[CompiledItem]) -> Res<(Vec<[f64; 5]>, Vec<CompiledItem>
     Ok((vertices, rest))
 }
 
-/// Loader of the types using the full `DXFGraphic.load_dxf_attribs`.
-fn load_graphic(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
+/// `DXFGraphic.load_dxf_attribs`: loads the AcDbEntity subclass and returns
+/// the subclasses (with the base class tags appended to AcDbEntity).
+fn load_acdb_entity(version: &str, tags: &XTags, entity: &mut Entity) -> Res<(Vec<Vec<CompiledItem>>, bool)> {
     let r12 = is_r12(tags.subclasses.len(), Some(version));
     let mut subclasses = tags.subclasses.clone();
     if !r12 {
@@ -352,6 +365,48 @@ fn load_graphic(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entit
         return Err(PyErr::Unsupported);
     }
     load_group(&mut entity.ns, entity_mapping(), acdb_entity, r12, false)?;
+    Ok((subclasses, r12))
+}
+
+/// `SubclassProcessor.find_subclass`.
+fn find_subclass<'a>(subclasses: &'a [Vec<CompiledItem>], name: &str) -> Option<&'a Vec<CompiledItem>> {
+    subclasses.iter().find(|s| {
+        matches!(s.first(), Some(CompiledItem::Tag(t)) if matches!(&t.value, TagValue::Str(v) if v == name))
+    })
+}
+
+/// `Attrib.load_dxf_attribs` / `AttDef.load_dxf_attribs`.
+fn load_attrib(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
+    let (subclasses, r12) = load_acdb_entity(version, tags, entity)?;
+    let empty = Vec::new();
+    for (index, mapping) in [(2, &def.text_mapping), (3, &def.mapping)] {
+        let source = if r12 { &subclasses[0] } else { subclasses.get(index).unwrap_or(&empty) };
+        load_group(&mut entity.ns, mapping, source, r12, true)?;
+    }
+    extra.xrecord = find_subclass(&subclasses, "AcDbXrecord").cloned();
+    if let Some(object) = tags.embedded.as_ref().and_then(|e| e.first()).filter(|o| !o.is_empty()) {
+        let mtext = def_of("MTEXT").ok_or(PyErr::Unsupported)?;
+        let mut ns = Namespace::new(mtext.schema.clone());
+        let source = if r12 { &subclasses[0] } else { object };
+        let rest = load_group(&mut ns, &mtext.mapping, source, r12, false)?;
+        let mut parts = String::new();
+        let mut tail = String::new();
+        for item in &rest {
+            match (code_of(item), item) {
+                (1, CompiledItem::Tag(t)) => tail = item_text_of(t)?,
+                (3, CompiledItem::Tag(t)) => parts.push_str(&item_text_of(t)?),
+                _ => {}
+            }
+        }
+        parts.push_str(&tail);
+        extra.embedded = Some(Embedded { ns, text: parts.replace('\r', "").replace('\n', "\\P") });
+    }
+    Ok(())
+}
+
+/// Loader of the types using the full `DXFGraphic.load_dxf_attribs`.
+fn load_graphic(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
+    let (subclasses, r12) = load_acdb_entity(version, tags, entity)?;
 
     let own = subclasses.get(2).filter(|s| !s.is_empty()).ok_or(PyErr::DxfStructureError)?;
     let own: Vec<CompiledItem> = match def.dxftype.as_str() {
@@ -790,21 +845,43 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                 }
                 write_names(ns, &names(&["extrusion"]), version, out)?;
             }
+            "ATTRIB" | "ATTDEF" => {
+                let attdef = dxftype == "ATTDEF";
+                write_events(ns, &graphic_prefix(slot), version, out)?;
+                if not_r12 {
+                    line(out, 100, "AcDbText");
+                }
+                let text = if attdef {
+                    names(&[
+                        "insert", "height", "text", "thickness", "rotation", "oblique", "style", "width",
+                        "text_generation_flag", "halign", "align_point", "extrusion",
+                    ])
+                } else {
+                    names(&[
+                        "insert", "height", "text", "thickness", "rotation", "oblique", "style", "width", "halign",
+                        "align_point", "text_generation_flag", "extrusion",
+                    ])
+                };
+                write_names(ns, &text, version, out)?;
+                if not_r12 {
+                    line(out, 100, if attdef { "AcDbAttributeDefinition" } else { "AcDbAttribute" });
+                }
+                let attrib = if attdef {
+                    names(&["prompt", "tag", "flags", "field_length", "valign", "lock_position"])
+                } else {
+                    names(&["tag", "flags", "field_length", "valign", "lock_position"])
+                };
+                write_names(ns, &attrib, version, out)?;
+                if version >= DXF2018 {
+                    write_attrib_2018(db, id, version, out)?;
+                }
+            }
             "MTEXT" => {
                 write_events(ns, &graphic_prefix(slot), version, out)?;
                 line(out, 100, "AcDbMText");
                 let first = names(&["insert", "char_height", "width", "defined_height", "attachment_point", "flow_direction"]);
                 write_names(ns, &first, version, out)?;
-                let text = db.records[id].extra.text.as_deref().unwrap_or("");
-                let mut chunks = split_mtext(&text.replace('\r', "").replace('\n', "\\P"));
-                if chunks.is_empty() {
-                    chunks.push(String::new());
-                }
-                let tail = chunks.pop().unwrap_or_default();
-                for chunk in chunks {
-                    line(out, 3, &chunk);
-                }
-                line(out, 1, &tail);
+                write_mtext_content(db.records[id].extra.text.as_deref().unwrap_or(""), out);
                 let rest = names(&[
                     "style",
                     "extrusion",
@@ -827,6 +904,90 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
         }
     }
     write_tail(db, id, version, out)
+}
+
+/// `export_mtext_content` on the `chunks` of `text`.
+fn write_mtext_content(text: &str, out: &mut String) {
+    let mut chunks = split_mtext(&text.replace('\r', "").replace('\n', "\\P"));
+    if chunks.is_empty() {
+        chunks.push(String::new());
+    }
+    let tail = chunks.pop().unwrap_or_default();
+    for chunk in chunks {
+        line(out, 3, &chunk);
+    }
+    line(out, 1, &tail);
+}
+
+const EMBEDDED_OBJ_MARKER: i32 = 101;
+
+/// Names of the embedded MTEXT export, before and after the content.
+const EMBEDDED_FIRST: [&str; 6] = ["insert", "char_height", "width", "defined_height", "attachment_point", "flow_direction"];
+const EMBEDDED_REST: [&str; 14] = [
+    "style",
+    "extrusion",
+    "text_direction",
+    "rect_width",
+    "rect_height",
+    "rotation",
+    "line_spacing_style",
+    "line_spacing_factor",
+    "box_fill_scale",
+    "bg_fill",
+    "bg_fill_color",
+    "bg_fill_true_color",
+    "bg_fill_color_name",
+    "bg_fill_transparency",
+];
+
+/// `EmbeddedMText.set_required_dxf_attributes`.
+fn set_required_embedded(ns: &mut Namespace) -> Res<()> {
+    let required = [
+        ("insert", json!([0.0, 0.0, 0.0])),
+        ("char_height", json!(2.5)),
+        ("width", json!(0.0)),
+        ("defined_height", json!(0.0)),
+        ("attachment_point", json!(1)),
+        ("flow_direction", json!(5)),
+        ("style", json!("Standard")),
+        ("line_spacing_style", json!(1)),
+        ("line_spacing_factor", json!(1.0)),
+    ];
+    for (key, default) in required {
+        if !ns.hasattr(key) {
+            ns.set(key, default).map_err(ns_err)?;
+        }
+    }
+    Ok(())
+}
+
+/// `BaseAttrib.export_dxf_r2018_features`.
+fn write_attrib_2018(db: &mut EntityDb, id: Id, version: &str, out: &mut String) -> Res<()> {
+    let record = &mut db.records[id];
+    let ns = &record.entity.ns;
+    let attribute_type = ns.attr("attribute_type").map_err(ns_err)?;
+    line(out, 71, &value_text(&attribute_type)?);
+    line(out, 72, "0");
+    if ns.hasattr("align_point") {
+        let Value::Array(point) = ns.attr("align_point").map_err(ns_err)? else {
+            return Err(PyErr::Unsupported);
+        };
+        for (i, c) in point.iter().enumerate() {
+            let x = c.as_f64().ok_or(PyErr::Unsupported)?;
+            line(out, 11 + 10 * i as i32, &py_float_repr(x));
+        }
+    }
+    if let Some(xrecord) = record.extra.xrecord.as_ref().filter(|x| !x.is_empty()) {
+        out.push_str(&write_items(xrecord));
+    }
+    if let Some(embedded) = record.extra.embedded.as_mut() {
+        line(out, EMBEDDED_OBJ_MARKER, "Embedded Object");
+        set_required_embedded(&mut embedded.ns)?;
+        write_names(&embedded.ns, &names(&EMBEDDED_FIRST), version, out)?;
+        write_mtext_content(&embedded.text, out);
+        write_names(&embedded.ns, &names(&EMBEDDED_REST), version, out)?;
+    }
+    Ok(())
 }
 
 /// `split_mtext_string`: chunks of at most 250 characters, never ending in

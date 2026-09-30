@@ -177,6 +177,17 @@ pub struct Extra {
     pub lw: Vec<[f64; 5]>,
     /// MTEXT: the content (`MText.text`), stored with escaped line endings.
     pub text: Option<String>,
+    /// ATTRIB/ATTDEF: the `AcDbXrecord` subclass tags.
+    pub xrecord: Option<Vec<CompiledItem>>,
+    /// ATTRIB/ATTDEF: the embedded MTEXT object.
+    pub embedded: Option<Embedded>,
+}
+
+/// `EmbeddedMText`: the AcDbMText attributes and the content.
+#[derive(Debug, Clone)]
+pub struct Embedded {
+    pub ns: dxf_entity::ns::Namespace,
+    pub text: String,
 }
 
 #[derive(Debug, Clone)]

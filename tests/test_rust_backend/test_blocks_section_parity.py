@@ -24,6 +24,7 @@ import sys
 from pathlib import Path
 
 from ezdxf.entities import factory
+from ezdxf.entities.mtext import MText as mtext_cls
 from ezdxf.entities.subentity import LinkedEntities
 from ezdxf.lldxf import loader
 from ezdxf.lldxf.extendedtags import ExtendedTags
@@ -35,6 +36,7 @@ from ezdxf.sections.tables import TablesSection
 
 from ._bridge import REPO_ROOT, assert_parity
 from ._pyval import decode, typed
+from ._tags import freeze_tags
 from .test_tables_section_parity import (
     ENDSEC,
     ENDTAB,
@@ -45,6 +47,7 @@ from .test_tables_section_parity import (
     corpus,
     dict_of,
     file_facts,
+    freeze_value,
     head2000,
     lines,
     rec2000,
@@ -99,8 +102,19 @@ def entity_view(e) -> dict:
         out["lwpoints"] = [[float(v) for v in p] for p in e.lwpoints]
     elif e.dxftype() == "MTEXT":
         out["text"] = e.text
+    elif e.dxftype() in ("ATTRIB", "ATTDEF"):
+        out["xrecord"] = None if e._xrecord is None else freeze_tags(e._xrecord)
+        m = e._embedded_mtext
+        out["embedded"] = None if m is None else {
+            "attribs": [
+                [name, freeze_value(mtext_cls, name, value)]
+                for name, value in sorted(m.dxf.all_existing_dxf_attribs().items())
+                if name not in ("handle", "owner")
+            ],
+            "text": m.text,
+        }
     if isinstance(e, LinkedEntities):
-        out["subs"] = [view(s) for s in e._sub_entities if s.is_alive]
+        out["subs"] = [entity_view(s) for s in e._sub_entities if s.is_alive]
         out["seqend"] = view(e.seqend) if e.seqend is not None and e.seqend.is_alive else None
     return out
 
@@ -227,12 +241,13 @@ def render(e, handle, owner, version) -> str:
     dxftype, subs, layer, common = e
     if version == "AC1009":
         pairs = [(0, dxftype), (5, handle), (8, layer), *common]
-        for _, body in subs:
-            pairs += body
+        for marker, body in subs:
+            if marker not in ("AcDbXrecord", None):
+                pairs += body
         return lines(*pairs)
     pairs = [(0, dxftype), (5, handle), (330, owner), (100, "AcDbEntity"), (8, layer), *common]
     for marker, body in subs:
-        pairs += [(100, marker), *body]
+        pairs += body if marker is None else [(100, marker), *body]
     return lines(*pairs)
 
 
@@ -376,7 +391,45 @@ MTEXT_RECOVER = ent("MTEXT", ("AcDbMText", [*P1, (40, 2.5), (1, "r"), (62, 5)]))
 MTEXT_COLUMNS = ent("MTEXT", ("AcDbMText", [*P1, (40, 2.5), (1, "c"), (75, 1), (76, 2)]))
 MTEXT_PROXY = ent("MTEXT", ("AcDbMText", [*P1, (40, 2.5), (1, "p")]), common=[(160, 2), (310, "AABB")])
 
+TEXT_PART = [*P1, (40, 2.5), (1, "CONTENT"), (50, 30.0), (7, "Standard")]
+ATTDEF = ent("ATTDEF", ("AcDbText", TEXT_PART), ("AcDbAttributeDefinition", [(3, "PROMPT"), (2, "TAG2"), (70, 2)]))
+ATTDEF_FULL = ent(
+    "ATTDEF",
+    ("AcDbText", [*P1, (40, 2.5), (1, "D"), (41, 0.8), (51, 5.0), (71, 2), (72, 1), (11, 1.0), (21, 2.0), (31, 3.0), (210, 0.0), (220, 0.0), (230, -1.0)]),
+    ("AcDbAttributeDefinition", [(280, 0), (3, "P"), (2, "T"), (70, 9), (74, 2), (73, 4), (280, 1)]),
+)
+ATTDEF_MIN = ent("ATTDEF", ("AcDbText", [(10, 0.0), (20, 0.0), (30, 0.0), (40, 1.0), (1, "")]), ("AcDbAttributeDefinition", [(3, ""), (2, "T"), (70, 0)]))
+ATTRIB = ent("ATTRIB", ("AcDbText", TEXT_PART), ("AcDbAttribute", [(2, "TAG1"), (70, 0)]))
+ATTRIB_FULL = ent(
+    "ATTRIB",
+    ("AcDbText", [*P1, (40, 2.5), (1, "A"), (72, 1), (11, 1.0), (21, 2.0), (31, 3.0), (71, 4), (210, 0.0), (220, 0.0), (230, -1.0)]),
+    ("AcDbAttribute", [(280, 0), (2, "T"), (70, 5), (74, 3), (73, 6), (280, 1)]),
+)
+ATTRIB_BAD = ent("ATTRIB", ("AcDbText", [*P1, (40, -1.0), (1, "x"), (72, 9), (71, 3)]), ("AcDbAttribute", [(2, "a^"), (70, 0), (74, 9), (280, 5)]))
+ATTRIB_RECOVER = ent("ATTRIB", ("AcDbText", TEXT_PART), ("AcDbAttribute", [(2, "T"), (70, 0), (62, 3), (8, "Late")]))
+ATTRIB_NOSUB = ent("ATTRIB")
+ATTRIB_NO_ATTR = ent("ATTRIB", ("AcDbText", TEXT_PART))
+ATTRIB_PROXY = ent("ATTRIB", ("AcDbText", TEXT_PART), ("AcDbAttribute", [(2, "T"), (70, 0)]), common=[(160, 2), (310, "AABB")])
+XREC = ("AcDbXrecord", [(280, 1), (70, 2), (70, 0), (70, 1), (340, "ABC"), (10, 1.0), (20, 2.0), (30, 3.0)])
+EMBED = (None, [(101, "Embedded Object"), (10, 1.0), (20, 2.0), (30, 0.0), (40, 2.5), (41, 0.0), (71, 1), (72, 5), (3, "x" * 250), (1, "line\\Ptwo"), (7, "Standard"), (73, 1), (44, 1.0)])
+ATTRIB_2018 = ent("ATTRIB", ("AcDbText", TEXT_PART), ("AcDbAttribute", [(280, 0), (2, "T"), (70, 0), (73, 0), (74, 0), (280, 0), (71, 2), (72, 0), (11, 1.0), (21, 2.0), (31, 3.0)]), XREC, EMBED)
+ATTDEF_2018 = ent("ATTDEF", ("AcDbText", TEXT_PART), ("AcDbAttributeDefinition", [(3, "P"), (2, "T"), (70, 0), (71, 4), (72, 0)]), EMBED)
+ATTRIB_XREC = ent("ATTRIB", ("AcDbText", TEXT_PART), ("AcDbAttribute", [(2, "T"), (70, 0)]), XREC)
+
 SINGLE = {
+    "ATTDEF": [ATTDEF],
+    "ATTDEF-full": [ATTDEF_FULL],
+    "ATTDEF-min": [ATTDEF_MIN],
+    "ATTRIB": [ATTRIB],
+    "ATTRIB-full": [ATTRIB_FULL],
+    "ATTRIB-bad": [ATTRIB_BAD],
+    "ATTRIB-recover": [ATTRIB_RECOVER],
+    "ATTRIB-nosub": [ATTRIB_NOSUB],
+    "ATTRIB-no-attr": [ATTRIB_NO_ATTR],
+    "ATTRIB-xrecord": [ATTRIB_XREC],
+    "ATTRIB-embedded": [ATTRIB_2018],
+    "ATTDEF-embedded": [ATTDEF_2018],
+    "INSERT-attribs": [INSERT_FOLLOW, ATTRIB, ATTRIB_FULL, seqend()],
     "LWPOLYLINE": [LWPOLY],
     "LWPOLYLINE-min": [LWPOLY_MIN],
     "LWPOLYLINE-empty": [LWPOLY_EMPTY],
@@ -513,7 +566,7 @@ def test_anonymous_and_rename_delete(tmp_path):
 
 def test_loaded_single_entities(tmp_path):
     cases = []
-    for version in ("AC1015", "AC1027", "AC1009"):
+    for version in ("AC1015", "AC1027", "AC1009", "AC1032"):
         for label, content in SINGLE.items():
             if version == "AC1009" and label == "ELLIPSE":
                 continue
@@ -663,7 +716,7 @@ def blocks_supported(path: str) -> bool:
     if not {e[0].value for e in entities} <= supported_types():
         return False
     for e in entities:
-        if e[0].value not in ("MTEXT", "LWPOLYLINE"):
+        if e[0].value not in ("MTEXT", "LWPOLYLINE", "ATTRIB", "ATTDEF"):
             continue
         # proxy graphic data, columns (embedded object / ACAD xdata) stay Unsupported
         if any(t.code == 310 for t in e) or any(t.code == 1001 and t.value == "ACAD" for t in e):
