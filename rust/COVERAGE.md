@@ -27,7 +27,7 @@ layers are mostly not ported. The counts below are from
 | `test_03_dxf_layouts` | 13 | not ported as modules; layout loading covered indirectly |
 | `test_04_dxf_high_level_structs` | 30 | sections covered, Drawing API modules not ported |
 | `test_05_tools` | 48 | SAT codec only |
-| `test_06_math` | 60 | vec2, vec3, matrix44 only |
+| `test_06_math` | 60 | vec2, vec3, matrix44, bulge, construct2d/3d pure-vector subset (see below) |
 | `test_07_render` | 21 | not ported |
 | `test_08_addons` | 28 | not ported |
 | `test_09_cython_acceleration` | 6 | vec2/vec3 backends only |
@@ -149,10 +149,14 @@ Not shown to be non-portable; it is queued behind the API.
 
 ## test_05_tools, test_07_render, test_08_addons, test_09, test_10
 
-- `test_06_math`: `test_vec2_parity`, `test_vec3_parity`, `test_mat4_parity`
-  cover the constructors/arithmetic/transform surface of `test_602_vec3`,
-  `test_603_vec2`, `test_605_matrix44`. The other 57 modules (bezier, bspline,
-  ucs, ocs, constructions, clipping, rtree, ...) are **not ported**.
+- `test_06_math` (partial): `test_vec2_parity`, `test_vec3_parity`,
+  `test_mat4_parity` cover 602/603/605; `test_bulge_parity` covers 601;
+  `test_construct2d_parity` covers the pure-float parts of 600, 609, 662, 663
+  (`math_runner` bin in `dxf-math`); `test_construct_parity` covers 608, 613, 617
+  and the mercator tools; `test_construct3d_parity` covers the vector-only part
+  of 614. The rest (banded matrix, linalg, ucs, plane, clipping, bspline,
+  bezier, euler spiral, bbox, rtree, dbscan, k-means, earcut, ...) is **not
+  ported**.
 - `test_05_tools`: `test_acis_parity` covers the SAT text codec of
   `529_acis_sat`; 47 modules (fonts, text layout, mtext parser, xref, zoom,
   transparency, itertools, ...) are **not ported**.

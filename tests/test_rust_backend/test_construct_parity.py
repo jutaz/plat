@@ -96,7 +96,7 @@ def python_expected(c: dict):
         if fn == "intersection_line_line_2d":
             return _norm(py.intersection_line_line_2d(v2(a[0]), v2(a[1]), a[2]))
         if fn == "intersection_ray_ray_3d":
-            return _norm(list(py.intersection_ray_ray_3d(v3(a[0]), v3(a[1]))))
+            return _norm(list(py.intersection_ray_ray_3d(tuple(v3(a[0])), tuple(v3(a[1])))))
         if fn == "is_point_in_polygon_2d":
             return py.is_point_in_polygon_2d(Vec2(a[0]), v2(a[1]))
         if fn == "gps_to_world_mercator":

@@ -50,7 +50,7 @@ fn determinant(v1: Vec3, v2: Vec3, v3: Vec3) -> f64 {
     e11 * e22 * e33 + e12 * e23 * e31 + e13 * e21 * e32 - e13 * e22 * e31 - e11 * e23 * e32 - e12 * e21 * e33
 }
 
-fn unit(v: Vec3) -> Result<Vec3, MathError> {
+pub(crate) fn unit(v: Vec3) -> Result<Vec3, MathError> {
     let m = v.magnitude();
     if m == 0.0 {
         return Err(MathError::ZeroDivision);

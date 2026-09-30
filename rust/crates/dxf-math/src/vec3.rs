@@ -100,12 +100,9 @@ impl Vec3 {
         }
     }
 
+    /// Mirrors the Cython `__truediv__`: multiply by `1.0 / factor`.
     pub fn div(self, scalar: f64) -> Self {
-        Self {
-            x: self.x / scalar,
-            y: self.y / scalar,
-            z: self.z / scalar,
-        }
+        self.mul(1.0 / scalar)
     }
 
     pub fn neg(self) -> Self {

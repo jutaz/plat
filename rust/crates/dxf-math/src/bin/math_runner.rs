@@ -7,6 +7,7 @@
 use dxf_math::bulge::{self, Point, ZeroDivision};
 use dxf_math::construct2d::{self as c2, MathError};
 use dxf_math::construct as c1;
+use dxf_math::construct3d as c3;
 use dxf_math::Vec3;
 use serde_json::{json, Value};
 use std::fs;
@@ -31,6 +32,14 @@ fn zero(r: Result<Value, ZeroDivision>) -> Value {
 fn vec3(v: &Value) -> Vec3 {
     let a = v.as_array().expect("vec3");
     Vec3::from_xyz(num(&a[0]), num(&a[1]), num(&a[2]))
+}
+
+fn vecs(v: &Value) -> Vec<Vec3> {
+    v.as_array().expect("vecs").iter().map(vec3).collect()
+}
+
+fn v3j(p: Vec3) -> Value {
+    json!([p.x, p.y, p.z])
 }
 
 fn points(v: &Value) -> Vec<Point> {
@@ -103,6 +112,28 @@ fn run(case: &Value) -> Value {
         "is_point_in_polygon_2d" => json!(c1::is_point_in_polygon_2d(point(&a[0]), &points(&a[1]), a.get(2).map_or(c1::DEFAULT_TOL, num))),
         "gps_to_world_mercator" => pt(c1::gps_to_world_mercator(num(&a[0]), num(&a[1]))),
         "world_mercator_to_gps" => pt(c1::world_mercator_to_gps(num(&a[0]), num(&a[1]), a.get(2).map_or(1e-6, num))),
+        "is_planar_face" => json!(c3::is_planar_face(&vecs(&a[0]), a.get(1).map_or(1e-9, num))),
+        "normal_vector_3p" => checked(c3::normal_vector_3p(vec3(&a[0]), vec3(&a[1]), vec3(&a[2])).map(v3j)),
+        "safe_normal_vector" => checked(c3::safe_normal_vector(&vecs(&a[0])).map(v3j)),
+        "best_fit_normal" => checked(c3::best_fit_normal(&vecs(&a[0])).map(v3j)),
+        "distance_point_line_3d" => checked(c3::distance_point_line_3d(vec3(&a[0]), vec3(&a[1]), vec3(&a[2])).map(|v| json!(v))),
+        "intersection_line_line_3d" => {
+            let l1 = vecs(&a[0]);
+            let l2 = vecs(&a[1]);
+            checked(
+                c3::intersection_line_line_3d([l1[0], l1[1]], [l2[0], l2[1]], flag(a.get(2), true), 1e-10)
+                    .map(|o| o.map_or(Value::Null, v3j)),
+            )
+        }
+        "linear_vertex_spacing" => Value::Array(
+            c3::linear_vertex_spacing(vec3(&a[0]), vec3(&a[1]), a[2].as_i64().expect("count")).into_iter().map(v3j).collect(),
+        ),
+        "spherical_envelope" => checked(c3::spherical_envelope(&vecs(&a[0])).map(|(c, r)| json!([v3j(c), r]))),
+        "inscribe_circle_tangent_length" => {
+            checked(c3::inscribe_circle_tangent_length(vec3(&a[0]), vec3(&a[1]), num(&a[2])).map(|v| json!(v)))
+        }
+        "bending_angle" => checked(c3::bending_angle(vec3(&a[0]), vec3(&a[1]), a.get(2).map_or(Vec3::from_xyz(0.0, 0.0, 1.0), vec3)).map(|v| json!(v))),
+        "is_axes_aligned_rectangle_2d" => json!(c3::is_axes_aligned_rectangle_2d(&points(&a[0]))),
         other => panic!("unknown fn {other}"),
     }
 }
