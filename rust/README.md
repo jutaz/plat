@@ -392,6 +392,18 @@ same cases; pytest asserts equality. No test logic is ever forked.
   R2013+ SAB lives in ACDSDATA, so exporting those types at R2013+ needs a real
   `Drawing`; the stand-in document raises AttributeError like the oracle). Export
   of ELLIPSE asserts a valid axis ratio like Python.
+  Also ported: TOLERANCE, LIGHT (`gfx2`), HELIX (`spline` + AcDbHelix), LEADER
+  (vertices in `Extra.vertices`, skipped below two), the underlay references
+  PDF/DWF/DGN (`underlay` loader; boundary path in `Extra.boundary`, clipping
+  flag cleared below two points; definition binding needs a real `Drawing`),
+  OLE2FRAME / ACAD_PROXY_ENTITY (`rawsub`: subclass 2 kept verbatim; R12 is not
+  compared because 92/310 are proxy graphic data there), MLINE (vertices and
+  line/fill parametrization in `Extra.mline`, `HAS_VERTICES` set on export),
+  the EXTRUDED/LOFTED/REVOLVED/SWEPT surfaces (subclass 4 mapping plus 16-float
+  matrices; a wrong count is a `DXFStructureError`, a missing subclass an
+  `IndexError`) and MPOLYGON (HATCH storage without seeds/`hatch_style`, own
+  path tag order, edge paths not exported, empty gradient at R2004+).
+  Only MULTILEADER / MLEADER are still unported graphic types.
   safe `delete_block`/`delete_all_blocks` (need a real `Drawing`), block audit.
 - `dxf-doc::entity_section` mirrors `sections/entities.py`: the loader routes
   entities to the `*Model_Space`/`*Paper_Space` block records by owner handle,
