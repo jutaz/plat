@@ -171,8 +171,8 @@ def entity_view(e) -> dict:
     out = view(e)
     if e.dxftype() == "LWPOLYLINE":
         out["lwpoints"] = [[float(v) for v in p] for p in e.lwpoints]
-    elif e.dxftype() in ("IMAGE", "WIPEOUT"):
-        out["boundary"] = [[float(v.x), float(v.y)] for v in e.boundary_path]
+    elif e.dxftype() in ("IMAGE", "WIPEOUT", "PDFUNDERLAY", "DWFUNDERLAY", "DGNUNDERLAY", "PDFREFERENCE"):
+        out["boundary"] = [[float(v[0]), float(v[1])] for v in e.boundary_path]
     elif e.dxftype() in ("SPLINE", "HELIX"):
         out["spline"] = {
             "fit": [[float(x) for x in p] for p in e.fit_points],
@@ -760,6 +760,8 @@ SPLINE_NULL_TANGENT = ent("SPLINE", ("AcDbSpline", [(70, 0), (71, 2), (12, 0.0),
 SPLINE_2D = ent("SPLINE", ("AcDbSpline", [(70, 0), (71, 1), (10, 1.0), (20, 2.0), (10, 3.0), (20, 4.0), (11, 5.0), (21, 6.0)]))
 SPLINE_EMPTY = ent("SPLINE", ("AcDbSpline", []))
 SPLINE_NOSUB = ent("SPLINE")
+UNDERLAY_SUB = [(340, "AB"), (10, 1.0), (20, 2.0), (30, 3.0), (41, 2.0), (42, 3.0), (43, 4.0), (50, 15.0), (210, 0.0), (220, 0.0), (230, 1.0), (280, 11), (281, 50), (282, 20)]
+UNDERLAY_PATH = [(11, 0.0), (21, 0.0), (11, 5.0), (21, 0.0), (11, 5.0), (21, 5.0)]
 LEADER_HEAD = [(3, "Standard"), (71, 1), (72, 0), (73, 3), (74, 1), (75, 0), (40, 2.5), (41, 4.0)]
 LEADER_VERTS = [(76, 3), (10, 0.0), (20, 0.0), (30, 0.0), (10, 1.0), (20, 1.0), (30, 0.5), (10, 2.0), (20, 1.0), (30, 0.0)]
 LEADER_TAIL = [(77, 5), (340, "AB"), (210, 0.0), (220, 0.0), (230, 1.0), (211, 1.0), (221, 0.0), (231, 0.0), (212, 0.5), (222, 0.5), (232, 0.0), (213, 1.5), (223, 0.0), (233, 0.0)]
@@ -897,6 +899,16 @@ SINGLE = {
     "WIPEOUT-poly": [WIPEOUT_POLY],
     "WIPEOUT-no-path": [WIPEOUT_NO_PATH],
     "SPLINE": [SPLINE],
+    **{
+        t: [ent(t, ("AcDbUnderlayReference", [*UNDERLAY_SUB, *UNDERLAY_PATH]))]
+        for t in ("PDFUNDERLAY", "DWFUNDERLAY", "DGNUNDERLAY", "PDFREFERENCE")
+    },
+    "PDFUNDERLAY-one-point": [ent("PDFUNDERLAY", ("AcDbUnderlayReference", [*UNDERLAY_SUB, (11, 1.0), (21, 1.0)]))],
+    "PDFUNDERLAY-no-path": [ent("PDFUNDERLAY", ("AcDbUnderlayReference", UNDERLAY_SUB))],
+    "PDFUNDERLAY-3d-path": [ent("PDFUNDERLAY", ("AcDbUnderlayReference", [(11, 0.0), (21, 0.0), (31, 1.0), (11, 1.0), (21, 1.0), (31, 2.0)]))],
+    "PDFUNDERLAY-bad-values": [ent("PDFUNDERLAY", ("AcDbUnderlayReference", [(41, 0.0), (43, 0.0), (210, 0.0), (220, 0.0), (230, 0.0), (281, 500), (282, 200), *UNDERLAY_PATH]))],
+    "PDFUNDERLAY-empty": [ent("PDFUNDERLAY", ("AcDbUnderlayReference", []))],
+    "PDFUNDERLAY-nosub": [ent("PDFUNDERLAY")],
     "LEADER": [ent("LEADER", ("AcDbLeader", [*LEADER_HEAD, *LEADER_VERTS, *LEADER_TAIL]))],
     "LEADER-min": [ent("LEADER", ("AcDbLeader", [(76, 2), (10, 0.0), (20, 0.0), (30, 0.0), (10, 1.0), (20, 1.0), (30, 0.0)]))],
     "LEADER-2d": [ent("LEADER", ("AcDbLeader", [(76, 2), (10, 0.0), (20, 0.0), (10, 1.0), (20, 1.0)]))],

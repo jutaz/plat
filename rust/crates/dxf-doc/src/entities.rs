@@ -80,6 +80,7 @@ pub struct EntityDef {
     pub dimension: bool,
     pub mesh: bool,
     pub leader: bool,
+    pub underlay: bool,
     /// ACIS container entities (BODY, REGION, 3DSOLID, SURFACE).
     pub modeler: bool,
     /// `DXFTagStorage` entity: the tags stay as they are.
@@ -179,6 +180,7 @@ fn build() -> HashMap<String, EntityDef> {
                 dimension: e["loader"].as_str() == Some("dimension"),
                 mesh: e["loader"].as_str() == Some("mesh"),
                 leader: e["loader"].as_str() == Some("leader"),
+                underlay: e["loader"].as_str() == Some("underlay"),
                 modeler: e["loader"].as_str() == Some("modeler"),
                 tagstorage: e["loader"].as_str() == Some("tagstorage"),
             },
@@ -256,10 +258,12 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
     let xdict = extract_xdict(tags)?;
     let def = def_of(&dxftype).ok_or(PyErr::Unsupported)?;
     let mut extra = Extra::default();
-    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image || def.dimension || def.tagstorage || def.mesh || def.modeler || def.leader {
+    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image || def.dimension || def.tagstorage || def.mesh || def.modeler || def.leader || def.underlay {
         let mut entity = Entity::load(&dxftype, def.schema.clone(), &HashMap::new(), tags);
         finish_appdata(&mut entity);
-        if def.leader {
+        if def.underlay {
+            load_underlay(def, version, tags, &mut entity, &mut extra)?;
+        } else if def.leader {
             load_leader(def, version, tags, &mut entity, &mut extra)?;
         } else if def.modeler {
             load_modeler(def, version, tags, &mut entity, &mut extra)?;
@@ -698,6 +702,33 @@ fn load_spline(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity
         let source = if r12 { &subclasses[0] } else { subclasses.get(3).unwrap_or(&empty) };
         load_group(&mut entity.ns, &def.text_mapping, source, r12, true)?;
     }
+    Ok(())
+}
+
+const UNDERLAY_CLIPPING: i64 = 1;
+
+/// `Underlay.load_dxf_attribs`: the clipping path (11) is taken out of the subclass.
+fn load_underlay(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
+    let (subclasses, r12) = load_acdb_entity(version, tags, entity)?;
+    let own = subclasses.get(2).filter(|s| !s.is_empty()).ok_or(PyErr::DxfStructureError)?;
+    let mut boundary: Vec<[f64; 2]> = Vec::new();
+    let mut rest = Vec::new();
+    for item in own {
+        if code_of(item) != 11 {
+            rest.push(item.clone());
+            continue;
+        }
+        let CompiledItem::Vertex(v) = item else { return Err(PyErr::Unsupported) };
+        boundary.push([v.coords.first().copied().unwrap_or(0.0), v.coords.get(1).copied().unwrap_or(0.0)]);
+    }
+    let source: &[CompiledItem] = if r12 { &subclasses[0] } else { &rest };
+    load_group(&mut entity.ns, &def.mapping, source, r12, false)?;
+    if boundary.len() < 2 {
+        boundary.clear();
+        let flags = entity.ns.get("flags", json!(0)).map_err(ns_err)?.as_i64().ok_or(PyErr::Unsupported)?;
+        entity.ns.set("flags", json!(flags & !UNDERLAY_CLIPPING)).map_err(ns_err)?;
+    }
+    extra.boundary = boundary;
     Ok(())
 }
 
@@ -1503,6 +1534,16 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                     line(out, 140, &py_float_repr(f64::from(data.creases.get(i).copied().unwrap_or(0.0))));
                 }
                 line(out, 90, "0");
+            }
+            "PDFUNDERLAY" | "DWFUNDERLAY" | "DGNUNDERLAY" | "PDFREFERENCE" => {
+                write_events(ns, &graphic_prefix(slot), version, out)?;
+                line(out, 100, "AcDbUnderlayReference");
+                let head = ["underlay_def_handle", "insert", "scale_x", "scale_y", "scale_z", "rotation", "extrusion", "flags", "contrast", "fade"];
+                write_names(ns, &names(&head), version, out)?;
+                for [x, y] in &db.records[id].extra.boundary {
+                    line(out, 11, &py_float_repr(*x));
+                    line(out, 21, &py_float_repr(*y));
+                }
             }
             "LEADER" => {
                 write_events(ns, &graphic_prefix(slot), version, out)?;

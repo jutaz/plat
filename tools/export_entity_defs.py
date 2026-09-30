@@ -63,6 +63,11 @@ CUSTOM_TYPES = ["BLOCK", "ENDBLK", "INSERT", "POLYLINE", "VERTEX"]
 # XRECORD and embedded MTEXT); the Rust port implements the export by hand.
 ATTRIB_TYPES = ["ATTRIB", "ATTDEF"]
 
+UNDERLAY_TYPES = ["PDFUNDERLAY", "DWFUNDERLAY", "DGNUNDERLAY", "PDFREFERENCE"]
+
+UNDERLAY_VALIDATORS = {"contrast": "intrange:20:101", "fade": "intrange:0:81"}
+UNDERLAY_FIXERS = {"contrast": "fitint:20:101", "fade": "fitint:0:81"}
+
 DIMENSION_TYPES = ["DIMENSION", "ARC_DIMENSION", "LARGE_RADIAL_DIMENSION"]
 
 EXPORT_VERSIONS = {"r12": "AC1009", "r2000": "AC1015", "r2007": "AC1021"}
@@ -137,12 +142,14 @@ def _schema(cls) -> dict:
         validator_name = VALIDATOR_ALIASES.get(validator_name, validator_name)
         if validator_name == "_validator":
             table = DIMENSION_CLOSURE_VALIDATORS if cls.DXFTYPE in DIMENSION_TYPES else CLOSURE_VALIDATORS
+            if cls.DXFTYPE in UNDERLAY_TYPES and name in UNDERLAY_VALIDATORS:
+                table = UNDERLAY_VALIDATORS
             validator_name = table.get(name) or CLOSURE_VALIDATORS[name]
         fixer = attrib.fixer
         if fixer is None:
             fixer_name = None
         elif fixer.__name__ == "_fixer":
-            fixer_name = CLOSURE_FIXERS[name]
+            fixer_name = (UNDERLAY_FIXERS if cls.DXFTYPE in UNDERLAY_TYPES and name in UNDERLAY_FIXERS else CLOSURE_FIXERS)[name]
         else:
             fixer_name = FIXERS[fixer.__name__]
         schema[name] = {
@@ -331,7 +338,18 @@ def export_entities() -> dict:
         "export": None,
     }
 
-    from ezdxf.entities import helix, leader
+    from ezdxf.entities import helix, leader, underlay
+
+    for dxftype in UNDERLAY_TYPES:
+        cls = factory.cls(dxftype)
+        entries[dxftype] = {
+            "loader": "underlay",
+            "schema": _schema(cls),
+            "mapping": _mapping_pairs(underlay.acdb_underlay_group_codes),
+            "elevation": [],
+            "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+            "export": None,
+        }
 
     entries["LEADER"] = {
         "loader": "leader",
