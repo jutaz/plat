@@ -363,12 +363,44 @@ fn run_bbox(a: &[Value]) -> Value {
     })())
 }
 
+fn plane_of(v: &Value) -> Result<c3::Plane, c2::MathError> {
+    c3::Plane::new(vec3(&v[0]), num(&v[1]))
+}
+
+fn plane_out(p: c3::Plane) -> Value {
+    json!([v3j(p.normal()), p.distance_from_origin()])
+}
+
+fn opt_v3j(o: Option<Vec3>) -> Value {
+    o.map_or(Value::Null, v3j)
+}
+
+/// `[spec, query, arg]`; spec `[normal[3], distance]`.
+fn run_plane(a: &[Value]) -> Value {
+    checked((|| {
+        let p = plane_of(&a[0])?;
+        Ok(match a[1].as_str().expect("query") {
+            "spec" => plane_out(p),
+            "vector" => v3j(p.vector()),
+            "eq" => json!(p.eq_plane(plane_of(&a[2])?)),
+            "signed_distance_to" => json!(p.signed_distance_to(vec3(&a[2]))),
+            "distance_to" => json!(p.distance_to(vec3(&a[2]))),
+            "is_coplanar_vertex" => json!(p.is_coplanar_vertex(vec3(&a[2][0]), num(&a[2][1]))),
+            "is_coplanar_plane" => json!(p.is_coplanar_plane(plane_of(&a[2][0])?, num(&a[2][1]))),
+            "vertex_location_state" => json!(p.vertex_location_state(vec3(&a[2][0]), num(&a[2][1]))),
+            "intersect_line" => opt_v3j(p.intersect_line(vec3(&a[2][0]), vec3(&a[2][1]), flag(a[2].get(2), true), num(&a[2][3]))),
+            "intersect_ray" => opt_v3j(p.intersect_ray(vec3(&a[2][0]), vec3(&a[2][1]))),
+            q => panic!("plane query {q}"),
+        })
+    })())
+}
+
 fn points(v: &Value) -> Vec<Point> {
     v.as_array().expect("points").iter().map(point).collect()
 }
 
 fn checked(r: Result<Value, MathError>) -> Value {
-    r.unwrap_or_else(|e| json!({"error": match e { MathError::ZeroDivision => "ZeroDivisionError", MathError::Value => "ValueError" }}))
+    r.unwrap_or_else(|e| json!({"error": match e { MathError::ZeroDivision => "ZeroDivisionError", MathError::Value => "ValueError", MathError::Assertion => "AssertionError" }}))
 }
 
 fn flag(v: Option<&Value>, default: bool) -> bool {
@@ -460,6 +492,35 @@ fn run(case: &Value) -> Value {
         "circle" => run_circle(a),
         "box" => run_box(a),
         "bbox" => run_bbox(a),
+        "plane" => run_plane(a),
+        "plane_from_3p" => checked(c3::Plane::from_3p(vec3(&a[0]), vec3(&a[1]), vec3(&a[2])).map(plane_out)),
+        "plane_from_vector" => checked(c3::Plane::from_vector(vec3(&a[0])).map(plane_out)),
+        "split_polygon_by_plane" => checked((|| {
+            let pl = plane_of(&a[1])?;
+            c3::split_polygon_by_plane(&vecs(&a[0]), pl, flag(a.get(2), true), a.get(3).map_or(c3::PLANE_EPSILON, num)).map(
+                |(f, b)| {
+                    json!([
+                        Value::Array(f.into_iter().map(v3j).collect()),
+                        Value::Array(b.into_iter().map(v3j).collect())
+                    ])
+                },
+            )
+        })()),
+        "intersection_line_polygon_3d" => checked(
+            c3::intersection_line_polygon_3d(
+                vec3(&a[0]),
+                vec3(&a[1]),
+                &vecs(&a[2]),
+                flag(a.get(3), true),
+                flag(a.get(4), true),
+                a.get(5).map_or(c3::PLANE_EPSILON, num),
+            )
+            .map(opt_v3j),
+        ),
+        "intersection_ray_polygon_3d" => checked(
+            c3::intersection_ray_polygon_3d(vec3(&a[0]), vec3(&a[1]), &vecs(&a[2]), flag(a.get(3), true), a.get(4).map_or(c3::PLANE_EPSILON, num))
+                .map(opt_v3j),
+        ),
         "ocs" => run_ocs(a),
         "ucs" => run_ucs(a),
         "bezier3p" => run_bezier(a, 3),

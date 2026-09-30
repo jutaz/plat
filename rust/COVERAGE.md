@@ -156,7 +156,9 @@ Not shown to be non-portable; it is queued behind the API.
   and the mercator tools; `test_construct3d_parity` covers the vector-only part
   of 614; `test_constructions_parity` covers 641, 642, 644, 646;
   `test_box_parity` 643; `test_arc_parity` 645; `test_bbox_parity` 640;
-  `test_ucs_parity` 610/611 (OCS/UCS, vector parts); `test_bezier_parity`
+  `test_ucs_parity` 610/611 (OCS/UCS, vector parts); `test_plane_parity`
+  616/659/660 (Plane, split_polygon_by_plane, line/ray-polygon intersections);
+  `test_bezier_parity`
   the Bezier3P/Bezier4P (3D) and cubic arc parts of 630/632 (Cython classes are
   the oracle). The rest (banded matrix, linalg, plane, clipping, bspline,
   euler spiral, generic Bezier, rtree, dbscan, k-means, earcut, ...) is **not

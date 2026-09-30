@@ -171,3 +171,231 @@ pub fn is_axes_aligned_rectangle_2d(points: &[P2]) -> bool {
     let (p0, p1, p2, p3) = (points[0], points[1], points[2], points[3]);
     (h(p0, p1) && v(p1, p2) && h(p2, p3) && v(p3, p0)) || (h(p1, p2) && v(p2, p3) && h(p3, p0) && v(p0, p1))
 }
+
+/// `PlaneLocationState` codes: COPLANAR=0, FRONT=1, BACK=2, SPANNING=3.
+pub const COPLANAR: i64 = 0;
+pub const FRONT: i64 = 1;
+pub const BACK: i64 = 2;
+
+pub const PLANE_EPSILON: f64 = 1e-9;
+
+/// Port of `ezdxf.math.construct3d.Plane`.
+#[derive(Debug, Clone, Copy)]
+pub struct Plane {
+    normal: Vec3,
+    distance: f64,
+}
+
+impl Plane {
+    pub fn new(normal: Vec3, distance: f64) -> Result<Plane, MathError> {
+        // Oracle uses `assert`, i.e. AssertionError.
+        if normal.is_null() {
+            return Err(MathError::Assertion);
+        }
+        Ok(Plane { normal, distance })
+    }
+
+    pub fn from_3p(a: Vec3, b: Vec3, c: Vec3) -> Result<Plane, MathError> {
+        // Oracle catches ZeroDivisionError and raises ValueError.
+        let n = unit(b.sub(a).cross(c.sub(a))).map_err(|_| MathError::Value)?;
+        Ok(Plane { normal: n, distance: n.dot(a) })
+    }
+
+    pub fn from_vector(v: Vec3) -> Result<Plane, MathError> {
+        // Oracle catches ZeroDivisionError and raises ValueError.
+        if v.magnitude() == 0.0 {
+            return Err(MathError::Value);
+        }
+        Ok(Plane { normal: v.normalize(1.0), distance: v.magnitude() })
+    }
+
+    pub fn normal(self) -> Vec3 {
+        self.normal
+    }
+
+    pub fn distance_from_origin(self) -> f64 {
+        self.distance
+    }
+
+    pub fn vector(self) -> Vec3 {
+        self.normal.mul(self.distance)
+    }
+
+    pub fn eq_plane(self, other: Plane) -> bool {
+        self.vector() == other.vector()
+    }
+
+    pub fn signed_distance_to(self, v: Vec3) -> f64 {
+        self.normal.dot(v) - self.distance
+    }
+
+    pub fn distance_to(self, v: Vec3) -> f64 {
+        self.signed_distance_to(v).abs()
+    }
+
+    pub fn is_coplanar_vertex(self, v: Vec3, abs_tol: f64) -> bool {
+        self.distance_to(v) < abs_tol
+    }
+
+    pub fn is_coplanar_plane(self, other: Plane, abs_tol: f64) -> bool {
+        // Oracle: Vec3.isclose defaults rel_tol=1e-9, abs_tol=1e-12.
+        self.normal.isclose(other.normal, 1e-9, abs_tol)
+            || self.normal.isclose(other.normal.mul(-1.0), 1e-9, abs_tol)
+    }
+
+    pub fn vertex_location_state(self, v: Vec3, abs_tol: f64) -> i64 {
+        let d = self.signed_distance_to(v);
+        if d < -abs_tol {
+            BACK
+        } else if d > abs_tol {
+            FRONT
+        } else {
+            COPLANAR
+        }
+    }
+
+    pub fn intersect_line(self, start: Vec3, end: Vec3, coplanar: bool, abs_tol: f64) -> Option<Vec3> {
+        let s0 = self.vertex_location_state(start, abs_tol);
+        let s1 = self.vertex_location_state(end, abs_tol);
+        if s0 == s1 {
+            return None;
+        }
+        if !coplanar && (s0 == COPLANAR || s1 == COPLANAR) {
+            return None;
+        }
+        let denom = self.normal.dot(end.sub(start));
+        if denom == 0.0 {
+            return None;
+        }
+        Some(start.lerp(end, (self.distance - self.normal.dot(start)) / denom))
+    }
+
+    pub fn intersect_ray(self, origin: Vec3, direction: Vec3) -> Option<Vec3> {
+        // Oracle: ZeroDivisionError -> None.
+        let denom = self.normal.dot(direction);
+        if denom == 0.0 {
+            return None;
+        }
+        Some(origin.add(direction.mul((self.distance - self.normal.dot(origin)) / denom)))
+    }
+}
+
+pub fn split_polygon_by_plane(
+    polygon: &[Vec3],
+    plane: Plane,
+    coplanar: bool,
+    abs_tol: f64,
+) -> Result<(Vec<Vec3>, Vec<Vec3>), MathError> {
+    let mut poly_type = COPLANAR;
+    let mut types = Vec::with_capacity(polygon.len());
+    for v in polygon {
+        let t = plane.vertex_location_state(*v, abs_tol);
+        poly_type |= t;
+        types.push(t);
+    }
+    let (mut front, mut back) = (vec![], vec![]);
+    if poly_type == COPLANAR {
+        if coplanar {
+            let pn = best_fit_normal(polygon)?;
+            if plane.normal.dot(pn) > 0.0 {
+                front = polygon.to_vec();
+            } else {
+                back = polygon.to_vec();
+            }
+        }
+    } else if poly_type == FRONT {
+        front = polygon.to_vec();
+    } else if poly_type == BACK {
+        back = polygon.to_vec();
+    } else {
+        let n = polygon.len();
+        for (i, v) in polygon.iter().enumerate() {
+            let ni = (i + 1) % n;
+            let (t, nt) = (types[i], types[ni]);
+            if t != BACK {
+                front.push(*v);
+            }
+            if t != FRONT {
+                back.push(*v);
+            }
+            if t | nt == BACK | FRONT {
+                let nv = polygon[ni];
+                let w = (plane.distance - plane.normal.dot(*v)) / plane.normal.dot(nv.sub(*v));
+                let ip = v.lerp(nv, w);
+                front.push(ip);
+                back.push(ip);
+            }
+        }
+        if front.len() < 3 {
+            front.clear();
+        }
+        if back.len() < 3 {
+            back.clear();
+        }
+    }
+    Ok((front, back))
+}
+
+fn inside_3d_polygon(ip: Vec3, vertices: &[Vec3], normal: Vec3, boundary: bool, abs_tol: f64) -> Option<Vec3> {
+    use crate::construct::is_point_in_polygon_2d;
+    use crate::ucs::checked_ocs;
+    let ocs = checked_ocs(normal).ok()?;
+    let poly: Vec<(f64, f64)> = vertices
+        .iter()
+        .map(|v| {
+            let w = ocs.from_wcs(*v);
+            (w.x, w.y)
+        })
+        .collect();
+    let q = ocs.from_wcs(ip);
+    let state = is_point_in_polygon_2d((q.x, q.y), &poly, abs_tol);
+    if state > 0 || (boundary && state == 0) {
+        Some(ip)
+    } else {
+        None
+    }
+}
+
+pub fn intersection_line_polygon_3d(
+    start: Vec3,
+    end: Vec3,
+    polygon: &[Vec3],
+    coplanar: bool,
+    boundary: bool,
+    abs_tol: f64,
+) -> Result<Option<Vec3>, MathError> {
+    if polygon.len() < 3 {
+        return Err(MathError::Value);
+    }
+    // Oracle catches ZeroDivisionError and returns None.
+    let normal = match safe_normal_vector(polygon) {
+        Ok(n) => n,
+        Err(_) => return Ok(None),
+    };
+    let plane = Plane { normal, distance: normal.dot(polygon[0]) };
+    match plane.intersect_line(start, end, coplanar, abs_tol) {
+        None => Ok(None),
+        Some(ip) => Ok(inside_3d_polygon(ip, polygon, normal, boundary, abs_tol)),
+    }
+}
+
+pub fn intersection_ray_polygon_3d(
+    origin: Vec3,
+    direction: Vec3,
+    polygon: &[Vec3],
+    boundary: bool,
+    abs_tol: f64,
+) -> Result<Option<Vec3>, MathError> {
+    if polygon.len() < 3 {
+        return Err(MathError::Value);
+    }
+    let normal = match safe_normal_vector(polygon) {
+        Ok(n) => n,
+        Err(_) => return Ok(None),
+    };
+    let plane = Plane { normal, distance: normal.dot(polygon[0]) };
+    match plane.intersect_ray(origin, direction) {
+        None => Ok(None),
+        Some(ip) => Ok(inside_3d_polygon(ip, polygon, normal, boundary, abs_tol)),
+    }
+}

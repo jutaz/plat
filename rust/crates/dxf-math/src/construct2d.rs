@@ -12,6 +12,7 @@ pub type P2 = (f64, f64);
 pub enum MathError {
     ZeroDivision,
     Value,
+    Assertion,
 }
 
 /// Python `round()` (half to even) for finite values.
