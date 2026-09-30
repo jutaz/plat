@@ -1278,3 +1278,503 @@ pub fn local_cubic_interpolation(
     let (cps, knots) = local_cubic_from_tangents(fit, &t)?;
     BSpline::new(cps, 4, Some(knots), None)
 }
+
+/// `np.searchsorted(a, v, side="right")`: first index with `a[i] > v`.
+fn searchsorted_right(a: &[f64], v: f64) -> usize {
+    let (mut lo, mut hi) = (0usize, a.len());
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if v < a[mid] {
+            hi = mid;
+        } else {
+            lo = mid + 1;
+        }
+    }
+    lo
+}
+
+/// Mirrors `to_homogeneous_points` (numpy-free).
+pub fn to_homogeneous(cps: &[Vec3], weights: &[f64]) -> Vec<[f64; 4]> {
+    let w = if weights.is_empty() {
+        vec![1.0; cps.len()]
+    } else {
+        weights.to_vec()
+    };
+    cps.iter()
+        .zip(w.iter())
+        .map(|(v, w)| [v.x * w, v.y * w, v.z * w, *w])
+        .collect()
+}
+
+/// Mirrors `from_homogeneous_points` (Cython `Vec3 / w` reciprocal-mul).
+pub fn from_homogeneous(hg: &[[f64; 4]]) -> Result<(Vec<Vec3>, Vec<f64>), GeoError> {
+    let mut points = Vec::with_capacity(hg.len());
+    let mut weights = Vec::with_capacity(hg.len());
+    for h in hg {
+        // Oracle: `float(point[3])`, `Vec3(point[:3]) / w`.
+        weights.push(h[3]);
+        points.push(Vec3::from_xyz(h[0], h[1], h[2]).div(h[3]));
+    }
+    Ok((points, weights))
+}
+
+/// Mirrors `degree_elevation(spline, t)` (NURBS Book A5.9, numpy-free).
+/// `t < 1` returns the input unchanged (same object in the oracle; here
+/// a clone — identity is Python reference semantics, not portable).
+pub fn degree_elevation(
+    cps: &[Vec3],
+    order: i64,
+    knots: &[f64],
+    weights: &[f64],
+    t: i64,
+) -> Result<(Vec<Vec3>, i64, Vec<f64>, Vec<f64>), GeoError> {
+    if t < 1 {
+        return Ok((cps.to_vec(), order, knots.to_vec(), weights.to_vec()));
+    }
+    let p = order - 1;
+    let dim = if weights.is_empty() { 3 } else { 4 };
+    // Pw rows: homogeneous or plain xyz.
+    let pw: Vec<Vec<f64>> = if weights.is_empty() {
+        cps.iter().map(|v| vec![v.x, v.y, v.z]).collect()
+    } else {
+        to_homogeneous(cps, weights).iter().map(|h| h.to_vec()).collect()
+    };
+    let u = knots.to_vec();
+    let n = pw.len() as i64 - 1;
+    let m = n + p + 1;
+    let ph = p + t;
+    let ph2 = ph / 2;
+    // Over-allocated work buffers like the oracle.
+    let size_q = pw.len() * (2 + t as usize);
+    let size_u = (m * (2 + t)) as usize;
+    let mut qw = vec![vec![0.0; dim]; size_q];
+    let mut uh = vec![0.0; size_u];
+    let mut bezalfs = vec![vec![0.0; (p + 1).max(0) as usize]; (p + t + 1).max(0) as usize];
+    let mut bpts = vec![vec![0.0; dim]; (p + 1).max(0) as usize];
+    let mut ebpts = vec![vec![0.0; dim]; (p + t + 1).max(0) as usize];
+    let mut nextbpts = vec![vec![0.0; dim]; (p - 1).max(0) as usize];
+    let mut alfs = vec![0.0; (p - 1).max(0) as usize];
+    let binom = |k: i64, i: i64| -> f64 {
+        if i > k || i < 0 || k < 0 {
+            return 0.0;
+        }
+        // Oracle `linalg.binomial_coefficient`: exact factorials as
+        // floats, `0.0` when `i > k`.
+        crate::linalg::binomial_coefficient(k, i)
+    };
+    bezalfs[0][0] = 1.0;
+    bezalfs[ph as usize][p as usize] = 1.0;
+    for i in 1..=ph2 {
+        // Oracle: `1.0 / binom` raises ZeroDivisionError when 0.
+        let inv = 1.0 / binom(ph, i);
+        if !inv.is_finite() {
+            return Err(GeoError::ZeroDivision);
+        }
+        let mpi = p.min(i);
+        let mut j = 0.max(i - t);
+        while j <= mpi {
+            bezalfs[i as usize][j as usize] = inv * binom(p, j) * binom(t, i - j);
+            j += 1;
+        }
+    }
+    for i in (ph2 + 1)..ph {
+        let mpi = p.min(i);
+        let mut j = 0.max(i - t);
+        while j <= mpi {
+            bezalfs[i as usize][j as usize] = bezalfs[(ph - i) as usize][(p - j) as usize];
+            j += 1;
+        }
+    }
+    let mut mh = ph;
+    let mut kind = ph + 1;
+    let mut r = -1i64;
+    let (mut a, mut b) = (p, p + 1);
+    let mut cind = 1i64;
+    let mut ua = u[0];
+    qw[0] = pw[0].clone();
+    for i in 0..=ph as usize {
+        uh[i] = ua;
+    }
+    for i in 0..=(p as usize) {
+        bpts[i] = pw[i].clone();
+    }
+    let at = |v: &[f64], i: i64| -> Result<f64, GeoError> {
+        v.get(i as usize).copied().ok_or(GeoError::Index)
+    };
+    while b < m {
+        let mut i = b;
+        while b < m && u[b as usize] == u[(b + 1) as usize] {
+            b += 1;
+        }
+        let mul = b - i + 1;
+        mh += mul + t;
+        let ub = u[b as usize];
+        let oldr = r;
+        r = p - mul;
+        let lbz = if oldr > 0 { (oldr + 2) / 2 } else { 1 };
+        let rbz = if r > 0 { ph - (r + 1) / 2 } else { ph };
+        if r > 0 {
+            let numer = ub - ua;
+            let mut k = p;
+            while k > mul {
+                // Oracle: bare `/` raises on zero denominator.
+                let denom = at(&u, a + k)? - ua;
+                if denom == 0.0 {
+                    return Err(GeoError::ZeroDivision);
+                }
+                alfs[(k - mul - 1) as usize] = numer / denom;
+                if k == 0 {
+                    break;
+                }
+                k -= 1;
+            }
+            for j in 1..=r {
+                let save = r - j;
+                let s = mul + j;
+                let mut k = p;
+                loop {
+                    let ai = alfs[(k - s) as usize];
+                    let row = bpts[k as usize]
+                        .iter()
+                        .zip(bpts[(k - 1) as usize].iter())
+                        .map(|(x, y)| ai * x + (1.0 - ai) * y)
+                        .collect();
+                    bpts[k as usize] = row;
+                    if k == s {
+                        break;
+                    }
+                    k -= 1;
+                }
+                nextbpts[save as usize] = bpts[p as usize].clone();
+            }
+        }
+        let mut i = lbz;
+        while i <= ph {
+            for d in ebpts[i as usize].iter_mut() {
+                *d = 0.0;
+            }
+            let mpi = p.min(i);
+            let mut j = 0.max(i - t);
+            while j <= mpi {
+                let row: Vec<f64> = ebpts[i as usize]
+                    .iter()
+                    .zip(bpts[j as usize].iter())
+                    .map(|(x, y)| x + bezalfs[i as usize][j as usize] * y)
+                    .collect();
+                ebpts[i as usize] = row;
+                j += 1;
+            }
+            i += 1;
+        }
+        if oldr > 1 {
+            let mut first = kind - 2;
+            let mut last = kind;
+            let den = ub - ua;
+            let bet = (ub - at(&uh, kind - 1)?) / den;
+            for tr in 1..oldr {
+                let mut ii = first;
+                let mut jj = last;
+                let mut kj = jj - kind + 1;
+                while jj - ii > tr {
+                    if ii < cind {
+                        let alf = (ub - at(&uh, ii)?) / (ua - at(&uh, ii)?);
+                        let row: Vec<f64> = qw[ii as usize]
+                            .iter()
+                            .zip(qw[(ii - 1) as usize].iter())
+                            .map(|(x, y)| alf * x + (1.0 - alf) * y)
+                            .collect();
+                        qw[ii as usize] = row;
+                    }
+                    if jj >= lbz {
+                        if jj - tr <= kind - ph + oldr {
+                            let gam = (ub - at(&uh, jj - tr)?) / den;
+                            let row: Vec<f64> = ebpts[kj as usize]
+                                .iter()
+                                .zip(ebpts[(kj + 1) as usize].iter())
+                                .map(|(x, y)| gam * x + (1.0 - gam) * y)
+                                .collect();
+                            ebpts[kj as usize] = row;
+                        } else {
+                            let row: Vec<f64> = ebpts[kj as usize]
+                                .iter()
+                                .zip(ebpts[(kj + 1) as usize].iter())
+                                .map(|(x, y)| bet * x + (1.0 - bet) * y)
+                                .collect();
+                            ebpts[kj as usize] = row;
+                        }
+                    }
+                    ii += 1;
+                    jj -= 1;
+                    kj -= 1;
+                }
+                first -= 1;
+                last += 1;
+            }
+        }
+        if a != p {
+            let i = ph - oldr;
+            for k in 0..i {
+                uh[(kind + k) as usize] = ua;
+            }
+            kind += i;
+        }
+        let mut j = lbz;
+        while j <= rbz {
+            qw[cind as usize] = ebpts[j as usize].clone();
+            cind += 1;
+            j += 1;
+        }
+        if b < m {
+            for j in 0..r {
+                bpts[j as usize] = nextbpts[j as usize].clone();
+            }
+            for j in r..=p {
+                bpts[j as usize] = pw[(b - p + j) as usize].clone();
+            }
+            a = b;
+            b += 1;
+            ua = ub;
+        } else {
+            for i in 0..=ph as usize {
+                uh[(kind + i as i64) as usize] = ub;
+            }
+        }
+        let _ = &mut i;
+    }
+    let nh = mh - ph - 1;
+    let count_cpts = (nh + 1) as usize;
+    let order = (ph + 1) as usize;
+    let (cpoints, weights) = if dim == 4 {
+        let mut cpoints = vec![];
+        let mut weights = vec![];
+        for row in qw.iter().take(count_cpts) {
+            let w = row[3];
+            // Oracle: `p / w` true division per component.
+            cpoints.push(Vec3::from_xyz(row[0] / w, row[1] / w, row[2] / w));
+            weights.push(w);
+        }
+        (cpoints, weights)
+    } else {
+        (
+            qw.iter()
+                .take(count_cpts)
+                .map(|row| Vec3::from_xyz(row[0], row[1], row[2]))
+                .collect(),
+            vec![],
+        )
+    };
+    let knot_len = count_cpts + order;
+    Ok((cpoints, order as i64, uh.into_iter().take(knot_len).collect(), weights))
+}
+
+/// Mirrors `split_bspline` (numpy-free).
+pub fn split_bspline(
+    cps: &[Vec3],
+    order: i64,
+    knots: &[f64],
+    weights: &[f64],
+    t: f64,
+) -> Result<(BSpline, BSpline), GeoError> {
+    const TOL: f64 = 1e-12;
+    let max_t = *knots.last().ok_or(GeoError::Index)?;
+    if t < TOL {
+        return Err(GeoError::Value);
+    }
+    if t > max_t - TOL {
+        return Err(GeoError::Value);
+    }
+    // Oracle: `np.full(order, t)` refined in, then `searchsorted(right)`.
+    let mut refined = BSpline::new(
+        cps.to_vec(),
+        order,
+        Some(knots.to_vec()),
+        if weights.is_empty() { None } else { Some(weights.to_vec()) },
+    )?;
+    for _ in 0..order {
+        refined = refined.insert_knot(t)?;
+    }
+    let knots = refined.knot_list();
+    let span = searchsorted_right(&knots, t);
+    let knots1 = knots[..span].to_vec();
+    let mut knots2 = vec![t; order as usize];
+    knots2.extend_from_slice(&knots[span..]);
+    let split_index = knots1.len() as i64 - order;
+    if split_index < 0 {
+        return Err(GeoError::Value);
+    }
+    let (cps1, cps2) = (
+        refined.control_points()[..split_index as usize].to_vec(),
+        refined.control_points()[split_index as usize..].to_vec(),
+    );
+    let (w1, w2) = if weights.is_empty() {
+        (vec![], vec![])
+    } else {
+        let w = refined.weight_list();
+        (
+            w[..split_index as usize].to_vec(),
+            w[split_index as usize..].to_vec(),
+        )
+    };
+    Ok((
+        BSpline::new(cps1, order, Some(knots1), if w1.is_empty() { None } else { Some(w1) })?,
+        BSpline::new(cps2, order, Some(knots2), if w2.is_empty() { None } else { Some(w2) })?,
+    ))
+}
+
+/// Mirrors `point_inversion` (Newton's method, numpy-free).
+pub fn point_inversion(
+    spline: &BSpline,
+    point: Vec3,
+    epsilon: f64,
+    max_iterations: i64,
+    init: i64,
+) -> Result<f64, GeoError> {
+    let max_t = spline.max_t()?;
+    let mut prev_distance = f64::INFINITY;
+    let mut u = max_t / 2.0;
+    // Oracle: `np.linspace(0, max_t, init, endpoint=True)`.
+    let t = crate::constructions::linspace(0.0, max_t, init);
+    for u1 in &t {
+        let p = spline.point(*u1)?;
+        let distance = point.distance(p);
+        if distance < prev_distance {
+            u = *u1;
+            prev_distance = distance;
+        }
+    }
+    let mut no_progress = 0i64;
+    for _ in 0..max_iterations.max(0) {
+        // Oracle: `spline.derivative(u, n=1)` -> [point, 1st derivative].
+        let ders = spline.derivative(u, 1)?;
+        let (p, dpdu) = (ders[0], ders[1]);
+        let diff = p.sub(point);
+        let distance = diff.magnitude();
+        if distance < epsilon {
+            break;
+        }
+        // Oracle: `math.isclose(prev, distance)` DEFAULT tolerances.
+        if crate::ocs::py_isclose(prev_distance, distance, 0.0) {
+            no_progress += 1;
+            if no_progress > 2 {
+                break;
+            }
+        } else {
+            no_progress = 0;
+        }
+        prev_distance = distance;
+        // Oracle: bare `/` raises on a zero denominator.
+        let denom = dpdu.dot(dpdu);
+        if denom == 0.0 {
+            return Err(GeoError::ZeroDivision);
+        }
+        u -= diff.dot(dpdu) / denom;
+        if u < 0.0 {
+            u = 0.0;
+        } else if u > max_t {
+            u = max_t;
+        }
+    }
+    Ok(u)
+}
+
+/// Mirrors `Measurement` (approximation-based, numpy-free).
+pub struct Measurement {
+    max_t: f64,
+    params: Vec<f64>,
+    distances: Vec<f64>,
+    offsets: Vec<f64>,
+    extmin: Vec3,
+    extmax: Vec3,
+}
+
+impl Measurement {
+    pub fn new(spline: &BSpline, segments: i64) -> Result<Measurement, GeoError> {
+        // Oracle: `int(segments)`, `< 1` raises ValueError.
+        if segments < 1 {
+            return Err(GeoError::Value);
+        }
+        let max_t = spline.max_t()?;
+        // Oracle: `np.linspace(0, max_t, segments+1, endpoint=True)`.
+        let params = crate::constructions::linspace(0.0, max_t, segments + 1);
+        let points: Vec<Vec3> =
+            params.iter().map(|t| spline.point(*t)).collect::<Result<_, _>>()?;
+        // Oracle: BoundingBox over the points.
+        let mut lo = Vec3::from_xyz(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+        let mut hi = Vec3::from_xyz(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+        for p in &points {
+            lo = Vec3::from_xyz(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
+            hi = Vec3::from_xyz(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
+        }
+        // Oracle: distances[0] = 0 (prev == points[0]), then cumsum.
+        let mut distances = vec![0.0; points.len()];
+        let mut prev = points[0];
+        for (i, p) in points.iter().enumerate() {
+            distances[i] = prev.distance(*p);
+            prev = *p;
+        }
+        let mut offsets = vec![0.0; distances.len()];
+        let mut acc = 0.0;
+        for (i, d) in distances.iter().enumerate() {
+            acc += d;
+            offsets[i] = acc;
+        }
+        Ok(Measurement { max_t, params, distances, offsets, extmin: lo, extmax: hi })
+    }
+
+    pub fn length(&self) -> f64 {
+        *self.offsets.last().unwrap_or(&0.0)
+    }
+
+    pub fn extents(&self) -> (Vec3, Vec3) {
+        (self.extmin, self.extmax)
+    }
+
+    pub fn distance(&self, t: f64) -> f64 {
+        if t <= 0.0 {
+            return 0.0;
+        }
+        if t >= self.max_t {
+            return self.length();
+        }
+        // Oracle: `searchsorted(params, t, right)`, then params[index],
+        // params[index+1] (IndexError past the end propagates).
+        let index = searchsorted_right(&self.params, t);
+        let t1 = self.params[index];
+        let t2 = self.params[index + 1];
+        self.offsets[index] + self.distances[index + 1] * (t - t1) / (t2 - t1)
+    }
+
+    pub fn param_at(&self, distance: f64) -> f64 {
+        // Oracle: `searchsorted(offsets, distance, right)`; `<= 0` -> 0.0;
+        // `>= len(params)` -> max_t.
+        let index = searchsorted_right(&self.offsets, distance);
+        if index == 0 {
+            return 0.0;
+        }
+        if index >= self.params.len() {
+            return self.max_t;
+        }
+        let prev = index - 1;
+        self.params[prev]
+            + (self.params[index] - self.params[prev]) * ((distance - self.offsets[prev]) / self.distances[index])
+    }
+
+    pub fn divide(&self, count: i64) -> Result<Vec<f64>, GeoError> {
+        if count < 1 {
+            return Err(GeoError::Value);
+        }
+        let total = self.length();
+        let seg = total / count as f64;
+        let mut distance = seg;
+        let mut out = vec![];
+        while distance < total {
+            let t = self.param_at(distance);
+            // Oracle: `math.isclose(max_t, t)` DEFAULT tolerances.
+            if !crate::ocs::py_isclose(self.max_t, t, 0.0) {
+                out.push(t);
+            }
+            distance += seg;
+        }
+        Ok(out)
+    }
+}

@@ -491,6 +491,12 @@ fn banded_setup(a: &[Vec<f64>]) -> Result<(Vec<Vec<f64>>, i64, i64), GeoError> {
     Ok((cm, m1, m2))
 }
 
+fn spec_bspline(v: &Value) -> Result<dxf_math::bspline::BSpline, GeoError> {
+    let weights = if v[3].is_null() { None } else { Some(nums(&v[3])) };
+    let knots = if v[2].is_null() { None } else { Some(nums(&v[2])) };
+    dxf_math::bspline::BSpline::new(vecs(&v[0]), v[1].as_i64().expect("order"), knots, weights)
+}
+
 fn points(v: &Value) -> Vec<Point> {
     v.as_array().expect("points").iter().map(point).collect()
 }
@@ -588,6 +594,85 @@ fn run(case: &Value) -> Value {
         "circle" => run_circle(a),
         "box" => run_box(a),
         "bbox" => run_bbox(a),
+        "bspline_tools" => geo((|| {
+            // Args vary per op; solved geometry is never compared exactly.
+            Ok(match a[0].as_str().expect("op") {
+                "degree_elevation" => {
+                    // Oracle: `spline.degree_elevation(t)` returns the SAME
+                    // object for t < 1 (identity by reference, not portable;
+                    // compare by value) else the A5.9 result.
+                    let s = &a[1];
+                    let spec = spec_bspline(s)?;
+                    let t = a[2].as_i64().expect("t");
+                    if t < 1 {
+                        json!([
+                            Value::Array(spec.control_points().into_iter().map(v3j).collect()),
+                            spec.order(), spec.knot_list(), spec.weight_list(),
+                        ])
+                    } else {
+                        let (cps, order, knots, weights) = dxf_math::bspline::degree_elevation(
+                            &spec.control_points(), spec.order(), &spec.knot_list(),
+                            &spec.weight_list(), t,
+                        )?;
+                        json!([
+                            Value::Array(cps.into_iter().map(v3j).collect()),
+                            order, knots,
+                            Value::Array(weights.into_iter().map(|w| json!(w)).collect()),
+                        ])
+                    }
+                }
+                "to_hg" => {
+                    let s = &a[1];
+                    let weights = if s[3].is_null() { None } else { Some(nums(&s[3])) };
+                    json!(dxf_math::bspline::to_homogeneous(&vecs(&s[0]), &weights.unwrap_or_default())
+                        .into_iter().map(|h| json!(h)).collect::<Vec<_>>())
+                }
+                "from_hg" => {
+                    let (cps, w) = dxf_math::bspline::from_homogeneous(
+                        &a[1].as_array().expect("hg").iter().map(|r| {
+                            let q = nums(r);
+                            [q[0], q[1], q[2], q[3]]
+                        }).collect::<Vec<_>>(),
+                    )?;
+                    json!([
+                        Value::Array(cps.into_iter().map(v3j).collect()),
+                        w,
+                    ])
+                }
+                "point_inversion" => {
+                    let s = spec_bspline(&a[1])?;
+                    json!(dxf_math::bspline::point_inversion(
+                        &s, vec3(&a[2]), num(&a[3]), a[4].as_i64().expect("max_iter"), a[5].as_i64().expect("init"),
+                    )?)
+                }
+                "measure" => {
+                    let s = spec_bspline(&a[1])?;
+                    let m = dxf_math::bspline::Measurement::new(&s, a[2].as_i64().expect("segments"))?;
+                    Ok(match a[3].as_str().expect("query") {
+                        "length" => json!(m.length()),
+                        "distance" => json!(m.distance(num(&a[4]))),
+                        "param_at" => json!(m.param_at(num(&a[4]))),
+                        "divide" => json!(m.divide(a[4].as_i64().expect("n"))?),
+                        "extents" => {
+                            let (lo, hi) = m.extents();
+                            json!([v3j(lo), v3j(hi)])
+                        }
+                        q => panic!("measure query {q}"),
+                    })?
+                }
+                "split" => {
+                    let s = spec_bspline(&a[1])?;
+                    let (s1, s2) = dxf_math::bspline::split_bspline(
+                        &s.control_points(), s.order(), &s.knot_list(), &s.weight_list(), num(&a[2]),
+                    )?;
+                    json!([
+                        [Value::Array(s1.control_points().into_iter().map(v3j).collect()), s1.order(), s1.knot_list(), s1.weight_list()],
+                        [Value::Array(s2.control_points().into_iter().map(v3j).collect()), s2.order(), s2.knot_list(), s2.weight_list()],
+                    ])
+                }
+                q => panic!("bspline_tools op {q}"),
+            })
+        })()),
         "interp" => geo((|| {
             // Args: [fit, degree, tangents|null, method, query, arg].
             // Structural queries are exact; solved geometry is
