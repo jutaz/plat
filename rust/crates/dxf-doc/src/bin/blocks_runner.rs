@@ -195,6 +195,7 @@ fn entity_view(tables: &TablesSection, id: Id) -> Res<Value> {
             });
         }
         "BODY" | "REGION" | "3DSOLID" | "SURFACE" => out["sat"] = json!(extra.sat),
+        "LEADER" => out["vertices"] = json!(extra.vertices),
         "MESH" => {
             let data = extra.mesh.clone().unwrap_or_default();
             out["mesh"] = json!({

@@ -185,6 +185,8 @@ pub struct Extra {
     pub sat: Vec<String>,
     /// The document version is R2013+: the ACIS data lives in ACDSDATA.
     pub binary_doc: bool,
+    /// LEADER vertices as loaded (2 or 3 components).
+    pub vertices: Vec<Vec<f64>>,
     /// MESH data.
     pub mesh: Option<MeshData>,
     /// MTEXT: the content (`MText.text`), stored with escaped line endings.

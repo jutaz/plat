@@ -185,6 +185,8 @@ def entity_view(e) -> dict:
         out["embedded"] = None if e.embedded_objects is None else [freeze_tags(t) for t in e.embedded_objects]
     elif e.dxftype() in ("BODY", "REGION", "3DSOLID", "SURFACE"):
         out["sat"] = list(e.sat)
+    elif e.dxftype() == "LEADER":
+        out["vertices"] = [[float(x) for x in v] for v in e.vertices]
     elif e.dxftype() == "MESH":
         out["mesh"] = {
             "vertices": [[float(x) for x in v] for v in e.vertices],
@@ -758,6 +760,9 @@ SPLINE_NULL_TANGENT = ent("SPLINE", ("AcDbSpline", [(70, 0), (71, 2), (12, 0.0),
 SPLINE_2D = ent("SPLINE", ("AcDbSpline", [(70, 0), (71, 1), (10, 1.0), (20, 2.0), (10, 3.0), (20, 4.0), (11, 5.0), (21, 6.0)]))
 SPLINE_EMPTY = ent("SPLINE", ("AcDbSpline", []))
 SPLINE_NOSUB = ent("SPLINE")
+LEADER_HEAD = [(3, "Standard"), (71, 1), (72, 0), (73, 3), (74, 1), (75, 0), (40, 2.5), (41, 4.0)]
+LEADER_VERTS = [(76, 3), (10, 0.0), (20, 0.0), (30, 0.0), (10, 1.0), (20, 1.0), (30, 0.5), (10, 2.0), (20, 1.0), (30, 0.0)]
+LEADER_TAIL = [(77, 5), (340, "AB"), (210, 0.0), (220, 0.0), (230, 1.0), (211, 1.0), (221, 0.0), (231, 0.0), (212, 0.5), (222, 0.5), (232, 0.0), (213, 1.5), (223, 0.0), (233, 0.0)]
 HELIX_SUB = [(90, 29), (91, 63), (10, 1.0), (20, 1.0), (30, 0.0), (11, 2.0), (21, 1.0), (31, 0.0), (12, 0.0), (22, 0.0), (32, 1.0), (40, 2.0), (41, 3.0), (42, 0.5), (290, 1), (280, 2)]
 HELIX = ent("HELIX", ("AcDbSpline", [(70, 8), (71, 3), (73, 2), *SPLINE_CP[:6]]), ("AcDbHelix", HELIX_SUB))
 SPLINE_DEGREE = ent("SPLINE", ("AcDbSpline", [(70, 0), (71, 0), (73, 1), (10, 0.0), (20, 0.0), (30, 0.0)]))
@@ -892,6 +897,14 @@ SINGLE = {
     "WIPEOUT-poly": [WIPEOUT_POLY],
     "WIPEOUT-no-path": [WIPEOUT_NO_PATH],
     "SPLINE": [SPLINE],
+    "LEADER": [ent("LEADER", ("AcDbLeader", [*LEADER_HEAD, *LEADER_VERTS, *LEADER_TAIL]))],
+    "LEADER-min": [ent("LEADER", ("AcDbLeader", [(76, 2), (10, 0.0), (20, 0.0), (30, 0.0), (10, 1.0), (20, 1.0), (30, 0.0)]))],
+    "LEADER-2d": [ent("LEADER", ("AcDbLeader", [(76, 2), (10, 0.0), (20, 0.0), (10, 1.0), (20, 1.0)]))],
+    "LEADER-one-vertex": [ent("LEADER", ("AcDbLeader", [(76, 1), (10, 0.0), (20, 0.0), (30, 0.0)]))],
+    "LEADER-no-vertex": [ent("LEADER", ("AcDbLeader", LEADER_HEAD))],
+    "LEADER-empty": [ent("LEADER", ("AcDbLeader", []))],
+    "LEADER-nosub": [ent("LEADER")],
+    "LEADER-bad-values": [ent("LEADER", ("AcDbLeader", [(71, 5), (73, 9), (40, -1.0), (41, 0.0), *LEADER_VERTS]))],
     "HELIX": [HELIX],
     "HELIX-nosub3": [ent("HELIX", ("AcDbSpline", [(70, 8), (71, 3), (73, 2), *SPLINE_CP[:6]]))],
     "HELIX-nosub2": [ent("HELIX", ("AcDbHelix", HELIX_SUB))],

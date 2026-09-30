@@ -79,6 +79,7 @@ pub struct EntityDef {
     /// the type specific subclass 3.
     pub dimension: bool,
     pub mesh: bool,
+    pub leader: bool,
     /// ACIS container entities (BODY, REGION, 3DSOLID, SURFACE).
     pub modeler: bool,
     /// `DXFTagStorage` entity: the tags stay as they are.
@@ -177,6 +178,7 @@ fn build() -> HashMap<String, EntityDef> {
                 image: e["loader"].as_str() == Some("image"),
                 dimension: e["loader"].as_str() == Some("dimension"),
                 mesh: e["loader"].as_str() == Some("mesh"),
+                leader: e["loader"].as_str() == Some("leader"),
                 modeler: e["loader"].as_str() == Some("modeler"),
                 tagstorage: e["loader"].as_str() == Some("tagstorage"),
             },
@@ -254,10 +256,12 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
     let xdict = extract_xdict(tags)?;
     let def = def_of(&dxftype).ok_or(PyErr::Unsupported)?;
     let mut extra = Extra::default();
-    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image || def.dimension || def.tagstorage || def.mesh || def.modeler {
+    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image || def.dimension || def.tagstorage || def.mesh || def.modeler || def.leader {
         let mut entity = Entity::load(&dxftype, def.schema.clone(), &HashMap::new(), tags);
         finish_appdata(&mut entity);
-        if def.modeler {
+        if def.leader {
+            load_leader(def, version, tags, &mut entity, &mut extra)?;
+        } else if def.modeler {
             load_modeler(def, version, tags, &mut entity, &mut extra)?;
         } else if def.mesh {
             load_mesh(def, version, tags, &mut entity, &mut extra)?;
@@ -694,6 +698,24 @@ fn load_spline(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity
         let source = if r12 { &subclasses[0] } else { subclasses.get(3).unwrap_or(&empty) };
         load_group(&mut entity.ns, &def.text_mapping, source, r12, true)?;
     }
+    Ok(())
+}
+
+/// `Leader.load_dxf_attribs`: the vertices (10) and their count (76) are taken out.
+fn load_leader(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
+    let (subclasses, r12) = load_acdb_entity(version, tags, entity)?;
+    let own = subclasses.get(2).filter(|s| !s.is_empty()).ok_or(PyErr::DxfStructureError)?;
+    let mut rest = Vec::new();
+    for item in own {
+        match (code_of(item), item) {
+            (10, CompiledItem::Vertex(v)) => extra.vertices.push(v.coords.clone()),
+            (10, _) => return Err(PyErr::Unsupported),
+            (76, _) => {}
+            _ => rest.push(item.clone()),
+        }
+    }
+    let source: &[CompiledItem] = if r12 { &subclasses[0] } else { &rest };
+    load_group(&mut entity.ns, &def.mapping, source, r12, true)?;
     Ok(())
 }
 
@@ -1220,6 +1242,9 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
             return Ok(());
         }
     }
+    if dxftype == "LEADER" && db.records[id].extra.vertices.len() < 2 {
+        return Ok(());
+    }
     if dxftype == "MESH" {
         let empty = db.records[id].extra.mesh.as_ref().map_or(true, |m| m.vertices.is_empty() || m.faces.is_empty());
         if empty {
@@ -1478,6 +1503,21 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                     line(out, 140, &py_float_repr(f64::from(data.creases.get(i).copied().unwrap_or(0.0))));
                 }
                 line(out, 90, "0");
+            }
+            "LEADER" => {
+                write_events(ns, &graphic_prefix(slot), version, out)?;
+                line(out, 100, "AcDbLeader");
+                let head = ["dimstyle", "has_arrowhead", "path_type", "annotation_type", "hookline_direction", "has_hookline", "text_height", "text_width"];
+                write_names(ns, &names(&head), version, out)?;
+                let vertices = db.records[id].extra.vertices.clone();
+                line(out, 76, &vertices.len().to_string());
+                for vertex in &vertices {
+                    for (i, value) in vertex.iter().enumerate() {
+                        line(out, 10 + 10 * i as i32, &py_float_repr(*value));
+                    }
+                }
+                let tail = ["block_color", "annotation_handle", "normal_vector", "horizontal_direction", "leader_offset_block_ref", "leader_offset_annotation_placement"];
+                write_names(ns, &names(&tail), version, out)?;
             }
             "SPLINE" | "HELIX" => {
                 let data = db.records[id].extra.spline.clone().unwrap_or_default();

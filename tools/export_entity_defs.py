@@ -91,6 +91,7 @@ CLOSURE_VALIDATORS = {
     "pattern_type": "intrange:0:3",
     "type": "intrange:1:4",
     "constrain": "intrange:0:3",
+    "annotation_type": "intrange:0:4",
     "attenuation_type": "intrange:0:3",
 }
 
@@ -330,7 +331,16 @@ def export_entities() -> dict:
         "export": None,
     }
 
-    from ezdxf.entities import helix
+    from ezdxf.entities import helix, leader
+
+    entries["LEADER"] = {
+        "loader": "leader",
+        "schema": _schema(factory.cls("LEADER")),
+        "mapping": _mapping_pairs(leader.acdb_leader_group_codes),
+        "elevation": [],
+        "min_version": factory.cls("LEADER").MIN_DXF_VERSION_FOR_EXPORT,
+        "export": None,
+    }
 
     entries["HELIX"] = {
         "loader": "spline",
