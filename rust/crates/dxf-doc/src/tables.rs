@@ -245,6 +245,8 @@ pub struct TablesSection {
     pub version: String,
     pub db: EntityDb,
     pub tables: Vec<Table>,
+    /// Material and plot style handles of `Layer.set_required_attributes`.
+    pub layer_defaults: Option<(String, String)>,
 }
 
 pub(crate) fn line(out: &mut String, code: i32, value: &str) {
@@ -280,7 +282,7 @@ impl TablesSection {
         let tables = (0..ORDER.len())
             .map(|def| Table { def, loaded: false, head: None, entries: OrdMap::default(), shx: OrdMap::default() })
             .collect();
-        let mut section = Self { version: version.to_string(), db, tables };
+        let mut section = Self { version: version.to_string(), db, tables, layer_defaults: None };
         if let Some(ids) = ids {
             section.load(&ids)?;
         }
@@ -513,16 +515,69 @@ impl TablesSection {
         self.db.add(id)?;
         self.append(idx, id)?;
         if idx == LAYER {
-            for (key, value) in [("material_handle", "AA"), ("plotstyle_handle", "BB")] {
-                if !self.db.alive(id)?.entity.ns.hasattr(key) {
-                    self.db.set_ns(id, key, json!(value))?;
-                }
-            }
+            self.set_required_layer_attributes(id)?;
         }
         if let Some(pattern) = pattern {
             self.setup_pattern(id, &pattern)?;
         }
         Ok(id)
+    }
+
+    /// `DimStyle.post_load_hook`: handles of blocks, text style and linetypes
+    /// become names.
+    pub fn dimstyle_post_load(&mut self) -> Res<()> {
+        const ARROWS: [&str; 4] = ["dimblk", "dimblk1", "dimblk2", "dimldrblk"];
+        const LINETYPES: [&str; 3] = ["dimltype", "dimltex1", "dimltex2"];
+        let handle_name = |db: &EntityDb, handle: Option<String>| -> Option<Res<String>> {
+            let handle = handle.filter(|h| h != "0")?;
+            let id = db.get(&handle)?;
+            let ns = &db.records[id].entity.ns;
+            Some(match ns.attr("name") {
+                Ok(Value::String(s)) => Ok(s),
+                _ => Err(PyErr::AttributeError),
+            })
+        };
+        let handle_of = |db: &EntityDb, id: Id, key: &str| -> Option<String> {
+            match db.records[id].entity.ns.get(key, Value::Null) {
+                Ok(Value::String(s)) => Some(s),
+                _ => None,
+            }
+        };
+        for id in self.iter_entries(DIMSTYLE) {
+            for key in ARROWS {
+                if self.db.records[id].entity.ns.hasattr(key) {
+                    continue;
+                }
+                let handle = handle_of(&self.db, id, &format!("{key}_handle"));
+                let name = handle_name(&self.db, handle).unwrap_or(Ok(String::new())).unwrap_or_default();
+                self.db.set_ns(id, key, json!(name))?;
+            }
+            let handle = handle_of(&self.db, id, "dimtxsty_handle");
+            if let Some(Ok(name)) = handle_name(&self.db, handle) {
+                self.db.set_ns(id, "dimtxsty", json!(name))?;
+            }
+            for key in LINETYPES {
+                let handle = handle_of(&self.db, id, &format!("{key}_handle"));
+                if let Some(Ok(name)) = handle_name(&self.db, handle) {
+                    self.db.set_ns(id, key, json!(name))?;
+                }
+            }
+            for key in DIMSTYLE_HANDLE_ATTRIBS {
+                self.db.records[id].entity.ns.discard(&format!("{key}_handle"));
+            }
+        }
+        Ok(())
+    }
+
+    /// `Layer.set_required_attributes`.
+    pub fn set_required_layer_attributes(&mut self, id: Id) -> Res<()> {
+        let (material, plotstyle) = self.layer_defaults.clone().unwrap_or(("AA".into(), "BB".into()));
+        for (key, value) in [("material_handle", material), ("plotstyle_handle", plotstyle)] {
+            if !self.db.alive(id)?.entity.ns.hasattr(key) {
+                self.db.set_ns(id, key, json!(value))?;
+            }
+        }
+        Ok(())
     }
 
     fn setup_pattern(&mut self, id: Id, pattern: &PyVal) -> Res<()> {
@@ -789,13 +844,6 @@ impl TablesSection {
         for marker in &layout.markers {
             line(out, 100, marker);
         }
-        if idx == DIMSTYLE && version > DXF12 {
-            for name in DIMSTYLE_HANDLE_ATTRIBS {
-                if ns.get(name, Value::Null).is_ok_and(|v| is_truthy(&v)) {
-                    return Err(PyErr::Unsupported);
-                }
-            }
-        }
         write_names(ns, &layout.names, version, out)?;
         if idx == LTYPE {
             let pattern = record.pattern.as_deref().unwrap_or(&[]);
@@ -816,7 +864,46 @@ impl TablesSection {
         Ok(())
     }
 
+    /// `DimStyle.set_handles`; acad arrow blocks are not created.
+    fn dimstyle_set_handles(&mut self, id: Id) -> Res<()> {
+        let name_of = |db: &EntityDb, key: &str| -> Option<String> {
+            match db.records[id].entity.ns.get(key, Value::Null) {
+                Ok(Value::String(s)) if !s.is_empty() => Some(s),
+                _ => None,
+            }
+        };
+        if let Some(style) = name_of(&self.db, "dimtxsty") {
+            let found = self.get(STYLE, &PyVal::Str(style)).map_err(|_| PyErr::AttributeError)?[0];
+            let handle = self.ns_value(found, "handle")?;
+            self.db.set_ns(id, "dimtxsty_handle", handle)?;
+        }
+        for (key, table) in [
+            ("dimblk", BLOCK_RECORD),
+            ("dimblk1", BLOCK_RECORD),
+            ("dimblk2", BLOCK_RECORD),
+            ("dimldrblk", BLOCK_RECORD),
+            ("dimltype", LTYPE),
+            ("dimltex1", LTYPE),
+            ("dimltex2", LTYPE),
+        ] {
+            let Some(name) = name_of(&self.db, key) else { continue };
+            let found = match self.get(table, &PyVal::Str(name)) {
+                Ok(ids) => ids[0],
+                Err(_) if table == BLOCK_RECORD => return Err(PyErr::Unsupported),
+                Err(_) => return Err(PyErr::AttributeError),
+            };
+            let handle = self.ns_value(found, "handle")?;
+            self.db.set_ns(id, &format!("{key}_handle"), handle)?;
+        }
+        Ok(())
+    }
+
     pub fn export_table(&mut self, idx: usize, version: &str) -> Res<String> {
+        if idx == DIMSTYLE && version > DXF12 {
+            for id in self.iter_entries(DIMSTYLE) {
+                self.dimstyle_set_handles(id)?;
+            }
+        }
         self.update_owner_handles(idx)?;
         let head = self.head_id(idx);
         self.db.set_ns(head, "owner", json!("0"))?;

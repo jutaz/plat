@@ -7,7 +7,7 @@ use crate::entities::{events, find_subclass, mapping_of, slot, write_base, write
 use crate::entitydb::{ns_err, parse_hex_py, EntityDb, Extra, Id, Kind, Obj, Record, Res};
 use crate::pyval::PyErr;
 use crate::view::typed_json;
-use crate::tables::{code_of, extract_xdict, finish_appdata, first_tag_type, line, py_err, value_text};
+use crate::tables::{code_of, extract_xdict, write_names, finish_appdata, first_tag_type, line, py_err, value_text};
 use crate::tabledefs::defs as table_defs;
 use dxf_codec::tag::{DxfTag, TagValue};
 use dxf_codec::text::{write_items, CompiledItem};
@@ -425,7 +425,10 @@ fn export_typed(db: &mut EntityDb, id: Id, version: &str, out: &mut String) -> R
     if def.kind == ObjKind::Group {
         // `preprocess_export` purges through `doc.layouts`, which the stand-in
         // document of the oracle does not have (`TypeError`).
-        return Err(PyErr::TypeError);
+        if !db.groups_resolved {
+            return Err(PyErr::TypeError);
+        }
+        return export_group(db, id, version, out);
     }
     let record = &db.records[id];
     write_base(db, id, version, out)?;
@@ -529,6 +532,23 @@ fn export_typed(db: &mut EntityDb, id: Id, version: &str, out: &mut String) -> R
     write_tail(db, id, version, out)
 }
 
+/// `DXFGroup.export_entity`; the entities are written in handle order.
+fn export_group(db: &EntityDb, id: Id, version: &str, out: &mut String) -> Res<()> {
+    write_base(db, id, version, out)?;
+    line(out, 100, "AcDbGroup");
+    let ns = &db.records[id].entity.ns;
+    let names = ["description", "unnamed", "selectable"].map(String::from);
+    write_names(ns, &names, version, out)?;
+    if let Some(Obj::Group(handles)) = &db.records[id].extra.obj {
+        let mut sorted = handles.clone();
+        sorted.sort();
+        for handle in sorted {
+            line(out, GROUP_ITEM_CODE as i32, &handle);
+        }
+    }
+    write_tail(db, id, version, out)
+}
+
 pub(crate) fn export_storage(db: &EntityDb, id: Id, version: &str, out: &mut String) -> Res<()> {
     write_base(db, id, version, out)?;
     if let Some(Obj::Storage { subclasses, embedded }) = &db.records[id].extra.obj {
@@ -606,21 +626,31 @@ pub struct ObjectsSection {
 }
 
 /// `ObjectsSection.new_entity` for a DICTIONARY-like or flat object.
-fn new_object(db: &mut EntityDb, section: &mut ObjectsSection, dxftype: &str, attribs: &[(&str, Value)]) -> Res<Id> {
+pub(crate) fn new_object(db: &mut EntityDb, section: &mut ObjectsSection, dxftype: &str, attribs: &[(&str, Value)]) -> Res<Id> {
     let def = defs().entries.get(dxftype).ok_or(PyErr::Unsupported)?;
     let mut ns = dxf_entity::ns::Namespace::new(def.schema.clone());
+    if dxftype == "MATERIAL" {
+        for (key, value) in [("diffuse_color_method", json!(1)), ("diffuse_color_value", json!(-1023410177))] {
+            ns.set(key, value).map_err(ns_err)?;
+        }
+    }
     for (key, value) in attribs {
         ns.set(key, value.clone()).map_err(ns_err)?;
     }
     let entity = Entity { dxftype: dxftype.to_string(), ns, appdata: Vec::new(), xdata: Vec::new(), reactors: HashSet::new(), alive: true };
-    let obj = (def.kind == ObjKind::Dictionary).then(|| Obj::Dict { entries: Vec::new(), value_code: DICT_VALUE_CODE });
+    let obj = match def.kind {
+        ObjKind::Dictionary => Some(Obj::Dict { entries: Vec::new(), value_code: DICT_VALUE_CODE }),
+        ObjKind::Mlinestyle => Some(Obj::MLine(Vec::new())),
+        ObjKind::Material => Some(Obj::Material(vec![None; 7])),
+        _ => None,
+    };
     let id = db.push(Record { kind: Kind::Object, entity, pattern: None, xdict: None, base: Vec::new(), extra: Extra { obj, ..Extra::default() } });
     db.add(id)?;
     section.ids.push(id);
     Ok(id)
 }
 
-fn dict_entries(db: &mut EntityDb, id: Id) -> Res<&mut Vec<(String, String)>> {
+pub(crate) fn dict_entries(db: &mut EntityDb, id: Id) -> Res<&mut Vec<(String, String)>> {
     match &mut db.alive_mut(id)?.extra.obj {
         Some(Obj::Dict { entries, .. }) => Ok(entries),
         _ => Err(PyErr::Unsupported),
@@ -628,7 +658,7 @@ fn dict_entries(db: &mut EntityDb, id: Id) -> Res<&mut Vec<(String, String)>> {
 }
 
 /// `Dictionary.add` of an entity that is not a handle string.
-fn dict_add(db: &mut EntityDb, dict: Id, key: &str, entity: Id) -> Res<()> {
+pub(crate) fn dict_add(db: &mut EntityDb, dict: Id, key: &str, entity: Id) -> Res<()> {
     let handle = db.handle_of(entity)?.ok_or(PyErr::Unsupported)?;
     let entries = dict_entries(db, dict)?;
     match entries.iter_mut().find(|(k, _)| k == key) {

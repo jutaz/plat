@@ -438,3 +438,24 @@ same cases; pytest asserts equality. No test logic is ever forked.
   integer group code and integers beyond `i64` are reported as
   `Unsupported` (Python produces bigints); `repr()` of non-ASCII strings
   treats every character as printable.
+
+## Whole-file loading (`dxf-doc::drawing`)
+
+`Drawing::load(bytes)` mirrors `ezdxf.readfile`: header (`$ACADVER`,
+`$HANDSEED`), TABLES, CLASSES, ENTITIES, BLOCKS and OBJECTS share the one
+entity database owned by the tables section, then the second loading stage
+runs: extension dict resolution, `DimStyle`/`Viewport` post-load hooks
+(handles become names), R12 table handles, the root dictionary and its
+management tables, `Layouts.load` (block record linking, `_repair_owner_tags`,
+restoring `Model`/`Layout1`), `_finalize_setup` (materials, MLINESTYLE and
+MLEADERSTYLE `Standard`, required table entries, real layer material and
+plot style handles) and the GROUP post-init filter. `bin/drawing_runner`
+exports per-section digests; `test_drawing_parity.py` compares them with
+`ezdxf.readfile` for every repository DXF file (51 files identical; the
+oracle's GROUP member order depends on the hash seed, the test sorts them).
+
+Not modelled yet (reported `Unsupported`, the test skips those files):
+R13/R14 upgrade (arrow block creation), ACDSDATA and other unmanaged
+sections, header metadata (`_setup_metadata`, extents), writing a whole file,
+`DimStyle.set_handles` with acad arrow blocks, and every entity-level gap
+listed above (DXFTagStorage entities, proxy graphics, MTEXT columns, ...).

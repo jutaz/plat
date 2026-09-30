@@ -304,11 +304,13 @@ pub struct EntityDb {
     pub layer_handles: HashMap<String, String>,
     /// `Drawing._2nd_loading_stage` ran: extension dicts are resolved.
     pub xdicts_resolved: bool,
+    /// The GROUP entities are filtered against the layouts (post init commands).
+    pub groups_resolved: bool,
 }
 
 impl EntityDb {
     pub fn new(seed: &str) -> Res<Self> {
-        Ok(Self { records: Vec::new(), handles: HandleGenerator::from_seed(seed)?, map: OrdMap::default(), layer_handles: HashMap::new(), xdicts_resolved: false })
+        Ok(Self { records: Vec::new(), handles: HandleGenerator::from_seed(seed)?, map: OrdMap::default(), layer_handles: HashMap::new(), xdicts_resolved: false, groups_resolved: false })
     }
 
     pub fn push(&mut self, record: Record) -> Id {
