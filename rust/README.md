@@ -375,7 +375,7 @@ same cases; pytest asserts equality. No test logic is ever forked.
   tangents) and reports `DXFValueError` for mismatched weights or empty
   knots. Scoped out (reported `Unsupported`): proxy graphic data (code 310)
   and MTEXT columns (embedded object / ACAD xdata) and every other entity
-  type not listed here (MULTILEADER is next). Ported since: XLINE/RAY (`gfx2`
+  type not listed here. Ported since: XLINE/RAY (`gfx2`
   loader), SPLINE (fit/control points, knots, weights; null tangents dropped),
   IMAGE/WIPEOUT (boundary path, reset to the image rectangle below two points;
   `IMAGEDEF` binding needs a real `Drawing`), DIMENSION / ARC_DIMENSION /
@@ -403,7 +403,14 @@ same cases; pytest asserts equality. No test logic is ever forked.
   matrices; a wrong count is a `DXFStructureError`, a missing subclass an
   `IndexError`) and MPOLYGON (HATCH storage without seeds/`hatch_style`, own
   path tag order, edge paths not exported, empty gradient at R2004+).
-  Only MULTILEADER / MLEADER are still unported graphic types.
+  MULTILEADER / MLEADER (`mleader.rs`): the CONTEXT_DATA tree (context, MTEXT
+  or BLOCK content, leaders, leader lines) is parsed and re-exported like the
+  oracle, with defaults filled in, arrow heads and block attribs at R2007+ and
+  the R2010/R2013 tails. A missing stop code keeps the default context; a wrong
+  start value is an `AssertionError`, a stray nested list a `ValueError`.
+  Transform, content setters and resource mapping need a `Drawing` and are not
+  modelled. Every graphic type of the oracle is now ported except for the
+  scoped-out gaps listed above.
   safe `delete_block`/`delete_all_blocks` (need a real `Drawing`), block audit.
 - `dxf-doc::entity_section` mirrors `sections/entities.py`: the loader routes
   entities to the `*Model_Space`/`*Paper_Space` block records by owner handle,

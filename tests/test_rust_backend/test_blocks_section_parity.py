@@ -212,6 +212,16 @@ def entity_view(e) -> dict:
             }
             for v in e.vertices
         ]
+    elif e.dxftype() in ("MULTILEADER", "MLEADER"):
+        ctx = e.context
+        out["mleader"] = {
+            "heads": [[int(h.index), h.handle] for h in e.arrow_heads],
+            "attribs": [[a.handle, int(a.index), float(a.width), a.text] for a in e.block_attribs],
+            "leaders": len(ctx.leaders),
+            "lines": [len(d.lines) for d in ctx.leaders],
+            "mtext": ctx.mtext is not None,
+            "block": ctx.block is not None,
+        }
     elif e.dxftype() == "LEADER":
         out["vertices"] = [[float(x) for x in v] for v in e.vertices]
     elif e.dxftype() == "MESH":
@@ -956,6 +966,25 @@ MESHES = {
     "MESH-props": [mesh(head=((71, 3), (72, 1), (91, 2)))],
 }
 TABLE_TAGS = [(2, "*T1"), (10, 1.0), (20, 2.0), (30, 0.0)]
+ML_HEAD = [(270, 2), (340, "AB"), (90, 5), (170, 1), (91, -1056964608), (171, -2), (290, 1), (291, 1), (41, 3.5), (42, 2.0), (172, 2)]
+ML_LINE = [(304, "LEADER_LINE{"), (10, 1.0), (20, 2.0), (30, 0.0), (10, 3.0), (20, 4.0), (30, 0.0), (91, 0), (92, -1056964608), (305, "}")]
+ML_LEADER = [(302, "LEADER{"), (290, 1), (291, 1), (10, 5.0), (20, 6.0), (30, 0.0), (11, 1.0), (21, 0.0), (31, 0.0), (90, 0), (40, 2.0), *ML_LINE, (271, 1), (303, "}")]
+ML_MTEXT = [(290, 1), (304, "Hello\\PWorld"), (11, 0.0), (21, 0.0), (31, 1.0), (340, "1f"), (12, 1.0), (22, 2.0), (32, 0.0), (13, 1.0), (23, 0.0), (33, 0.0), (42, 0.5), (43, 10.0), (44, 5.0), (45, 1.0), (170, 1), (90, -1056964608), (171, 1), (172, 1), (91, -939524096), (141, 1.5), (92, 0), (291, 0), (292, 0), (173, 0), (293, 0), (142, 0.0), (143, 0.0), (294, 0), (144, 2.0), (144, 3.0), (295, 1)]
+ML_BLOCK = [(296, 1), (341, "AC"), (14, 0.0), (24, 0.0), (34, 1.0), (15, 1.0), (25, 1.0), (35, 0.0), (16, 2.0), (26, 2.0), (36, 2.0), (46, 0.5), (93, -1056964608), *[(47, float(v)) for v in (1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1)]]
+ML_PLANE = [(110, 0.0), (120, 0.0), (130, 0.0), (111, 1.0), (121, 0.0), (131, 0.0), (112, 0.0), (122, 1.0), (132, 0.0), (297, 0)]
+ML_CTX_HEAD = [(300, "CONTEXT_DATA{"), (40, 1.0), (10, 1.0), (20, 1.0), (30, 0.0), (41, 4.0), (140, 4.0), (145, 2.0), (174, 1), (175, 1), (176, 0), (177, 0)]
+ML_CTX_TAIL = [(272, 9), (273, 9), (301, "}")]
+ML_TAIL = [(342, "CD"), (43, 0.5), (93, -1056964608), (10, 1.0), (20, 1.0), (30, 1.0), (94, 1), (345, "EF"), (94, 2), (345, "F0"), (330, "AA"), (177, 1), (44, 2.0), (302, "attr\\Ptext"), (330, "AB"), (177, 2), (44, 3.0), (302, "x"), (294, 0), (178, 1), (179, 1), (45, 1.0), (271, 1), (295, 0)]
+
+
+def mleader(*body, dxftype="MULTILEADER"):
+    return ent(dxftype, ("AcDbMLeader", [*body]))
+
+
+def ml_ctx(*inner, head=ML_CTX_HEAD, tail=ML_CTX_TAIL):
+    return [*head, *inner, *tail]
+
+
 SINGLE = {
     **SOLIDS,
     **MESHES,
@@ -977,6 +1006,33 @@ SINGLE = {
     "WIPEOUT-poly": [WIPEOUT_POLY],
     "WIPEOUT-no-path": [WIPEOUT_NO_PATH],
     "SPLINE": [SPLINE],
+    "MLEADER-mtext": [mleader(*ML_HEAD[:1], *ml_ctx(*ML_MTEXT, (296, 0), *ML_PLANE, *ML_LEADER), *ML_HEAD[1:], *ML_TAIL)],
+    "MLEADER-mtext-type": [mleader(*ML_HEAD[:1], *ml_ctx(*ML_MTEXT, (296, 0), *ML_PLANE, *ML_LEADER), *ML_HEAD[1:], *ML_TAIL, dxftype="MLEADER")],
+    "MLEADER-block": [mleader(*ML_HEAD[:1], *ml_ctx((290, 0), *ML_BLOCK, *ML_PLANE, *ML_LEADER, *ML_LEADER), *ML_HEAD[1:], *ML_TAIL)],
+    "MLEADER-block-short-matrix": [mleader(*ML_HEAD[:1], *ml_ctx((290, 0), *ML_BLOCK[:-3], *ML_PLANE), *ML_HEAD[1:])],
+    "MLEADER-no-context": [mleader(*ML_HEAD)],
+    "MLEADER-empty": [mleader()],
+    "MLEADER-nosub": [ent("MULTILEADER")],
+    "MLEADER-unterminated-leader": [mleader(*ML_HEAD[:1], *ml_ctx(*ML_PLANE, (302, "LEADER{"), (290, 1)), *ML_HEAD[1:], *ML_TAIL)],
+    "MLEADER-no-line-end": [mleader(*ML_HEAD[:1], *ml_ctx(*ML_PLANE, (302, "LEADER{"), (304, "LEADER_LINE{"), (10, 1.0), (20, 1.0), (30, 0.0), (303, "}")), *ML_HEAD[1:], *ML_TAIL)],
+    "MLEADER-no-301": [mleader(*ML_HEAD[:1], *ML_CTX_HEAD, *ML_PLANE, *ML_HEAD[1:], *ML_TAIL)],
+    "MLEADER-no-300": [mleader(*ML_HEAD[:1], (40, 3.0), (301, "}"), *ML_HEAD[1:], *ML_TAIL)],
+    "MLEADER-reversed": [mleader(*ML_HEAD[:1], (301, "}"), *ML_PLANE, (300, "CONTEXT_DATA{"), *ML_HEAD[1:], *ML_TAIL)],
+    "MLEADER-bad-context-value": [mleader(*ML_HEAD[:1], (300, "OTHER{"), (40, 3.0), (301, "}"), *ML_HEAD[1:])],
+    "MLEADER-bad-leader-value": [mleader(*ML_HEAD[:1], *ml_ctx((302, "LEADERS{"), (303, "}")), *ML_HEAD[1:])],
+    "MLEADER-bad-line-value": [mleader(*ML_HEAD[:1], *ml_ctx((302, "LEADER{"), (304, "OTHER"), (10, 1.0), (20, 1.0), (30, 0.0), (303, "}")), *ML_HEAD[1:])],
+    "MLEADER-nested-leader-in-line": [mleader(*ML_HEAD[:1], *ml_ctx((302, "LEADER{"), (304, "LEADER_LINE{"), (302, "LEADER{"), (303, "}"), (305, "}"), (303, "}")), *ML_HEAD[1:])],
+    "MLEADER-two-contexts": [mleader(*ML_HEAD[:1], *ml_ctx(*ML_PLANE), *ml_ctx((40, 7.0), *ML_MTEXT), *ML_HEAD[1:], *ML_TAIL)],
+    "MLEADER-2d-vertices": [mleader(*ML_HEAD[:1], *ml_ctx((302, "LEADER{"), (10, 1.0), (20, 2.0), (11, 3.0), (21, 4.0), (12, 1.0), (22, 1.0), (13, 2.0), (23, 2.0), (12, 3.0), (22, 3.0), (304, "LEADER_LINE{"), (10, 1.0), (20, 2.0), (90, 4), (11, 1.0), (21, 1.0), (12, 2.0), (22, 2.0), (11, 3.0), (21, 3.0), (305, "}"), (303, "}")), *ML_HEAD[1:], (10, 1.0), (20, 2.0))],
+    "MLEADER-content-restart": [mleader(*ML_HEAD[:1], *ml_ctx((290, 1), (304, "a"), (290, 1), (304, "b"), (296, 1), (341, "1"), (296, 1), (46, 2.0)), *ML_HEAD[1:])],
+    "MLEADER-mtext-then-attr": [mleader(*ML_HEAD[:1], *ml_ctx((290, 1), (304, "a"), (40, 5.0), (304, "ignored"), (90, 7)), *ML_HEAD[1:])],
+    "MLEADER-strings": [mleader(*ML_HEAD[:1], *ml_ctx((290, 1), (304, "x" * 2100), (340, "zz")), (340, " 1a "), *ML_HEAD[2:], (330, "AA"), (177, 1), (44, 2.0), (302, "y" * 2100))],
+    "MLEADER-arrow-dangling": [mleader(*ML_HEAD, (94, 1), (345, "AA"), (94, 3))],
+    "MLEADER-arrow-double-index": [mleader(*ML_HEAD, (94, 1), (94, 2), (345, "AA"), (345, "BB"))],
+    "MLEADER-attrib-partial": [mleader(*ML_HEAD, (330, "AA"), (330, "AB"), (44, 2.0), (177, 4), (302, "t"))],
+    "MLEADER-block-default-rotation": [mleader(*ML_HEAD[:1], *ml_ctx((290, 0), (296, 1), (341, "AC")), *ML_HEAD[1:])],
+    "MLEADER-scale-vector-2d": [mleader(*ML_HEAD, (10, 2.0), (20, 3.0))],
+    "MLEADER-attrs-int-float": [mleader(*ML_HEAD[:-3], (41, 8), (42, 3), (43, 2), (45, 2))],
     "MLINE": [ent("MLINE", ("AcDbMline", [*MLINE_HEAD, *MLINE_V1, *MLINE_V2]))],
     "MLINE-one-vertex": [ent("MLINE", ("AcDbMline", [*MLINE_HEAD, *MLINE_V1]))],
     "MLINE-no-vertex": [ent("MLINE", ("AcDbMline", MLINE_HEAD))],

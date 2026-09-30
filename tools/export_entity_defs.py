@@ -372,6 +372,18 @@ def export_entities() -> dict:
         "export": None,
     }
 
+    from ezdxf.entities import mleader
+
+    for dxftype in ("MULTILEADER", "MLEADER"):
+        entries[dxftype] = {
+            "loader": "mleader",
+            "schema": _schema(factory.cls(dxftype)),
+            "mapping": _mapping_pairs(mleader.acdb_mleader_group_codes),
+            "elevation": [],
+            "min_version": factory.cls(dxftype).MIN_DXF_VERSION_FOR_EXPORT,
+            "export": None,
+        }
+
     for dxftype in ("OLE2FRAME", "ACAD_PROXY_ENTITY"):
         cls = factory.cls(dxftype)
         entries[dxftype] = {

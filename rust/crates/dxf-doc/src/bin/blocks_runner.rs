@@ -211,6 +211,18 @@ fn entity_view(tables: &TablesSection, id: Id) -> Res<Value> {
                 "line": v.line_params, "fill": v.fill_params,
             })).collect::<Vec<_>>());
         }
+        "MULTILEADER" | "MLEADER" => {
+            if let Some(m) = &extra.mleader {
+                out["mleader"] = json!({
+                    "heads": m.arrow_heads.iter().map(|(i, h)| json!([i, h])).collect::<Vec<_>>(),
+                    "attribs": m.attribs.iter().map(|a| json!([a.handle, a.index, a.width, a.text])).collect::<Vec<_>>(),
+                    "leaders": m.context.leaders.len(),
+                    "lines": m.context.leaders.iter().map(|d| d.lines.len()).collect::<Vec<_>>(),
+                    "mtext": m.context.mtext.is_some(),
+                    "block": m.context.block.is_some(),
+                });
+            }
+        }
         "LEADER" => out["vertices"] = json!(extra.vertices),
         "MESH" => {
             let data = extra.mesh.clone().unwrap_or_default();

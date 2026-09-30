@@ -215,6 +215,7 @@ pub struct Extra {
     pub matrices: Vec<[f64; 16]>,
     /// MLINE vertices.
     pub mline: Vec<MlineVertex>,
+    pub mleader: Option<Box<crate::mleader::MLeader>>,
     /// MESH data.
     pub mesh: Option<MeshData>,
     /// MTEXT: the content (`MText.text`), stored with escaped line endings.

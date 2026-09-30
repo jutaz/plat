@@ -87,6 +87,7 @@ pub struct EntityDef {
     /// Subclass 2 is kept as raw tags.
     pub rawsub: bool,
     pub mline: bool,
+    pub mleader: bool,
     /// ACIS container entities (BODY, REGION, 3DSOLID, SURFACE).
     pub modeler: bool,
     /// `DXFTagStorage` entity: the tags stay as they are.
@@ -195,6 +196,7 @@ fn build() -> HashMap<String, EntityDef> {
                 underlay: e["loader"].as_str() == Some("underlay"),
                 rawsub: e["loader"].as_str() == Some("rawsub"),
                 mline: e["loader"].as_str() == Some("mline"),
+                mleader: e["loader"].as_str() == Some("mleader"),
                 modeler: e["loader"].as_str() == Some("modeler"),
                 tagstorage: e["loader"].as_str() == Some("tagstorage"),
             },
@@ -272,10 +274,12 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
     let xdict = extract_xdict(tags)?;
     let def = def_of(&dxftype).ok_or(PyErr::Unsupported)?;
     let mut extra = Extra::default();
-    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image || def.dimension || def.tagstorage || def.mesh || def.modeler || def.leader || def.underlay || def.rawsub || def.mline {
+    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image || def.dimension || def.tagstorage || def.mesh || def.modeler || def.leader || def.underlay || def.rawsub || def.mline || def.mleader {
         let mut entity = Entity::load(&dxftype, def.schema.clone(), &HashMap::new(), tags);
         finish_appdata(&mut entity);
-        if def.mline {
+        if def.mleader {
+            load_mleader(def, version, tags, &mut entity, &mut extra)?;
+        } else if def.mline {
             load_mline(def, version, tags, &mut entity, &mut extra)?;
         } else if def.rawsub {
             let (subclasses, _) = load_acdb_entity(version, tags, &mut entity)?;
@@ -378,7 +382,7 @@ fn load_group(
     Ok(rest)
 }
 
-fn number_of(item: &CompiledItem) -> Res<f64> {
+pub(crate) fn number_of(item: &CompiledItem) -> Res<f64> {
     match item {
         CompiledItem::Tag(t) => match &t.value {
             TagValue::Int(n) => Ok(*n as f64),
@@ -726,10 +730,20 @@ fn load_spline(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity
 
 const MLINE_HAS_VERTICES: i64 = 1;
 
-fn vec3_of(item: &CompiledItem) -> Res<[f64; 3]> {
+pub(crate) fn vec3_of(item: &CompiledItem) -> Res<[f64; 3]> {
     let CompiledItem::Vertex(v) = item else { return Err(PyErr::Unsupported) };
     let at = |i: usize| v.coords.get(i).copied().unwrap_or(0.0);
     Ok([at(0), at(1), at(2)])
+}
+
+/// `MultiLeader.load_dxf_attribs`.
+fn load_mleader(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
+    let (subclasses, _) = load_acdb_entity(version, tags, entity)?;
+    let own = subclasses.get(2).filter(|s| !s.is_empty()).ok_or(PyErr::DxfStructureError)?;
+    let (mleader, rest) = crate::mleader::MLeader::load(own)?;
+    extra.mleader = Some(Box::new(mleader));
+    load_group(&mut entity.ns, &def.mapping, &rest, false, true)?;
+    Ok(())
 }
 
 /// `MLine.load_dxf_attribs` and `MLineVertex.load`.
@@ -961,7 +975,7 @@ fn consecutive(items: &[CompiledItem], start: usize, code: i32) -> Vec<&Compiled
     items.iter().skip(start).take_while(|i| code_of(i) == code).collect()
 }
 
-fn int_item(item: &CompiledItem) -> Res<i64> {
+pub(crate) fn int_item(item: &CompiledItem) -> Res<i64> {
     match item {
         CompiledItem::Tag(t) => match t.value {
             TagValue::Int(n) => Ok(n),
@@ -1718,6 +1732,11 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                     line(out, 11, &py_float_repr(*x));
                     line(out, 21, &py_float_repr(*y));
                 }
+            }
+            "MULTILEADER" | "MLEADER" => {
+                write_events(ns, &graphic_prefix(slot), version, out)?;
+                let mleader = db.records[id].extra.mleader.as_ref().ok_or(PyErr::Unsupported)?;
+                mleader.write(ns, version, out)?;
             }
             "MLINE" => {
                 write_events(ns, &graphic_prefix(slot), version, out)?;
