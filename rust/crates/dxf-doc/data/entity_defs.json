@@ -8454,6 +8454,333 @@
    "elevation": [],
    "min_version": "AC1009",
    "export": null
+  },
+  "HATCH": {
+   "loader": "hatch",
+   "schema": {
+    "handle": {
+     "code": 5,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "owner": {
+     "code": 330,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "layer": {
+     "code": 8,
+     "default": "0",
+     "optional": false,
+     "xtype": null,
+     "validator": "is_valid_layer_name",
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "linetype": {
+     "code": 6,
+     "default": "BYLAYER",
+     "optional": true,
+     "xtype": null,
+     "validator": "is_valid_table_name",
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "color": {
+     "code": 62,
+     "default": 256,
+     "optional": true,
+     "xtype": null,
+     "validator": "is_valid_aci_color",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "paperspace": {
+     "code": 67,
+     "default": 0,
+     "optional": true,
+     "xtype": null,
+     "validator": "is_integer_bool",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "lineweight": {
+     "code": 370,
+     "default": -1,
+     "optional": true,
+     "xtype": null,
+     "validator": "is_valid_lineweight",
+     "fixer": "lineweight",
+     "dxfversion": "AC1015"
+    },
+    "ltscale": {
+     "code": 48,
+     "default": 1.0,
+     "optional": true,
+     "xtype": null,
+     "validator": "is_positive",
+     "fixer": "default",
+     "dxfversion": "AC1015"
+    },
+    "invisible": {
+     "code": 60,
+     "default": 0,
+     "optional": true,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1015"
+    },
+    "true_color": {
+     "code": 420,
+     "default": null,
+     "optional": true,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1018"
+    },
+    "color_name": {
+     "code": 430,
+     "default": null,
+     "optional": true,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1018"
+    },
+    "transparency": {
+     "code": 440,
+     "default": null,
+     "optional": true,
+     "xtype": null,
+     "validator": "is_transparency",
+     "fixer": null,
+     "dxfversion": "AC1018"
+    },
+    "shadow_mode": {
+     "code": 284,
+     "default": null,
+     "optional": true,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1021"
+    },
+    "material_handle": {
+     "code": 347,
+     "default": null,
+     "optional": true,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1021"
+    },
+    "visualstyle_handle": {
+     "code": 348,
+     "default": null,
+     "optional": true,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1021"
+    },
+    "plotstyle_enum": {
+     "code": 380,
+     "default": 1,
+     "optional": true,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1021"
+    },
+    "plotstyle_handle": {
+     "code": 390,
+     "default": null,
+     "optional": true,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1021"
+    },
+    "elevation": {
+     "code": 10,
+     "default": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "optional": false,
+     "xtype": "point3d",
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "extrusion": {
+     "code": 210,
+     "default": [
+      0.0,
+      0.0,
+      1.0
+     ],
+     "optional": false,
+     "xtype": "point3d",
+     "validator": "is_not_null_vector",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "pattern_name": {
+     "code": 2,
+     "default": "SOLID",
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "solid_fill": {
+     "code": 70,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": "is_integer_bool",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "associative": {
+     "code": 71,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": "is_integer_bool",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "hatch_style": {
+     "code": 75,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": "intrange:0:3",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "pattern_type": {
+     "code": 76,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": "intrange:0:3",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "pattern_angle": {
+     "code": 52,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "pattern_scale": {
+     "code": 41,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": "is_not_zero",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "pattern_double": {
+     "code": 77,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": "is_integer_bool",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "pixel_size": {
+     "code": 47,
+     "default": null,
+     "optional": true,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "n_seed_points": {
+     "code": 98,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": "is_not_negative",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    }
+   },
+   "mapping": [
+    [
+     10,
+     "elevation"
+    ],
+    [
+     210,
+     "extrusion"
+    ],
+    [
+     2,
+     "pattern_name"
+    ],
+    [
+     70,
+     "solid_fill"
+    ],
+    [
+     71,
+     "associative"
+    ],
+    [
+     75,
+     "hatch_style"
+    ],
+    [
+     76,
+     "pattern_type"
+    ],
+    [
+     52,
+     "pattern_angle"
+    ],
+    [
+     41,
+     "pattern_scale"
+    ],
+    [
+     77,
+     "pattern_double"
+    ],
+    [
+     47,
+     "pixel_size"
+    ],
+    [
+     98,
+     "n_seed_points"
+    ]
+   ],
+   "elevation": [],
+   "min_version": "AC1015",
+   "export": null
   }
  }
 }

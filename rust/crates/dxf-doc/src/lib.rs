@@ -6,6 +6,7 @@ pub mod entitydb;
 pub mod blocks;
 pub mod entities;
 pub mod entity_section;
+pub mod hatch;
 pub mod header;
 pub mod pyval;
 pub mod tabledefs;

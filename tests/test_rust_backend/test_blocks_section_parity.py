@@ -101,6 +101,67 @@ def build(spec: dict) -> BlocksSection:
     return doc.blocks
 
 
+def _pt(v):
+    return None if v is None else [float(v[0]), float(v[1])]
+
+
+def _edge_view(edge) -> dict:
+    kind = edge.type.name
+    if kind == "LINE":
+        return {"type": "line", "start": _pt(edge.start), "end": _pt(edge.end)}
+    if kind == "ARC":
+        return {
+            "type": "arc", "center": _pt(edge.center), "radius": float(edge.radius),
+            "start_angle": float(edge.start_angle), "end_angle": float(edge.end_angle), "ccw": int(edge.ccw),
+        }
+    if kind == "ELLIPSE":
+        return {
+            "type": "ellipse", "center": _pt(edge.center), "major_axis": _pt(edge.major_axis),
+            "ratio": float(edge.ratio), "start_angle": float(edge.start_angle),
+            "end_angle": float(edge.end_angle), "ccw": int(edge.ccw),
+        }
+    return {
+        "type": "spline", "degree": int(edge.degree), "rational": int(edge.rational),
+        "periodic": int(edge.periodic), "knots": [float(k) for k in edge.knot_values],
+        "control_points": [_pt(p) for p in edge.control_points], "fit_points": [_pt(p) for p in edge.fit_points],
+        "weights": [float(w) for w in edge.weights],
+        "start_tangent": _pt(edge.start_tangent), "end_tangent": _pt(edge.end_tangent),
+    }
+
+
+def hatch_view(e) -> dict:
+    paths = []
+    for p in e.paths:
+        source = list(p.source_boundary_objects)
+        if p.type.name == "POLYLINE":
+            paths.append({
+                "type": "polyline", "flags": int(p.path_type_flags), "closed": int(p.is_closed),
+                "vertices": [[float(v[0]), float(v[1]), float(v[2])] for v in p.vertices], "source": source,
+            })
+        else:
+            paths.append({
+                "type": "edges", "flags": int(p.path_type_flags),
+                "edges": [_edge_view(edge) for edge in p.edges], "source": source,
+            })
+    pattern = None
+    if e.pattern is not None:
+        pattern = [
+            {"angle": float(l.angle), "base": _pt(l.base_point), "offset": _pt(l.offset),
+             "dashes": [float(d) for d in l.dash_length_items]}
+            for l in e.pattern.lines
+        ]
+    g = e.gradient
+    gradient = None
+    if g is not None:
+        gradient = {
+            "kind": int(g.kind), "colors": int(g.number_of_colors), "color1": [int(c) for c in g.color1],
+            "aci1": g.aci1, "color2": [int(c) for c in g.color2], "aci2": g.aci2,
+            "one_color": int(g.one_color), "rotation": float(g.rotation), "centered": float(g.centered),
+            "tint": float(g.tint), "name": g.name,
+        }
+    return {"paths": paths, "pattern": pattern, "gradient": gradient, "seeds": [_pt(s) for s in e.seeds]}
+
+
 def entity_view(e) -> dict:
     out = view(e)
     if e.dxftype() == "LWPOLYLINE":
@@ -109,6 +170,8 @@ def entity_view(e) -> dict:
         out["text"] = e.text
     elif e.dxftype() == "VIEWPORT":
         out["frozen_layers"] = list(e.frozen_layers)
+    elif e.dxftype() == "HATCH":
+        out["hatch"] = hatch_view(e)
     elif e.dxftype() in ("ATTRIB", "ATTDEF"):
         out["xrecord"] = None if e._xrecord is None else freeze_tags(e._xrecord)
         m = e._embedded_mtext
@@ -486,7 +549,145 @@ VP12_XDATA_SHORT = ent("VIEWPORT", ("", [*VP_BODY]), ("XDATA", mview(drop=20)))
 VP12_OTHER_APP = ent("VIEWPORT", ("", [*VP_BODY]), ("XDATA", [(1001, "OTHER"), (1000, "x")]))
 VP12_NOXDATA = ent("VIEWPORT", ("", [*VP_BODY]))
 
+HATCH_HEAD = [(10, 0.0), (20, 0.0), (30, 1.5), (210, 0.0), (220, 0.0), (230, 1.0)]
+
+
+def hatch(paths=(), *, head=None, pattern_name="SOLID", solid=1, style=0, ptype=1, pattern=None, seeds=None,
+          gradient=None, extra=(), pixel=None, marker="AcDbHatch", common=(), xdata=()):
+    body = [*(HATCH_HEAD if head is None else head), (2, pattern_name), (70, solid), (71, 0)]
+    if paths is not None:
+        body += [(91, len(paths)), *[t for p in paths for t in p]]
+    body += [(75, style), (76, ptype), *extra]
+    if pattern is not None:
+        body += [(52, 15.0), (41, 2.0), (77, 0), (78, len(pattern)), *[t for p in pattern for t in p]]
+    if pixel is not None:
+        body += [(47, pixel)]
+    if seeds is not None:
+        body += [(98, len(seeds)), *[t for x, y in seeds for t in ((10, x), (20, y))]]
+    if gradient is not None:
+        body += gradient
+    subs = [(marker, body)]
+    if xdata:
+        subs.append(("XDATA", list(xdata)))
+    return ent("HATCH", *subs, common=common)
+
+
+def poly_path(points, closed=1, flags=7, bulges=False, source=(), three_d=False):
+    tags = [(92, flags), (72, int(bulges)), (73, closed), (93, len(points))]
+    for p in points:
+        tags += [(10, p[0]), (20, p[1])]
+        if three_d:
+            tags += [(30, 0.5)]
+        if bulges:
+            tags += [(42, p[2] if len(p) > 2 else 0.0)]
+    return [*tags, (97, len(source)), *[(330, h) for h in source]]
+
+
+def edge_path(edges, flags=1, source=()):
+    tags = [(92, flags), (93, len(edges))]
+    for e in edges:
+        tags += e
+    return [*tags, (97, len(source)), *[(330, h) for h in source]]
+
+
+E_LINE = [(72, 1), (10, 0.0), (20, 0.0), (11, 4.0), (21, 0.0)]
+E_ARC = [(72, 2), (10, 2.0), (20, 2.0), (40, 2.0), (50, 0.0), (51, 90.0), (73, 1)]
+E_ARC_CW = [(72, 2), (10, 2.0), (20, 2.0), (40, 2.0), (50, 30.0), (51, 100.0), (73, 0)]
+E_ELLIPSE = [(72, 3), (10, 1.0), (20, 1.0), (11, 2.0), (21, 0.0), (40, 0.5), (50, 0.0), (51, 180.0), (73, 1)]
+E_SPLINE = [
+    (72, 4), (94, 3), (73, 0), (74, 0), (95, 6), (96, 3),
+    *[(40, k) for k in (0.0, 0.0, 0.0, 1.0, 1.0, 1.0)],
+    (10, 0.0), (20, 0.0), (10, 1.0), (20, 2.0), (10, 3.0), (20, 0.0),
+    (97, 0),
+]
+E_SPLINE_RAT = [
+    (72, 4), (94, 2), (73, 1), (74, 1), (95, 6), (96, 3),
+    *[(40, k) for k in (0.0, 0.0, 0.0, 1.0, 1.0, 1.0)],
+    (10, 0.0), (20, 0.0), (42, 1.0), (10, 1.0), (20, 2.0), (42, 2.0), (10, 3.0), (20, 0.0), (42, 1.0),
+    (97, 0),
+]
+E_SPLINE_FIT = [
+    (72, 4), (94, 3), (73, 0), (74, 0), (95, 6), (96, 3),
+    *[(40, k) for k in (0.0, 0.0, 0.0, 1.0, 1.0, 1.0)],
+    (10, 0.0), (20, 0.0), (10, 1.0), (20, 2.0), (10, 3.0), (20, 0.0),
+    (97, 2), (11, 0.5), (21, 0.5), (11, 2.5), (21, 0.5),
+]
+E_SPLINE_TANGENTS = [*E_SPLINE_FIT, (12, 1.0), (22, 0.0), (13, 0.0), (23, -1.0)]
+E_SPLINE_BADW = [
+    (72, 4), (94, 3), (73, 1), (74, 0), (95, 3), (96, 2),
+    (40, 0.0), (40, 0.5), (40, 1.0), (10, 0.0), (20, 0.0), (42, 1.0), (10, 1.0), (20, 1.0),
+    (97, 0),
+]
+E_SPLINE_NOKNOTS = [(72, 4), (94, 3), (73, 0), (74, 0), (95, 0), (96, 1), (10, 0.0), (20, 0.0), (97, 0)]
+E_UNKNOWN = [(72, 9), (10, 0.0), (20, 0.0)]
+
+SQUARE = [(0.0, 0.0), (4.0, 0.0), (4.0, 4.0), (0.0, 4.0)]
+DASHES = [(53, 45.0), (43, 0.0), (44, 0.0), (45, -0.5), (46, 0.5), (79, 2), (49, 0.5), (49, -0.5)]
+DASHES_SOLID = [(53, 0.0), (43, 1.0), (44, 2.0), (45, 0.0), (46, 1.0), (79, 0)]
+GRADIENT = [
+    (450, 1), (451, 0), (460, 0.5), (461, 1.0), (452, 0), (462, 0.3), (453, 2),
+    (463, 0.0), (63, 5), (421, 255), (463, 1.0), (63, 7), (421, 16711680), (470, "SPHERICAL"),
+]
+GRADIENT_ONE = [
+    (450, 0), (451, 0), (460, 0.0), (461, 0.0), (452, 1), (462, 0.5), (453, 1),
+    (463, 0.0), (421, 65280), (470, "LINEAR"),
+]
+BGCOLOR = [(1001, "HATCHBACKGROUNDCOLOR"), (1070, 5), (1071, 33554431)]
+
+HATCH_SOLID = hatch([poly_path(SQUARE)], seeds=[(1.0, 1.0)])
+HATCH_BULGE = hatch([poly_path([(0.0, 0.0, 0.0), (4.0, 0.0, 0.5), (4.0, 4.0, -0.25)], bulges=True)])
+HATCH_3D = hatch([poly_path(SQUARE, three_d=True)])
+HATCH_SOURCE = hatch([poly_path(SQUARE, source=["AA", "BB"]), edge_path([E_LINE], source=["CC"])])
+HATCH_EDGES = hatch([edge_path([E_LINE, E_ARC, E_ARC_CW, E_ELLIPSE, E_SPLINE, E_UNKNOWN], flags=5)])
+HATCH_SPLINES = hatch([edge_path([E_SPLINE_RAT, E_SPLINE_FIT, E_SPLINE_TANGENTS])])
+HATCH_MULTI = hatch([poly_path(SQUARE, flags=7), poly_path([(1.0, 1.0), (2.0, 1.0), (2.0, 2.0)], flags=23),
+                     edge_path([E_LINE, E_ARC], flags=1)], seeds=[(1.0, 1.0), (5.0, 5.0)])
+HATCH_PATTERN = hatch([poly_path(SQUARE)], pattern_name="ANSI31", solid=0, pattern=[DASHES, DASHES_SOLID],
+                      seeds=[(2.0, 2.0)], pixel=0.01)
+HATCH_PATTERN_EMPTY = hatch([poly_path(SQUARE)], pattern_name="USER", solid=0, pattern=[])
+HATCH_GRADIENT = hatch([poly_path(SQUARE)], gradient=GRADIENT, seeds=[(1.0, 1.0)], xdata=BGCOLOR)
+HATCH_GRADIENT_ONE = hatch([poly_path(SQUARE)], gradient=GRADIENT_ONE)
+HATCH_BOTH = hatch([poly_path(SQUARE)], solid=0, pattern=[DASHES], gradient=GRADIENT)
+HATCH_NOPATHS = hatch([])
+HATCH_NO91 = hatch(None)
+HATCH_BAD_FIRST = hatch([[(93, 1), (92, 1)]])
+HATCH_NOSUB = ent("HATCH")
+HATCH_NOSUB_EMPTY = hatch([poly_path(SQUARE)], marker="AcDbHatchX")
+HATCH_BADATTR = hatch([poly_path(SQUARE)], solid=5, style=9, ptype=7, extra=[(52, 1.0)],
+                      head=[(10, 0.0), (20, 0.0), (30, 0.0), (210, 0.0), (220, 0.0), (230, 0.0)])
+HATCH_BADW = hatch([edge_path([E_SPLINE_BADW])])
+HATCH_NOKNOTS = hatch([edge_path([E_SPLINE_NOKNOTS])])
+HATCH_BULGE_FIRST = hatch([[(92, 7), (72, 1), (73, 1), (93, 1), (42, 0.5), (10, 0.0), (20, 0.0), (97, 0)]])
+HATCH_NO_SOURCE_COUNT = hatch([[(92, 7), (72, 0), (73, 1), (93, 2), (10, 0.0), (20, 0.0), (10, 1.0), (20, 1.0), (330, "AA")]])
+HATCH_PROXY = hatch([poly_path(SQUARE)], common=[(160, 2), (310, "AABB")])
+HATCH_XDATA = hatch([poly_path(SQUARE)], xdata=BGCOLOR, common=[(62, 3)])
+HATCH_R12 = ent("HATCH", ("", [*HATCH_HEAD, (2, "SOLID")]))
+
 SINGLE = {
+    "HATCH-solid": [HATCH_SOLID],
+    "HATCH-bulge": [HATCH_BULGE],
+    "HATCH-3d": [HATCH_3D],
+    "HATCH-source": [HATCH_SOURCE],
+    "HATCH-edges": [HATCH_EDGES],
+    "HATCH-splines": [HATCH_SPLINES],
+    "HATCH-multi": [HATCH_MULTI],
+    "HATCH-pattern": [HATCH_PATTERN],
+    "HATCH-pattern-empty": [HATCH_PATTERN_EMPTY],
+    "HATCH-gradient": [HATCH_GRADIENT],
+    "HATCH-gradient-one": [HATCH_GRADIENT_ONE],
+    "HATCH-both": [HATCH_BOTH],
+    "HATCH-nopaths": [HATCH_NOPATHS],
+    "HATCH-no91": [HATCH_NO91],
+    "HATCH-bad-first": [HATCH_BAD_FIRST],
+    "HATCH-nosub": [HATCH_NOSUB],
+    "HATCH-wrong-marker": [HATCH_NOSUB_EMPTY],
+    "HATCH-badattr": [HATCH_BADATTR],
+    "HATCH-bad-weights": [HATCH_BADW],
+    "HATCH-no-knots": [HATCH_NOKNOTS],
+    "HATCH-bulge-first": [HATCH_BULGE_FIRST],
+    "HATCH-no-source-count": [HATCH_NO_SOURCE_COUNT],
+    "HATCH-xdata": [HATCH_XDATA],
+    "HATCH-r12": [HATCH_R12],
     "VIEWPORT": [VIEWPORT],
     "VIEWPORT-frozen": [VIEWPORT_FROZEN],
     "VIEWPORT-2007": [VIEWPORT_2007],

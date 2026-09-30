@@ -4,6 +4,7 @@
 //! handling of `LinkedEntities`. Types without a definition are reported
 //! as `Unsupported`.
 
+use crate::hatch::Hatch;
 use crate::entitydb::{ns_err, Embedded, EntityDb, Extra, Id, Kind, Record, Res};
 use crate::pyval::PyErr;
 use crate::tables::{
@@ -67,6 +68,8 @@ pub struct EntityDef {
     pub text_mapping: HashMap<i32, MappingEntry>,
     /// Loaded by the VIEWPORT loader (frozen layers, R12 MVIEW xdata).
     pub viewport: bool,
+    /// Loaded by the HATCH loader (paths, pattern, gradient, seeds).
+    pub hatch: bool,
 }
 
 /// Group codes of misplaced graphic attributes that `recover=True` accepts.
@@ -155,6 +158,7 @@ fn build() -> HashMap<String, EntityDef> {
                 attrib: e["loader"].as_str() == Some("attrib"),
                 text_mapping: e.get("text_mapping").map(mapping_of).unwrap_or_default(),
                 viewport: e["loader"].as_str() == Some("viewport"),
+                hatch: e["loader"].as_str() == Some("hatch"),
             },
         );
     }
@@ -230,10 +234,12 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
     let xdict = extract_xdict(tags)?;
     let def = def_of(&dxftype).ok_or(PyErr::Unsupported)?;
     let mut extra = Extra::default();
-    let mut entity = if def.graphic || def.attrib || def.viewport {
+    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch {
         let mut entity = Entity::load(&dxftype, def.schema.clone(), &HashMap::new(), tags);
         finish_appdata(&mut entity);
-        if def.attrib {
+        if def.hatch {
+            load_hatch(def, version, tags, &mut entity, &mut extra)?;
+        } else if def.attrib {
             load_attrib(def, version, tags, &mut entity, &mut extra)?;
         } else if def.viewport {
             load_viewport(def, version, tags, &mut entity, &mut extra)?;
@@ -563,6 +569,16 @@ fn load_viewport(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Enti
             extra.frozen.push(item_text_of(t)?);
         }
     }
+    Ok(())
+}
+
+/// `DXFPolygon.load_dxf_attribs` (HATCH).
+fn load_hatch(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
+    let (subclasses, r12) = load_acdb_entity(version, tags, entity)?;
+    let own = subclasses.get(2).ok_or(PyErr::IndexError)?;
+    let (hatch, rest) = Hatch::load(own)?;
+    extra.hatch = Some(hatch);
+    load_group(&mut entity.ns, &def.mapping, &rest, r12, true)?;
     Ok(())
 }
 
@@ -1093,6 +1109,24 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                     "bg_fill_transparency",
                 ]);
                 write_names(ns, &rest, version, out)?;
+            }
+            "HATCH" => {
+                write_events(ns, &graphic_prefix(slot), version, out)?;
+                let record = &mut db.records[id];
+                let ns = &record.entity.ns;
+                let hatch = record.extra.hatch.as_mut().ok_or(PyErr::Unsupported)?;
+                line(out, 100, "AcDbHatch");
+                let first = names(&["elevation", "extrusion", "pattern_name", "solid_fill", "associative"]);
+                write_names(ns, &first, version, out)?;
+                hatch.write_paths(version, out)?;
+                write_names(ns, &names(&["hatch_style", "pattern_type"]), version, out)?;
+                if let Some(lines) = &hatch.pattern {
+                    write_names(ns, &names(&["pattern_angle", "pattern_scale", "pattern_double"]), version, out)?;
+                    Hatch::write_pattern_lines(lines, out);
+                }
+                write_names(ns, &names(&["pixel_size"]), version, out)?;
+                hatch.write_seeds(out);
+                hatch.write_gradient(version, out);
             }
             _ => return Err(PyErr::Unsupported),
         }

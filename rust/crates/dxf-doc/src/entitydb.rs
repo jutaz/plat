@@ -183,6 +183,8 @@ pub struct Extra {
     pub embedded: Option<Embedded>,
     /// VIEWPORT: frozen layers (raw handles until resolved, names at R12).
     pub frozen: Vec<String>,
+    /// HATCH: boundary paths, pattern, gradient and seeds.
+    pub hatch: Option<crate::hatch::Hatch>,
 }
 
 /// `EmbeddedMText`: the AcDbMText attributes and the content.

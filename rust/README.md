@@ -365,10 +365,17 @@ same cases; pytest asserts equality. No test logic is ever forked.
   layer names of the R12 `ACAD`/`MVIEW` XDATA, which is validated and then
   dropped exactly like Python does); R2000+ export resolves them through the
   LAYER table. The `post_load_hook` that turns handles into names needs a
-  real `Drawing` and is not modelled yet. Scoped out (reported
-  `Unsupported`): proxy graphic data (code 310) and MTEXT columns (embedded
-  object / ACAD xdata) and every other entity type (HATCH,
-  DIMENSION, SPLINE, ... are ported by corpus frequency next),
+  real `Drawing` and is not modelled yet.
+  HATCH (`dxf-doc::hatch`) keeps the tag-structured parts in `Extra.hatch`:
+  polyline/edge boundary paths (line, arc, ellipse, spline edges, source
+  boundary objects), pattern lines, gradient and seeds, loaded in the order of
+  `DXFPolygon.load_dxf_attribs` with its quirks (trailing 97/330 popping,
+  bulge attaching to the previous vertex, the seed deletion taking one tag
+  too many). Export mutates spline state like Python (`rational`, default
+  tangents) and reports `DXFValueError` for mismatched weights or empty
+  knots. Scoped out (reported `Unsupported`): proxy graphic data (code 310)
+  and MTEXT columns (embedded object / ACAD xdata) and every other entity
+  type (DIMENSION, SPLINE, ... are ported by corpus frequency next),
   safe `delete_block`/`delete_all_blocks` (need a real `Drawing`), block audit.
 - `dxf-doc::entity_section` mirrors `sections/entities.py`: the loader routes
   entities to the `*Model_Space`/`*Paper_Space` block records by owner handle,

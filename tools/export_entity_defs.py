@@ -77,6 +77,8 @@ CLOSURE_VALIDATORS = {
     "render_mode": "intrange:0:7",
     "ucs_ortho_type": "intrange:0:7",
     "shade_plot_mode": "intrange:0:4",
+    "hatch_style": "intrange:0:3",
+    "pattern_type": "intrange:0:3",
 }
 
 CLOSURE_FIXERS = {
@@ -275,6 +277,17 @@ def export_entities() -> dict:
         "loader": "viewport",
         "schema": _schema(cls),
         "mapping": _mapping_pairs(viewport.acdb_viewport_group_codes),
+        "elevation": [],
+        "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+        "export": None,
+    }
+    from ezdxf.entities import hatch
+
+    cls = factory.cls("HATCH")
+    entries["HATCH"] = {
+        "loader": "hatch",
+        "schema": _schema(cls),
+        "mapping": _mapping_pairs(hatch.acdb_hatch_group_code),
         "elevation": [],
         "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
         "export": None,
