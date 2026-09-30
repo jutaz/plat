@@ -35,7 +35,12 @@ fn zero(r: Result<Value, ZeroDivision>) -> Value {
 
 fn vec3(v: &Value) -> Vec3 {
     let a = v.as_array().expect("vec3");
-    Vec3::from_xyz(num(&a[0]), num(&a[1]), num(&a[2]))
+    // Oracle `Vec3()` accepts 2D points (pads z=0).
+    if a.len() == 2 {
+        Vec3::from_xyz(num(&a[0]), num(&a[1]), 0.0)
+    } else {
+        Vec3::from_xyz(num(&a[0]), num(&a[1]), num(&a[2]))
+    }
 }
 
 fn vecs(v: &Value) -> Vec<Vec3> {
@@ -571,6 +576,63 @@ fn run(case: &Value) -> Value {
         "circle" => run_circle(a),
         "box" => run_box(a),
         "bbox" => run_bbox(a),
+        "normalize_knots" => geo(
+            dxf_math::bspline::normalize_knots(&nums(&a[0])).map(|v| json!(v)),
+        ),
+        "round_knots" => json!(dxf_math::bspline::round_knots(&nums(&a[0]), num(&a[1]))),
+        "subdivide_params" => geo(
+            dxf_math::bspline::subdivide_params(&nums(&a[0])).map(|v| json!(v)),
+        ),
+        "bspline" => geo((|| {
+            fn spec_of(v: &Value) -> Result<dxf_math::bspline::BSpline, GeoError> {
+                let weights = if v[3].is_null() { None } else { Some(nums(&v[3])) };
+                let knots = if v[2].is_null() { None } else { Some(nums(&v[2])) };
+                dxf_math::bspline::BSpline::new(vecs(&v[0]), v[1].as_i64().expect("order"), knots, weights)
+            }
+            fn spec_out(s: &dxf_math::bspline::BSpline) -> Value {
+                json!([
+                    Value::Array(s.control_points().into_iter().map(v3j).collect()),
+                    s.order(),
+                    s.knot_list(),
+                    s.weight_list(),
+                ])
+            }
+            let s = &a[0];
+            let mut b = spec_of(s)?;
+            for op in a[1].as_array().expect("ops") {
+                let o = op.as_array().expect("op");
+                b = match o[0].as_str().expect("name") {
+                    "reverse" => b.reverse()?,
+                    "transform" => {
+                        let m = dxf_math::Matrix44::from_slice(&nums(&o[1])).map_err(|_| GeoError::Value)?;
+                        b.transform(&m)?
+                    }
+                    "insert_knot" => b.insert_knot(num(&o[1]))?,
+                    "knot_refinement" => b.knot_refinement(&nums(&o[1]))?,
+                    n => panic!("bspline op {n}"),
+                };
+            }
+            Ok(match a[2].as_str().expect("query") {
+                "props" => json!([
+                    b.count(), b.order(), b.degree(), b.max_t()?, b.is_clamped(), b.is_rational(),
+                    b.knot_list(), b.weight_list(),
+                    Value::Array(b.control_points().into_iter().map(v3j).collect()),
+                ]),
+                "point" => v3j(b.point(num(&a[3]))?),
+                "derivative" => Value::Array(
+                    b.derivative(num(&a[3][0]), a[3][1].as_i64().expect("n"))?.into_iter().map(v3j).collect(),
+                ),
+                "approximate" => Value::Array(
+                    b.approximate(a[3].as_i64().expect("n"))?.into_iter().map(v3j).collect(),
+                ),
+                "params" => json!(b.params(a[3].as_i64().expect("n"))?),
+                "flattening" => Value::Array(
+                    b.flattening(num(&a[3][0]), a[3][1].as_i64().expect("segments"))?.into_iter().map(v3j).collect(),
+                ),
+                "as_spec" => spec_out(&b),
+                q => panic!("bspline query {q}"),
+            })
+        })()),
         "knots_required" => geo(dxf_math::bspline::required_knot_values(a[0].as_i64().expect("count"), a[1].as_i64().expect("order")).map(|v| json!(v))),
         "knots_uniform" => geo(dxf_math::bspline::uniform_knot_vector(
             a[0].as_i64().expect("count"), a[1].as_i64().expect("order"), flag(a.get(2), false),
@@ -594,12 +656,22 @@ fn run(case: &Value) -> Value {
             let b = dxf_math::bspline::Basis::new(
                 nums(&s[0]), s[1].as_i64().expect("order"), s[2].as_i64().expect("count"), weights,
             )?;
+            // Degenerate twin objects (order<2/count<2, rejected by the
+            // Cython constructor): the whole query errors like the
+            // pure-Python twin instead of answering piecemeal.
+            if a[1].as_str() == Some("props") {
+                let max_t = match b.max_t() {
+                    Ok(v) => v,
+                    Err(e) => return Ok(json!({"error": e.name()})),
+                };
+                return Ok(json!([b.degree(), b.order(), max_t, b.knots(), b.weights(), b.is_rational()]));
+            }
             Ok(match a[1].as_str().expect("query") {
-                "props" => json!([b.degree(), b.order(), b.max_t()?, b.knots(), b.weights(), b.is_rational()]),
                 "find_span" => json!(b.find_span(num(&a[2]))?),
                 "basis_funcs" => json!(b.basis_funcs(a[2].as_i64().expect("span"), num(&a[3]))?),
                 "basis_vector" => json!(b.basis_vector(num(&a[2]))?),
                 "derivatives" => json!(b.basis_funcs_derivatives(a[2].as_i64().expect("span"), num(&a[3]), a[4].as_i64().expect("n"))?),
+                "span_weighting" => json!(b.span_weighting(&nums(&a[2]), a[3].as_i64().expect("span"))),
                 q => panic!("basis query {q}"),
             })
         })()),

@@ -13,7 +13,10 @@ import random
 from ezdxf.lldxf.const import DXFValueError
 from ezdxf.math import Vec3
 from ezdxf.math._vector import Vec3 as _PureVec3
-from ezdxf.math._bspline import Basis, Evaluator
+from ezdxf.math import Basis as _CyBasis
+from ezdxf.math._bspline import Basis as _PyBasis
+from ezdxf.math._bspline import Evaluator as _PyEvaluator
+from ezdxf.acc.bspline import Evaluator as _CyEvaluator
 from ezdxf.math.bspline import (
     bspline_basis,
     bspline_basis_vector,
@@ -98,7 +101,23 @@ def _v(value):
 
 def _basis(spec):
     knots, order, count, weights = spec
-    return Basis(knots=knots, order=order, count=count, weights=weights)
+    # The live oracle is the Cython class; degenerate objects it rejects
+    # (order<2, count<2) fall back to the pure-Python twin, whose errors
+    # (e.g. IndexError on empty knots) are also part of the oracle surface.
+    try:
+        basis = _CyBasis(knots=knots, order=order, count=count, weights=weights)
+    except ValueError:
+        basis = _PyBasis(knots=knots, order=order, count=count, weights=weights)
+    return basis
+
+
+def _is_fallback(spec) -> bool:
+    knots, order, count, weights = spec
+    try:
+        _CyBasis(knots=knots, order=order, count=count, weights=weights)
+        return False
+    except ValueError:
+        return True
 
 
 def _dispatch(fn, a):
@@ -113,9 +132,19 @@ def _dispatch(fn, a):
     if fn == "bbasis_vector":
         return list(bspline_basis_vector(*a))
     if fn == "basis":
+        fallback = _is_fallback(a[0])
         b = _basis(a[0])
         q = a[1]
         if q == "props":
+            if fallback:
+                # Degenerate twin object: whole-query parity (the error
+                # surfaces inside `max_t`, not at construction).
+                try:
+                    return [b.degree, b.order, b.max_t, list(b.knots), list(b.weights), b.is_rational]
+                except IndexError:
+                    return {"error": "IndexError"}
+                except ValueError:
+                    return {"error": "ValueError"}
             return [b.degree, b.order, b.max_t, list(b.knots), list(b.weights), b.is_rational]
         if q == "find_span":
             return b.find_span(a[2])
@@ -126,7 +155,10 @@ def _dispatch(fn, a):
         if q == "derivatives":
             return _v(b.basis_funcs_derivatives(a[2], a[3], a[4]))
     if fn == "evals":
-        e = Evaluator(_basis(a[0]), Vec3.list(a[1]))
+        b = _basis(a[0])
+        # Evaluator lives in the same implementation as its Basis.
+        cls = _CyEvaluator if isinstance(b, _CyBasis) else _PyEvaluator
+        e = cls(b, Vec3.list(a[1]))
         if a[2] == "point":
             return _v(e.point(a[3]))
         return _v(e.derivative(a[3][0], a[3][1]))
