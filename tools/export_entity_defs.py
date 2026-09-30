@@ -96,6 +96,7 @@ CLOSURE_VALIDATORS = {
     "pattern_type": "intrange:0:3",
     "type": "intrange:1:4",
     "constrain": "intrange:0:3",
+    "justification": "intrange:0:3",
     "annotation_type": "intrange:0:4",
     "attenuation_type": "intrange:0:3",
 }
@@ -338,7 +339,16 @@ def export_entities() -> dict:
         "export": None,
     }
 
-    from ezdxf.entities import helix, leader, underlay
+    from ezdxf.entities import helix, leader, mline, underlay
+
+    entries["MLINE"] = {
+        "loader": "mline",
+        "schema": _schema(factory.cls("MLINE")),
+        "mapping": _mapping_pairs(mline.acdb_mline_group_codes),
+        "elevation": [],
+        "min_version": factory.cls("MLINE").MIN_DXF_VERSION_FOR_EXPORT,
+        "export": None,
+    }
 
     for dxftype in ("OLE2FRAME", "ACAD_PROXY_ENTITY"):
         cls = factory.cls(dxftype)

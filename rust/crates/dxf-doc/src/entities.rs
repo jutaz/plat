@@ -5,7 +5,7 @@
 //! as `Unsupported`.
 
 use crate::hatch::Hatch;
-use crate::entitydb::{ns_err, Embedded, EntityDb, Extra, Id, Kind, Obj, Record, Res};
+use crate::entitydb::{ns_err, Embedded, MlineVertex, EntityDb, Extra, Id, Kind, Obj, Record, Res};
 use crate::pyval::PyErr;
 use crate::tables::{
     code_of, extract_xdict, finish_appdata, first_tag_type, is_truthy, line, load_record, py_err, sorted_reactors,
@@ -83,6 +83,7 @@ pub struct EntityDef {
     pub underlay: bool,
     /// Subclass 2 is kept as raw tags.
     pub rawsub: bool,
+    pub mline: bool,
     /// ACIS container entities (BODY, REGION, 3DSOLID, SURFACE).
     pub modeler: bool,
     /// `DXFTagStorage` entity: the tags stay as they are.
@@ -184,6 +185,7 @@ fn build() -> HashMap<String, EntityDef> {
                 leader: e["loader"].as_str() == Some("leader"),
                 underlay: e["loader"].as_str() == Some("underlay"),
                 rawsub: e["loader"].as_str() == Some("rawsub"),
+                mline: e["loader"].as_str() == Some("mline"),
                 modeler: e["loader"].as_str() == Some("modeler"),
                 tagstorage: e["loader"].as_str() == Some("tagstorage"),
             },
@@ -261,10 +263,12 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
     let xdict = extract_xdict(tags)?;
     let def = def_of(&dxftype).ok_or(PyErr::Unsupported)?;
     let mut extra = Extra::default();
-    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image || def.dimension || def.tagstorage || def.mesh || def.modeler || def.leader || def.underlay || def.rawsub {
+    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image || def.dimension || def.tagstorage || def.mesh || def.modeler || def.leader || def.underlay || def.rawsub || def.mline {
         let mut entity = Entity::load(&dxftype, def.schema.clone(), &HashMap::new(), tags);
         finish_appdata(&mut entity);
-        if def.rawsub {
+        if def.mline {
+            load_mline(def, version, tags, &mut entity, &mut extra)?;
+        } else if def.rawsub {
             let (subclasses, _) = load_acdb_entity(version, tags, &mut entity)?;
             extra.raw = subclasses.get(2).cloned();
         } else if def.underlay {
@@ -708,6 +712,76 @@ fn load_spline(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity
         let source = if r12 { &subclasses[0] } else { subclasses.get(3).unwrap_or(&empty) };
         load_group(&mut entity.ns, &def.text_mapping, source, r12, true)?;
     }
+    Ok(())
+}
+
+const MLINE_HAS_VERTICES: i64 = 1;
+
+fn vec3_of(item: &CompiledItem) -> Res<[f64; 3]> {
+    let CompiledItem::Vertex(v) = item else { return Err(PyErr::Unsupported) };
+    let at = |i: usize| v.coords.get(i).copied().unwrap_or(0.0);
+    Ok([at(0), at(1), at(2)])
+}
+
+/// `MLine.load_dxf_attribs` and `MLineVertex.load`.
+fn load_mline(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
+    let (subclasses, r12) = load_acdb_entity(version, tags, entity)?;
+    let source: &[CompiledItem] = if r12 { &subclasses[0] } else { subclasses.get(2).map_or(&[], |s| s.as_slice()) };
+    let rest = load_group(&mut entity.ns, &def.mapping, source, r12, false)?;
+
+    let mut vertices: Vec<MlineVertex> = Vec::new();
+    let mut line_params: Vec<f64> = Vec::new();
+    let mut line_count = 0i64;
+    let mut fill_params: Vec<f64> = Vec::new();
+    let mut fill_count = 0i64;
+    for item in &rest {
+        let code = code_of(item);
+        if code == 11 {
+            vertices.push(MlineVertex { location: vec3_of(item)?, ..MlineVertex::default() });
+            line_params = Vec::new();
+            line_count = 0;
+            fill_params = Vec::new();
+            fill_count = 0;
+            continue;
+        }
+        let Some(vertex) = vertices.last_mut() else { continue };
+        match code {
+            12 => vertex.line_direction = vec3_of(item)?,
+            13 => vertex.miter_direction = vec3_of(item)?,
+            74 => {
+                line_count = int_item(item)?;
+                if line_count == 0 {
+                    vertex.line_params.push(Vec::new());
+                } else {
+                    line_params = Vec::new();
+                }
+            }
+            41 => {
+                line_params.push(number_of(item)?);
+                line_count -= 1;
+                if line_count == 0 {
+                    vertex.line_params.push(std::mem::take(&mut line_params));
+                }
+            }
+            75 => {
+                fill_count = int_item(item)?;
+                if fill_count == 0 {
+                    vertex.fill_params.push(Vec::new());
+                } else {
+                    fill_params = Vec::new();
+                }
+            }
+            42 => {
+                fill_params.push(number_of(item)?);
+                fill_count -= 1;
+                if fill_count == 0 {
+                    vertex.fill_params.push(fill_params.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    extra.mline = vertices;
     Ok(())
 }
 
@@ -1282,6 +1356,14 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
     if dxftype == "LEADER" && db.records[id].extra.vertices.len() < 2 {
         return Ok(());
     }
+    if dxftype == "MLINE" {
+        if db.records[id].extra.mline.len() < 2 {
+            return Ok(());
+        }
+        let ns = &mut db.records[id].entity.ns;
+        let flags = ns.get("flags", json!(0)).map_err(ns_err)?.as_i64().ok_or(PyErr::Unsupported)?;
+        ns.set("flags", json!(flags | MLINE_HAS_VERTICES)).map_err(ns_err)?;
+    }
     if dxftype == "MESH" {
         let empty = db.records[id].extra.mesh.as_ref().map_or(true, |m| m.vertices.is_empty() || m.faces.is_empty());
         if empty {
@@ -1549,6 +1631,36 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                 for [x, y] in &db.records[id].extra.boundary {
                     line(out, 11, &py_float_repr(*x));
                     line(out, 21, &py_float_repr(*y));
+                }
+            }
+            "MLINE" => {
+                write_events(ns, &graphic_prefix(slot), version, out)?;
+                line(out, 100, "AcDbMline");
+                write_names(ns, &names(&["style_name", "style_handle", "scale_factor", "justification", "flags"]), version, out)?;
+                let vertices = &db.records[id].extra.mline;
+                line(out, 72, &vertices.len().to_string());
+                write_names(ns, &names(&["style_element_count"]), version, out)?;
+                let write_vertex = |out: &mut String, code: i32, v: &[f64; 3]| {
+                    for (i, value) in v.iter().enumerate() {
+                        line(out, code + 10 * i as i32, &py_float_repr(*value));
+                    }
+                };
+                write_vertex(out, 10, &vertices[0].location);
+                write_names(ns, &names(&["extrusion"]), version, out)?;
+                for vertex in vertices {
+                    write_vertex(out, 11, &vertex.location);
+                    write_vertex(out, 12, &vertex.line_direction);
+                    write_vertex(out, 13, &vertex.miter_direction);
+                    for (line_params, fill_params) in vertex.line_params.iter().zip(&vertex.fill_params) {
+                        line(out, 74, &line_params.len().to_string());
+                        for p in line_params {
+                            line(out, 41, &py_float_repr(*p));
+                        }
+                        line(out, 75, &fill_params.len().to_string());
+                        for p in fill_params {
+                            line(out, 42, &py_float_repr(*p));
+                        }
+                    }
                 }
             }
             "OLE2FRAME" | "ACAD_PROXY_ENTITY" => {

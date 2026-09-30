@@ -201,6 +201,12 @@ fn entity_view(tables: &TablesSection, id: Id) -> Res<Value> {
                 None => Value::Null,
             };
         }
+        "MLINE" => {
+            out["mline"] = json!(extra.mline.iter().map(|v| json!({
+                "location": v.location, "direction": v.line_direction, "miter": v.miter_direction,
+                "line": v.line_params, "fill": v.fill_params,
+            })).collect::<Vec<_>>());
+        }
         "LEADER" => out["vertices"] = json!(extra.vertices),
         "MESH" => {
             let data = extra.mesh.clone().unwrap_or_default();

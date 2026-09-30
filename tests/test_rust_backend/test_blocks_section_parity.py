@@ -188,6 +188,16 @@ def entity_view(e) -> dict:
     elif e.dxftype() in ("OLE2FRAME", "ACAD_PROXY_ENTITY"):
         raw = e.acdb_ole2frame if e.dxftype() == "OLE2FRAME" else e.acdb_proxy_entity
         out["raw"] = None if raw is None else freeze_tags(raw)
+    elif e.dxftype() == "MLINE":
+        out["mline"] = [
+            {
+                "location": [float(x) for x in v.location], "direction": [float(x) for x in v.line_direction],
+                "miter": [float(x) for x in v.miter_direction],
+                "line": [[float(x) for x in p] for p in v.line_params],
+                "fill": [[float(x) for x in p] for p in v.fill_params],
+            }
+            for v in e.vertices
+        ]
     elif e.dxftype() == "LEADER":
         out["vertices"] = [[float(x) for x in v] for v in e.vertices]
     elif e.dxftype() == "MESH":
@@ -763,6 +773,9 @@ SPLINE_NULL_TANGENT = ent("SPLINE", ("AcDbSpline", [(70, 0), (71, 2), (12, 0.0),
 SPLINE_2D = ent("SPLINE", ("AcDbSpline", [(70, 0), (71, 1), (10, 1.0), (20, 2.0), (10, 3.0), (20, 4.0), (11, 5.0), (21, 6.0)]))
 SPLINE_EMPTY = ent("SPLINE", ("AcDbSpline", []))
 SPLINE_NOSUB = ent("SPLINE")
+MLINE_HEAD = [(2, "Standard"), (340, "AB"), (40, 2.0), (70, 1), (71, 3), (72, 2), (73, 2), (10, 0.0), (20, 0.0), (30, 0.0), (210, 0.0), (220, 0.0), (230, 1.0)]
+MLINE_V1 = [(11, 0.0), (21, 0.0), (31, 0.0), (12, 1.0), (22, 0.0), (32, 0.0), (13, 0.0), (23, 1.0), (33, 0.0), (74, 3), (41, 0.5), (41, 0.0), (41, 1.0), (75, 0), (74, 2), (41, -0.5), (41, 0.25), (75, 2), (42, 1.0), (42, 2.0)]
+MLINE_V2 = [(11, 5.0), (21, 0.0), (31, 0.0), (12, 1.0), (22, 0.0), (32, 0.0), (13, 0.0), (23, 1.0), (33, 0.0), (74, 0), (75, 0), (74, 0), (75, 0)]
 OLE_SUB = [(70, 2), (3, "Excel"), (10, 0.0), (20, 0.0), (30, 0.0), (11, 4.0), (21, 3.0), (31, 0.0), (71, 1), (72, 0), (90, 6), (310, "010203"), (310, "FF"), (1, "OLE_END")]
 UNDERLAY_SUB = [(340, "AB"), (10, 1.0), (20, 2.0), (30, 3.0), (41, 2.0), (42, 3.0), (43, 4.0), (50, 15.0), (210, 0.0), (220, 0.0), (230, 1.0), (280, 11), (281, 50), (282, 20)]
 UNDERLAY_PATH = [(11, 0.0), (21, 0.0), (11, 5.0), (21, 0.0), (11, 5.0), (21, 5.0)]
@@ -903,6 +916,15 @@ SINGLE = {
     "WIPEOUT-poly": [WIPEOUT_POLY],
     "WIPEOUT-no-path": [WIPEOUT_NO_PATH],
     "SPLINE": [SPLINE],
+    "MLINE": [ent("MLINE", ("AcDbMline", [*MLINE_HEAD, *MLINE_V1, *MLINE_V2]))],
+    "MLINE-one-vertex": [ent("MLINE", ("AcDbMline", [*MLINE_HEAD, *MLINE_V1]))],
+    "MLINE-no-vertex": [ent("MLINE", ("AcDbMline", MLINE_HEAD))],
+    "MLINE-2d": [ent("MLINE", ("AcDbMline", [(70, 2), (11, 0.0), (21, 1.0), (11, 2.0), (21, 3.0), (12, 1.0), (22, 0.0)]))],
+    "MLINE-odd-params": [ent("MLINE", ("AcDbMline", [(11, 0.0), (21, 0.0), (31, 0.0), (41, 1.0), (75, 1), (42, 1.0), (42, 2.0), (74, 2), (41, 1.0), (11, 1.0), (21, 1.0), (31, 0.0)]))],
+    "MLINE-leading-junk": [ent("MLINE", ("AcDbMline", [(74, 1), (41, 1.0), (75, 1), (42, 1.0), *MLINE_V1, *MLINE_V2]))],
+    "MLINE-bad-values": [ent("MLINE", ("AcDbMline", [(40, 0.0), (70, 9), (210, 0.0), (220, 0.0), (230, 0.0), *MLINE_V1, *MLINE_V2]))],
+    "MLINE-empty": [ent("MLINE", ("AcDbMline", []))],
+    "MLINE-nosub": [ent("MLINE")],
     "OLE2FRAME": [ent("OLE2FRAME", ("AcDbOle2Frame", OLE_SUB))],
     "OLE2FRAME-nodata": [ent("OLE2FRAME", ("AcDbOle2Frame", [(70, 2), (3, "Excel"), (10, 0.0), (20, 0.0), (30, 0.0), (11, 4.0), (21, 3.0), (31, 0.0), (90, 6), (1, "OLE_END")]))],
     "OLE2FRAME-empty": [ent("OLE2FRAME", ("AcDbOle2Frame", []))],

@@ -162,6 +162,28 @@ pub enum Kind {
     Object,
 }
 
+/// `MLineVertex`: geometry and line/fill parametrization of one MLINE vertex.
+#[derive(Debug, Clone)]
+pub struct MlineVertex {
+    pub location: [f64; 3],
+    pub line_direction: [f64; 3],
+    pub miter_direction: [f64; 3],
+    pub line_params: Vec<Vec<f64>>,
+    pub fill_params: Vec<Vec<f64>>,
+}
+
+impl Default for MlineVertex {
+    fn default() -> Self {
+        Self {
+            location: [0.0; 3],
+            line_direction: [1.0, 0.0, 0.0],
+            miter_direction: [0.0, 1.0, 0.0],
+            line_params: Vec::new(),
+            fill_params: Vec::new(),
+        }
+    }
+}
+
 /// Links between records that Python keeps as object references.
 #[derive(Debug, Clone, Default)]
 pub struct Extra {
@@ -189,6 +211,8 @@ pub struct Extra {
     pub vertices: Vec<Vec<f64>>,
     /// OLE2FRAME, ACAD_PROXY_ENTITY: the tags of subclass 2 as they are.
     pub raw: Option<Vec<dxf_codec::text::CompiledItem>>,
+    /// MLINE vertices.
+    pub mline: Vec<MlineVertex>,
     /// MESH data.
     pub mesh: Option<MeshData>,
     /// MTEXT: the content (`MText.text`), stored with escaped line endings.
