@@ -220,6 +220,8 @@ pub struct Extra {
     pub mesh: Option<MeshData>,
     /// MTEXT: the content (`MText.text`), stored with escaped line endings.
     pub text: Option<String>,
+    /// MTEXT: the column definition of an embedded object.
+    pub columns: Option<MColumns>,
     /// ATTRIB/ATTDEF: the `AcDbXrecord` subclass tags.
     pub xrecord: Option<Vec<CompiledItem>>,
     /// ATTRIB/ATTDEF: the embedded MTEXT object.
@@ -272,6 +274,21 @@ pub enum Obj {
     Group(Vec<String>),
     /// `SpatialFilter` boundary and the first 12 values of both matrices.
     Spatial { vertices: Vec<[f64; 2]>, inverse: [f64; 12], transform: [f64; 12] },
+}
+
+/// `MTextColumns` of an MTEXT loaded from an embedded object (R2018).
+#[derive(Debug, Clone, Default)]
+pub struct MColumns {
+    pub column_type: i64,
+    pub count: i64,
+    pub auto_height: bool,
+    pub reversed_column_flow: bool,
+    pub defined_height: f64,
+    pub width: f64,
+    pub gutter_width: f64,
+    pub total_width: f64,
+    pub total_height: f64,
+    pub heights: Vec<f64>,
 }
 
 /// `EmbeddedMText`: the AcDbMText attributes and the content.

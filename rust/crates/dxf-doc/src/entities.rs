@@ -5,7 +5,7 @@
 //! as `Unsupported`.
 
 use crate::hatch::Hatch;
-use crate::entitydb::{ns_err, Embedded, MlineVertex, EntityDb, Extra, Id, Kind, Obj, Record, Res};
+use crate::entitydb::{MColumns, ns_err, Embedded, MlineVertex, EntityDb, Extra, Id, Kind, Obj, Record, Res};
 use crate::pyval::PyErr;
 use crate::tables::{
     code_of, extract_xdict, finish_appdata, first_tag_type, is_truthy, line, load_record, py_err, sorted_reactors,
@@ -1148,6 +1148,105 @@ fn load_gfx2(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity) 
     Ok(())
 }
 
+fn item_f64(item: &CompiledItem) -> Res<f64> {
+    match item {
+        CompiledItem::Tag(t) => match t.value {
+            TagValue::Float(f) => Ok(f),
+            TagValue::Int(i) => Ok(i as f64),
+            _ => Err(PyErr::Unsupported),
+        },
+        _ => Err(PyErr::Unsupported),
+    }
+}
+
+fn item_i64(item: &CompiledItem) -> Res<i64> {
+    match item {
+        CompiledItem::Tag(dxf_codec::tag::DxfTag { value: TagValue::Int(i), .. }) => Ok(*i),
+        _ => Err(PyErr::Unsupported),
+    }
+}
+
+/// `load_columns_from_embedded_object`.
+fn load_embedded_columns(ns: &mut Namespace, object: &[CompiledItem]) -> Res<MColumns> {
+    let mut cols = MColumns { column_type: 1, count: 1, ..MColumns::default() };
+    let insert_set = ns.get("insert", Value::Null).map_err(ns_err)? != Value::Null;
+    let direction_set = ns.get("text_direction", Value::Null).map_err(ns_err)? != Value::Null;
+    let width_set = ns.get("width", Value::Null).map_err(ns_err)? != Value::Null;
+    for item in object {
+        match (code_of(item), item) {
+            (10, CompiledItem::Vertex(v)) if !direction_set => {
+                let c = |i: usize| v.coords.get(i).copied().unwrap_or(0.0);
+                ns.set("text_direction", json!([c(0), c(1), c(2)])).map_err(ns_err)?;
+                ns.discard("rotation");
+            }
+            (11, CompiledItem::Vertex(v)) if !insert_set => {
+                let c = |i: usize| v.coords.get(i).copied().unwrap_or(0.0);
+                ns.set("insert", json!([c(0), c(1), c(2)])).map_err(ns_err)?;
+            }
+            (40, _) if !width_set => ns.set("width", json!(item_f64(item)?)).map_err(ns_err)?,
+            (41, _) => {
+                cols.defined_height = item_f64(item)?;
+                ns.set("defined_height", json!(cols.defined_height)).map_err(ns_err)?;
+            }
+            (42, _) => cols.total_width = item_f64(item)?,
+            (43, _) => cols.total_height = item_f64(item)?,
+            (44, _) => cols.width = item_f64(item)?,
+            (45, _) => cols.gutter_width = item_f64(item)?,
+            (71, _) => {
+                cols.column_type = item_i64(item)?;
+                if !(0..=2).contains(&cols.column_type) {
+                    return Err(PyErr::ValueError);
+                }
+            }
+            (72, _) => cols.count = item_i64(item)?,
+            (73, _) => cols.auto_height = item_i64(item)? != 0,
+            (74, _) => cols.reversed_column_flow = item_i64(item)? != 0,
+            (46, _) => cols.heights.push(item_f64(item)?),
+            _ => {}
+        }
+    }
+    if cols.count == 0 {
+        if !cols.heights.is_empty() {
+            cols.count = cols.heights.len() as i64;
+        } else if cols.total_width > 0.0 {
+            let wg = (cols.width + cols.gutter_width).abs();
+            if wg > 1e-6 {
+                cols.count = ((cols.total_width + cols.gutter_width) / wg).round_ties_even() as i64;
+            }
+        }
+    }
+    Ok(cols)
+}
+
+/// `MText.export_embedded_object`.
+fn write_embedded_columns(ns: &Namespace, cols: &MColumns, out: &mut String) -> Res<()> {
+    line(out, EMBEDDED_OBJ_MARKER, "Embedded Object");
+    line(out, 70, "1");
+    for (code, key) in [(10, "text_direction"), (11, "insert")] {
+        let Value::Array(point) = ns.attr(key).map_err(ns_err)? else {
+            return Err(PyErr::Unsupported);
+        };
+        for (i, c) in point.iter().enumerate() {
+            line(out, code + 10 * i as i32, &py_float_repr(c.as_f64().ok_or(PyErr::Unsupported)?));
+        }
+    }
+    line(out, 40, &value_text(&ns.attr("width").map_err(ns_err)?)?);
+    line(out, 41, &py_float_repr(cols.defined_height));
+    line(out, 42, &py_float_repr(cols.total_width));
+    line(out, 43, &py_float_repr(cols.total_height));
+    line(out, 71, &cols.column_type.to_string());
+    let count = if cols.column_type == 2 && cols.auto_height { 0 } else { cols.count };
+    line(out, 72, &count.to_string());
+    line(out, 44, &py_float_repr(cols.width));
+    line(out, 45, &py_float_repr(cols.gutter_width));
+    line(out, 73, &(cols.auto_height as i32).to_string());
+    line(out, 74, &(cols.reversed_column_flow as i32).to_string());
+    for h in &cols.heights {
+        line(out, 46, &py_float_repr(*h));
+    }
+    Ok(())
+}
+
 /// Loader of the types using the full `DXFGraphic.load_dxf_attribs`.
 fn load_graphic(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
     let (subclasses, r12) = load_acdb_entity(version, tags, entity)?;
@@ -1172,8 +1271,7 @@ fn load_graphic(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entit
             }
             parts.push(tail);
             extra.text = Some(parts.concat().replace('\r', "").replace('\n', "\\P"));
-            let embedded = tags.embedded.as_ref().is_some_and(|e| !e.is_empty());
-            if embedded || entity.xdata.iter().any(|(appid, _)| appid == MTEXT_COLUMN_APPID) {
+            if entity.xdata.iter().any(|(appid, _)| appid == MTEXT_COLUMN_APPID) {
                 return Err(PyErr::Unsupported);
             }
             rest
@@ -1181,6 +1279,11 @@ fn load_graphic(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entit
     };
     let source: &[CompiledItem] = if r12 { &subclasses[0] } else { &own };
     load_group(&mut entity.ns, &def.mapping, source, r12, true)?;
+    if def.dxftype == "MTEXT" {
+        if let Some(object) = tags.embedded.as_ref().and_then(|e| e.first()).filter(|o| !o.is_empty()) {
+            extra.columns = Some(load_embedded_columns(&mut entity.ns, object)?);
+        }
+    }
     Ok(())
 }
 
@@ -1929,6 +2032,12 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                     "bg_fill_transparency",
                 ]);
                 write_names(ns, &rest, version, out)?;
+                if let Some(cols) = db.records[id].extra.columns.as_ref().filter(|c| c.column_type != 0) {
+                    if version < DXF2018 {
+                        return Err(PyErr::Unsupported);
+                    }
+                    write_embedded_columns(ns, cols, out)?;
+                }
             }
             "MPOLYGON" => {
                 write_events(ns, &graphic_prefix(slot), version, out)?;
