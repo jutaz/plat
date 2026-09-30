@@ -1,0 +1,1606 @@
+{
+ "registered": [
+  "3DFACE",
+  "3DSOLID",
+  "ACAD_PROXY_ENTITY",
+  "ACAD_TABLE",
+  "ACDBDICTIONARYWDFLT",
+  "ACDBPLACEHOLDER",
+  "APPID",
+  "ARC",
+  "ARC_DIMENSION",
+  "ATTDEF",
+  "ATTRIB",
+  "BLOCK",
+  "BLOCK_RECORD",
+  "BODY",
+  "CIRCLE",
+  "CLASS",
+  "DGNDEFINITION",
+  "DGNUNDERLAY",
+  "DICTIONARY",
+  "DICTIONARYVAR",
+  "DIMENSION",
+  "DIMSTYLE",
+  "DWFDEFINITION",
+  "DWFUNDERLAY",
+  "ELLIPSE",
+  "ENDBLK",
+  "EXTRUDEDSURFACE",
+  "FIELDLIST",
+  "GEODATA",
+  "GROUP",
+  "HATCH",
+  "HELIX",
+  "IDBUFFER",
+  "IMAGE",
+  "IMAGEDEF",
+  "IMAGEDEF_REACTOR",
+  "INSERT",
+  "LARGE_RADIAL_DIMENSION",
+  "LAYER",
+  "LAYER_FILTER",
+  "LAYOUT",
+  "LEADER",
+  "LIGHT",
+  "LINE",
+  "LOFTEDSURFACE",
+  "LTYPE",
+  "LWPOLYLINE",
+  "MATERIAL",
+  "MESH",
+  "MLEADER",
+  "MLEADERSTYLE",
+  "MLINE",
+  "MLINESTYLE",
+  "MPOLYGON",
+  "MTEXT",
+  "MULTILEADER",
+  "OLE2FRAME",
+  "PDFDEFINITION",
+  "PDFREFERENCE",
+  "PDFUNDERLAY",
+  "PLOTSETTINGS",
+  "POINT",
+  "POLYLINE",
+  "RASTERVARIABLES",
+  "RAY",
+  "REGION",
+  "REVOLVEDSURFACE",
+  "SEQEND",
+  "SHAPE",
+  "SOLID",
+  "SORTENTSTABLE",
+  "SPATIAL_FILTER",
+  "SPLINE",
+  "STYLE",
+  "SUN",
+  "SURFACE",
+  "SWEPTSURFACE",
+  "TABLE",
+  "TEXT",
+  "TOLERANCE",
+  "TRACE",
+  "UCS",
+  "VBA_PROJECT",
+  "VERTEX",
+  "VIEW",
+  "VIEWPORT",
+  "VISUALSTYLE",
+  "VPORT",
+  "WIPEOUT",
+  "WIPEOUTVARIABLES",
+  "XLINE",
+  "XRECORD"
+ ],
+ "entries": {
+  "ACDBPLACEHOLDER": {
+   "kind": "flat",
+   "schema": {
+    "handle": {
+     "code": 5,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "owner": {
+     "code": 330,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    }
+   },
+   "loads": [],
+   "min_version": "AC1015",
+   "export": {
+    "r12": [],
+    "r2000": [],
+    "r2007": []
+   }
+  },
+  "DICTIONARYVAR": {
+   "kind": "flat",
+   "schema": {
+    "handle": {
+     "code": 5,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "owner": {
+     "code": 330,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "schema": {
+     "code": 280,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "value": {
+     "code": 1,
+     "default": "",
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    }
+   },
+   "loads": [
+    [
+     1,
+     [
+      [
+       280,
+       "schema"
+      ],
+      [
+       1,
+       "value"
+      ]
+     ]
+    ]
+   ],
+   "min_version": "AC1015",
+   "export": {
+    "r12": [],
+    "r2000": [
+     [
+      "m",
+      "DictionaryVariables"
+     ],
+     [
+      "n",
+      [
+       "schema",
+       "value"
+      ]
+     ]
+    ],
+    "r2007": [
+     [
+      "m",
+      "DictionaryVariables"
+     ],
+     [
+      "n",
+      [
+       "schema",
+       "value"
+      ]
+     ]
+    ]
+   }
+  },
+  "RASTERVARIABLES": {
+   "kind": "flat",
+   "schema": {
+    "handle": {
+     "code": 5,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "owner": {
+     "code": 330,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "class_version": {
+     "code": 90,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "frame": {
+     "code": 70,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": "is_integer_bool",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "quality": {
+     "code": 71,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": "is_integer_bool",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "units": {
+     "code": 72,
+     "default": 3,
+     "optional": false,
+     "xtype": null,
+     "validator": "intrange:0:9",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    }
+   },
+   "loads": [
+    [
+     1,
+     [
+      [
+       90,
+       "class_version"
+      ],
+      [
+       70,
+       "frame"
+      ],
+      [
+       71,
+       "quality"
+      ],
+      [
+       72,
+       "units"
+      ]
+     ]
+    ]
+   ],
+   "min_version": "AC1015",
+   "export": {
+    "r12": [],
+    "r2000": [
+     [
+      "m",
+      "AcDbRasterVariables"
+     ],
+     [
+      "n",
+      [
+       "class_version",
+       "frame",
+       "quality",
+       "units"
+      ]
+     ]
+    ],
+    "r2007": [
+     [
+      "m",
+      "AcDbRasterVariables"
+     ],
+     [
+      "n",
+      [
+       "class_version",
+       "frame",
+       "quality",
+       "units"
+      ]
+     ]
+    ]
+   }
+  },
+  "WIPEOUTVARIABLES": {
+   "kind": "flat",
+   "schema": {
+    "handle": {
+     "code": 5,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "owner": {
+     "code": 330,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "frame": {
+     "code": 70,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": "is_integer_bool",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    }
+   },
+   "loads": [
+    [
+     1,
+     [
+      [
+       70,
+       "frame"
+      ]
+     ]
+    ]
+   ],
+   "min_version": "AC1015",
+   "export": {
+    "r12": [],
+    "r2000": [
+     [
+      "m",
+      "AcDbWipeoutVariables"
+     ],
+     [
+      "n",
+      [
+       "frame"
+      ]
+     ]
+    ],
+    "r2007": [
+     [
+      "m",
+      "AcDbWipeoutVariables"
+     ],
+     [
+      "n",
+      [
+       "frame"
+      ]
+     ]
+    ]
+   }
+  },
+  "SUN": {
+   "kind": "flat",
+   "schema": {
+    "handle": {
+     "code": 5,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "owner": {
+     "code": 330,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "version": {
+     "code": 90,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "status": {
+     "code": 290,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": "is_integer_bool",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "color": {
+     "code": 63,
+     "default": 7,
+     "optional": false,
+     "xtype": null,
+     "validator": "is_valid_aci_color",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "true_color": {
+     "code": 421,
+     "default": 16777215,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "intensity": {
+     "code": 40,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "shadows": {
+     "code": 291,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": "is_integer_bool",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "julian_day": {
+     "code": 91,
+     "default": 2456922,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "time": {
+     "code": 92,
+     "default": 43200,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "daylight_savings_time": {
+     "code": 292,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": "is_integer_bool",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "shadow_type": {
+     "code": 70,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": "is_integer_bool",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "shadow_map_size": {
+     "code": 71,
+     "default": 256,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "shadow_softness": {
+     "code": 280,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    }
+   },
+   "loads": [
+    [
+     1,
+     [
+      [
+       90,
+       "version"
+      ],
+      [
+       290,
+       "status"
+      ],
+      [
+       63,
+       "color"
+      ],
+      [
+       421,
+       "true_color"
+      ],
+      [
+       40,
+       "intensity"
+      ],
+      [
+       291,
+       "shadows"
+      ],
+      [
+       91,
+       "julian_day"
+      ],
+      [
+       92,
+       "time"
+      ],
+      [
+       292,
+       "daylight_savings_time"
+      ],
+      [
+       70,
+       "shadow_type"
+      ],
+      [
+       71,
+       "shadow_map_size"
+      ],
+      [
+       280,
+       "shadow_softness"
+      ]
+     ]
+    ]
+   ],
+   "min_version": "AC1021",
+   "export": {
+    "r12": [],
+    "r2000": [],
+    "r2007": [
+     [
+      "m",
+      "AcDbSun"
+     ],
+     [
+      "n",
+      [
+       "version",
+       "status",
+       "color",
+       "true_color",
+       "intensity",
+       "shadows",
+       "julian_day",
+       "time",
+       "daylight_savings_time",
+       "shadow_type",
+       "shadow_map_size",
+       "shadow_softness"
+      ]
+     ]
+    ]
+   }
+  },
+  "MLEADERSTYLE": {
+   "kind": "flat",
+   "schema": {
+    "handle": {
+     "code": 5,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "owner": {
+     "code": 330,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "unknown1": {
+     "code": 179,
+     "default": 2,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "content_type": {
+     "code": 170,
+     "default": 2,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "draw_mleader_order_type": {
+     "code": 171,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "draw_leader_order_type": {
+     "code": 172,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "max_leader_segments_points": {
+     "code": 90,
+     "default": 2,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "first_segment_angle_constraint": {
+     "code": 40,
+     "default": 0.0,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "second_segment_angle_constraint": {
+     "code": 41,
+     "default": 0.0,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "leader_type": {
+     "code": 173,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "leader_line_color": {
+     "code": 91,
+     "default": -1056964608,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "leader_linetype_handle": {
+     "code": 340,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "leader_lineweight": {
+     "code": 92,
+     "default": -2,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "has_landing": {
+     "code": 290,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "landing_gap_size": {
+     "code": 42,
+     "default": 2.0,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "has_dogleg": {
+     "code": 291,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "dogleg_length": {
+     "code": 43,
+     "default": 8,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "name": {
+     "code": 3,
+     "default": "Standard",
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "arrow_head_handle": {
+     "code": 341,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "arrow_head_size": {
+     "code": 44,
+     "default": 4,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "default_text_content": {
+     "code": 300,
+     "default": "",
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "text_style_handle": {
+     "code": 342,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "text_left_attachment_type": {
+     "code": 174,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "text_angle_type": {
+     "code": 175,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "text_alignment_type": {
+     "code": 176,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "text_right_attachment_type": {
+     "code": 178,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "text_color": {
+     "code": 93,
+     "default": -1056964608,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "char_height": {
+     "code": 45,
+     "default": 4,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "has_text_frame": {
+     "code": 292,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "text_align_always_left": {
+     "code": 297,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "align_space": {
+     "code": 46,
+     "default": 4,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "has_block_scaling": {
+     "code": 293,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "block_record_handle": {
+     "code": 343,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "block_color": {
+     "code": 94,
+     "default": -1056964608,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "block_scale_x": {
+     "code": 47,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "block_scale_y": {
+     "code": 49,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "block_scale_z": {
+     "code": 140,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "has_block_rotation": {
+     "code": 294,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "block_rotation": {
+     "code": 141,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "block_connection_type": {
+     "code": 177,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "scale": {
+     "code": 142,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "overwrite_property_value": {
+     "code": 295,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "is_annotative": {
+     "code": 296,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "break_gap_size": {
+     "code": 143,
+     "default": 3.75,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "text_attachment_direction": {
+     "code": 271,
+     "default": 0,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "text_bottom_attachment_type": {
+     "code": 272,
+     "default": 9,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "text_top_attachment_type": {
+     "code": 273,
+     "default": 9,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "unknown2": {
+     "code": 298,
+     "default": null,
+     "optional": true,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    }
+   },
+   "loads": [
+    [
+     1,
+     [
+      [
+       179,
+       "unknown1"
+      ],
+      [
+       170,
+       "content_type"
+      ],
+      [
+       171,
+       "draw_mleader_order_type"
+      ],
+      [
+       172,
+       "draw_leader_order_type"
+      ],
+      [
+       90,
+       "max_leader_segments_points"
+      ],
+      [
+       40,
+       "first_segment_angle_constraint"
+      ],
+      [
+       41,
+       "second_segment_angle_constraint"
+      ],
+      [
+       173,
+       "leader_type"
+      ],
+      [
+       91,
+       "leader_line_color"
+      ],
+      [
+       340,
+       "leader_linetype_handle"
+      ],
+      [
+       92,
+       "leader_lineweight"
+      ],
+      [
+       290,
+       "has_landing"
+      ],
+      [
+       42,
+       "landing_gap_size"
+      ],
+      [
+       291,
+       "has_dogleg"
+      ],
+      [
+       43,
+       "dogleg_length"
+      ],
+      [
+       3,
+       "name"
+      ],
+      [
+       341,
+       "arrow_head_handle"
+      ],
+      [
+       44,
+       "arrow_head_size"
+      ],
+      [
+       300,
+       "default_text_content"
+      ],
+      [
+       342,
+       "text_style_handle"
+      ],
+      [
+       174,
+       "text_left_attachment_type"
+      ],
+      [
+       175,
+       "text_angle_type"
+      ],
+      [
+       176,
+       "text_alignment_type"
+      ],
+      [
+       178,
+       "text_right_attachment_type"
+      ],
+      [
+       93,
+       "text_color"
+      ],
+      [
+       45,
+       "char_height"
+      ],
+      [
+       292,
+       "has_text_frame"
+      ],
+      [
+       297,
+       "text_align_always_left"
+      ],
+      [
+       46,
+       "align_space"
+      ],
+      [
+       293,
+       "has_block_scaling"
+      ],
+      [
+       343,
+       "block_record_handle"
+      ],
+      [
+       94,
+       "block_color"
+      ],
+      [
+       47,
+       "block_scale_x"
+      ],
+      [
+       49,
+       "block_scale_y"
+      ],
+      [
+       140,
+       "block_scale_z"
+      ],
+      [
+       294,
+       "has_block_rotation"
+      ],
+      [
+       141,
+       "block_rotation"
+      ],
+      [
+       177,
+       "block_connection_type"
+      ],
+      [
+       142,
+       "scale"
+      ],
+      [
+       295,
+       "overwrite_property_value"
+      ],
+      [
+       296,
+       "is_annotative"
+      ],
+      [
+       143,
+       "break_gap_size"
+      ],
+      [
+       271,
+       "text_attachment_direction"
+      ],
+      [
+       272,
+       "text_bottom_attachment_type"
+      ],
+      [
+       273,
+       "text_top_attachment_type"
+      ],
+      [
+       298,
+       "unknown2"
+      ]
+     ]
+    ]
+   ],
+   "min_version": "AC1015",
+   "export": {
+    "r12": [],
+    "r2000": [
+     [
+      "m",
+      "AcDbMLeaderStyle"
+     ],
+     [
+      "n",
+      [
+       "unknown1",
+       "content_type",
+       "draw_mleader_order_type",
+       "draw_leader_order_type",
+       "max_leader_segments_points",
+       "first_segment_angle_constraint",
+       "second_segment_angle_constraint",
+       "leader_type",
+       "leader_line_color",
+       "leader_linetype_handle",
+       "leader_lineweight",
+       "has_landing",
+       "landing_gap_size",
+       "has_dogleg",
+       "dogleg_length",
+       "name",
+       "arrow_head_handle",
+       "arrow_head_size",
+       "default_text_content",
+       "text_style_handle",
+       "text_left_attachment_type",
+       "text_angle_type",
+       "text_alignment_type",
+       "text_right_attachment_type",
+       "text_color",
+       "char_height",
+       "has_text_frame",
+       "text_align_always_left",
+       "align_space",
+       "has_block_scaling",
+       "block_record_handle",
+       "block_color",
+       "block_scale_x",
+       "block_scale_y",
+       "block_scale_z",
+       "has_block_rotation",
+       "block_rotation",
+       "block_connection_type",
+       "scale",
+       "overwrite_property_value",
+       "is_annotative",
+       "break_gap_size",
+       "text_attachment_direction",
+       "text_bottom_attachment_type",
+       "text_top_attachment_type",
+       "unknown2"
+      ]
+     ]
+    ],
+    "r2007": [
+     [
+      "m",
+      "AcDbMLeaderStyle"
+     ],
+     [
+      "n",
+      [
+       "unknown1",
+       "content_type",
+       "draw_mleader_order_type",
+       "draw_leader_order_type",
+       "max_leader_segments_points",
+       "first_segment_angle_constraint",
+       "second_segment_angle_constraint",
+       "leader_type",
+       "leader_line_color",
+       "leader_linetype_handle",
+       "leader_lineweight",
+       "has_landing",
+       "landing_gap_size",
+       "has_dogleg",
+       "dogleg_length",
+       "name",
+       "arrow_head_handle",
+       "arrow_head_size",
+       "default_text_content",
+       "text_style_handle",
+       "text_left_attachment_type",
+       "text_angle_type",
+       "text_alignment_type",
+       "text_right_attachment_type",
+       "text_color",
+       "char_height",
+       "has_text_frame",
+       "text_align_always_left",
+       "align_space",
+       "has_block_scaling",
+       "block_record_handle",
+       "block_color",
+       "block_scale_x",
+       "block_scale_y",
+       "block_scale_z",
+       "has_block_rotation",
+       "block_rotation",
+       "block_connection_type",
+       "scale",
+       "overwrite_property_value",
+       "is_annotative",
+       "break_gap_size",
+       "text_attachment_direction",
+       "text_bottom_attachment_type",
+       "text_top_attachment_type",
+       "unknown2"
+      ]
+     ]
+    ]
+   }
+  },
+  "DICTIONARY": {
+   "kind": "dictionary",
+   "schema": {
+    "handle": {
+     "code": 5,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "owner": {
+     "code": 330,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "hard_owned": {
+     "code": 280,
+     "default": 0,
+     "optional": true,
+     "xtype": null,
+     "validator": "is_integer_bool",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "cloning": {
+     "code": 281,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": "intrange:0:6",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    }
+   },
+   "loads": [
+    [
+     1,
+     [
+      [
+       280,
+       "hard_owned"
+      ],
+      [
+       281,
+       "cloning"
+      ]
+     ]
+    ]
+   ],
+   "min_version": "AC1015",
+   "export": {
+    "r12": [],
+    "r2000": [
+     [
+      "m",
+      "AcDbDictionary"
+     ],
+     [
+      "n",
+      [
+       "hard_owned",
+       "cloning"
+      ]
+     ]
+    ],
+    "r2007": [
+     [
+      "m",
+      "AcDbDictionary"
+     ],
+     [
+      "n",
+      [
+       "hard_owned",
+       "cloning"
+      ]
+     ]
+    ]
+   }
+  },
+  "ACDBDICTIONARYWDFLT": {
+   "kind": "dictionary",
+   "schema": {
+    "handle": {
+     "code": 5,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "owner": {
+     "code": 330,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "hard_owned": {
+     "code": 280,
+     "default": 0,
+     "optional": true,
+     "xtype": null,
+     "validator": "is_integer_bool",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "cloning": {
+     "code": 281,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": "intrange:0:6",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    },
+    "default": {
+     "code": 340,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    }
+   },
+   "loads": [
+    [
+     1,
+     [
+      [
+       280,
+       "hard_owned"
+      ],
+      [
+       281,
+       "cloning"
+      ]
+     ]
+    ],
+    [
+     2,
+     [
+      [
+       340,
+       "default"
+      ]
+     ]
+    ]
+   ],
+   "min_version": "AC1015",
+   "export": {
+    "r12": [],
+    "r2000": [
+     [
+      "m",
+      "AcDbDictionary"
+     ],
+     [
+      "n",
+      [
+       "hard_owned",
+       "cloning"
+      ]
+     ],
+     [
+      "m",
+      "AcDbDictionaryWithDefault"
+     ],
+     [
+      "n",
+      [
+       "default"
+      ]
+     ]
+    ],
+    "r2007": [
+     [
+      "m",
+      "AcDbDictionary"
+     ],
+     [
+      "n",
+      [
+       "hard_owned",
+       "cloning"
+      ]
+     ],
+     [
+      "m",
+      "AcDbDictionaryWithDefault"
+     ],
+     [
+      "n",
+      [
+       "default"
+      ]
+     ]
+    ]
+   }
+  },
+  "XRECORD": {
+   "kind": "xrecord",
+   "schema": {
+    "handle": {
+     "code": 5,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "owner": {
+     "code": 330,
+     "default": null,
+     "optional": false,
+     "xtype": null,
+     "validator": null,
+     "fixer": null,
+     "dxfversion": "AC1009"
+    },
+    "cloning": {
+     "code": 280,
+     "default": 1,
+     "optional": false,
+     "xtype": null,
+     "validator": "intrange:0:6",
+     "fixer": "default",
+     "dxfversion": "AC1009"
+    }
+   },
+   "loads": [],
+   "min_version": "AC1015",
+   "export": null
+  }
+ }
+}

@@ -102,11 +102,11 @@ const VSF_GRID_MODE: i64 = 0x200;
 const VSF_ISOMETRIC_SNAP_STYLE: i64 = 0x400;
 const VSF_HIDE_PLOT_MODE: i64 = 0x800;
 
-fn strings(v: &Value) -> Vec<String> {
+pub(crate) fn strings(v: &Value) -> Vec<String> {
     v.as_array().expect("string list").iter().map(|s| s.as_str().expect("string").to_string()).collect()
 }
 
-fn events(v: &Value) -> Option<Vec<Ev>> {
+pub(crate) fn events(v: &Value) -> Option<Vec<Ev>> {
     let list = v.as_array()?;
     Some(
         list.iter()
@@ -118,7 +118,7 @@ fn events(v: &Value) -> Option<Vec<Ev>> {
     )
 }
 
-fn mapping_of(pairs: &Value) -> HashMap<i32, MappingEntry> {
+pub(crate) fn mapping_of(pairs: &Value) -> HashMap<i32, MappingEntry> {
     let mut mapping = HashMap::new();
     for pair in pairs.as_array().expect("mapping") {
         let code = pair[0].as_i64().expect("code") as i32;
@@ -175,7 +175,7 @@ fn is_graphic(dxftype: &str) -> bool {
     !matches!(dxftype, "BLOCK" | "ENDBLK")
 }
 
-fn slot(version: &str) -> usize {
+pub(crate) fn slot(version: &str) -> usize {
     if version == DXF12 {
         0
     } else if version < "AC1021" {
@@ -386,7 +386,7 @@ fn load_acdb_entity(version: &str, tags: &XTags, entity: &mut Entity) -> Res<(Ve
 }
 
 /// `SubclassProcessor.find_subclass`.
-fn find_subclass<'a>(subclasses: &'a [Vec<CompiledItem>], name: &str) -> Option<&'a Vec<CompiledItem>> {
+pub(crate) fn find_subclass<'a>(subclasses: &'a [Vec<CompiledItem>], name: &str) -> Option<&'a Vec<CompiledItem>> {
     subclasses.iter().find(|s| {
         matches!(s.first(), Some(CompiledItem::Tag(t)) if matches!(&t.value, TagValue::Str(v) if v == name))
     })
@@ -779,7 +779,7 @@ fn graphic_prefix(slot: usize) -> Vec<Ev> {
     prefix
 }
 
-fn write_events(ns: &Namespace, events: &[Ev], version: &str, out: &mut String) -> Res<()> {
+pub(crate) fn write_events(ns: &Namespace, events: &[Ev], version: &str, out: &mut String) -> Res<()> {
     for ev in events {
         match ev {
             Ev::Marker(marker) => line(out, 100, marker),
@@ -793,7 +793,7 @@ fn names(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
 }
 
-fn write_base(db: &EntityDb, id: Id, version: &str, out: &mut String) -> Res<()> {
+pub(crate) fn write_base(db: &EntityDb, id: Id, version: &str, out: &mut String) -> Res<()> {
     let record = &db.records[id];
     let entity = &record.entity;
     let ns = &entity.ns;
@@ -816,7 +816,12 @@ fn write_base(db: &EntityDb, id: Id, version: &str, out: &mut String) -> Res<()>
         }
         line(out, 102, "}");
     }
-    line(out, 330, &value_text(&ns.get("owner", json!("0")).map_err(ns_err)?)?);
+    // `DXFNamespace.get` falls back to the default for a `None` value too.
+    let owner = match ns.get("owner", json!("0")).map_err(ns_err)? {
+        Value::Null => json!("0"),
+        owner => owner,
+    };
+    line(out, 330, &value_text(&owner)?);
     Ok(())
 }
 
@@ -1299,7 +1304,7 @@ fn split_mtext(text: &str) -> Vec<String> {
 }
 
 /// XDATA is written at the end of the entity.
-fn write_tail(db: &EntityDb, id: Id, _version: &str, out: &mut String) -> Res<()> {
+pub(crate) fn write_tail(db: &EntityDb, id: Id, _version: &str, out: &mut String) -> Res<()> {
     for (_, group) in &db.records[id].entity.xdata {
         out.push_str(&write_items(group));
     }

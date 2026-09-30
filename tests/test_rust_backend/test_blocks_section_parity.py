@@ -33,6 +33,7 @@ from ezdxf.lldxf.tags import internal_tag_compiler
 from ezdxf.math import NULLVEC
 from ezdxf.sections.blocks import BlocksSection
 from ezdxf.sections.entities import EntitySection
+from ezdxf.sections.objects import ObjectsSection
 from ezdxf.sections.tables import TablesSection
 
 from ._bridge import REPO_ROOT, assert_parity
@@ -78,26 +79,30 @@ def build(spec: dict) -> BlocksSection:
         doc._create_required_block_records()
         doc.blocks = BlocksSection(doc)
         doc.entities = EntitySection(doc)
+        doc.objects = ObjectsSection(doc)
         return doc.blocks
     doc.is_loading = True
     if kind == "entities":
         tables = bind_texts(doc, spec["tables"])
         entities = bind_texts(doc, spec.get("entities"))
         blocks = bind_texts(doc, spec["blocks"])
+        objects = bind_texts(doc, spec.get("objects"))
     else:
         if kind == "text":
             sections = loader.load_dxf_structure(internal_tag_compiler(spec["text"]), ignore_missing_eof=True)
         else:
             assert kind == "file", kind
             sections = tag_lists_of_file(spec["path"])
-        raw = {name: sections.get(name) for name in ("TABLES", "ENTITIES", "BLOCKS")}
+        raw = {name: sections.get(name) for name in ("TABLES", "ENTITIES", "BLOCKS", "OBJECTS")}
         tables = None if raw["TABLES"] is None else bind_all(doc, [ExtendedTags(e) for e in raw["TABLES"]])
         entities = None if raw["ENTITIES"] is None or not spec.get("load_entities") else bind_all(doc, [ExtendedTags(e) for e in raw["ENTITIES"]])
         blocks = None if raw["BLOCKS"] is None else bind_all(doc, [ExtendedTags(e) for e in raw["BLOCKS"]])
+        objects = None if raw["OBJECTS"] is None or not spec.get("load_objects") else bind_all(doc, [ExtendedTags(e) for e in raw["OBJECTS"]])
     doc.tables = TablesSection(doc, tables)
     doc._create_required_block_records()
     doc.blocks = BlocksSection(doc, blocks)
     doc.entities = EntitySection(doc, entities)
+    doc.objects = ObjectsSection(doc, objects)
     return doc.blocks
 
 
@@ -234,9 +239,38 @@ def entities_text(blocks: BlocksSection, version: str) -> str:
     return stream.getvalue()
 
 
+def object_view(e) -> dict:
+    out = view(e)
+    name = type(e).__name__
+    if name in ("Dictionary", "DictionaryWithDefault"):
+        out["dict"] = [[k, v] for k, v in e._data.items()]
+        out["value_code"] = e._value_code
+    elif name == "XRecord":
+        out["payload"] = freeze_tags(e.tags)
+    elif name == "DXFTagStorage":
+        out["storage"] = [freeze_tags(t) for t in e.xtags.subclasses[1:]]
+        out["embedded"] = None if e.embedded_objects is None else [freeze_tags(t) for t in e.embedded_objects]
+    return out
+
+
+def objects_text(blocks: BlocksSection, version: str) -> str:
+    stream = io.StringIO()
+    blocks.doc.objects.export_dxf(TagWriter(stream, dxfversion=version))
+    return stream.getvalue()
+
+
 def do_step(blocks: BlocksSection, s: dict):
     op = s["op"]
     name = decode(s["name"]) if "name" in s else None
+    if op == "objects_export":
+        return objects_text(blocks, s["version"])
+    if op == "objects_digest":
+        text = objects_text(blocks, s["version"])
+        return [len(text), hashlib.sha256(text.encode("utf-8")).hexdigest()]
+    if op == "objects_len":
+        return len(blocks.doc.objects)
+    if op == "objects_state":
+        return [object_view(e) for e in blocks.doc.objects]
     if op == "entities_export":
         return entities_text(blocks, s["version"])
     if op == "entities_digest":

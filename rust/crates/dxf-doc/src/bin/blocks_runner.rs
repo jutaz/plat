@@ -12,6 +12,7 @@ use dxf_codec::xtags::XTags;
 use dxf_doc::blocks::BlocksSection;
 use dxf_doc::entities::{bind, load_any};
 use dxf_doc::entity_section::EntitySection;
+use dxf_doc::objects::{bind_object, load_object, object_view, ObjectsSection};
 use dxf_doc::entitydb::{EntityDb, Id, Res};
 use dxf_doc::pyval::{PyErr, PyVal};
 use dxf_doc::tables::{load_record, TablesSection, BLOCK_RECORD};
@@ -26,6 +27,7 @@ struct World {
     tables: TablesSection,
     blocks: BlocksSection,
     entities: EntitySection,
+    objects: ObjectsSection,
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -114,6 +116,17 @@ fn create_required(tables: &mut TablesSection) -> Res<()> {
     Ok(())
 }
 
+fn bind_objects(version: &str, db: &mut EntityDb, raw: Vec<Vec<CompiledItem>>) -> Res<Vec<Id>> {
+    let mut ids = Vec::new();
+    for t in &split_all(raw)? {
+        let record = load_object(version, t)?;
+        let id = db.push(record);
+        bind_object(db, id)?;
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
 fn texts(v: &Value) -> Res<Option<Vec<Vec<CompiledItem>>>> {
     let Some(list) = v.as_array() else {
         return Ok(None);
@@ -129,9 +142,9 @@ fn build(spec: &Value) -> Res<World> {
     let version = str_of(spec, "version");
     let mut db = EntityDb::new(str_of(spec, "seed"))?;
     let kind = str_of(spec, "kind");
-    let (raw_tables, raw_blocks, raw_entities) = match kind {
-        "new" => (None, None, None),
-        "entities" => (texts(&spec["tables"])?, texts(&spec["blocks"])?, texts(&spec["entities"])?),
+    let (raw_tables, raw_blocks, raw_entities, raw_objects) = match kind {
+        "new" => (None, None, None, None),
+        "entities" => (texts(&spec["tables"])?, texts(&spec["blocks"])?, texts(&spec["entities"])?, texts(&spec["objects"])?),
         "text" | "file" => {
             let sections = if kind == "text" {
                 sections_of_text(str_of(spec, "text"))?
@@ -142,6 +155,7 @@ fn build(spec: &Value) -> Res<World> {
                 section(&sections, "TABLES"),
                 section(&sections, "BLOCKS"),
                 section(&sections, "ENTITIES").filter(|_| spec["load_entities"].as_bool() == Some(true)),
+                section(&sections, "OBJECTS").filter(|_| spec["load_objects"].as_bool() == Some(true)),
             )
         }
         other => panic!("unknown init kind {other}"),
@@ -149,11 +163,13 @@ fn build(spec: &Value) -> Res<World> {
     let table_ids = raw_tables.map(|raw| bind_tables(version, &mut db, raw)).transpose()?;
     let entity_ids = raw_entities.map(|raw| bind_blocks(version, &mut db, raw)).transpose()?;
     let block_ids = raw_blocks.map(|raw| bind_blocks(version, &mut db, raw)).transpose()?;
+    let object_ids = raw_objects.map(|raw| bind_objects(version, &mut db, raw)).transpose()?;
+    let objects = ObjectsSection::new(&db, object_ids)?;
     let mut tables = TablesSection::new(version, db, table_ids)?;
     create_required(&mut tables)?;
     let blocks = BlocksSection::new(&mut tables, block_ids)?;
     let entities = EntitySection::new(&mut tables, entity_ids)?;
-    Ok(World { tables, blocks, entities })
+    Ok(World { tables, blocks, entities, objects })
 }
 
 // -- views --------------------------------------------------------------------
@@ -194,6 +210,14 @@ fn entity_view(tables: &TablesSection, id: Id) -> Res<Value> {
         }
         out["subs"] = Value::Array(subs);
         out["seqend"] = alive_view(tables, extra.seqend)?;
+    }
+    Ok(out)
+}
+
+fn object_entity_view(tables: &TablesSection, id: Id) -> Res<Value> {
+    let mut out = view::view(&tables.db, id)?;
+    if let (Value::Object(map), Value::Object(more)) = (&mut out, object_view(&tables.db, id)) {
+        map.extend(more);
     }
     Ok(out)
 }
@@ -268,6 +292,21 @@ fn do_step(world: &mut World, s: &Value) -> Res<Value> {
             let mut out = String::new();
             world.entities.export_dxf(&mut world.tables, str_of(s, "version"), &mut out)?;
             return Ok(if op == "entities_export" { json!(out) } else { digest(&out) });
+        }
+        "objects_export" | "objects_digest" => {
+            let mut out = String::new();
+            world.objects.export_dxf(&world.tables.db, str_of(s, "version"), &mut out)?;
+            return Ok(if op == "objects_export" { json!(out) } else { digest(&out) });
+        }
+        "objects_len" => return Ok(json!(world.objects.len())),
+        "objects_state" => {
+            let mut views = Vec::new();
+            for &id in world.objects.ids() {
+                if world.tables.db.records[id].entity.alive {
+                    views.push(object_entity_view(&world.tables, id)?);
+                }
+            }
+            return Ok(Value::Array(views));
         }
         "entities_len" => return Ok(json!(world.entities.len(&world.tables))),
         _ => {}

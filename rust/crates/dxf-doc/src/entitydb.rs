@@ -158,6 +158,8 @@ pub enum Kind {
     Foreign,
     /// Graphic entity (or BLOCK/ENDBLK) loaded through `entities`.
     Gfx,
+    /// DXF object of the OBJECTS section (typed or tag storage).
+    Object,
 }
 
 /// Links between records that Python keeps as object references.
@@ -185,6 +187,19 @@ pub struct Extra {
     pub frozen: Vec<String>,
     /// HATCH: boundary paths, pattern, gradient and seeds.
     pub hatch: Option<crate::hatch::Hatch>,
+    /// OBJECTS section: state of dictionaries, XRECORDs and tag storage.
+    pub obj: Option<Obj>,
+}
+
+/// State of an OBJECTS section entry beyond its namespace.
+#[derive(Debug, Clone)]
+pub enum Obj {
+    /// `Dictionary`: entries as (key, unresolved handle), the loaded value code.
+    Dict { entries: Vec<(String, String)>, value_code: i32 },
+    /// `XRecord.tags` after the cloning tag.
+    Xrecord(Vec<CompiledItem>),
+    /// `DXFTagStorage`: subclasses after the base class, embedded objects.
+    Storage { subclasses: Vec<Vec<CompiledItem>>, embedded: Option<Vec<Vec<CompiledItem>>> },
 }
 
 /// `EmbeddedMText`: the AcDbMText attributes and the content.
