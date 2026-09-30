@@ -53,6 +53,7 @@ pub enum ValidatorKind {
     IntRange06,
     IntRange05,
     IntRange03,
+    IntRange14,
     IntRange033,
     IntRangeDpi,
     IntRange09,
@@ -108,6 +109,7 @@ impl ValidatorKind {
             "intrange:0:4" => Some(Self::IntRange04),
             "intrange:0:5" => Some(Self::IntRange05),
             "intrange:0:3" => Some(Self::IntRange03),
+            "intrange:1:4" => Some(Self::IntRange14),
             "intrange:0:33" => Some(Self::IntRange033),
             "intrange:100:32768" => Some(Self::IntRangeDpi),
             "intrange:0:9" => Some(Self::IntRange09),
@@ -181,6 +183,7 @@ impl ValidatorKind {
             Self::IntRange05 => v::is_in_integer_range(value, 0, 5),
             // LAYOUT plot validators.
             Self::IntRange03 => v::is_in_integer_range(value, 0, 3),
+            Self::IntRange14 => v::is_in_integer_range(value, 1, 4),
             Self::IntRange033 => v::is_in_integer_range(value, 0, 33),
             Self::IntRangeDpi => v::is_in_integer_range(value, 100, 32768),
             // is_in_integer_range(0, 9) for RASTERVARIABLES units.

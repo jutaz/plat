@@ -747,6 +747,8 @@ RAY = ent("RAY", ("AcDbXline", [*P1, (11, 1.0), (21, 0.0), (31, 0.0)]), layer="R
 XLINE_NULL_VECTOR = ent("XLINE", ("AcDbXline", [*P1, (11, 0.0), (21, 0.0), (31, 0.0)]))
 XLINE_EMPTY = ent("XLINE", ("AcDbXline", []))
 XLINE_NOSUB = ent("XLINE")
+TOLERANCE = ent("TOLERANCE", ("AcDbFcf", [(3, "STD"), *P1, (1, "{\\Fgdt;j}%%v0.5"), (210, 0.0), (220, 0.0), (230, 1.0), (11, 1.0), (21, 0.0), (31, 0.0)]))
+LIGHT = ent("LIGHT", ("AcDbLight", [(90, 1), (1, "L1"), (70, 2), (290, 1), (291, 0), (40, 1.5), *P1, (11, 1.0), (21, 2.0), (31, 3.0), (72, 0), (292, 0), (41, 0.0), (42, 10.0), (50, 20.0), (51, 30.0), (293, 1), (73, 1), (91, 512), (280, 1)]))
 SPLINE_SUB = [(70, 8), (71, 3), (72, 8), (73, 4), (74, 2), (42, 1e-9), (12, 1.0), (22, 0.0), (32, 0.0), (13, 0.0), (23, 1.0), (33, 0.0)]
 SPLINE_DATA = [(40, float(k)) for k in (0, 0, 0, 0, 1, 1, 1, 1)] + [(41, 1.0)] * 4
 SPLINE_CP = [(10, 0.0), (20, 0.0), (30, 0.0), (10, 1.0), (20, 2.0), (30, 0.5), (10, 2.0), (20, 2.0), (30, 0.0), (10, 3.0), (20, 0.0), (30, 1.0)]
@@ -898,6 +900,12 @@ SINGLE = {
     "XLINE-null-vector": [XLINE_NULL_VECTOR],
     "XLINE-empty": [XLINE_EMPTY],
     "XLINE-nosub": [XLINE_NOSUB],
+    "TOLERANCE": [TOLERANCE],
+    "TOLERANCE-empty": [ent("TOLERANCE", ("AcDbFcf", []))],
+    "TOLERANCE-nosub": [ent("TOLERANCE")],
+    "LIGHT": [LIGHT],
+    "LIGHT-empty": [ent("LIGHT", ("AcDbLight", []))],
+    "LIGHT-nosub": [ent("LIGHT")],
     "HATCH-solid": [HATCH_SOLID],
     "HATCH-bulge": [HATCH_BULGE],
     "HATCH-3d": [HATCH_3D],

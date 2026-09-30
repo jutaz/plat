@@ -53,7 +53,7 @@ STATIC_TYPES = [
 
 # `fast_load_dxfattribs(dxf, mapping, subclass=2, recover=True)` after the
 # `DXFGraphic` loader, static export.
-GFX2_TYPES = ["XLINE", "RAY"]
+GFX2_TYPES = ["XLINE", "RAY", "TOLERANCE", "LIGHT"]
 
 # Simple loader entities with a state dependent export; the Rust port
 # implements their export by hand.
@@ -89,6 +89,8 @@ CLOSURE_VALIDATORS = {
     "shade_plot_mode": "intrange:0:4",
     "hatch_style": "intrange:0:3",
     "pattern_type": "intrange:0:3",
+    "type": "intrange:1:4",
+    "attenuation_type": "intrange:0:3",
 }
 
 CLOSURE_FIXERS = {
@@ -359,12 +361,20 @@ def export_entities() -> dict:
         "export": None,
     }
 
+    from ezdxf.entities import light, tolerance
+
+    gfx2_mappings = {
+        "XLINE": xline.acdb_xline_group_codes,
+        "RAY": xline.acdb_xline_group_codes,
+        "TOLERANCE": tolerance.acdb_tolerance_group_codes,
+        "LIGHT": light.acdb_light_group_codes,
+    }
     for dxftype in GFX2_TYPES:
         cls = factory.cls(dxftype)
         entries[dxftype] = {
             "loader": "gfx2",
             "schema": _schema(cls),
-            "mapping": _mapping_pairs(xline.acdb_xline_group_codes),
+            "mapping": _mapping_pairs(gfx2_mappings[dxftype]),
             "elevation": [],
             "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
             "export": _record_static(cls),
