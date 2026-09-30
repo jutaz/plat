@@ -594,6 +594,94 @@ fn run(case: &Value) -> Value {
         "circle" => run_circle(a),
         "box" => run_box(a),
         "bbox" => run_bbox(a),
+        "polyline" => geo((|| {
+            // Args: [[vertices, close, rel_tol], query, arg].
+            let spec = &a[0];
+            let p = dxf_math::polyline::Polyline::new(
+                vecs(&spec[0]), flag(spec.get(1), false), spec.get(2).map_or(1e-9, num),
+            );
+            Ok(match a[1].as_str().expect("query") {
+                "props" => json!([
+                    p.len(), p.length(), p.is_closed(),
+                    Value::Array(p.all_vertices().into_iter().map(v3j).collect()),
+                ]),
+                "data" => {
+                    let (d, prev, v) = p.data(a[2].as_i64().expect("index"))?;
+                    json!([d, prev, v3j(v)])
+                }
+                "index_at" => json!(p.index_at_public(num(&a[2]))),
+                "vertex_at" => v3j(p.vertex_at(num(&a[2]))?),
+                "divide" => Value::Array(p.divide(a[2].as_i64().expect("n"))?.into_iter().map(v3j).collect()),
+                "divide_by_length" => Value::Array(
+                    p.divide_by_length(num(&a[2][0]), flag(a[2].get(1), false))?.into_iter().map(v3j).collect(),
+                ),
+                q => panic!("polyline query {q}"),
+            })
+        })()),
+        "approx_param" => geo((|| {
+            // Args: [points, max_t, segments, query, arg].
+            let t = dxf_math::polyline::ApproxParamT::new(vecs(&a[0]), num(&a[1]), a[2].as_i64().expect("segments"))?;
+            Ok(match a[3].as_str().expect("query") {
+                "props" => json!([t.max_t_val(), t.step_val(), t.poly_len(), t.poly_count()]),
+                "param_t" => json!(t.param_t(num(&a[4]))?),
+                "distance" => json!(t.distance(num(&a[4]))?),
+                q => panic!("approx_param query {q}"),
+            })
+        })()),
+        "bezier_approx" => geo((|| {
+            // Args: [kind, defpoints, segments, max_t, query, arg];
+            // Bezier3P/4P point sampling through the ported Bezier.
+            let count = if a[0].as_str() == Some("bezier3p") { 3 } else { 4 };
+            let b = dxf_math::bezier::Bezier::new(&vecs(&a[1]), count)?;
+            // Oracle: ApproxParamT samples `curve.point(t)` itself (100
+            // points over [0, max_t] via np.linspace, endpoint-pinned);
+            // replicate linspace exactly (i*step can differ by 1 ulp).
+            let max_t = num(&a[3]);
+            let step = max_t / 100.0;
+            let mut pts: Vec<Vec3> = (0..100).map(|i| b.point(i as f64 * step)).collect::<Result<Vec<_>, _>>()?;
+            pts.push(b.point(max_t)?);
+            let t = dxf_math::polyline::ApproxParamT::new(pts, max_t, 100)?;
+            Ok(match a[4].as_str().expect("query") {
+                "props" => json!([t.max_t_val(), t.step_val(), t.poly_len(), t.poly_count()]),
+                "param_t" => json!(t.param_t(num(&a[5]))?),
+                "distance" => json!(t.distance(num(&a[5]))?),
+                q => panic!("bezier_approx query {q}"),
+            })
+        })()),
+        "bspline_approx" => geo((|| {
+            // Args: [spec, query, arg]; the tool samples the curve through
+            // its own `point()` (like ApproxParamT does) — 100 points over
+            // [0, max_t] via np.linspace replica (i*step, pinned end).
+            let s = &a[0];
+            let weights = if s[3].is_null() { None } else { Some(nums(&s[3])) };
+            let knots = if s[2].is_null() { None } else { Some(nums(&s[2])) };
+            let b = dxf_math::bspline::BSpline::new(vecs(&s[0]), s[1].as_i64().expect("order"), knots, weights)?;
+            let max_t = b.max_t()?;
+            let step = max_t / 100.0;
+            let mut pts: Vec<Vec3> = (0..100)
+                .map(|i| b.point(i as f64 * step))
+                .collect::<Result<Vec<_>, _>>()?;
+            pts.push(b.point(max_t)?);
+            let t = dxf_math::polyline::ApproxParamT::new(pts, max_t, 100)?;
+            Ok(match a[1].as_str().expect("query") {
+                "props" => json!([t.max_t_val(), t.step_val(), t.poly_len(), t.poly_count()]),
+                "param_t" => json!(t.param_t(num(&a[2]))?),
+                "distance" => json!(t.distance(num(&a[2]))?),
+                q => panic!("bspline_approx query {q}"),
+            })
+        })()),
+        "intersect2d" => {
+            let p1: Vec<(f64, f64)> = a[0].as_array().expect("p1").iter().map(|v| (num(&v[0]), num(&v[1]))).collect();
+            let p2: Vec<(f64, f64)> = a[1].as_array().expect("p2").iter().map(|v| (num(&v[0]), num(&v[1]))).collect();
+            json!(dxf_math::polyline::intersect_polylines_2d(&p1, &p2, a.get(2).map_or(1e-10, num))
+                .into_iter().map(|p| json!([p.0, p.1])).collect::<Vec<_>>())
+        }
+        "intersect3d" => {
+            let p1 = vecs(&a[0]);
+            let p2 = vecs(&a[1]);
+            json!(dxf_math::polyline::intersect_polylines_3d(&p1, &p2, a.get(2).map_or(1e-10, num))
+                .into_iter().map(v3j).collect::<Vec<_>>())
+        }
         "bspline_tools" => geo((|| {
             // Args vary per op; solved geometry is never compared exactly.
             Ok(match a[0].as_str().expect("op") {

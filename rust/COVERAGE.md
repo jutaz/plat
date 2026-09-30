@@ -179,7 +179,10 @@ Not shown to be non-portable; it is queued behind the API.
   (2D/3D points, `t ** n` via C `pow`; tuple-immutability is Python API
   surface and is not ported). The rest (banded matrix, linalg, plane, clipping, bspline,
   euler spiral (except 631 core), generic Bezier, rtree, dbscan, k-means,
-  earcut, ...) is **not ported**.
+  earcut, ...) is **not ported**. `test_construction_polyline_parity`
+  covers 651 (`ConstructionPolyline`), 652 (`ApproxParamT` over the ported
+  Bezier/BSpline samplers, incl. the non-normalized 652 twin) and 653
+  (2D/3D polyline intersections, order-insensitive compare);
 - `test_05_tools`: `test_acis_parity` covers the SAT text codec of
   `529_acis_sat`; 47 modules (fonts, text layout, mtext parser, xref, zoom,
   transparency, itertools, ...) are **not ported**.

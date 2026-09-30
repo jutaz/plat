@@ -393,7 +393,7 @@ impl Circle {
 }
 
 /// `np.linspace(start, stop, num)` for num >= 2.
-pub(crate) fn linspace(start: f64, stop: f64, num: i64) -> Vec<f64> {
+pub fn linspace(start: f64, stop: f64, num: i64) -> Vec<f64> {
     if num <= 1 {
         return vec![start; num.max(0) as usize];
     }
