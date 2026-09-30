@@ -152,6 +152,7 @@ Not shown to be non-portable; it is queued behind the API.
 - `test_06_math` (partial): `test_vec2_parity`, `test_vec3_parity`,
   `test_mat4_parity` cover 602/603/605; `test_bulge_parity` covers 601;
   `test_construct2d_parity` covers the pure-float parts of 600, 609, 662, 663
+  plus 606 (`convex_hull_2d`, incl. the `cx_set*` datasets)
   (`math_runner` bin in `dxf-math`); `test_construct_parity` covers 608, 613, 617
   and the mercator tools; `test_construct3d_parity` covers the vector-only part
   of 614 (incl. `BarycentricCoordinates`); `test_constructions_parity` covers 641, 642, 644, 646;
@@ -166,8 +167,8 @@ Not shown to be non-portable; it is queued behind the API.
   `test_bezier_parity`
   the Bezier3P/Bezier4P (3D) and cubic arc parts of 630/632 (Cython classes are
   the oracle). The rest (banded matrix, linalg, plane, clipping, bspline,
-  euler spiral, generic Bezier, rtree, dbscan, k-means, earcut, ...) is **not
-  ported**.
+  euler spiral (except 631 core), generic Bezier, rtree, dbscan, k-means,
+  earcut, ...) is **not ported**.
 - `test_05_tools`: `test_acis_parity` covers the SAT text codec of
   `529_acis_sat`; 47 modules (fonts, text layout, mtext parser, xref, zoom,
   transparency, itertools, ...) are **not ported**.

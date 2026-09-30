@@ -2,7 +2,8 @@
 # License: MIT License
 """Parity: `ezdxf.math.construct2d` + `xround` (mirrors `test_600_base.py`).
 
-Python is the oracle; exceptions are compared by name.
+Also covers `test_606_convexhull` via the `cx_set*` datasets. Python is the
+oracle; exceptions are compared by name.
 """
 
 from __future__ import annotations
@@ -17,6 +18,22 @@ from ._bridge import assert_parity
 
 PI = math.pi
 CASES: list[dict] = []
+
+
+def _load_606_datasets():
+    """Import the inline `cx_set*` point tables from `test_606_convexhull`."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parent.parent / "test_06_math" / "test_606_convexhull.py"
+    spec = importlib.util.spec_from_file_location("t606_convexhull", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return {name: module.import_asc_coords(__import__("io").StringIO(text)) for name, text in
+            (("cx_set1", module.cx_set1), ("cx_set2", module.cx_set2), ("cx_set3", module.cx_set3))}
+
+
+_T606 = _load_606_datasets()
 
 
 def case(fn: str, *args, tag: str = "") -> None:
@@ -75,6 +92,11 @@ case("convex_hull_2d", [(0, 0), (1, 1)])
 case("convex_hull_2d", [(0, 0), (0, 0), (1, 1), (1, 1)])
 case("convex_hull_2d", [(0, 0), (1, 1), (2, 2), (3, 3)])
 case("convex_hull_2d", [(rnd.uniform(-5, 5), rnd.uniform(-5, 5)) for _ in range(60)])
+case("convex_hull_2d", [])
+case("convex_hull_2d", [(0.0, 0.0), (0.0, 0.0)])
+case("convex_hull_2d", [(0.0, 0.0)] * 4)
+for _name in ("cx_set1", "cx_set2", "cx_set3"):
+    case("convex_hull_2d", list(_T606[_name].values()))
 case("closest_point", [0, 0, 0], [[3, 4, 0], [1, 1, 1], [-1, 0, 0]])
 case("closest_point", [0, 0, 0], [[1, 0, 0], [0, 1, 0]])
 case("closest_point", [0, 0, 0], [])
