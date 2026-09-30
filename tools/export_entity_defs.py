@@ -340,6 +340,17 @@ def export_entities() -> dict:
 
     from ezdxf.entities import helix, leader, underlay
 
+    for dxftype in ("OLE2FRAME", "ACAD_PROXY_ENTITY"):
+        cls = factory.cls(dxftype)
+        entries[dxftype] = {
+            "loader": "rawsub",
+            "schema": _schema(cls),
+            "mapping": [],
+            "elevation": [],
+            "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+            "export": None,
+        }
+
     for dxftype in UNDERLAY_TYPES:
         cls = factory.cls(dxftype)
         entries[dxftype] = {

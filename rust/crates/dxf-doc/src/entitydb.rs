@@ -187,6 +187,8 @@ pub struct Extra {
     pub binary_doc: bool,
     /// LEADER vertices as loaded (2 or 3 components).
     pub vertices: Vec<Vec<f64>>,
+    /// OLE2FRAME, ACAD_PROXY_ENTITY: the tags of subclass 2 as they are.
+    pub raw: Option<Vec<dxf_codec::text::CompiledItem>>,
     /// MESH data.
     pub mesh: Option<MeshData>,
     /// MTEXT: the content (`MText.text`), stored with escaped line endings.

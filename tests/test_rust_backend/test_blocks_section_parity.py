@@ -185,6 +185,9 @@ def entity_view(e) -> dict:
         out["embedded"] = None if e.embedded_objects is None else [freeze_tags(t) for t in e.embedded_objects]
     elif e.dxftype() in ("BODY", "REGION", "3DSOLID", "SURFACE"):
         out["sat"] = list(e.sat)
+    elif e.dxftype() in ("OLE2FRAME", "ACAD_PROXY_ENTITY"):
+        raw = e.acdb_ole2frame if e.dxftype() == "OLE2FRAME" else e.acdb_proxy_entity
+        out["raw"] = None if raw is None else freeze_tags(raw)
     elif e.dxftype() == "LEADER":
         out["vertices"] = [[float(x) for x in v] for v in e.vertices]
     elif e.dxftype() == "MESH":
@@ -760,6 +763,7 @@ SPLINE_NULL_TANGENT = ent("SPLINE", ("AcDbSpline", [(70, 0), (71, 2), (12, 0.0),
 SPLINE_2D = ent("SPLINE", ("AcDbSpline", [(70, 0), (71, 1), (10, 1.0), (20, 2.0), (10, 3.0), (20, 4.0), (11, 5.0), (21, 6.0)]))
 SPLINE_EMPTY = ent("SPLINE", ("AcDbSpline", []))
 SPLINE_NOSUB = ent("SPLINE")
+OLE_SUB = [(70, 2), (3, "Excel"), (10, 0.0), (20, 0.0), (30, 0.0), (11, 4.0), (21, 3.0), (31, 0.0), (71, 1), (72, 0), (90, 6), (310, "010203"), (310, "FF"), (1, "OLE_END")]
 UNDERLAY_SUB = [(340, "AB"), (10, 1.0), (20, 2.0), (30, 3.0), (41, 2.0), (42, 3.0), (43, 4.0), (50, 15.0), (210, 0.0), (220, 0.0), (230, 1.0), (280, 11), (281, 50), (282, 20)]
 UNDERLAY_PATH = [(11, 0.0), (21, 0.0), (11, 5.0), (21, 0.0), (11, 5.0), (21, 5.0)]
 LEADER_HEAD = [(3, "Standard"), (71, 1), (72, 0), (73, 3), (74, 1), (75, 0), (40, 2.5), (41, 4.0)]
@@ -899,6 +903,13 @@ SINGLE = {
     "WIPEOUT-poly": [WIPEOUT_POLY],
     "WIPEOUT-no-path": [WIPEOUT_NO_PATH],
     "SPLINE": [SPLINE],
+    "OLE2FRAME": [ent("OLE2FRAME", ("AcDbOle2Frame", OLE_SUB))],
+    "OLE2FRAME-nodata": [ent("OLE2FRAME", ("AcDbOle2Frame", [(70, 2), (3, "Excel"), (10, 0.0), (20, 0.0), (30, 0.0), (11, 4.0), (21, 3.0), (31, 0.0), (90, 6), (1, "OLE_END")]))],
+    "OLE2FRAME-empty": [ent("OLE2FRAME", ("AcDbOle2Frame", []))],
+    "OLE2FRAME-nosub": [ent("OLE2FRAME")],
+    "ACAD_PROXY_ENTITY": [ent("ACAD_PROXY_ENTITY", ("AcDbProxyEntity", [(90, 498), (91, 500), (92, 3), (310, "010203"), (93, 0), (95, 7), (70, 0)]))],
+    "ACAD_PROXY_ENTITY-nodata": [ent("ACAD_PROXY_ENTITY", ("AcDbProxyEntity", [(90, 498), (91, 500), (93, 0), (95, 7), (70, 0)]))],
+    "ACAD_PROXY_ENTITY-nosub": [ent("ACAD_PROXY_ENTITY")],
     **{
         t: [ent(t, ("AcDbUnderlayReference", [*UNDERLAY_SUB, *UNDERLAY_PATH]))]
         for t in ("PDFUNDERLAY", "DWFUNDERLAY", "DGNUNDERLAY", "PDFREFERENCE")
@@ -1125,6 +1136,9 @@ def test_loaded_single_entities(tmp_path):
     for version in ("AC1015", "AC1027", "AC1009", "AC1032"):
         for label, content in SINGLE.items():
             if version == "AC1009" and label == "ELLIPSE":
+                continue
+            # R12 loads 92/310 as proxy graphic data (stays Unsupported)
+            if version == "AC1009" and label in ("OLE2FRAME", "ACAD_PROXY_ENTITY"):
                 continue
             fx = fixture(version, content)
             cases.append(case(f"single/{version}/{label}", fx.init(), *inspect(), *exports(), step("digest", version=version)))

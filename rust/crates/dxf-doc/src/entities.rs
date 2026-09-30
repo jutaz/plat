@@ -81,6 +81,8 @@ pub struct EntityDef {
     pub mesh: bool,
     pub leader: bool,
     pub underlay: bool,
+    /// Subclass 2 is kept as raw tags.
+    pub rawsub: bool,
     /// ACIS container entities (BODY, REGION, 3DSOLID, SURFACE).
     pub modeler: bool,
     /// `DXFTagStorage` entity: the tags stay as they are.
@@ -181,6 +183,7 @@ fn build() -> HashMap<String, EntityDef> {
                 mesh: e["loader"].as_str() == Some("mesh"),
                 leader: e["loader"].as_str() == Some("leader"),
                 underlay: e["loader"].as_str() == Some("underlay"),
+                rawsub: e["loader"].as_str() == Some("rawsub"),
                 modeler: e["loader"].as_str() == Some("modeler"),
                 tagstorage: e["loader"].as_str() == Some("tagstorage"),
             },
@@ -258,10 +261,13 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
     let xdict = extract_xdict(tags)?;
     let def = def_of(&dxftype).ok_or(PyErr::Unsupported)?;
     let mut extra = Extra::default();
-    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image || def.dimension || def.tagstorage || def.mesh || def.modeler || def.leader || def.underlay {
+    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image || def.dimension || def.tagstorage || def.mesh || def.modeler || def.leader || def.underlay || def.rawsub {
         let mut entity = Entity::load(&dxftype, def.schema.clone(), &HashMap::new(), tags);
         finish_appdata(&mut entity);
-        if def.underlay {
+        if def.rawsub {
+            let (subclasses, _) = load_acdb_entity(version, tags, &mut entity)?;
+            extra.raw = subclasses.get(2).cloned();
+        } else if def.underlay {
             load_underlay(def, version, tags, &mut entity, &mut extra)?;
         } else if def.leader {
             load_leader(def, version, tags, &mut entity, &mut extra)?;
@@ -1543,6 +1549,12 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                 for [x, y] in &db.records[id].extra.boundary {
                     line(out, 11, &py_float_repr(*x));
                     line(out, 21, &py_float_repr(*y));
+                }
+            }
+            "OLE2FRAME" | "ACAD_PROXY_ENTITY" => {
+                write_events(ns, &graphic_prefix(slot), version, out)?;
+                if let Some(raw) = &db.records[id].extra.raw {
+                    out.push_str(&write_items(raw));
                 }
             }
             "LEADER" => {

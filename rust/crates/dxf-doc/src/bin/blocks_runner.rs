@@ -195,6 +195,12 @@ fn entity_view(tables: &TablesSection, id: Id) -> Res<Value> {
             });
         }
         "BODY" | "REGION" | "3DSOLID" | "SURFACE" => out["sat"] = json!(extra.sat),
+        "OLE2FRAME" | "ACAD_PROXY_ENTITY" => {
+            out["raw"] = match &extra.raw {
+                Some(tags) => json!(tags.iter().map(dxf_codec::text::CompiledItem::to_json).collect::<Vec<_>>()),
+                None => Value::Null,
+            };
+        }
         "LEADER" => out["vertices"] = json!(extra.vertices),
         "MESH" => {
             let data = extra.mesh.clone().unwrap_or_default();
