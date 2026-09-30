@@ -353,7 +353,11 @@ fn run_bbox(a: &[Value]) -> Value {
             "intersection" => box_out(&b.intersection(&box_from(&a[3]))),
             "union" => box_out(&b.union(&box_from(&a[3]))),
             "rect_vertices" => Value::Array(b.rect_vertices()?.into_iter().map(|p| p3j(p, 2)).collect()),
-            "cube_vertices" => Value::Array(b.cube_vertices()?.into_iter().map(|p| p3j(p, 3)).collect()),
+            "cube_vertices" => if b.dim != 3 {
+                json!({"error": "AttributeError"})
+            } else {
+                Value::Array(b.cube_vertices()?.into_iter().map(|p| p3j(p, 3)).collect())
+            },
             q => panic!("bbox query {q}"),
         })
     })())

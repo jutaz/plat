@@ -51,8 +51,7 @@ for dim in (2, 3):
             case(box, ops, "any_inside", [])
             case(box, ops, "all_inside", [])
             case(box, ops, "rect_vertices")
-            if dim == 3:
-                case(box, ops, "cube_vertices")
+            case(box, ops, "cube_vertices")
             for odim in (2, 3):
                 for overts in BOXES[:8]:
                     other = [odim, overts]

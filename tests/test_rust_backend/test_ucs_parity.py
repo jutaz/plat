@@ -41,6 +41,8 @@ SPECS = [
     [[1, 2, 3], [1, 1, 0], None, [0, 0, 1]],
     [[1, 2, 3], None, [0, 1, 1], [1, 0, 0]],
     [[1, 2, 3], [1, 0, 0], [0, 1, 0], [0, 0, 1]],
+    [[0, 0, 0], None, [0, 1, 0], None],
+    [[0, 0, 0], [1, 0, 0], None, None],
     [[-1, 0, 4], [0, 0, 2], [0, 3, 0], None],
     [[0, 0, 0], [0, 0, 0], [0, 1, 0], None],
     [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 0]],
@@ -110,6 +112,8 @@ def python_expected(c: dict):
         return {"error": "ZeroDivisionError"}
     except ValueError:
         return {"error": "ValueError"}
+    except TypeError:
+        return {"error": "TypeError"}
 
 
 def test_ucs_matches_python(tmp_path):

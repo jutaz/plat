@@ -53,11 +53,13 @@ impl Ucs {
         let (x, y, z) = match (ux, uy, uz) {
             (None, None, _) => (Vec3::from_xyz(1.0, 0.0, 0.0), Vec3::from_xyz(0.0, 1.0, 0.0), Vec3::from_xyz(0.0, 0.0, 1.0)),
             (None, Some(uy), uz) => {
-                let uz = uz.ok_or(GeoError::Value)?;
+                // Oracle: Vec3(None) raises TypeError.
+                let uz = uz.ok_or(GeoError::Type)?;
                 (unit(uy.cross(uz))?, unit(uy)?, unit(uz)?)
             }
             (Some(ux), None, uz) => {
-                let uz = uz.ok_or(GeoError::Value)?;
+                // Oracle: Vec3(None) raises TypeError.
+                let uz = uz.ok_or(GeoError::Type)?;
                 let x = unit(ux)?;
                 let z = unit(uz)?;
                 (x, unit(uz.cross(ux))?, z)

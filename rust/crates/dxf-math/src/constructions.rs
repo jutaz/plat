@@ -16,6 +16,7 @@ pub enum GeoError {
     Arithmetic,
     ParallelRays,
     Recursion,
+    Type,
 }
 
 impl GeoError {
@@ -26,6 +27,7 @@ impl GeoError {
             GeoError::Arithmetic => "ArithmeticError",
             GeoError::ParallelRays => "ParallelRaysError",
             GeoError::Recursion => "RecursionError",
+            GeoError::Type => "TypeError",
         }
     }
 }
