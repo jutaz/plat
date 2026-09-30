@@ -298,6 +298,17 @@ def export_entities() -> dict:
         "export": None,
     }
 
+    from ezdxf.entities import mesh
+
+    entries["MESH"] = {
+        "loader": "mesh",
+        "schema": _schema(factory.cls("MESH")),
+        "mapping": _mapping_pairs(mesh.acdb_mesh_group_codes),
+        "elevation": [],
+        "min_version": factory.cls("MESH").MIN_DXF_VERSION_FOR_EXPORT,
+        "export": None,
+    }
+
     from ezdxf.entities import dimension
 
     sub3 = {

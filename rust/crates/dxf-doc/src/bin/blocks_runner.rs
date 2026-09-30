@@ -194,6 +194,13 @@ fn entity_view(tables: &TablesSection, id: Id) -> Res<Value> {
                 "knots": data.knots, "weights": data.weights,
             });
         }
+        "MESH" => {
+            let data = extra.mesh.clone().unwrap_or_default();
+            out["mesh"] = json!({
+                "vertices": data.vertices, "faces": data.faces, "edges": data.edges,
+                "creases": data.creases.iter().map(|c| f64::from(*c)).collect::<Vec<_>>(),
+            });
+        }
         "ACAD_TABLE" => {
             if let (Value::Object(map), Value::Object(more)) = (&mut out, object_view(&tables.db, id)) {
                 map.extend(more);

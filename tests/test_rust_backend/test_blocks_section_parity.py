@@ -183,6 +183,13 @@ def entity_view(e) -> dict:
     elif e.dxftype() == "ACAD_TABLE":
         out["storage"] = [freeze_tags(t) for t in e.xtags.subclasses[1:]]
         out["embedded"] = None if e.embedded_objects is None else [freeze_tags(t) for t in e.embedded_objects]
+    elif e.dxftype() == "MESH":
+        out["mesh"] = {
+            "vertices": [[float(x) for x in v] for v in e.vertices],
+            "faces": [[int(i) for i in f] for f in e.faces],
+            "edges": [int(i) for i in e.edges.values],
+            "creases": [float(c) for c in e.creases],
+        }
     elif e.dxftype() == "MTEXT":
         out["text"] = e.text
     elif e.dxftype() == "VIEWPORT":
@@ -790,8 +797,47 @@ LARGE_DIM = ent("LARGE_RADIAL_DIMENSION", ("AcDbDimension", [(2, "*D4"), (10, 1.
                 ("AcDbRadialDimensionLarge", [(13, 1.0), (23, 1.0), (33, 0.0), (14, 2.0), (24, 2.0), (34, 0.0), (15, 3.0), (25, 3.0), (35, 0.0), (40, 0.5)]))
 DIMENSIONS["ARC_DIMENSION"] = [ARC_DIM]
 DIMENSIONS["LARGE_RADIAL_DIMENSION"] = [LARGE_DIM]
+def mesh(verts=((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0)), faces=(4, 0, 1, 2, 3), edges=(0, 1, 1, 2, 2, 3, 3, 0),
+         creases=(0.0, 0.5, 0.0, 0.1), head=((71, 2), (72, 0), (91, 0)), skip=(), tail=()):
+    parts = [*head]
+    if 92 not in skip:
+        parts.append((92, len(verts)))
+        for v in verts:
+            parts += [(10, v[0]), (20, v[1])] + ([(30, v[2])] if len(v) > 2 else [])
+    if 93 not in skip:
+        parts += [(93, len(faces))] + [(90, i) for i in faces]
+    if 94 not in skip:
+        parts += [(94, len(edges) // 2)] + [(90, i) for i in edges]
+    if 95 not in skip:
+        parts += [(95, len(creases))] + [(140, c) for c in creases]
+    parts += [(90, 0), *tail]
+    return ent("MESH", ("AcDbSubDMesh", parts))
+
+
+MESHES = {
+    "MESH": [mesh()],
+    "MESH-empty-creases": [mesh(creases=())],
+    "MESH-long-creases": [mesh(creases=(1.0,) * 6)],
+    "MESH-two-faces": [mesh(verts=((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0), (2, 2, 0)), faces=(3, 0, 1, 2, 3, 2, 3, 4), edges=(0, 1))],
+    "MESH-big-index": [mesh(faces=(3, 0, 300, 70000))],
+    "MESH-no-faces": [mesh(faces=())],
+    "MESH-no-vertices": [mesh(verts=())],
+    "MESH-zero-face": [mesh(faces=(0, 3, 0, 1, 2))],
+    "MESH-negative-face": [mesh(faces=(3, 0, -1, 2))],
+    "MESH-negative-edge": [mesh(edges=(0, -1))],
+    "MESH-2d-vertices": [mesh(verts=((0.0, 0.0), (1.0, 1.0)))],
+    "MESH-odd-edges": [mesh(edges=(0, 1, 2), creases=(0.3,))],
+    "MESH-missing-92": [mesh(skip=(92,))],
+    "MESH-missing-93": [mesh(skip=(93,))],
+    "MESH-missing-94": [mesh(skip=(94,))],
+    "MESH-missing-95": [mesh(skip=(95,))],
+    "MESH-no-subclass": [ent("MESH")],
+    "MESH-tail": [mesh(tail=((91, 3), (92, 1)))],
+    "MESH-props": [mesh(head=((71, 3), (72, 1), (91, 2)))],
+}
 TABLE_TAGS = [(2, "*T1"), (10, 1.0), (20, 2.0), (30, 0.0)]
 SINGLE = {
+    **MESHES,
     "ACAD_TABLE": [ent("ACAD_TABLE", ("AcDbBlockReference", TABLE_TAGS), ("AcDbTable", [(280, 0), (342, "AB"), (91, 2), (92, 2), (141, 1.0), (142, 2.0)]))],
     "ACAD_TABLE-empty": [ent("ACAD_TABLE")],
     "ACAD_TABLE-repeat": [ent("ACAD_TABLE", ("AcDbBlockReference", TABLE_TAGS), ("AcDbTable", [(280, 0), (141, 1.0), (141, 2.0), (301, "CELL"), (302, "x")]))],

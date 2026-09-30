@@ -78,6 +78,7 @@ pub struct EntityDef {
     /// DIMENSION types: `text_mapping` is AcDbDimension (subclass 2), `mapping`
     /// the type specific subclass 3.
     pub dimension: bool,
+    pub mesh: bool,
     /// `DXFTagStorage` entity: the tags stay as they are.
     pub tagstorage: bool,
 }
@@ -173,6 +174,7 @@ fn build() -> HashMap<String, EntityDef> {
                 spline: e["loader"].as_str() == Some("spline"),
                 image: e["loader"].as_str() == Some("image"),
                 dimension: e["loader"].as_str() == Some("dimension"),
+                mesh: e["loader"].as_str() == Some("mesh"),
                 tagstorage: e["loader"].as_str() == Some("tagstorage"),
             },
         );
@@ -249,10 +251,12 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
     let xdict = extract_xdict(tags)?;
     let def = def_of(&dxftype).ok_or(PyErr::Unsupported)?;
     let mut extra = Extra::default();
-    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image || def.dimension || def.tagstorage {
+    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image || def.dimension || def.tagstorage || def.mesh {
         let mut entity = Entity::load(&dxftype, def.schema.clone(), &HashMap::new(), tags);
         finish_appdata(&mut entity);
-        if def.tagstorage {
+        if def.mesh {
+            load_mesh(def, version, tags, &mut entity, &mut extra)?;
+        } else if def.tagstorage {
             load_tagstorage(def, version, tags, &mut entity, &mut extra)?;
         } else if def.dimension {
             load_dimension(def, version, tags, &mut entity)?;
@@ -683,6 +687,103 @@ fn load_spline(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity
     Ok(())
 }
 
+/// Index of the first item with `code`.
+fn tag_index(items: &[CompiledItem], code: i32) -> Res<usize> {
+    items.iter().position(|i| code_of(i) == code).ok_or(PyErr::DxfValueError)
+}
+
+/// `Tags.collect_consecutive_tags` of one group code, starting at `start`.
+fn consecutive(items: &[CompiledItem], start: usize, code: i32) -> Vec<&CompiledItem> {
+    items.iter().skip(start).take_while(|i| code_of(i) == code).collect()
+}
+
+fn int_item(item: &CompiledItem) -> Res<i64> {
+    match item {
+        CompiledItem::Tag(t) => match t.value {
+            TagValue::Int(n) => Ok(n),
+            _ => Err(PyErr::Unsupported),
+        },
+        _ => Err(PyErr::Unsupported),
+    }
+}
+
+/// `array.array("B" | "I" | "L")` rejects negative values.
+fn unsigned(values: &[i64]) -> Res<()> {
+    if values.iter().any(|v| *v < 0) {
+        return Err(PyErr::OverflowError);
+    }
+    Ok(())
+}
+
+fn remove_range(items: &mut Vec<CompiledItem>, from: usize, to: usize) {
+    let to = to.min(items.len());
+    if from < to {
+        items.drain(from..to);
+    }
+}
+
+/// `Mesh.load_dxf_attribs`: the mesh data tags are taken out of the subclass.
+fn load_mesh(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
+    let (subclasses, r12) = load_acdb_entity(version, tags, entity)?;
+    let mut own = subclasses.get(2).filter(|s| !s.is_empty()).ok_or(PyErr::DxfStructureError)?.clone();
+    let missing = |r: Res<usize>| r.map_err(|_| PyErr::DxfStructureError);
+    let mut data = crate::entitydb::MeshData::default();
+
+    let at = missing(tag_index(&own, 92))?;
+    let mut coords = Vec::new();
+    for item in consecutive(&own, at + 1, 10) {
+        let CompiledItem::Vertex(v) = item else { return Err(PyErr::Unsupported) };
+        coords.push(v.coords.clone());
+    }
+    let count = coords.len();
+    if !coords.is_empty() && coords.iter().all(|c| c.len() == 2) {
+        return Err(PyErr::TypeError);
+    }
+    for c in coords {
+        let [x, y, z] = c[..] else { return Err(PyErr::Unsupported) };
+        data.vertices.push([x, y, z]);
+    }
+    remove_range(&mut own, at, at + 1 + count);
+
+    let at = missing(tag_index(&own, 93))?;
+    let values: Vec<i64> = consecutive(&own, at + 1, 90).into_iter().map(int_item).collect::<Res<_>>()?;
+    let (mut counter, mut face) = (0i64, Vec::new());
+    for value in values {
+        if counter == 0 {
+            counter = value;
+            if !face.is_empty() {
+                unsigned(&face)?;
+                data.faces.push(std::mem::take(&mut face));
+            }
+        } else {
+            counter -= 1;
+            face.push(value);
+        }
+    }
+    if !face.is_empty() {
+        unsigned(&face)?;
+        data.faces.push(face);
+    }
+    let tag_count = data.faces.len() + data.faces.iter().map(Vec::len).sum::<usize>();
+    remove_range(&mut own, at, at + 1 + tag_count);
+
+    let at = missing(tag_index(&own, 94))?;
+    data.edges = consecutive(&own, at + 1, 90).into_iter().map(int_item).collect::<Res<_>>()?;
+    unsigned(&data.edges)?;
+    remove_range(&mut own, at, at + 1 + data.edges.len());
+
+    let at = missing(tag_index(&own, 95))?;
+    for item in consecutive(&own, at + 1, 140) {
+        data.creases.push(number_of(item)? as f32);
+    }
+    remove_range(&mut own, at, at + 1 + data.creases.len());
+
+    let source: &[CompiledItem] = if r12 { &subclasses[0] } else { &own };
+    load_group(&mut entity.ns, &def.mapping, source, r12, true)?;
+    extra.mesh = Some(data);
+    Ok(())
+}
+
 /// `AcadTableBlockContent`: raw tag storage with the block reference and table
 /// attributes loaded from subclass 2 and 3.
 fn load_tagstorage(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
@@ -1054,6 +1155,12 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
     if matches!(db.records[id].extra.obj, Some(Obj::Storage { .. })) {
         return crate::objects::export_storage(db, id, version, out);
     }
+    if dxftype == "MESH" {
+        let empty = db.records[id].extra.mesh.as_ref().map_or(true, |m| m.vertices.is_empty() || m.faces.is_empty());
+        if empty {
+            return Ok(());
+        }
+    }
     if dxftype == "LWPOLYLINE" && db.records[id].extra.lw.is_empty() {
         return Ok(());
     }
@@ -1264,6 +1371,35 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                 if version >= DXF2010 {
                     write_names(ns, &names(&["clip_mode"]), version, out)?;
                 }
+            }
+            "MESH" => {
+                let data = db.records[id].extra.mesh.clone().unwrap_or_default();
+                write_events(ns, &graphic_prefix(slot), version, out)?;
+                line(out, 100, "AcDbSubDMesh");
+                write_names(ns, &names(&["version", "blend_crease", "subdivision_levels"]), version, out)?;
+                line(out, 92, &data.vertices.len().to_string());
+                for [x, y, z] in &data.vertices {
+                    line(out, 10, &py_float_repr(*x));
+                    line(out, 20, &py_float_repr(*y));
+                    line(out, 30, &py_float_repr(*z));
+                }
+                line(out, 93, &(data.faces.len() + data.faces.iter().map(Vec::len).sum::<usize>()).to_string());
+                for face in &data.faces {
+                    line(out, 90, &face.len().to_string());
+                    for index in face {
+                        line(out, 90, &index.to_string());
+                    }
+                }
+                let edge_count = data.edges.len() / 2;
+                line(out, 94, &edge_count.to_string());
+                for index in &data.edges {
+                    line(out, 90, &index.to_string());
+                }
+                line(out, 95, &data.creases.len().to_string());
+                for i in 0..edge_count {
+                    line(out, 140, &py_float_repr(f64::from(data.creases.get(i).copied().unwrap_or(0.0))));
+                }
+                line(out, 90, "0");
             }
             "SPLINE" => {
                 let data = db.records[id].extra.spline.clone().unwrap_or_default();

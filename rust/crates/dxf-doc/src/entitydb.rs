@@ -181,6 +181,8 @@ pub struct Extra {
     pub boundary: Vec<[f64; 2]>,
     /// SPLINE: fit/control points, knots and weights.
     pub spline: Option<SplineData>,
+    /// MESH data.
+    pub mesh: Option<MeshData>,
     /// MTEXT: the content (`MText.text`), stored with escaped line endings.
     pub text: Option<String>,
     /// ATTRIB/ATTDEF: the `AcDbXrecord` subclass tags.
@@ -201,6 +203,15 @@ pub struct SplineData {
     pub control_points: Vec<[f64; 3]>,
     pub knots: Vec<f64>,
     pub weights: Vec<f64>,
+}
+
+/// MESH: vertices, faces, edge indices and (single precision) creases.
+#[derive(Debug, Clone, Default)]
+pub struct MeshData {
+    pub vertices: Vec<[f64; 3]>,
+    pub faces: Vec<Vec<i64>>,
+    pub edges: Vec<i64>,
+    pub creases: Vec<f32>,
 }
 
 /// State of an OBJECTS section entry beyond its namespace.
