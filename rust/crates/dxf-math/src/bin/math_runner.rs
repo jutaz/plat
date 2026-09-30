@@ -4,6 +4,7 @@
 //!
 //! Cases: `{"id", "fn", "args": [...]}`; errors are Python exception names.
 
+use dxf_math::bezier::{self, Bezier};
 use dxf_math::bulge::{self, Point, ZeroDivision};
 use dxf_math::construct2d::{self as c2, MathError};
 use dxf_math::construct as c1;
@@ -224,6 +225,29 @@ fn run_arc(a: &[Value]) -> Value {
     })())
 }
 
+fn run_bezier(a: &[Value], count: usize) -> Value {
+    geo((|| {
+        let b = Bezier::new(&vecs(&a[0]), count)?;
+        let curve = |b: &Bezier| Value::Array(b.control_points().into_iter().map(v3j).collect());
+        Ok(match a[1].as_str().expect("op") {
+            "control_points" => curve(&b),
+            "point" => v3j(b.point(num(&a[2]))?),
+            "tangent" => v3j(b.tangent(num(&a[2]))?),
+            "approximate" => Value::Array(b.approximate(a[2].as_i64().expect("n"))?.into_iter().map(v3j).collect()),
+            "length" => json!(b.approximated_length(a[2].as_i64().expect("n"))?),
+            "flattening" => Value::Array(
+                b.flattening(num(&a[2]), a[3].as_i64().expect("segments"))?.into_iter().map(v3j).collect(),
+            ),
+            "reverse" => curve(&b.reverse()?),
+            "transform" => {
+                let m = dxf_math::Matrix44::from_slice(&nums(&a[2])).map_err(|_| GeoError::Value)?;
+                curve(&b.transform(&m)?)
+            }
+            op => panic!("bezier op {op}"),
+        })
+    })())
+}
+
 fn points(v: &Value) -> Vec<Point> {
     v.as_array().expect("points").iter().map(point).collect()
 }
@@ -320,6 +344,18 @@ fn run(case: &Value) -> Value {
         "line" => run_line(a),
         "circle" => run_circle(a),
         "box" => run_box(a),
+        "bezier3p" => run_bezier(a, 3),
+        "bezier4p" => run_bezier(a, 4),
+        "cubic_bezier_arc_parameters" => geo(
+            bezier::cubic_bezier_arc_parameters(num(&a[0]), num(&a[1]), a[2].as_i64().expect("segments")).map(|v| {
+                Value::Array(v.into_iter().map(|q| Value::Array(q.into_iter().map(v3j).collect())).collect())
+            }),
+        ),
+        "cubic_bezier_from_arc" => geo(
+            bezier::cubic_bezier_from_arc(vec3(&a[0]), num(&a[1]), num(&a[2]), num(&a[3]), a[4].as_i64().expect("segments")).map(|v| {
+                Value::Array(v.iter().map(|b| Value::Array(b.control_points().into_iter().map(v3j).collect())).collect())
+            }),
+        ),
         "arc" => run_arc(a),
         "offset_vertices_2d" => geo(cc::offset_vertices_2d(&points(&a[0]), num(&a[1]), flag(a.get(2), false)).map(pts)),
         other => panic!("unknown fn {other}"),
