@@ -5,7 +5,7 @@
 //! as `Unsupported`.
 
 use crate::hatch::Hatch;
-use crate::entitydb::{ns_err, Embedded, EntityDb, Extra, Id, Kind, Record, Res};
+use crate::entitydb::{ns_err, Embedded, EntityDb, Extra, Id, Kind, Obj, Record, Res};
 use crate::pyval::PyErr;
 use crate::tables::{
     code_of, extract_xdict, finish_appdata, first_tag_type, is_truthy, line, load_record, py_err, sorted_reactors,
@@ -78,6 +78,8 @@ pub struct EntityDef {
     /// DIMENSION types: `text_mapping` is AcDbDimension (subclass 2), `mapping`
     /// the type specific subclass 3.
     pub dimension: bool,
+    /// `DXFTagStorage` entity: the tags stay as they are.
+    pub tagstorage: bool,
 }
 
 /// Group codes of misplaced graphic attributes that `recover=True` accepts.
@@ -171,6 +173,7 @@ fn build() -> HashMap<String, EntityDef> {
                 spline: e["loader"].as_str() == Some("spline"),
                 image: e["loader"].as_str() == Some("image"),
                 dimension: e["loader"].as_str() == Some("dimension"),
+                tagstorage: e["loader"].as_str() == Some("tagstorage"),
             },
         );
     }
@@ -246,10 +249,12 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
     let xdict = extract_xdict(tags)?;
     let def = def_of(&dxftype).ok_or(PyErr::Unsupported)?;
     let mut extra = Extra::default();
-    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image || def.dimension {
+    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image || def.dimension || def.tagstorage {
         let mut entity = Entity::load(&dxftype, def.schema.clone(), &HashMap::new(), tags);
         finish_appdata(&mut entity);
-        if def.dimension {
+        if def.tagstorage {
+            load_tagstorage(def, version, tags, &mut entity, &mut extra)?;
+        } else if def.dimension {
             load_dimension(def, version, tags, &mut entity)?;
         } else if def.image {
             load_image(def, version, tags, &mut entity, &mut extra)?;
@@ -678,6 +683,27 @@ fn load_spline(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity
     Ok(())
 }
 
+/// `AcadTableBlockContent`: raw tag storage with the block reference and table
+/// attributes loaded from subclass 2 and 3.
+fn load_tagstorage(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
+    let r12 = is_r12(tags.subclasses.len(), Some(version));
+    let empty = Vec::new();
+    for (index, mapping) in [(2, &def.text_mapping), (3, &def.mapping)] {
+        let source = if r12 { &tags.subclasses[0] } else { tags.subclasses.get(index).unwrap_or(&empty) };
+        load_group(&mut entity.ns, mapping, source, r12, false)?;
+    }
+    let paperspace = match find_subclass(&tags.subclasses, "AcDbEntity") {
+        Some(sub) => match sub.iter().find(|i| code_of(i) == 67) {
+            Some(CompiledItem::Tag(t)) => t.value.to_json(),
+            _ => json!(0),
+        },
+        None => json!(0),
+    };
+    entity.ns.unprotected_set("paperspace", paperspace);
+    extra.obj = Some(Obj::Storage { subclasses: tags.subclasses.iter().skip(1).cloned().collect(), embedded: tags.embedded.clone() });
+    Ok(())
+}
+
 /// `Dimension.load_dxf_attribs` and the ARC_DIMENSION / LARGE_RADIAL_DIMENSION
 /// variants, which recover misplaced graphic attributes in subclass 3.
 fn load_dimension(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity) -> Res<()> {
@@ -1024,6 +1050,9 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
     let def = def_of(&dxftype).ok_or(PyErr::Unsupported)?;
     if version < def.min_version.as_str() {
         return Ok(());
+    }
+    if matches!(db.records[id].extra.obj, Some(Obj::Storage { .. })) {
+        return crate::objects::export_storage(db, id, version, out);
     }
     if dxftype == "LWPOLYLINE" && db.records[id].extra.lw.is_empty() {
         return Ok(());

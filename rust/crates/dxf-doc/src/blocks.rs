@@ -3,7 +3,7 @@
 //! (which owns the entity database) is passed to every operation.
 
 use crate::entities::{create_db_entry, export_entity, Linker, ATTRIB_CONST, BLK_NON_CONSTANT_ATTRIBUTES};
-use crate::entitydb::{ns_err, EntityDb, Id, Res};
+use crate::entitydb::{ns_err, EntityDb, Id, Obj, Res};
 use crate::pyval::{PyErr, PyVal};
 use crate::tables::{dxf_type_error, line, put, to_json, value_text, TablesSection, BLOCK_RECORD, LAYER};
 use std::collections::HashMap;
@@ -75,7 +75,10 @@ fn set_block(db: &mut EntityDb, record: Id, block: Id, endblk: Id) -> Res<()> {
 /// `BlockRecord.add_entity`.
 pub(crate) fn add_entity(db: &mut EntityDb, record: Id, entity: Id) -> Res<()> {
     let handle = db.alive(record)?.entity.ns.attr("handle").map_err(ns_err)?;
-    match is_any_paperspace(db, record) {
+    // DXFTagStorage has no `set_owner`: the AttributeError is swallowed
+    let tag_storage = matches!(db.alive(entity)?.extra.obj, Some(Obj::Storage { .. }));
+    match if tag_storage { Ok(false) } else { is_any_paperspace(db, record) } {
+        Ok(_) if tag_storage => {}
         Ok(paperspace) => db.set_owner(entity, handle, i64::from(paperspace))?,
         Err(PyErr::AttributeError) => {}
         Err(e) => return Err(e),

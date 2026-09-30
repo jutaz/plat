@@ -317,6 +317,19 @@ def export_entities() -> dict:
             "export": None,
         }
 
+    from ezdxf.entities import acad_table
+
+    cls = factory.cls("ACAD_TABLE")
+    entries["ACAD_TABLE"] = {
+        "loader": "tagstorage",
+        "schema": _schema(cls),
+        "mapping": _mapping_pairs(acad_table.acdb_table_group_codes),
+        "text_mapping": _mapping_pairs(acad_table.acdb_block_reference_group_codes),
+        "elevation": [],
+        "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+        "export": None,
+    }
+
     for dxftype in GFX2_TYPES:
         cls = factory.cls(dxftype)
         entries[dxftype] = {

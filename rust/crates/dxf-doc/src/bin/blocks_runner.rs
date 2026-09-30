@@ -194,6 +194,11 @@ fn entity_view(tables: &TablesSection, id: Id) -> Res<Value> {
                 "knots": data.knots, "weights": data.weights,
             });
         }
+        "ACAD_TABLE" => {
+            if let (Value::Object(map), Value::Object(more)) = (&mut out, object_view(&tables.db, id)) {
+                map.extend(more);
+            }
+        }
         "MTEXT" => out["text"] = json!(extra.text.as_deref().unwrap_or("")),
         "VIEWPORT" => out["frozen_layers"] = json!(extra.frozen),
         "HATCH" => out["hatch"] = extra.hatch.as_ref().map_or(Value::Null, |h| h.to_json()),

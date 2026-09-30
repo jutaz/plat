@@ -180,6 +180,9 @@ def entity_view(e) -> dict:
             "knots": [float(x) for x in e.knots],
             "weights": [float(x) for x in e.weights],
         }
+    elif e.dxftype() == "ACAD_TABLE":
+        out["storage"] = [freeze_tags(t) for t in e.xtags.subclasses[1:]]
+        out["embedded"] = None if e.embedded_objects is None else [freeze_tags(t) for t in e.embedded_objects]
     elif e.dxftype() == "MTEXT":
         out["text"] = e.text
     elif e.dxftype() == "VIEWPORT":
@@ -787,7 +790,11 @@ LARGE_DIM = ent("LARGE_RADIAL_DIMENSION", ("AcDbDimension", [(2, "*D4"), (10, 1.
                 ("AcDbRadialDimensionLarge", [(13, 1.0), (23, 1.0), (33, 0.0), (14, 2.0), (24, 2.0), (34, 0.0), (15, 3.0), (25, 3.0), (35, 0.0), (40, 0.5)]))
 DIMENSIONS["ARC_DIMENSION"] = [ARC_DIM]
 DIMENSIONS["LARGE_RADIAL_DIMENSION"] = [LARGE_DIM]
+TABLE_TAGS = [(2, "*T1"), (10, 1.0), (20, 2.0), (30, 0.0)]
 SINGLE = {
+    "ACAD_TABLE": [ent("ACAD_TABLE", ("AcDbBlockReference", TABLE_TAGS), ("AcDbTable", [(280, 0), (342, "AB"), (91, 2), (92, 2), (141, 1.0), (142, 2.0)]))],
+    "ACAD_TABLE-empty": [ent("ACAD_TABLE")],
+    "ACAD_TABLE-repeat": [ent("ACAD_TABLE", ("AcDbBlockReference", TABLE_TAGS), ("AcDbTable", [(280, 0), (141, 1.0), (141, 2.0), (301, "CELL"), (302, "x")]))],
     "ELLIPSE-ratio-too-big": [ent("ELLIPSE", ("AcDbEllipse", [*P1, (11, 2.0), (21, 0.0), (31, 0.0), (40, 1.5), (41, 0.0), (42, 6.28)]))],
     "ELLIPSE-ratio-negative": [ent("ELLIPSE", ("AcDbEllipse", [*P1, (11, 2.0), (21, 0.0), (31, 0.0), (40, -0.5), (41, 0.0), (42, 6.28)]))],
     "ELLIPSE-ratio-zero": [ent("ELLIPSE", ("AcDbEllipse", [*P1, (11, 2.0), (21, 0.0), (31, 0.0), (40, 0.0), (41, 0.0), (42, 6.28)]))],

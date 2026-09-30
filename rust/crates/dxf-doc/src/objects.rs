@@ -529,7 +529,7 @@ fn export_typed(db: &mut EntityDb, id: Id, version: &str, out: &mut String) -> R
     write_tail(db, id, version, out)
 }
 
-fn export_storage(db: &EntityDb, id: Id, version: &str, out: &mut String) -> Res<()> {
+pub(crate) fn export_storage(db: &EntityDb, id: Id, version: &str, out: &mut String) -> Res<()> {
     write_base(db, id, version, out)?;
     if let Some(Obj::Storage { subclasses, embedded }) = &db.records[id].extra.obj {
         for sub in subclasses {
