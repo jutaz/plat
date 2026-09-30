@@ -375,11 +375,23 @@ same cases; pytest asserts equality. No test logic is ever forked.
   tangents) and reports `DXFValueError` for mismatched weights or empty
   knots. Scoped out (reported `Unsupported`): proxy graphic data (code 310)
   and MTEXT columns (embedded object / ACAD xdata) and every other entity
-  type (DIMENSION, ACAD_TABLE, MULTILEADER, MESH, 3DSOLID are ported by
-  corpus frequency next). XLINE/RAY (`gfx2` loader), SPLINE (fit/control
-  points, knots, weights; null tangents dropped) and IMAGE/WIPEOUT (boundary
-  path, reset to the image rectangle below two points; `IMAGEDEF` binding
-  needs a real `Drawing`) are ported,
+  type not listed here (MULTILEADER is next). Ported since: XLINE/RAY (`gfx2`
+  loader), SPLINE (fit/control points, knots, weights; null tangents dropped),
+  IMAGE/WIPEOUT (boundary path, reset to the image rectangle below two points;
+  `IMAGEDEF` binding needs a real `Drawing`), DIMENSION / ARC_DIMENSION /
+  LARGE_RADIAL_DIMENSION (`dimension` loader: AcDbDimension in subclass 2 with
+  recovery, the type subclass 3 by a second mapping; export selects the type
+  subclass by `dimtype & 15`, ARC_DIMENSION rewrites `dimtype` to 5/8 by
+  version during export and restores it; `render()`/geometry blocks need a real
+  `Drawing`), ACAD_TABLE (`DXFTagStorage` semantics through the OBJECTS
+  `Storage` record; tag storage skips `set_owner`, so the loaded paperspace flag
+  survives `BlockRecord.add_entity`), MESH (vertices, faces, edges and float32
+  creases taken out of the subclass with the Python quirks: a zero face length
+  leaves stray 90 tags, negative indices raise OverflowError, 2D vertices
+  TypeError) and BODY/REGION/3DSOLID/SURFACE (SAT text through the crypt codec;
+  R2013+ SAB lives in ACDSDATA, so exporting those types at R2013+ needs a real
+  `Drawing`; the stand-in document raises AttributeError like the oracle). Export
+  of ELLIPSE asserts a valid axis ratio like Python.
   safe `delete_block`/`delete_all_blocks` (need a real `Drawing`), block audit.
 - `dxf-doc::entity_section` mirrors `sections/entities.py`: the loader routes
   entities to the `*Model_Space`/`*Paper_Space` block records by owner handle,
