@@ -11,6 +11,7 @@ use dxf_codec::text::{compile_text, compile_text_partial, CompiledItem};
 use dxf_codec::xtags::XTags;
 use dxf_doc::blocks::BlocksSection;
 use dxf_doc::entities::{bind, load_any};
+use dxf_doc::entity_section::EntitySection;
 use dxf_doc::entitydb::{EntityDb, Id, Res};
 use dxf_doc::pyval::{PyErr, PyVal};
 use dxf_doc::tables::{load_record, TablesSection, BLOCK_RECORD};
@@ -24,6 +25,7 @@ type Sections = Vec<(String, Vec<Vec<CompiledItem>>)>;
 struct World {
     tables: TablesSection,
     blocks: BlocksSection,
+    entities: EntitySection,
 }
 
 fn str_of<'a>(v: &'a Value, key: &str) -> &'a str {
@@ -127,25 +129,31 @@ fn build(spec: &Value) -> Res<World> {
     let version = str_of(spec, "version");
     let mut db = EntityDb::new(str_of(spec, "seed"))?;
     let kind = str_of(spec, "kind");
-    let (raw_tables, raw_blocks) = match kind {
-        "new" => (None, None),
-        "entities" => (texts(&spec["tables"])?, texts(&spec["blocks"])?),
+    let (raw_tables, raw_blocks, raw_entities) = match kind {
+        "new" => (None, None, None),
+        "entities" => (texts(&spec["tables"])?, texts(&spec["blocks"])?, texts(&spec["entities"])?),
         "text" | "file" => {
             let sections = if kind == "text" {
                 sections_of_text(str_of(spec, "text"))?
             } else {
                 sections_of_file(str_of(spec, "path"))?
             };
-            (section(&sections, "TABLES"), section(&sections, "BLOCKS"))
+            (
+                section(&sections, "TABLES"),
+                section(&sections, "BLOCKS"),
+                section(&sections, "ENTITIES").filter(|_| spec["load_entities"].as_bool() == Some(true)),
+            )
         }
         other => panic!("unknown init kind {other}"),
     };
     let table_ids = raw_tables.map(|raw| bind_tables(version, &mut db, raw)).transpose()?;
+    let entity_ids = raw_entities.map(|raw| bind_blocks(version, &mut db, raw)).transpose()?;
     let block_ids = raw_blocks.map(|raw| bind_blocks(version, &mut db, raw)).transpose()?;
     let mut tables = TablesSection::new(version, db, table_ids)?;
     create_required(&mut tables)?;
     let blocks = BlocksSection::new(&mut tables, block_ids)?;
-    Ok(World { tables, blocks })
+    let entities = EntitySection::new(&mut tables, entity_ids)?;
+    Ok(World { tables, blocks, entities })
 }
 
 // -- views --------------------------------------------------------------------
@@ -255,9 +263,15 @@ fn do_step(world: &mut World, s: &Value) -> Res<Value> {
         "export" => return Ok(json!(export_text(world, str_of(s, "version"))?)),
         "digest" => return Ok(digest(&export_text(world, str_of(s, "version"))?)),
         "state" => return state(world),
+        "entities_export" | "entities_digest" => {
+            let mut out = String::new();
+            world.entities.export_dxf(&mut world.tables, str_of(s, "version"), &mut out)?;
+            return Ok(if op == "entities_export" { json!(out) } else { digest(&out) });
+        }
+        "entities_len" => return Ok(json!(world.entities.len(&world.tables))),
         _ => {}
     }
-    let World { tables, blocks } = world;
+    let World { tables, blocks, .. } = world;
     match op {
         "len" => Ok(json!(blocks.len(tables))),
         "block_names" => Ok(json!(blocks.block_names(tables))),

@@ -370,6 +370,13 @@ same cases; pytest asserts equality. No test logic is ever forked.
   object / ACAD xdata) and every other entity type (HATCH,
   DIMENSION, SPLINE, ... are ported by corpus frequency next),
   safe `delete_block`/`delete_all_blocks` (need a real `Drawing`), block audit.
+- `dxf-doc::entity_section` mirrors `sections/entities.py`: the loader routes
+  entities to the `*Model_Space`/`*Paper_Space` block records by owner handle,
+  then the paperspace flag (linked VERTEX/ATTRIB/SEQEND are skipped); export
+  writes the modelspace and the paperspace record. Without LAYOUT objects the
+  paperspace record stands in for `active_layout()`. Covered by
+  `test_entities_section` (synthetic, R12-R2018) and `test_corpus_entities`
+  (files whose BLOCKS and ENTITIES hold only supported types).
 - Known divergences (HEADER): floats of magnitude >= 1e16 cast to an
   integer group code and integers beyond `i64` are reported as
   `Unsupported` (Python produces bigints); `repr()` of non-ASCII strings

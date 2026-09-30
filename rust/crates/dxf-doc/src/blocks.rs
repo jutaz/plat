@@ -73,7 +73,7 @@ fn set_block(db: &mut EntityDb, record: Id, block: Id, endblk: Id) -> Res<()> {
 }
 
 /// `BlockRecord.add_entity`.
-fn add_entity(db: &mut EntityDb, record: Id, entity: Id) -> Res<()> {
+pub(crate) fn add_entity(db: &mut EntityDb, record: Id, entity: Id) -> Res<()> {
     let handle = db.alive(record)?.entity.ns.attr("handle").map_err(ns_err)?;
     match is_any_paperspace(db, record) {
         Ok(paperspace) => db.set_owner(entity, handle, i64::from(paperspace))?,
@@ -138,7 +138,7 @@ pub struct BlocksSection {
 }
 
 /// Lower-cased layer name -> handle text of the LAYER table.
-fn layer_handles(tables: &TablesSection) -> HashMap<String, String> {
+pub(crate) fn layer_handles(tables: &TablesSection) -> HashMap<String, String> {
     let mut map = HashMap::new();
     for id in tables.iter_entries(LAYER) {
         let ns = &tables.db.records[id].entity.ns;

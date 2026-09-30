@@ -32,6 +32,7 @@ from ezdxf.lldxf.tagwriter import TagWriter
 from ezdxf.lldxf.tags import internal_tag_compiler
 from ezdxf.math import NULLVEC
 from ezdxf.sections.blocks import BlocksSection
+from ezdxf.sections.entities import EntitySection
 from ezdxf.sections.tables import TablesSection
 
 from ._bridge import REPO_ROOT, assert_parity
@@ -76,10 +77,12 @@ def build(spec: dict) -> BlocksSection:
         doc.tables = TablesSection(doc)
         doc._create_required_block_records()
         doc.blocks = BlocksSection(doc)
+        doc.entities = EntitySection(doc)
         return doc.blocks
     doc.is_loading = True
     if kind == "entities":
         tables = bind_texts(doc, spec["tables"])
+        entities = bind_texts(doc, spec.get("entities"))
         blocks = bind_texts(doc, spec["blocks"])
     else:
         if kind == "text":
@@ -87,12 +90,14 @@ def build(spec: dict) -> BlocksSection:
         else:
             assert kind == "file", kind
             sections = tag_lists_of_file(spec["path"])
-        raw = {name: sections.get(name) for name in ("TABLES", "BLOCKS")}
+        raw = {name: sections.get(name) for name in ("TABLES", "ENTITIES", "BLOCKS")}
         tables = None if raw["TABLES"] is None else bind_all(doc, [ExtendedTags(e) for e in raw["TABLES"]])
+        entities = None if raw["ENTITIES"] is None or not spec.get("load_entities") else bind_all(doc, [ExtendedTags(e) for e in raw["ENTITIES"]])
         blocks = None if raw["BLOCKS"] is None else bind_all(doc, [ExtendedTags(e) for e in raw["BLOCKS"]])
     doc.tables = TablesSection(doc, tables)
     doc._create_required_block_records()
     doc.blocks = BlocksSection(doc, blocks)
+    doc.entities = EntitySection(doc, entities)
     return doc.blocks
 
 
@@ -152,9 +157,31 @@ def export_text(blocks: BlocksSection, version: str) -> str:
     return stream.getvalue()
 
 
+def entities_text(blocks: BlocksSection, version: str) -> str:
+    # the stand-in document has no layouts: export the modelspace and the
+    # *Paper_Space record like `EntitySection.export_dxf` does for the
+    # active layout
+    doc = blocks.doc
+    stream = io.StringIO()
+    writer = TagWriter(stream, dxfversion=version)
+    writer.write_str("  0\nSECTION\n  2\nENTITIES\n")
+    for name in ("*Model_Space", "*Paper_Space"):
+        doc.block_records.get(name).entity_space.export_dxf(writer)
+    writer.write_tag2(0, "ENDSEC")
+    return stream.getvalue()
+
+
 def do_step(blocks: BlocksSection, s: dict):
     op = s["op"]
     name = decode(s["name"]) if "name" in s else None
+    if op == "entities_export":
+        return entities_text(blocks, s["version"])
+    if op == "entities_digest":
+        text = entities_text(blocks, s["version"])
+        return [len(text), hashlib.sha256(text.encode("utf-8")).hexdigest()]
+    if op == "entities_len":
+        record = blocks.doc.block_records
+        return sum(len(record.get(n).entity_space) for n in ("*Model_Space", "*Paper_Space"))
     if op == "export":
         return export_text(blocks, s["version"])
     if op == "digest":
@@ -215,8 +242,8 @@ def new(version="AC1015", seed="1") -> dict:
     return {"kind": "new", "version": version, "seed": seed}
 
 
-def text_init(text, version="AC1015", seed="1000") -> dict:
-    return {"kind": "text", "text": text, "version": version, "seed": seed}
+def text_init(text, version="AC1015", seed="1000", load_entities=False) -> dict:
+    return {"kind": "text", "text": text, "version": version, "seed": seed, "load_entities": load_entities}
 
 
 def entities_init(tables, blocks, version="AC1015", seed="1000") -> dict:
@@ -743,6 +770,42 @@ def test_entities_kind(tmp_path):
     assert_parity(cases, expected, tmp_path, PKG, BIN)
 
 
+def test_entities_section(tmp_path):
+    def section(v, *items, head=True):
+        out = lines((0, "SECTION"), (2, "ENTITIES")) if head else ""
+        for i, (e, owner) in enumerate(items):
+            out += render(e, f"{0x300 + i:X}", owner, v)
+        return out + ENDSEC
+
+    paper = ent("LINE", ("AcDbLine", [*P1, (11, 4.0), (21, 5.0), (31, 6.0)]), common=[(67, 1)])
+    cases = []
+    for v in VERSIONS:
+        fx = Fixture(v, block_of(LINE))
+        base = fx.tables() + fx.blocks_text()
+        msp, psp = "20", "21"
+        variants = {
+            "model": [(LINE, msp), (CIRCLE, msp)],
+            "paper-owner": [(LINE, psp), (CIRCLE, msp)],
+            "paper-flag": [(paper, "0"), (LINE, "0")],
+            "owner-beats-flag": [(paper, msp), (LINE, psp)],
+            "unknown-owner": [(LINE, "FFFF"), (paper, "FFFF")],
+            "polyline": [*[(e, msp) for e in POLY2D]],
+            "insert-attribs": [(INSERT_FOLLOW, msp), (seqend(), msp)],
+            "viewport-frozen": [(VIEWPORT_FROZEN, psp)],
+            "empty": [],
+        }
+        for label, items in variants.items():
+            if label == "viewport-frozen" and v == "AC1009":
+                continue
+            entities = section(v, *[(e, o) for e, o in items]) if label != "polyline" else section(v, *items)
+            cases.append(case(f"entities/{v}/{label}", text_init(base + entities, v, load_entities=True), *inspect(), step("entities_len"), step("entities_export", version=v), *exports([v])))
+        cases.append(case(f"entities/{v}/wrong-head", text_init(base + lines((0, "SECTION"), (2, "BLOCKS")) + ENDSEC, v, load_entities=True), step("entities_len")))
+        cases.append(case(f"entities/{v}/head-only", text_init(base + lines((0, "SECTION"), (2, "ENTITIES")) + ENDSEC, v, load_entities=True), step("entities_len"), step("entities_export", version=v)))
+        cases.append(case(f"entities/{v}/no-section", text_init(base, v, load_entities=True), step("entities_len"), step("entities_export", version=v)))
+        cases.append(case(f"entities/{v}/vertex-after-line", text_init(base + section(v, (POLY2D[0], "20"), (LINE, "20")), v, load_entities=True), step("entities_len")))
+    assert_parity(cases, expected, tmp_path, PKG, BIN)
+
+
 def _split_entities(text: str) -> list[str]:
     parts, current = [], []
     pairs = text.split("\n")
@@ -762,12 +825,12 @@ def supported_types() -> set[str]:
     return {"SECTION", *json.loads(ENTITY_DEFS.read_text())["entries"]}
 
 
-def blocks_supported(path: str) -> bool:
+def blocks_supported(path: str, names=("BLOCKS",)) -> bool:
     try:
         sections = tag_lists_of_file(path)
     except Exception:  # noqa: BLE001 - rejected files compare the error instead
         return True
-    entities = sections.get("BLOCKS", [])
+    entities = [e for name in names for e in sections.get(name, [])]
     if not {e[0].value for e in entities} <= supported_types():
         return False
     for e in entities:
@@ -796,6 +859,23 @@ def test_corpus_blocks(tmp_path):
         want = expected(case_)
         # Rust strings cannot hold lone surrogates from undecodable bytes
         if "ok" in want and want["ok"]["steps"][0] == {"error": "UnicodeEncodeError"}:
+            continue
+        cases.append(case_)
+    assert len(cases) > 20
+    assert_parity(cases, expected, tmp_path, PKG, BIN)
+
+
+def test_corpus_entities(tmp_path):
+    cases = []
+    for path in corpus():
+        if not blocks_supported(path, ("BLOCKS", "ENTITIES")):
+            continue
+        version, seed = file_facts(path)
+        init = {"kind": "file", "path": path, "version": version, "seed": seed, "load_entities": True}
+        steps = [step("entities_digest", version=version), step("entities_len"), step("digest", version=version)]
+        case_ = case(f"corpus/{'/'.join(Path(path).parts[-2:])}", init, *steps)
+        want = expected(case_)
+        if "ok" in want and {"error": "UnicodeEncodeError"} in want["ok"]["steps"]:
             continue
         cases.append(case_)
     assert len(cases) > 20
