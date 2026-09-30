@@ -393,6 +393,7 @@ impl Drawing {
             db.records[id].extra.obj = Some(Obj::Group(valid));
         }
         self.tables.db.groups_resolved = true;
+        self.tables.db.has_doc = true;
         Ok(())
     }
 

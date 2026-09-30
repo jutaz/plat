@@ -220,6 +220,8 @@ pub struct Extra {
     pub mesh: Option<MeshData>,
     /// MTEXT: the content (`MText.text`), stored with escaped line endings.
     pub text: Option<String>,
+    /// DXFGraphic: the proxy graphic data (group code 310), joined.
+    pub proxy_graphic: Option<Vec<u8>>,
     /// MTEXT: the column definition of an embedded object.
     pub columns: Option<MColumns>,
     /// ATTRIB/ATTDEF: the `AcDbXrecord` subclass tags.
@@ -323,11 +325,13 @@ pub struct EntityDb {
     pub xdicts_resolved: bool,
     /// The GROUP entities are filtered against the layouts (post init commands).
     pub groups_resolved: bool,
+    /// A real `Drawing` owns the database (`doc.acdsdata` exists).
+    pub has_doc: bool,
 }
 
 impl EntityDb {
     pub fn new(seed: &str) -> Res<Self> {
-        Ok(Self { records: Vec::new(), handles: HandleGenerator::from_seed(seed)?, map: OrdMap::default(), layer_handles: HashMap::new(), xdicts_resolved: false, groups_resolved: false })
+        Ok(Self { records: Vec::new(), handles: HandleGenerator::from_seed(seed)?, map: OrdMap::default(), layer_handles: HashMap::new(), xdicts_resolved: false, groups_resolved: false, has_doc: false })
     }
 
     pub fn push(&mut self, record: Record) -> Id {

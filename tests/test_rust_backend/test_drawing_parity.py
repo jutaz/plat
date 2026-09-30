@@ -27,7 +27,7 @@ from ._bridge import run_rust_runner
 from .test_tables_section_parity import corpus
 
 SECTIONS = ("tables", "blocks", "entities", "objects")
-MIN_COMPARED_FILES = 60
+MIN_COMPARED_FILES = 64
 
 
 def digest(text: str) -> list:

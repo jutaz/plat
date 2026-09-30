@@ -117,6 +117,15 @@ const BASE_CLASS_CODES: [i32; 4] = [0, 5, 102, 330];
 const MTEXT_COLUMN_APPID: &str = "ACAD";
 const MTEXT_CHUNK_SIZE: usize = 250;
 const PROXY_GRAPHIC_DATA: i32 = 310;
+const PROXY_LENGTH_R2010: i32 = 92;
+const PROXY_LENGTH_R2013: i32 = 160;
+const PROXY_CHUNK_SIZE: usize = 127;
+
+thread_local! {
+    /// Proxy graphic data taken out of the AcDbEntity subclass by the last
+    /// `load_acdb_entity` call.
+    static LOADED_PROXY_GRAPHIC: std::cell::RefCell<Option<Vec<u8>>> = const { std::cell::RefCell::new(None) };
+}
 const FROZEN_LAYER_GROUP_CODE: i32 = 331;
 const VSF_FAST_ZOOM: i64 = 0x80;
 const VSF_SNAP_MODE: i64 = 0x100;
@@ -274,6 +283,7 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
     let xdict = extract_xdict(tags)?;
     let def = def_of(&dxftype).ok_or(PyErr::Unsupported)?;
     let mut extra = Extra::default();
+    LOADED_PROXY_GRAPHIC.with(|cell| *cell.borrow_mut() = None);
     let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image || def.dimension || def.tagstorage || def.mesh || def.modeler || def.leader || def.underlay || def.rawsub || def.mline || def.mleader {
         let mut entity = Entity::load(&dxftype, def.schema.clone(), &HashMap::new(), tags);
         finish_appdata(&mut entity);
@@ -311,6 +321,7 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
         } else {
             load_graphic(def, version, tags, &mut entity, &mut extra)?;
         }
+        extra.proxy_graphic = LOADED_PROXY_GRAPHIC.with(|cell| cell.borrow_mut().take());
         entity
     } else {
         let mut entity = Entity::load(&dxftype, def.schema.clone(), &def.mapping, tags);
@@ -444,10 +455,26 @@ fn load_acdb_entity(version: &str, tags: &XTags, entity: &mut Entity) -> Res<(Ve
             subclasses[1].extend(moved);
         }
     }
-    let acdb_entity = &subclasses[usize::from(!r12)];
-    if acdb_entity.iter().any(|i| code_of(i) == PROXY_GRAPHIC_DATA) {
-        return Err(PyErr::Unsupported);
-    }
+    let length_code = if version < DXF2013 { PROXY_LENGTH_R2010 } else { PROXY_LENGTH_R2013 };
+    let acdb_index = usize::from(!r12);
+    let mut proxy = Vec::new();
+    let mut found = false;
+    subclasses[acdb_index].retain(|item| {
+        let code = code_of(item);
+        if code == length_code {
+            return false;
+        }
+        if code != PROXY_GRAPHIC_DATA {
+            return true;
+        }
+        if let CompiledItem::Binary(b) = item {
+            proxy.extend_from_slice(&b.data);
+        }
+        found = true;
+        false
+    });
+    LOADED_PROXY_GRAPHIC.with(|cell| *cell.borrow_mut() = found.then_some(proxy));
+    let acdb_entity = &subclasses[acdb_index];
     load_group(&mut entity.ns, entity_mapping(), acdb_entity, r12, false)?;
     Ok((subclasses, r12))
 }
@@ -1525,7 +1552,49 @@ fn block_name_text(ns: &Namespace, version: &str) -> Res<String> {
 
 /// `DXFEntity.export_dxf` for the supported entity types (includes the
 /// sub-entities of INSERT and POLYLINE).
+/// `DXFGraphic.export_entity` writes the proxy graphic data at the end of the
+/// AcDbEntity subclass.
 pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String) -> Res<()> {
+    let start = out.len();
+    export_entity_body(db, id, version, out)?;
+    let Some(data) = db.records[id].extra.proxy_graphic.as_ref().filter(|d| !d.is_empty()) else {
+        return Ok(());
+    };
+    if version <= DXF12 || out.len() == start {
+        return Ok(());
+    }
+    let mut block = String::new();
+    let code = if version < DXF2013 { PROXY_LENGTH_R2010 } else { PROXY_LENGTH_R2013 };
+    line(&mut block, code, &data.len().to_string());
+    for chunk in data.chunks(PROXY_CHUNK_SIZE) {
+        let hex: String = chunk.iter().map(|b| format!("{b:02X}")).collect();
+        line(&mut block, PROXY_GRAPHIC_DATA, &hex);
+    }
+    let text = out[start..].to_string();
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut at = lines.len();
+    let mut seen_entity = false;
+    for i in (0..lines.len().saturating_sub(1)).step_by(2) {
+        if lines[i].trim() != "100" {
+            continue;
+        }
+        if lines[i + 1] == "AcDbEntity" {
+            seen_entity = true;
+        } else if seen_entity {
+            at = i;
+            break;
+        }
+    }
+    let offset: usize = lines[..at.min(lines.len())].iter().map(|l| l.len() + 1).sum();
+    let offset = offset.min(text.len());
+    out.truncate(start);
+    out.push_str(&text[..offset]);
+    out.push_str(&block);
+    out.push_str(&text[offset..]);
+    Ok(())
+}
+
+fn export_entity_body(db: &mut EntityDb, id: Id, version: &str, out: &mut String) -> Res<()> {
     let dxftype = db.alive(id)?.entity.dxftype.clone();
     let def = def_of(&dxftype).ok_or(PyErr::Unsupported)?;
     if version < def.min_version.as_str() {
@@ -1538,9 +1607,11 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
         let extra = &db.records[id].extra;
         if version >= DXF2013 {
             // `Body.sab` reads `doc.acdsdata`, which the stand-in document lacks
-            return if extra.binary_doc { Err(PyErr::AttributeError) } else { Ok(()) };
+            if !db.has_doc {
+                return if extra.binary_doc { Err(PyErr::AttributeError) } else { Ok(()) };
+            }
         }
-        if extra.sat.is_empty() {
+        if version < DXF2013 && extra.sat.is_empty() {
             return Ok(());
         }
     }
@@ -1782,8 +1853,15 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
             | "SWEPTSURFACE" => {
                 write_events(ns, &graphic_prefix(slot), version, out)?;
                 line(out, 100, "AcDbModelerGeometry");
-                write_names(ns, &names(&["version"]), version, out)?;
-                write_sat(&db.records[id].extra.sat, out);
+                if version >= DXF2013 {
+                    if ns.hasattr("version") {
+                        write_names(ns, &names(&["version"]), version, out)?;
+                    }
+                    write_names(ns, &names(&["flags", "uid"]), version, out)?;
+                } else {
+                    write_names(ns, &names(&["version"]), version, out)?;
+                    write_sat(&db.records[id].extra.sat, out);
+                }
                 if dxftype == "3DSOLID" && version > "AC1018" {
                     line(out, 100, "AcDb3dSolid");
                     write_names(ns, &names(&["history_handle"]), version, out)?;
