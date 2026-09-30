@@ -183,6 +183,8 @@ def entity_view(e) -> dict:
     elif e.dxftype() == "ACAD_TABLE":
         out["storage"] = [freeze_tags(t) for t in e.xtags.subclasses[1:]]
         out["embedded"] = None if e.embedded_objects is None else [freeze_tags(t) for t in e.embedded_objects]
+    elif e.dxftype() in ("BODY", "REGION", "3DSOLID", "SURFACE"):
+        out["sat"] = list(e.sat)
     elif e.dxftype() == "MESH":
         out["mesh"] = {
             "vertices": [[float(x) for x in v] for v in e.vertices],
@@ -814,6 +816,35 @@ def mesh(verts=((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.
     return ent("MESH", ("AcDbSubDMesh", parts))
 
 
+def sat_tags(lines):
+    from ezdxf.entities.acis import textlines2tags
+    from ezdxf.tools import crypt
+    return [(t.code, t.value) for t in textlines2tags(crypt.encode(lines))]
+
+
+SAT = ["ASM BinaryFile4 ", "1 0 1 0", "body $-1 -1 $-1 $1 $-1 #", "long " + "AZaz_@ " * 60 + "   ", "end\t "]
+
+
+def modeler(dxftype, sat=SAT, head=((70, 1),), tail=(), sub3=None, before=()):
+    subs = [("AcDbModelerGeometry", [*head, *before, *sat_tags(sat)])]
+    if sub3 is not None:
+        subs.append(sub3)
+    return ent(dxftype, *subs)
+
+
+SOLIDS = {
+    "BODY": [modeler("BODY")],
+    "REGION": [modeler("REGION")],
+    "3DSOLID": [modeler("3DSOLID", sub3=("AcDb3dSolid", [(350, "AB")]))],
+    "3DSOLID-no-history": [modeler("3DSOLID", sub3=("AcDb3dSolid", []))],
+    "3DSOLID-no-sub3": [modeler("3DSOLID")],
+    "3DSOLID-binary-header": [modeler("3DSOLID", head=((290, 1), (2, "{uid}")), sat=[], sub3=("AcDb3dSolid", [(350, "AB")]))],
+    "SURFACE": [modeler("SURFACE", sub3=("AcDbSurface", [(71, 4), (72, 5)]))],
+    "SURFACE-no-counts": [modeler("SURFACE", sub3=("AcDbSurface", []))],
+    "BODY-empty": [modeler("BODY", sat=[])],
+    "BODY-no-sat-subclass": [ent("BODY")],
+    "BODY-continuation-first": [ent("BODY", ("AcDbModelerGeometry", [(70, 1), (3, "abc")]))],
+}
 MESHES = {
     "MESH": [mesh()],
     "MESH-empty-creases": [mesh(creases=())],
@@ -837,6 +868,7 @@ MESHES = {
 }
 TABLE_TAGS = [(2, "*T1"), (10, 1.0), (20, 2.0), (30, 0.0)]
 SINGLE = {
+    **SOLIDS,
     **MESHES,
     "ACAD_TABLE": [ent("ACAD_TABLE", ("AcDbBlockReference", TABLE_TAGS), ("AcDbTable", [(280, 0), (342, "AB"), (91, 2), (92, 2), (141, 1.0), (142, 2.0)]))],
     "ACAD_TABLE-empty": [ent("ACAD_TABLE")],

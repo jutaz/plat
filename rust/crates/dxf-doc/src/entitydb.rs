@@ -181,6 +181,10 @@ pub struct Extra {
     pub boundary: Vec<[f64; 2]>,
     /// SPLINE: fit/control points, knots and weights.
     pub spline: Option<SplineData>,
+    /// BODY, REGION, 3DSOLID, SURFACE: the decoded SAT lines.
+    pub sat: Vec<String>,
+    /// The document version is R2013+: the ACIS data lives in ACDSDATA.
+    pub binary_doc: bool,
     /// MESH data.
     pub mesh: Option<MeshData>,
     /// MTEXT: the content (`MText.text`), stored with escaped line endings.

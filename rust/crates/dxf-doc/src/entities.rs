@@ -79,6 +79,8 @@ pub struct EntityDef {
     /// the type specific subclass 3.
     pub dimension: bool,
     pub mesh: bool,
+    /// ACIS container entities (BODY, REGION, 3DSOLID, SURFACE).
+    pub modeler: bool,
     /// `DXFTagStorage` entity: the tags stay as they are.
     pub tagstorage: bool,
 }
@@ -175,6 +177,7 @@ fn build() -> HashMap<String, EntityDef> {
                 image: e["loader"].as_str() == Some("image"),
                 dimension: e["loader"].as_str() == Some("dimension"),
                 mesh: e["loader"].as_str() == Some("mesh"),
+                modeler: e["loader"].as_str() == Some("modeler"),
                 tagstorage: e["loader"].as_str() == Some("tagstorage"),
             },
         );
@@ -251,10 +254,12 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
     let xdict = extract_xdict(tags)?;
     let def = def_of(&dxftype).ok_or(PyErr::Unsupported)?;
     let mut extra = Extra::default();
-    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image || def.dimension || def.tagstorage || def.mesh {
+    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image || def.dimension || def.tagstorage || def.mesh || def.modeler {
         let mut entity = Entity::load(&dxftype, def.schema.clone(), &HashMap::new(), tags);
         finish_appdata(&mut entity);
-        if def.mesh {
+        if def.modeler {
+            load_modeler(def, version, tags, &mut entity, &mut extra)?;
+        } else if def.mesh {
             load_mesh(def, version, tags, &mut entity, &mut extra)?;
         } else if def.tagstorage {
             load_tagstorage(def, version, tags, &mut entity, &mut extra)?;
@@ -685,6 +690,51 @@ fn load_spline(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity
     let source: &[CompiledItem] = if r12 { &subclasses[0] } else { &rest };
     load_group(&mut entity.ns, &def.mapping, source, r12, true)?;
     Ok(())
+}
+
+/// `Body.load_dxf_attribs` and the 3DSOLID / SURFACE subclass 3.
+fn load_modeler(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
+    let (subclasses, r12) = load_acdb_entity(version, tags, entity)?;
+    let empty = Vec::new();
+    let source = if r12 { &subclasses[0] } else { subclasses.get(2).unwrap_or(&empty) };
+    load_group(&mut entity.ns, &def.mapping, source, r12, false)?;
+    extra.binary_doc = version >= DXF2013;
+    if version < DXF2013 {
+        let mut lines: Vec<String> = Vec::new();
+        let mut open = false;
+        for item in subclasses.get(2).ok_or(PyErr::IndexError)? {
+            let CompiledItem::Tag(t) = item else { continue };
+            let TagValue::Str(text) = &t.value else { continue };
+            match t.code {
+                1 => {
+                    lines.push(text.clone());
+                    open = true;
+                }
+                3 if !open => return Err(PyErr::TypeError),
+                3 => lines.last_mut().ok_or(PyErr::TypeError)?.push_str(text),
+                _ => {}
+            }
+        }
+        if lines.iter().any(|l| !l.is_ascii()) {
+            return Err(PyErr::Unsupported);
+        }
+        extra.sat = lines.iter().map(|l| dxf_codec::acis::decode_line(l)).collect();
+    }
+    let source = if r12 { &subclasses[0] } else { subclasses.get(3).unwrap_or(&empty) };
+    load_group(&mut entity.ns, &def.text_mapping, source, r12, false)?;
+    Ok(())
+}
+
+/// `Body.export_sat_data`.
+fn write_sat(sat: &[String], out: &mut String) {
+    let py_space = |c: char| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c);
+    let lines: Vec<String> = sat
+        .iter()
+        .map(|l| dxf_codec::acis::encode_line(&l.trim_end_matches(py_space).replace('\n', "")))
+        .collect();
+    for (code, text) in dxf_codec::acis::textlines_to_tags(&lines) {
+        line(out, code, &text);
+    }
 }
 
 /// Index of the first item with `code`.
@@ -1155,6 +1205,16 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
     if matches!(db.records[id].extra.obj, Some(Obj::Storage { .. })) {
         return crate::objects::export_storage(db, id, version, out);
     }
+    if def.modeler {
+        let extra = &db.records[id].extra;
+        if version >= DXF2013 {
+            // `Body.sab` reads `doc.acdsdata`, which the stand-in document lacks
+            return if extra.binary_doc { Err(PyErr::AttributeError) } else { Ok(()) };
+        }
+        if extra.sat.is_empty() {
+            return Ok(());
+        }
+    }
     if dxftype == "MESH" {
         let empty = db.records[id].extra.mesh.as_ref().map_or(true, |m| m.vertices.is_empty() || m.faces.is_empty());
         if empty {
@@ -1370,6 +1430,19 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                 }
                 if version >= DXF2010 {
                     write_names(ns, &names(&["clip_mode"]), version, out)?;
+                }
+            }
+            "BODY" | "REGION" | "3DSOLID" | "SURFACE" => {
+                write_events(ns, &graphic_prefix(slot), version, out)?;
+                line(out, 100, "AcDbModelerGeometry");
+                write_names(ns, &names(&["version"]), version, out)?;
+                write_sat(&db.records[id].extra.sat, out);
+                if dxftype == "3DSOLID" && version > "AC1018" {
+                    line(out, 100, "AcDb3dSolid");
+                    write_names(ns, &names(&["history_handle"]), version, out)?;
+                } else if dxftype == "SURFACE" {
+                    line(out, 100, "AcDbSurface");
+                    write_names(ns, &names(&["u_count", "v_count"]), version, out)?;
                 }
             }
             "MESH" => {

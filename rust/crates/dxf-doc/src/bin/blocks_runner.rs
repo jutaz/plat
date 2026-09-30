@@ -194,6 +194,7 @@ fn entity_view(tables: &TablesSection, id: Id) -> Res<Value> {
                 "knots": data.knots, "weights": data.weights,
             });
         }
+        "BODY" | "REGION" | "3DSOLID" | "SURFACE" => out["sat"] = json!(extra.sat),
         "MESH" => {
             let data = extra.mesh.clone().unwrap_or_default();
             out["mesh"] = json!({

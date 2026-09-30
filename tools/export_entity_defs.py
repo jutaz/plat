@@ -298,7 +298,25 @@ def export_entities() -> dict:
         "export": None,
     }
 
-    from ezdxf.entities import mesh
+    from ezdxf.entities import acis, mesh
+
+    sub3 = {
+        "BODY": {},
+        "REGION": {},
+        "3DSOLID": acis.acdb_3dsolid_group_codes,
+        "SURFACE": acis.acdb_surface_group_codes,
+    }
+    for dxftype, mapping in sub3.items():
+        cls = factory.cls(dxftype)
+        entries[dxftype] = {
+            "loader": "modeler",
+            "schema": _schema(cls),
+            "mapping": _mapping_pairs(acis.acdb_modeler_geometry_group_codes),
+            "text_mapping": _mapping_pairs(mapping),
+            "elevation": [],
+            "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+            "export": None,
+        }
 
     entries["MESH"] = {
         "loader": "mesh",
