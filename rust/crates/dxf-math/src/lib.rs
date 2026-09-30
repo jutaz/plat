@@ -2,6 +2,7 @@ pub mod bulge;
 pub mod construct;
 pub mod construct2d;
 pub mod construct3d;
+pub mod constructions;
 pub mod ellipse;
 pub mod mat4;
 pub mod ocs;

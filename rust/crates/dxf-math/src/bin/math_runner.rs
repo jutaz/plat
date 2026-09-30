@@ -8,6 +8,7 @@ use dxf_math::bulge::{self, Point, ZeroDivision};
 use dxf_math::construct2d::{self as c2, MathError};
 use dxf_math::construct as c1;
 use dxf_math::construct3d as c3;
+use dxf_math::constructions::{self as cc, Circle, GeoError, Line, Ray};
 use dxf_math::Vec3;
 use serde_json::{json, Value};
 use std::fs;
@@ -40,6 +41,99 @@ fn vecs(v: &Value) -> Vec<Vec3> {
 
 fn v3j(p: Vec3) -> Value {
     json!([p.x, p.y, p.z])
+}
+
+fn geo(r: Result<Value, GeoError>) -> Value {
+    r.unwrap_or_else(|e| json!({"error": e.name()}))
+}
+
+fn opt_f(v: &Value) -> Option<f64> {
+    v.as_f64()
+}
+
+fn ray_of(spec: &Value) -> Result<Ray, GeoError> {
+    let p2 = if spec["p2"].is_null() { None } else { Some(point(&spec["p2"])) };
+    Ray::new(point(&spec["p1"]), p2, opt_f(&spec["angle"]))
+}
+
+fn ray_json(r: &Ray) -> Value {
+    json!({
+        "location": pt(r.location), "direction": pt(r.direction), "angle": r.angle(),
+        "slope": r.slope, "is_vertical": r.is_vertical, "is_horizontal": r.is_horizontal,
+    })
+}
+
+fn pts(v: Vec<Point>) -> Value {
+    Value::Array(v.into_iter().map(pt).collect())
+}
+
+fn run_ray(a: &[Value]) -> Value {
+    geo((|| {
+        let r = ray_of(&a[0])?;
+        Ok(match a[1].as_str().expect("op") {
+            "props" => ray_json(&r),
+            "intersect" => pt(r.intersect(&ray_of(&a[2])?)?),
+            "is_parallel" => json!(r.is_parallel(&ray_of(&a[2])?)),
+            "orthogonal" => ray_json(&r.orthogonal(point(&a[2]))?),
+            "bisectrix" => ray_json(&r.bisectrix(&ray_of(&a[2])?)?),
+            "yof" => json!(r.yof(num(&a[2]))?),
+            "xof" => json!(r.xof(num(&a[2]))?),
+            op => panic!("ray op {op}"),
+        })
+    })())
+}
+
+fn line_of(v: &Value) -> Line {
+    Line { start: point(&v[0]), end: point(&v[1]) }
+}
+
+fn run_line(a: &[Value]) -> Value {
+    geo((|| {
+        let l = line_of(&a[0]);
+        Ok(match a[1].as_str().expect("op") {
+            "sorted_points" => {
+                let (s, e) = l.sorted_points();
+                json!([pt(s), pt(e)])
+            }
+            "ray" => ray_json(&l.ray()?),
+            "length" => json!(l.length()),
+            "midpoint" => pt(l.midpoint()),
+            "is_vertical" => json!(l.is_vertical()),
+            "is_horizontal" => json!(l.is_horizontal()),
+            "inside_bounding_box" => json!(l.inside_bounding_box(point(&a[2]))),
+            "intersect" => l.intersect(&line_of(&a[2]), cc::DEFAULT_TOL).map_or(Value::Null, pt),
+            "is_point_left_of_line" => json!(l.is_point_left_of_line(point(&a[2]), flag(a.get(3), false))),
+            op => panic!("line op {op}"),
+        })
+    })())
+}
+
+fn circle_of(v: &Value) -> Result<Circle, GeoError> {
+    Circle::new(point(&v[0]), num(&v[1]))
+}
+
+fn run_circle(a: &[Value]) -> Value {
+    geo((|| {
+        if a[0].as_str() == Some("from_3p") {
+            let c = Circle::from_3p(point(&a[1]), point(&a[2]), point(&a[3]))?;
+            return Ok(json!([pt(c.center), c.radius]));
+        }
+        let c = circle_of(&a[0])?;
+        Ok(match a[1].as_str().expect("op") {
+            "bounding_box" => {
+                let (lo, hi) = c.bounding_box();
+                json!([pt(lo), pt(hi)])
+            }
+            "point_at" => pt(c.point_at(num(&a[2]))),
+            "flattening" => pts(c.flattening(num(&a[2]))),
+            "inside" => json!(c.inside(point(&a[2]))),
+            "tangent" => ray_json(&c.tangent(num(&a[2]))?),
+            "intersect_ray" => pts(c.intersect_ray(&ray_of(&a[2])?, cc::DEFAULT_TOL)?),
+            "intersect_line" => pts(c.intersect_line(&line_of(&a[2]), cc::DEFAULT_TOL)?),
+            "intersect_circle" => pts(c.intersect_circle(&circle_of(&a[2])?, cc::DEFAULT_TOL)),
+            op => panic!("circle op {op}"),
+        })
+    })())
 }
 
 fn points(v: &Value) -> Vec<Point> {
@@ -134,6 +228,10 @@ fn run(case: &Value) -> Value {
         }
         "bending_angle" => checked(c3::bending_angle(vec3(&a[0]), vec3(&a[1]), a.get(2).map_or(Vec3::from_xyz(0.0, 0.0, 1.0), vec3)).map(|v| json!(v))),
         "is_axes_aligned_rectangle_2d" => json!(c3::is_axes_aligned_rectangle_2d(&points(&a[0]))),
+        "ray" => run_ray(a),
+        "line" => run_line(a),
+        "circle" => run_circle(a),
+        "offset_vertices_2d" => geo(cc::offset_vertices_2d(&points(&a[0]), num(&a[1]), flag(a.get(2), false)).map(pts)),
         other => panic!("unknown fn {other}"),
     }
 }

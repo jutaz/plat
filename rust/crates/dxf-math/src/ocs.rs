@@ -194,7 +194,11 @@ pub fn arc_segment_count(radius: f64, angle: f64, sagitta: f64) -> i64 {    let 
     if !ratio.is_finite() || ratio.abs() > 1.0 || radius == 0.0 {
         return 1;
     }
-    (angle / (ratio.asin() * 2.0)).ceil() as i64
+    let alpha = ratio.asin() * 2.0;
+    if alpha == 0.0 {
+        return 1;
+    }
+    (angle / alpha).ceil() as i64
 }
 
 fn arc_chord_length(radius: f64, sagitta: f64) -> f64 {
