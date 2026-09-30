@@ -1,0 +1,99 @@
+//! Fixture runner for the pure functions of `ezdxf.math` beyond Vec2/Vec3.
+//!
+//! Usage: math_runner <input.json> <output.json>
+//!
+//! Cases: `{"id", "fn", "args": [...]}`; errors are Python exception names.
+
+use dxf_math::bulge::{self, Point, ZeroDivision};
+use dxf_math::construct2d::{self as c2, MathError};
+use dxf_math::Vec3;
+use serde_json::{json, Value};
+use std::fs;
+
+fn point(v: &Value) -> Point {
+    let a = v.as_array().expect("point");
+    (a[0].as_f64().expect("x"), a[1].as_f64().expect("y"))
+}
+
+fn num(v: &Value) -> f64 {
+    v.as_f64().expect("number")
+}
+
+fn pt(p: Point) -> Value {
+    json!([p.0, p.1])
+}
+
+fn zero(r: Result<Value, ZeroDivision>) -> Value {
+    r.unwrap_or_else(|_| json!({"error": "ZeroDivisionError"}))
+}
+
+fn vec3(v: &Value) -> Vec3 {
+    let a = v.as_array().expect("vec3");
+    Vec3::from_xyz(num(&a[0]), num(&a[1]), num(&a[2]))
+}
+
+fn points(v: &Value) -> Vec<Point> {
+    v.as_array().expect("points").iter().map(point).collect()
+}
+
+fn checked(r: Result<Value, MathError>) -> Value {
+    r.unwrap_or_else(|e| json!({"error": match e { MathError::ZeroDivision => "ZeroDivisionError", MathError::Value => "ValueError" }}))
+}
+
+fn flag(v: Option<&Value>, default: bool) -> bool {
+    v.and_then(Value::as_bool).unwrap_or(default)
+}
+
+fn run(case: &Value) -> Value {
+    let name = case["fn"].as_str().expect("fn");
+    let a = case["args"].as_array().expect("args");
+    match name {
+        "bulge_radius" => zero(bulge::bulge_radius(point(&a[0]), point(&a[1]), num(&a[2])).map(|v| json!(v))),
+        "bulge_center" => zero(bulge::bulge_center(point(&a[0]), point(&a[1]), num(&a[2])).map(pt)),
+        "bulge_3_points" => zero(bulge::bulge_3_points(point(&a[0]), point(&a[1]), point(&a[2])).map(|v| json!(v))),
+        "arc_to_bulge" => zero(
+            bulge::arc_to_bulge(point(&a[0]), num(&a[1]), num(&a[2]), num(&a[3])).map(|(s, e, b)| json!([pt(s), pt(e), b])),
+        ),
+        "bulge_to_arc" => zero(
+            bulge::bulge_to_arc(point(&a[0]), point(&a[1]), num(&a[2])).map(|(c, s, e, r)| json!([pt(c), s, e, r])),
+        ),
+        "bulge_from_radius_and_chord" => json!(bulge::bulge_from_radius_and_chord(num(&a[0]), num(&a[1]))),
+        "bulge_from_arc_angle" => json!(bulge::bulge_from_arc_angle(num(&a[0]))),
+        "xround" => json!(c2::xround(num(&a[0]), num(&a[1]))),
+        "sign" => json!(c2::sign(num(&a[0]))),
+        "decdeg2dms" => {
+            let (d, m, s) = c2::decdeg2dms(num(&a[0]));
+            json!([d, m, s])
+        }
+        "ellipse_param_span" => json!(c2::ellipse_param_span(num(&a[0]), num(&a[1]))),
+        "enclosing_angles" => json!(c2::enclosing_angles(num(&a[0]), num(&a[1]), num(&a[2]), flag(a.get(3), true), a.get(4).map_or(c2::TOLERANCE, num))),
+        "is_point_on_line_2d" => json!(c2::is_point_on_line_2d(point(&a[0]), point(&a[1]), point(&a[2]), flag(a.get(3), true), a.get(4).map_or(c2::TOLERANCE, num))),
+        "point_to_line_relation" => json!(c2::point_to_line_relation(point(&a[0]), point(&a[1]), point(&a[2]), a.get(3).map_or(c2::TOLERANCE, num))),
+        "is_point_left_of_line" => json!(c2::is_point_left_of_line(point(&a[0]), point(&a[1]), point(&a[2]), flag(a.get(3), false))),
+        "distance_point_line_2d" => checked(c2::distance_point_line_2d(point(&a[0]), point(&a[1]), point(&a[2])).map(|v| json!(v))),
+        "circle_radius_3p" => checked(c2::circle_radius_3p(vec3(&a[0]), vec3(&a[1]), vec3(&a[2])).map(|v| json!(v))),
+        "area" => json!(c2::area(&points(&a[0]))),
+        "is_convex_polygon_2d" => json!(c2::is_convex_polygon_2d(&points(&a[0]), flag(a.get(1), false), a.get(2).map_or(1e-6, num))),
+        "convex_hull_2d" => checked(c2::convex_hull_2d(&points(&a[0])).map(|h| Value::Array(h.into_iter().map(pt).collect()))),
+        "closest_point" => {
+            let pts: Vec<Vec3> = a[1].as_array().expect("points").iter().map(vec3).collect();
+            match c2::closest_point(vec3(&a[0]), &pts) {
+                Some(p) => json!([p.x, p.y, p.z]),
+                None => Value::Null,
+            }
+        }
+        other => panic!("unknown fn {other}"),
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() != 3 {
+        eprintln!("usage: math_runner <input.json> <output.json>");
+        std::process::exit(2);
+    }
+    let doc: Value = serde_json::from_str(&fs::read_to_string(&args[1]).expect("read input")).expect("parse input");
+    let cases = doc.get("cases").and_then(Value::as_array).expect("cases");
+    let results: Vec<Value> = cases.iter().map(|c| json!({"id": c["id"], "value": run(c)})).collect();
+    fs::write(&args[2], serde_json::to_string_pretty(&json!({"results": results})).expect("serialize")).expect("write output");
+}

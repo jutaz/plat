@@ -261,52 +261,55 @@ mod tests {
 
 /// Degrees tolerance mirror for angle-span code (`DEG_ABS_TOL = 1e-13`).
 pub const DEG_ABS_TOL: f64 = 1e-13;
+const REL_TOL: f64 = 1e-9;
 
-/// Mirrors `arc_angle_span_deg` in `math/_construct.py`: counter-clockwise
-/// span in [0, 360], with the full-circle and equal-input special cases.
-pub fn arc_angle_span_deg(start: f64, end: f64) -> f64 {
-    if (start - end).abs() <= DEG_ABS_TOL {
+/// `math.isclose(a, b, rel_tol=1e-9, abs_tol=abs_tol)`.
+pub(crate) fn py_isclose(a: f64, b: f64, abs_tol: f64) -> bool {
+    if a == b {
+        return true;
+    }
+    if a.is_infinite() || b.is_infinite() {
+        return false;
+    }
+    let diff = (b - a).abs();
+    diff <= REL_TOL * b.abs() || diff <= REL_TOL * a.abs() || diff <= abs_tol
+}
+
+/// Python float `%`: the result takes the sign of the divisor.
+pub(crate) fn py_mod(a: f64, b: f64) -> f64 {
+    let r = a % b;
+    if r != 0.0 && (r < 0.0) != (b < 0.0) {
+        r + b
+    } else {
+        r
+    }
+}
+
+fn arc_angle_span(start: f64, end: f64, full: f64, abs_tol: f64) -> f64 {
+    if py_isclose(start, end, abs_tol) {
         return 0.0;
     }
-    let start_n = start % 360.0;
-    if (start_n - end % 360.0).abs() <= DEG_ABS_TOL {
-        return 360.0;
+    let start_n = py_mod(start, full);
+    if py_isclose(start_n, py_mod(end, full), abs_tol) {
+        return full;
     }
     let mut end_n = end;
-    if (end - 360.0).abs() > DEG_ABS_TOL {
-        end_n = end % 360.0;
-    }
-    let start_n = start % 360.0;
-    if (start_n - end % 360.0).abs() <= DEG_ABS_TOL {
-        return 360.0;
-    }
-    let mut end_n = end;
-    if (end - 360.0).abs() > DEG_ABS_TOL {
-        end_n = end % 360.0;
+    if !py_isclose(end, full, abs_tol) {
+        end_n = py_mod(end, full);
     }
     if end_n < start_n {
-        end_n += 360.0;
+        end_n += full;
     }
     end_n - start_n
 }
 
+/// Mirrors `arc_angle_span_deg` in `math/_construct.py`: counter-clockwise
+/// span in [0, 360], with the full-circle and equal-input special cases.
+pub fn arc_angle_span_deg(start: f64, end: f64) -> f64 {
+    arc_angle_span(start, end, 360.0, DEG_ABS_TOL)
+}
+
 /// Mirrors `arc_angle_span_rad` (same shape, radians, `RAD_ABS_TOL=1e-15`).
 pub fn arc_angle_span_rad(start: f64, end: f64) -> f64 {
-    const TAU: f64 = std::f64::consts::TAU;
-    const RAD_ABS_TOL: f64 = 1e-15;
-    if (start - end).abs() <= RAD_ABS_TOL {
-        return 0.0;
-    }
-    let start_n = start % TAU;
-    if (start_n - end % TAU).abs() <= RAD_ABS_TOL {
-        return TAU;
-    }
-    let mut end_n = end;
-    if (end - TAU).abs() > RAD_ABS_TOL {
-        end_n = end % TAU;
-    }
-    if end_n < start_n {
-        end_n += TAU;
-    }
-    end_n - start_n
+    arc_angle_span(start, end, std::f64::consts::TAU, 1e-15)
 }

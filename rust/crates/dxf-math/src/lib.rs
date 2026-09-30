@@ -1,3 +1,5 @@
+pub mod bulge;
+pub mod construct2d;
 pub mod ellipse;
 pub mod mat4;
 pub mod ocs;
