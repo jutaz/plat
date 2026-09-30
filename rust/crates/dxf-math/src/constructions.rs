@@ -552,3 +552,208 @@ impl BBox {
         out
     }
 }
+
+const RAD2DEG: f64 = 180.0 / PI;
+const QUARTER_ANGLES: [f64; 4] = [0.0, PI * 0.5, PI, PI * 1.5];
+
+/// `ezdxf.math.ConstructionArc`.
+#[derive(Debug, Clone, Copy)]
+pub struct Arc {
+    pub center: V,
+    pub radius: f64,
+    pub start_angle: f64,
+    pub end_angle: f64,
+}
+
+impl Arc {
+    pub fn new(center: V, radius: f64, start: f64, end: f64, ccw: bool) -> Arc {
+        if ccw {
+            Arc { center, radius, start_angle: start, end_angle: end }
+        } else {
+            Arc { center, radius, start_angle: end, end_angle: start }
+        }
+    }
+
+    pub fn start_point(&self) -> V {
+        add(self.center, from_angle(self.start_angle * DEG2RAD, self.radius))
+    }
+
+    pub fn end_point(&self) -> V {
+        add(self.center, from_angle(self.end_angle * DEG2RAD, self.radius))
+    }
+
+    pub fn is_passing_zero(&self) -> bool {
+        self.start_angle > self.end_angle
+    }
+
+    pub fn angle_span(&self) -> f64 {
+        let mut end = self.end_angle;
+        if end < self.start_angle {
+            end += 360.0;
+        }
+        end - self.start_angle
+    }
+
+    pub fn start_angle_rad(&self) -> f64 {
+        self.start_angle.to_radians()
+    }
+
+    pub fn end_angle_rad(&self) -> f64 {
+        self.end_angle.to_radians()
+    }
+
+    pub fn circle(&self) -> Result<Circle, GeoError> {
+        Circle::new(self.center, self.radius)
+    }
+
+    pub fn main_axis_points(&self) -> Vec<V> {
+        let (s, e) = (self.start_angle.to_radians(), self.end_angle.to_radians());
+        QUARTER_ANGLES
+            .iter()
+            .filter(|a| crate::construct2d::enclosing_angles(**a, s, e, true, TOLERANCE))
+            .map(|a| add(self.center, from_angle(*a, self.radius)))
+            .collect()
+    }
+
+    pub fn bounding_box(&self) -> (V, V) {
+        let mut pts = vec![self.start_point(), self.end_point()];
+        pts.extend(self.main_axis_points());
+        let lo = pts.iter().fold((f64::INFINITY, f64::INFINITY), |a, p| (a.0.min(p.0), a.1.min(p.1)));
+        let hi = pts.iter().fold((f64::NEG_INFINITY, f64::NEG_INFINITY), |a, p| (a.0.max(p.0), a.1.max(p.1)));
+        (lo, hi)
+    }
+
+    pub fn angles(&self, num: i64) -> Result<Vec<f64>, GeoError> {
+        if num < 2 {
+            return Err(GeoError::Value);
+        }
+        let start = crate::ocs::py_mod(self.start_angle, 360.0);
+        let mut stop = crate::ocs::py_mod(self.end_angle, 360.0);
+        if stop <= start {
+            stop += 360.0;
+        }
+        Ok(linspace(start, stop, num).into_iter().map(|a| crate::ocs::py_mod(a, 360.0)).collect())
+    }
+
+    pub fn vertices(&self, angles: &[f64]) -> Vec<V> {
+        angles.iter().map(|a| add(self.center, from_angle(a * DEG2RAD, self.radius))).collect()
+    }
+
+    pub fn flattening(&self, sagitta: f64) -> Vec<V> {
+        let radius = self.radius.abs();
+        if radius <= 0.0 {
+            return vec![];
+        }
+        let (mut start, mut stop) = (self.start_angle, self.end_angle);
+        if py_isclose(start, stop, 0.0) {
+            return vec![];
+        }
+        start = crate::ocs::py_mod(start, 360.0);
+        stop = crate::ocs::py_mod(stop, 360.0);
+        if stop <= start {
+            stop += 360.0;
+        }
+        let span = (stop - start).to_radians();
+        let count = arc_segment_count(radius, span, sagitta);
+        self.vertices(&linspace(start, stop, count + 1))
+    }
+
+    pub fn tangents(&self, angles: &[f64]) -> Vec<V> {
+        angles
+            .iter()
+            .map(|a| {
+                let r = a.to_radians();
+                (-r.sin(), r.cos())
+            })
+            .collect()
+    }
+
+    fn validate(start: V, end: V) -> Result<(), GeoError> {
+        if start.0 == end.0 && start.1 == end.1 {
+            return Err(GeoError::Value);
+        }
+        Ok(())
+    }
+
+    pub fn from_2p_angle(start: V, end: V, angle: f64, ccw: bool) -> Result<Arc, GeoError> {
+        Arc::validate(start, end)?;
+        let angle = angle.to_radians();
+        if angle == 0.0 {
+            return Err(GeoError::Value);
+        }
+        let (s, e) = if ccw { (start, end) } else { (end, start) };
+        let alpha2 = angle / 2.0;
+        let distance2 = dist(e, s) / 2.0;
+        let sin = alpha2.sin();
+        let tan = alpha2.tan();
+        if sin == 0.0 || tan == 0.0 {
+            return Err(GeoError::ZeroDivision);
+        }
+        let radius = distance2 / sin;
+        let height = distance2 / tan;
+        let mid = lerp(e, s, 0.5);
+        let d = sub(e, s);
+        let hv = normalize((-d.1, d.0), height)?;
+        let center = add(mid, hv);
+        Ok(Arc::new(center, radius, angle_of(sub(s, center)) * RAD2DEG, angle_of(sub(e, center)) * RAD2DEG, true))
+    }
+
+    pub fn from_2p_radius(start: V, end: V, radius: f64, ccw: bool, center_is_left: bool) -> Result<Arc, GeoError> {
+        Arc::validate(start, end)?;
+        if radius <= 0.0 {
+            return Err(GeoError::Value);
+        }
+        let (s, e) = if ccw { (start, end) } else { (end, start) };
+        let mid = lerp(e, s, 0.5);
+        let distance2 = dist(e, s) / 2.0;
+        let inner = radius * radius - distance2 * distance2;
+        if inner < 0.0 {
+            return Err(GeoError::Value);
+        }
+        let height = inner.sqrt();
+        let d = sub(e, s);
+        let ortho = if center_is_left { (-d.1, d.0) } else { (d.1, -d.0) };
+        let center = add(mid, normalize(ortho, height)?);
+        Ok(Arc::new(center, radius, angle_of(sub(s, center)) * RAD2DEG, angle_of(sub(e, center)) * RAD2DEG, true))
+    }
+
+    pub fn from_3p(start: V, end: V, def: V, ccw: bool) -> Result<Arc, GeoError> {
+        Arc::validate(start, end)?;
+        if (def.0 == start.0 && def.1 == start.1) || (def.0 == end.0 && def.1 == end.1) {
+            return Err(GeoError::Value);
+        }
+        let c = Circle::from_3p(start, end, def)?;
+        Ok(Arc::new(c.center, c.radius, angle_of(sub(start, c.center)) * RAD2DEG, angle_of(sub(end, c.center)) * RAD2DEG, ccw))
+    }
+
+    fn in_range(&self, p: V) -> bool {
+        let start = crate::ocs::py_mod(self.start_angle, 360.0);
+        let end = crate::ocs::py_mod(self.end_angle, 360.0);
+        let angle = crate::ocs::py_mod(angle_of(sub(p, self.center)) * RAD2DEG, 360.0);
+        if start > end {
+            return angle >= start || angle <= end;
+        }
+        start <= angle && angle <= end
+    }
+
+    pub fn intersect_ray(&self, ray: &Ray, abs_tol: f64) -> Result<Vec<V>, GeoError> {
+        Ok(self.circle()?.intersect_ray(ray, abs_tol)?.into_iter().filter(|p| self.in_range(*p)).collect())
+    }
+
+    pub fn intersect_line(&self, line: &Line, abs_tol: f64) -> Result<Vec<V>, GeoError> {
+        Ok(self.circle()?.intersect_line(line, abs_tol)?.into_iter().filter(|p| self.in_range(*p)).collect())
+    }
+
+    pub fn intersect_circle(&self, other: &Circle, abs_tol: f64) -> Result<Vec<V>, GeoError> {
+        Ok(self.circle()?.intersect_circle(other, abs_tol).into_iter().filter(|p| self.in_range(*p)).collect())
+    }
+
+    pub fn intersect_arc(&self, other: &Arc, abs_tol: f64) -> Result<Vec<V>, GeoError> {
+        Ok(self
+            .circle()?
+            .intersect_circle(&other.circle()?, abs_tol)
+            .into_iter()
+            .filter(|p| self.in_range(*p) && other.in_range(*p))
+            .collect())
+    }
+}

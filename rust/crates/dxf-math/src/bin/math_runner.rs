@@ -8,7 +8,7 @@ use dxf_math::bulge::{self, Point, ZeroDivision};
 use dxf_math::construct2d::{self as c2, MathError};
 use dxf_math::construct as c1;
 use dxf_math::construct3d as c3;
-use dxf_math::constructions::{self as cc, BBox, Circle, GeoError, Line, Ray};
+use dxf_math::constructions::{self as cc, Arc, BBox, Circle, GeoError, Line, Ray};
 use dxf_math::Vec3;
 use serde_json::{json, Value};
 use std::fs;
@@ -164,6 +164,66 @@ fn run_box(a: &[Value]) -> Value {
     }
 }
 
+fn arc_json(a: &Arc) -> Value {
+    json!([pt(a.center), a.radius, a.start_angle, a.end_angle])
+}
+
+fn nums(v: &Value) -> Vec<f64> {
+    v.as_array().expect("nums").iter().map(num).collect()
+}
+
+/// `["arc", spec, ops, query, arg]` or `["arc_from", kind, ...]`.
+fn run_arc(a: &[Value]) -> Value {
+    geo((|| {
+        if a[0].as_str() == Some("from_2p_angle") {
+            return Ok(arc_json(&Arc::from_2p_angle(point(&a[1]), point(&a[2]), num(&a[3]), flag(a.get(4), true))?));
+        }
+        if a[0].as_str() == Some("from_2p_radius") {
+            return Ok(arc_json(&Arc::from_2p_radius(point(&a[1]), point(&a[2]), num(&a[3]), flag(a.get(4), true), flag(a.get(5), true))?));
+        }
+        if a[0].as_str() == Some("from_3p") {
+            return Ok(arc_json(&Arc::from_3p(point(&a[1]), point(&a[2]), point(&a[3]), flag(a.get(4), true))?));
+        }
+        let mut arc = Arc::new(point(&a[0][0]), num(&a[0][1]), num(&a[0][2]), num(&a[0][3]), flag(a[0].get(4), true));
+        for op in a[1].as_array().expect("ops") {
+            let o = op.as_array().expect("op");
+            match o[0].as_str().expect("name") {
+                "translate" => arc.center = (arc.center.0 + num(&o[1]), arc.center.1 + num(&o[2])),
+                "scale_uniform" => arc.radius *= num(&o[1]),
+                "rotate_z" => {
+                    arc.start_angle += num(&o[1]);
+                    arc.end_angle += num(&o[1]);
+                }
+                n => panic!("arc op {n}"),
+            }
+        }
+        Ok(match a[2].as_str().expect("query") {
+            "props" => json!([
+                arc_json(&arc), pt(arc.start_point()), pt(arc.end_point()), arc.is_passing_zero(),
+                arc.angle_span(), arc.start_angle_rad(), arc.end_angle_rad()
+            ]),
+            "bounding_box" => {
+                let (lo, hi) = arc.bounding_box();
+                json!([pt(lo), pt(hi)])
+            }
+            "main_axis_points" => pts(arc.main_axis_points()),
+            "angles" => json!(arc.angles(a[3].as_i64().expect("num"))?),
+            "vertices" => pts(arc.vertices(&nums(&a[3]))),
+            "tangents" => pts(arc.tangents(&nums(&a[3]))),
+            "flattening" => pts(arc.flattening(num(&a[3]))),
+            "intersect_ray" => pts(arc.intersect_ray(&ray_of(&a[3])?, cc::DEFAULT_TOL)?),
+            "intersect_line" => pts(arc.intersect_line(&line_of(&a[3]), cc::DEFAULT_TOL)?),
+            "intersect_circle" => pts(arc.intersect_circle(&circle_of(&a[3])?, cc::DEFAULT_TOL)?),
+            "intersect_arc" => {
+                let o = &a[3];
+                let other = Arc::new(point(&o[0]), num(&o[1]), num(&o[2]), num(&o[3]), true);
+                pts(arc.intersect_arc(&other, cc::DEFAULT_TOL)?)
+            }
+            q => panic!("arc query {q}"),
+        })
+    })())
+}
+
 fn points(v: &Value) -> Vec<Point> {
     v.as_array().expect("points").iter().map(point).collect()
 }
@@ -260,6 +320,7 @@ fn run(case: &Value) -> Value {
         "line" => run_line(a),
         "circle" => run_circle(a),
         "box" => run_box(a),
+        "arc" => run_arc(a),
         "offset_vertices_2d" => geo(cc::offset_vertices_2d(&points(&a[0]), num(&a[1]), flag(a.get(2), false)).map(pts)),
         other => panic!("unknown fn {other}"),
     }
