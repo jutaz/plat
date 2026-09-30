@@ -17,6 +17,10 @@ fn digest(text: &str) -> Value {
 fn run(case: &Value) -> Res<Value> {
     let path = case["path"].as_str().expect("path");
     let mut drawing = Drawing::load(&fs::read(path).expect("read file"))?;
+    if case.get("write").and_then(Value::as_bool) == Some(true) {
+        let text = drawing.write_string()?;
+        return Ok(if case.get("text").is_some() { json!(text) } else { digest(&text) });
+    }
     if let Some(section) = case.get("text").and_then(Value::as_str) {
         let text = match section {
             "tables" => drawing.export_tables()?,

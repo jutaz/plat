@@ -48,6 +48,36 @@ pub struct Drawing {
     pub rootdict: Id,
     /// `Layouts._layouts` in insertion order, keyed by the upper-cased name.
     pub layouts: Vec<(String, Layout)>,
+    /// Raw entities of the ACDSDATA section (only R2013+ files carry one).
+    pub acdsdata: Vec<Vec<CompiledItem>>,
+    /// Unmanaged sections, stored as raw entities.
+    pub stored_sections: Vec<Vec<Vec<CompiledItem>>>,
+}
+
+const MANAGED_SECTIONS: [&str; 7] = ["HEADER", "CLASSES", "TABLES", "BLOCKS", "ENTITIES", "OBJECTS", "ACDSDATA"];
+const CODEPAGES: [&str; 14] = ["874", "932", "936", "949", "950", "1250", "1251", "1252", "1253", "1254", "1255", "1256", "1257", "1258"];
+const FIXED_JULIAN_DATE: f64 = 2451545.0;
+const CONST_GUID: &str = "{00000000-0000-0000-0000-000000000000}";
+const CONST_MARKER_STRING: &str = "0.0 @ 2000-01-01T00:00:00.000000+00:00";
+const EZDXF_META: &str = "EZDXF_META";
+const WRITTEN_BY_EZDXF: &str = "WRITTEN_BY_EZDXF";
+
+fn acad_maint_ver(version: &str) -> i64 {
+    match version {
+        "AC1015" => 6,
+        "AC1018" => 0,
+        "AC1021" => 25,
+        "AC1024" => 6,
+        "AC1027" => 105,
+        "AC1032" => 4,
+        _ => 0,
+    }
+}
+
+/// `tocodepage(toencoding(codepage))`.
+fn normalized_codepage(dxfcodepage: &str) -> String {
+    let number = CODEPAGES.iter().find(|cp| dxfcodepage.ends_with(**cp)).copied().unwrap_or("1252");
+    format!("ANSI_{number}")
 }
 
 fn split_all(sources: Vec<Vec<CompiledItem>>) -> Res<Vec<XTags>> {
@@ -225,7 +255,19 @@ impl Drawing {
         }
         objects.setup_object_management_tables(&mut tables.db, rootdict)?;
 
-        let mut drawing = Drawing { version, header, classes, tables, blocks, entities, objects, rootdict, layouts: Vec::new() };
+        let mut drawing = Drawing {
+            version,
+            header,
+            classes,
+            tables,
+            blocks,
+            entities,
+            objects,
+            rootdict,
+            layouts: Vec::new(),
+            acdsdata: section(sections, "ACDSDATA").unwrap_or_default().into_iter().collect(),
+            stored_sections: sections.iter().filter(|(name, _)| !MANAGED_SECTIONS.contains(&name.as_str()) && name != "THUMBNAILIMAGE").map(|(_, e)| e.clone()).collect(),
+        };
         drawing.load_layouts()?;
         drawing.finalize_setup()?;
         drawing.groups_post_load()?;
@@ -481,6 +523,154 @@ impl Drawing {
             self.tables.new_op(dimstyle, &name("Standard"), Vec::new())?;
         }
         Ok(())
+    }
+
+    fn layout_object(&self, pick: impl Fn(&Layout) -> bool) -> Option<Id> {
+        self.layouts.iter().map(|(_, l)| l).find(|l| pick(l)).map(|l| l.object)
+    }
+
+    fn layout_point(&mut self, object: Id, key: &str) -> Res<PyVal> {
+        let Value::Array(coords) = self.db().alive(object)?.entity.ns.attr(key).map_err(ns_err)? else {
+            return Err(PyErr::Unsupported);
+        };
+        let floats = coords.iter().map(|c| c.as_f64().map(PyVal::Float).ok_or(PyErr::Unsupported)).collect::<Res<Vec<_>>>()?;
+        Ok(PyVal::Tuple(floats))
+    }
+
+    fn active_layout_object(&mut self) -> Res<Id> {
+        for (_, layout) in self.layouts.clone() {
+            let name = self.db().alive(layout.block_record)?.entity.ns.attr("name").map_err(ns_err)?;
+            if name.as_str().is_some_and(|n| n.to_lowercase() == "*paper_space") {
+                return Ok(layout.object);
+            }
+        }
+        Err(PyErr::DxfStructureError)
+    }
+
+    /// `R2000MetaData.__setitem__` for the WRITTEN_BY_EZDXF marker.
+    fn update_ezdxf_metadata(&mut self) -> Res<()> {
+        let root = self.rootdict;
+        let existing = entry_of(self.db(), root, EZDXF_META)?.and_then(|h| self.tables.db.get(&h)).filter(|&id| self.tables.db.records[id].entity.alive);
+        let meta = match existing {
+            Some(id) if matches!(self.tables.db.records[id].extra.obj, Some(Obj::Dict { .. })) => id,
+            Some(_) => return Err(PyErr::DxfStructureError),
+            None => {
+                let owner = self.db().handle_of(root)?.ok_or(PyErr::Unsupported)?;
+                let id = new_object(&mut self.tables.db, &mut self.objects, "DICTIONARY", &[("owner", json!(owner)), ("hard_owned", json!(true))])?;
+                dict_add(&mut self.tables.db, root, EZDXF_META, id)?;
+                id
+            }
+        };
+        let var = entry_of(self.db(), meta, WRITTEN_BY_EZDXF)?;
+        if let Some(var) = var {
+            let id = self.db().get(&var).ok_or(PyErr::Unsupported)?;
+            return self.db().set_ns(id, "value", json!(CONST_MARKER_STRING));
+        }
+        let owner = self.db().handle_of(meta)?.ok_or(PyErr::Unsupported)?;
+        let id = new_object(&mut self.tables.db, &mut self.objects, "DICTIONARYVAR", &[("owner", json!(owner)), ("value", json!(CONST_MARKER_STRING))])?;
+        dict_add(&mut self.tables.db, meta, WRITTEN_BY_EZDXF, id)
+    }
+
+    /// `Drawing.update_all` with `options.write_fixed_meta_data_for_testing`.
+    pub fn update_all_fixed(&mut self) -> Res<()> {
+        if self.version.as_str() <= DXF12 {
+            return Err(PyErr::Unsupported);
+        }
+        self.refresh_class_doc();
+        let version = self.version.clone();
+        self.classes.add_required_classes(&version);
+
+        let appid = index_of("APPID").ok_or(PyErr::Unsupported)?;
+        for name in ["HATCHBACKGROUNDCOLOR", "EZDXF"] {
+            let name = PyVal::Str(name.to_string());
+            if !self.tables.has(appid, &name)? {
+                self.tables.new_op(appid, &name, vec![("flags".into(), PyVal::Int(0))])?;
+            }
+        }
+
+        let current = match self.header.get("$CMATERIAL", PyVal::None) {
+            PyVal::Str(handle) => self.db().get(&handle).filter(|&id| self.tables.db.records[id].entity.alive),
+            _ => None,
+        };
+        if current.is_none_or(|id| self.tables.db.records[id].entity.dxftype != "MATERIAL") {
+            let root = self.rootdict;
+            let materials = required_dict(self.db(), root, "ACAD_MATERIAL")?;
+            let mut handle = "0".to_string();
+            for name in ["ByLayer", "Global"] {
+                if let Some(h) = collection_handle(self.db(), materials, name)? {
+                    handle = h;
+                    break;
+                }
+            }
+            self.header.set_item("$CMATERIAL", &PyVal::Str(handle))?;
+        }
+        self.header.set_item("$ACADMAINTVER", &PyVal::Int(acad_maint_ver(&version)))?;
+
+        let model = self.layout_object(|l| l.name.to_uppercase() == "MODEL").ok_or(PyErr::Unsupported)?;
+        let active = self.active_layout_object()?;
+        let (extmin, extmax) = (self.layout_point(model, "extmin")?, self.layout_point(model, "extmax")?);
+        let is_set = |p: &PyVal| matches!(p, PyVal::Tuple(c) if c.iter().any(|v| *v != PyVal::Float(0.0)));
+        if is_set(&extmin) && is_set(&extmax) {
+            self.header.set_item("$EXTMIN", &extmin)?;
+            self.header.set_item("$EXTMAX", &extmax)?;
+        }
+        for (name, key, object) in [("$PEXTMIN", "extmin", active), ("$PEXTMAX", "extmax", active)] {
+            let value = self.layout_point(object, key)?;
+            self.header.set_item(name, &value)?;
+        }
+        for (name, key, object) in [("$LIMMIN", "limmin", model), ("$LIMMAX", "limmax", model), ("$PLIMMIN", "limmin", active), ("$PLIMMAX", "limmax", active)] {
+            let value = self.layout_point(object, key)?;
+            self.header.set_item(name, &value)?;
+        }
+
+        self.update_ezdxf_metadata()?;
+        for name in ["$TDCREATE", "$TDUCREATE", "$TDUPDATE", "$TDUUPDATE"] {
+            self.header.set_item(name, &PyVal::Float(FIXED_JULIAN_DATE))?;
+        }
+        self.header.set_item("$VERSIONGUID", &PyVal::Str(CONST_GUID.into()))?;
+        self.header.set_item("$FINGERPRINTGUID", &PyVal::Str(CONST_GUID.into()))?;
+        let seed = self.db().seed_str();
+        self.header.set_item("$HANDSEED", &PyVal::Str(seed))?;
+        let codepage = match self.header.get("$DWGCODEPAGE", PyVal::Str("ANSI_1252".into())) {
+            PyVal::Str(s) => s,
+            _ => return Err(PyErr::Unsupported),
+        };
+        self.header.set_item("$DWGCODEPAGE", &PyVal::Str(normalized_codepage(&codepage)))?;
+        Ok(())
+    }
+
+    fn refresh_class_doc(&mut self) {
+        let entity_types = self.tables.db.items().filter(|&(_, id)| self.tables.db.records[id].entity.alive).map(|(_, id)| self.tables.db.records[id].entity.dxftype.clone()).collect();
+        if let Some(doc) = self.classes.doc.as_mut() {
+            doc.entity_types = entity_types;
+        }
+    }
+
+    /// `Drawing.write` for ASCII DXF R2000+ with fixed metadata.
+    pub fn write_string(&mut self) -> Res<String> {
+        self.update_all_fixed()?;
+        let version = self.version.clone();
+        let mut out = self.header.export_dxf(&version, true)?;
+        out.push_str(&self.classes.export_dxf(&version)?);
+        out.push_str(&self.export_tables()?);
+        out.push_str(&self.export_blocks()?);
+        out.push_str(&self.export_entities()?);
+        out.push_str(&self.export_objects()?);
+        let has_records = self.acdsdata.iter().any(|e| matches!(e.first(), Some(CompiledItem::Tag(t)) if matches!(&t.value, dxf_codec::tag::TagValue::Str(s) if s == "ACDSRECORD")));
+        if !self.acdsdata.is_empty() && has_records {
+            for entity in &self.acdsdata {
+                out.push_str(&dxf_codec::text::write_items(entity));
+            }
+            out.push_str("  0\nENDSEC\n");
+        }
+        for section in &self.stored_sections {
+            for entity in section {
+                out.push_str(&dxf_codec::text::write_items(entity));
+            }
+            out.push_str("  0\nENDSEC\n");
+        }
+        out.push_str("  0\nEOF\n");
+        Ok(out)
     }
 
     pub fn export_tables(&mut self) -> Res<String> {

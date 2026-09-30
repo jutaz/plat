@@ -96,3 +96,47 @@ def test_readfile_sections_match(tmp_path: Path):
                 mismatches.append((Path(path).name, name))
     assert not mismatches, mismatches[:10]
     assert compared >= MIN_COMPARED_FILES, compared
+
+
+MIN_WRITTEN_FILES = 50
+CLASS_HEAD = "  0\nSECTION\n  2\nCLASSES\n"
+
+
+def sort_classes(text: str) -> str:
+    """Python registers required classes from a set: the CLASS order depends
+    on the hash seed, Rust writes them sorted."""
+    start = text.index(CLASS_HEAD)
+    end = text.index("  0\nENDSEC\n", start)
+    body = sorted(x for x in text[start + len(CLASS_HEAD) : end].split("  0\nCLASS\n") if x)
+    return text[:start] + CLASS_HEAD + "".join("  0\nCLASS\n" + x for x in body) + text[end:]
+
+
+def test_write_whole_file_matches(tmp_path: Path, monkeypatch):
+    """`Drawing.write` (ASCII, R2000+) with the fixed test metadata."""
+    monkeypatch.setattr(ezdxf.options, "write_fixed_meta_data_for_testing", True)
+    paths = corpus()
+    results = run_rust_runner(
+        [{"id": p, "path": p, "write": True, "text": 1} for p in paths],
+        tmp_path,
+        "dxf-doc",
+        "drawing_runner",
+    )
+    compared = 0
+    mismatches = []
+    for path in paths:
+        got = results[path]
+        try:
+            doc = ezdxf.readfile(path)
+        except Exception:  # noqa: BLE001 - covered by the loading test
+            continue
+        if got.get("error") == "Unsupported":
+            continue
+        assert "ok" in got, (path, got)
+        out = io.StringIO()
+        doc.write(out)
+        want = sort_classes(sort_group_items(out.getvalue()))
+        if sort_classes(sort_group_items(got["ok"])) != want:
+            mismatches.append(Path(path).name)
+        compared += 1
+    assert not mismatches, mismatches
+    assert compared >= MIN_WRITTEN_FILES
