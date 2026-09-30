@@ -173,7 +173,7 @@ def entity_view(e) -> dict:
         out["lwpoints"] = [[float(v) for v in p] for p in e.lwpoints]
     elif e.dxftype() in ("IMAGE", "WIPEOUT"):
         out["boundary"] = [[float(v.x), float(v.y)] for v in e.boundary_path]
-    elif e.dxftype() == "SPLINE":
+    elif e.dxftype() in ("SPLINE", "HELIX"):
         out["spline"] = {
             "fit": [[float(x) for x in p] for p in e.fit_points],
             "control": [[float(x) for x in p] for p in e.control_points],
@@ -758,6 +758,8 @@ SPLINE_NULL_TANGENT = ent("SPLINE", ("AcDbSpline", [(70, 0), (71, 2), (12, 0.0),
 SPLINE_2D = ent("SPLINE", ("AcDbSpline", [(70, 0), (71, 1), (10, 1.0), (20, 2.0), (10, 3.0), (20, 4.0), (11, 5.0), (21, 6.0)]))
 SPLINE_EMPTY = ent("SPLINE", ("AcDbSpline", []))
 SPLINE_NOSUB = ent("SPLINE")
+HELIX_SUB = [(90, 29), (91, 63), (10, 1.0), (20, 1.0), (30, 0.0), (11, 2.0), (21, 1.0), (31, 0.0), (12, 0.0), (22, 0.0), (32, 1.0), (40, 2.0), (41, 3.0), (42, 0.5), (290, 1), (280, 2)]
+HELIX = ent("HELIX", ("AcDbSpline", [(70, 8), (71, 3), (73, 2), *SPLINE_CP[:6]]), ("AcDbHelix", HELIX_SUB))
 SPLINE_DEGREE = ent("SPLINE", ("AcDbSpline", [(70, 0), (71, 0), (73, 1), (10, 0.0), (20, 0.0), (30, 0.0)]))
 IMG_HEAD = [(90, 0), (10, 1.0), (20, 2.0), (30, 0.0), (11, 1.0), (21, 0.0), (31, 0.0), (12, 0.0), (22, 1.0), (32, 0.0), (13, 5.0), (23, 4.0), (340, "AA"), (70, 7), (280, 1), (281, 60), (282, 40), (283, 10), (360, "BB"), (71, 1), (91, 2)]
 IMG_RECT = [(14, -0.5), (24, -0.5), (14, 4.5), (24, 3.5)]
@@ -890,6 +892,10 @@ SINGLE = {
     "WIPEOUT-poly": [WIPEOUT_POLY],
     "WIPEOUT-no-path": [WIPEOUT_NO_PATH],
     "SPLINE": [SPLINE],
+    "HELIX": [HELIX],
+    "HELIX-nosub3": [ent("HELIX", ("AcDbSpline", [(70, 8), (71, 3), (73, 2), *SPLINE_CP[:6]]))],
+    "HELIX-nosub2": [ent("HELIX", ("AcDbHelix", HELIX_SUB))],
+    "HELIX-bad-axis": [ent("HELIX", ("AcDbSpline", [(70, 8), (71, 3), (73, 2), *SPLINE_CP[:6]]), ("AcDbHelix", [(12, 0.0), (22, 0.0), (32, 0.0), (290, 5), (280, 9)]))],
     "SPLINE-null-tangent": [SPLINE_NULL_TANGENT],
     "SPLINE-2d": [SPLINE_2D],
     "SPLINE-empty": [SPLINE_EMPTY],

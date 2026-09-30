@@ -90,6 +90,7 @@ CLOSURE_VALIDATORS = {
     "hatch_style": "intrange:0:3",
     "pattern_type": "intrange:0:3",
     "type": "intrange:1:4",
+    "constrain": "intrange:0:3",
     "attenuation_type": "intrange:0:3",
 }
 
@@ -326,6 +327,18 @@ def export_entities() -> dict:
         "mapping": _mapping_pairs(mesh.acdb_mesh_group_codes),
         "elevation": [],
         "min_version": factory.cls("MESH").MIN_DXF_VERSION_FOR_EXPORT,
+        "export": None,
+    }
+
+    from ezdxf.entities import helix
+
+    entries["HELIX"] = {
+        "loader": "spline",
+        "schema": _schema(factory.cls("HELIX")),
+        "mapping": _mapping_pairs(spline.acdb_spline_group_codes),
+        "text_mapping": _mapping_pairs(helix.acdb_helix_group_codes),
+        "elevation": [],
+        "min_version": factory.cls("HELIX").MIN_DXF_VERSION_FOR_EXPORT,
         "export": None,
     }
 

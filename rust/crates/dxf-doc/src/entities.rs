@@ -689,6 +689,11 @@ fn load_spline(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity
     extra.spline = Some(data);
     let source: &[CompiledItem] = if r12 { &subclasses[0] } else { &rest };
     load_group(&mut entity.ns, &def.mapping, source, r12, true)?;
+    if def.dxftype == "HELIX" {
+        let empty = Vec::new();
+        let source = if r12 { &subclasses[0] } else { subclasses.get(3).unwrap_or(&empty) };
+        load_group(&mut entity.ns, &def.text_mapping, source, r12, true)?;
+    }
     Ok(())
 }
 
@@ -1474,7 +1479,7 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                 }
                 line(out, 90, "0");
             }
-            "SPLINE" => {
+            "SPLINE" | "HELIX" => {
                 let data = db.records[id].extra.spline.clone().unwrap_or_default();
                 write_events(ns, &graphic_prefix(slot), version, out)?;
                 line(out, 100, "AcDbSpline");
@@ -1502,6 +1507,14 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                         line(out, code + 10, &py_float_repr(*y));
                         line(out, code + 20, &py_float_repr(*z));
                     }
+                }
+                if dxftype == "HELIX" {
+                    line(out, 100, "AcDbHelix");
+                    let helix = [
+                        "major_release_number", "maintenance_release_number", "axis_base_point", "start_point",
+                        "axis_vector", "radius", "turns", "turn_height", "handedness", "constrain",
+                    ];
+                    write_names(ns, &names(&helix), version, out)?;
                 }
             }
             "LWPOLYLINE" => {

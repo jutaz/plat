@@ -187,7 +187,7 @@ fn entity_view(tables: &TablesSection, id: Id) -> Res<Value> {
     match tables.db.records[id].entity.dxftype.as_str() {
         "LWPOLYLINE" => out["lwpoints"] = json!(extra.lw),
         "IMAGE" | "WIPEOUT" => out["boundary"] = json!(extra.boundary),
-        "SPLINE" => {
+        "SPLINE" | "HELIX" => {
             let data = extra.spline.clone().unwrap_or_default();
             out["spline"] = json!({
                 "fit": data.fit_points, "control": data.control_points,
