@@ -1,5 +1,6 @@
 pub mod bezier;
 pub mod bulge;
+pub mod ucs;
 pub mod construct;
 pub mod construct2d;
 pub mod construct3d;

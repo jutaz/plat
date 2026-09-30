@@ -10,6 +10,7 @@ use dxf_math::construct2d::{self as c2, MathError};
 use dxf_math::construct as c1;
 use dxf_math::construct3d as c3;
 use dxf_math::constructions::{self as cc, Arc, BBox, Circle, GeoError, Line, Ray};
+use dxf_math::ucs::{self, Ucs};
 use dxf_math::Vec3;
 use serde_json::{json, Value};
 use std::fs;
@@ -248,6 +249,53 @@ fn run_bezier(a: &[Value], count: usize) -> Value {
     })())
 }
 
+fn opt_v3(v: &Value) -> Option<Vec3> {
+    if v.is_null() { None } else { Some(vec3(v)) }
+}
+
+fn run_ocs(a: &[Value]) -> Value {
+    geo((|| {
+        let o = ucs::checked_ocs(vec3(&a[0]))?;
+        Ok(match a[1].as_str().expect("op") {
+            "axes" => json!([v3j(o.ux()), v3j(o.uy()), v3j(o.uz()), o.transform]),
+            "from_wcs" => v3j(o.from_wcs(vec3(&a[2]))),
+            "to_wcs" => v3j(o.to_wcs(vec3(&a[2]))),
+            op => panic!("ocs op {op}"),
+        })
+    })())
+}
+
+/// `[spec, ops, query, arg]`; spec `[origin, ux, uy, uz]`, ops `[name, arg]`.
+fn run_ucs(a: &[Value]) -> Value {
+    geo((|| {
+        let s = &a[0];
+        let mut u = Ucs::new(vec3(&s[0]), opt_v3(&s[1]), opt_v3(&s[2]), opt_v3(&s[3]))?;
+        for op in a[1].as_array().expect("ops") {
+            let o = op.as_array().expect("op");
+            u = match o[0].as_str().expect("name") {
+                "rotate" => u.rotate(vec3(&o[1]), num(&o[2]))?,
+                "rotate_local_x" => u.rotate_local_x(num(&o[1]))?,
+                "rotate_local_y" => u.rotate_local_y(num(&o[1]))?,
+                "rotate_local_z" => u.rotate_local_z(num(&o[1]))?,
+                "shift" => u.shift(vec3(&o[1])),
+                n => panic!("ucs op {n}"),
+            };
+        }
+        Ok(match a[2].as_str().expect("query") {
+            "axes" => json!([v3j(u.origin()), v3j(u.ux()), v3j(u.uy()), v3j(u.uz())]),
+            "to_wcs" => v3j(u.to_wcs(vec3(&a[3]))),
+            "from_wcs" => v3j(u.from_wcs(vec3(&a[3]))),
+            "direction_to_wcs" => v3j(u.direction_to_wcs(vec3(&a[3]))),
+            "direction_from_wcs" => v3j(u.direction_from_wcs(vec3(&a[3]))),
+            "to_ocs" => v3j(u.to_ocs(vec3(&a[3]))?),
+            "direction_to_ocs" => v3j(u.direction_to_ocs(vec3(&a[3]))?),
+            "to_ocs_angle_deg" => json!(u.to_ocs_angle_deg(num(&a[3]))?),
+            "to_ocs_angle_rad" => json!(u.to_ocs_angle_rad(num(&a[3]))?),
+            q => panic!("ucs query {q}"),
+        })
+    })())
+}
+
 fn points(v: &Value) -> Vec<Point> {
     v.as_array().expect("points").iter().map(point).collect()
 }
@@ -344,6 +392,8 @@ fn run(case: &Value) -> Value {
         "line" => run_line(a),
         "circle" => run_circle(a),
         "box" => run_box(a),
+        "ocs" => run_ocs(a),
+        "ucs" => run_ucs(a),
         "bezier3p" => run_bezier(a, 3),
         "bezier4p" => run_bezier(a, 4),
         "cubic_bezier_arc_parameters" => geo(
