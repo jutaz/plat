@@ -588,6 +588,61 @@ fn run(case: &Value) -> Value {
         "circle" => run_circle(a),
         "box" => run_box(a),
         "bbox" => run_bbox(a),
+        "interp" => geo((|| {
+            // Args: [fit, degree, tangents|null, method, query, arg].
+            // Structural queries are exact; solved geometry is
+            // approximate (Gauss vs LAPACK ~1e-12) — see test docs.
+            let fit = vecs(&a[0]);
+            let degree = a[1].as_i64().expect("degree");
+            let tan = if a[2].is_null() { None } else { Some(vecs(&a[2])) };
+            let method = a[3].as_str().expect("method");
+            Ok(match a[4].as_str().expect("query") {
+                "global" => {
+                    // Oracle: `global_bspline_interpolation` returns the
+                    // BSpline (construction validates like BSpline::new).
+                    // The test compares structure exactly and solved
+                    // points loosely (Gauss vs LAPACK ~1e-12).
+                    // Shape: [count, order, knots, cps] (list, like the
+                    // sub-solver queries return [cps, knots]).
+                    let s = dxf_math::interpolate::global(&fit, degree, tan, method)?;
+                    json!([
+                        s.count(), s.order(), s.knot_list(),
+                        Value::Array(s.control_points().into_iter().map(v3j).collect()),
+                    ])
+                }
+                "unconstrained" => {
+                    let t = dxf_math::parametrize::create_t_vector(&fit, method)?;
+                    let km = if degree % 2 != 0 { "natural" } else { "average" };
+                    let (cps, knots) = dxf_math::interpolate::unconstrained(&fit, degree, &t, km)?;
+                    json!([Value::Array(cps.into_iter().map(v3j).collect()), knots])
+                }
+                "end_tangents" => {
+                    let t = dxf_math::parametrize::create_t_vector(&fit, method)?;
+                    let tan = tan.ok_or(GeoError::Value)?;
+                    if tan.len() != 2 {
+                        return Err(GeoError::Value);
+                    }
+                    let km = if degree % 2 != 0 { "natural" } else { "average" };
+                    let (cps, knots) = dxf_math::interpolate::with_end_tangents(
+                        &fit, tan[0], tan[1], degree, &t, km,
+                    )?;
+                    json!([Value::Array(cps.into_iter().map(v3j).collect()), knots])
+                }
+                "first_derivs" => {
+                    let t = dxf_math::parametrize::create_t_vector(&fit, method)?;
+                    let tan = tan.ok_or(GeoError::Value)?;
+                    let (cps, knots) = dxf_math::interpolate::with_first_derivatives(
+                        &fit, &tan, degree, &t,
+                    )?;
+                    json!([Value::Array(cps.into_iter().map(v3j).collect()), knots])
+                }
+                "cad" => {
+                    let (cps, knots) = dxf_math::interpolate::cad_fit_points(&fit)?;
+                    json!([Value::Array(cps.into_iter().map(v3j).collect()), knots])
+                }
+                q => panic!("interp query {q}"),
+            })
+        })()),
         "local_cubic" => geo((|| {
             // Args: [fit, method, tangents|null]; tangents entries may be
             // null only when the whole list is null.

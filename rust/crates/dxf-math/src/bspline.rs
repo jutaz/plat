@@ -1092,12 +1092,12 @@ pub fn averaged_knots_unconstrained(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64
         }
         lo = lo.max(0).min(t.len() as i64);
         hi = hi.max(0).min(t.len() as i64);
-        let mut s = 0.0;
-        if lo <= hi {
-            for v in &t[lo as usize..hi as usize] {
-                s += v;
-            }
-        }
+        // Oracle: `sum()` is Neumaier-compensated on 3.12 (see py_sum).
+        let s = if lo <= hi {
+            crate::constructions::py_sum(&t[lo as usize..hi as usize])
+        } else {
+            0.0
+        };
         if p == 0 {
             return Err(GeoError::ZeroDivision);
         }
@@ -1126,12 +1126,12 @@ pub fn averaged_knots_constrained(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64>,
         }
         lo = lo.max(0).min(t.len() as i64);
         hi = hi.max(0).min(t.len() as i64);
-        let mut s = 0.0;
-        if lo <= hi {
-            for v in &t[lo as usize..hi as usize] {
-                s += v;
-            }
-        }
+        // Oracle: `sum()` is Neumaier-compensated on 3.12 (see py_sum).
+        let s = if lo <= hi {
+            crate::constructions::py_sum(&t[lo as usize..hi as usize])
+        } else {
+            0.0
+        };
         if p == 0 {
             return Err(GeoError::ZeroDivision);
         }
