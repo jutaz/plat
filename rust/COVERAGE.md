@@ -1,0 +1,175 @@
+# Python test suite -> Rust parity coverage map
+
+Python (`src/ezdxf/`) is the oracle. A Rust-backed parity test lives in
+`tests/test_rust_backend/` and compares the oracle with the Rust crates through
+the JSON bridge. This file maps every Python test directory to those tests.
+
+Status legend:
+
+- **covered**: the behaviour the Python module tests is compared against Rust.
+- **partial**: only a scoped subset is compared (scope stated in the parity
+  test's docstring and in `README.md`).
+- **not ported**: no Rust implementation and no parity test yet. This is work
+  that remains, not a justified gap, unless the row says *non-portable*.
+
+The goal (every module of the suite green against Rust) is **not reached**.
+Whole-file load and write are in place; the math, tools, render and addon
+layers are mostly not ported. The counts below are from
+`find tests/<dir> -name 'test_*.py'`.
+
+## Summary
+
+| Python suite | Modules | Rust parity status |
+|---|---|---|
+| `test_00_dxf_low_level_structs` | 32 | tag/xtags/validator/front end covered, remaining modules not ported (per-module table below) |
+| `test_01_dxf_entities` | 41 | mostly covered/partial |
+| `test_02_dxf_graphics` | 71 | entity load/export/transform covered or partial, extras not ported |
+| `test_03_dxf_layouts` | 13 | not ported as modules; layout loading covered indirectly |
+| `test_04_dxf_high_level_structs` | 30 | sections covered, Drawing API modules not ported |
+| `test_05_tools` | 48 | SAT codec only |
+| `test_06_math` | 60 | vec2, vec3, matrix44 only |
+| `test_07_render` | 21 | not ported |
+| `test_08_addons` | 28 | not ported |
+| `test_09_cython_acceleration` | 6 | vec2/vec3 backends only |
+| `test_10_issues` | 8 | not ported |
+| whole-file (`readfile`/`write`) | repo DXF corpus | covered for the loadable, supported files, see below |
+
+## Whole-file parity (Drawing track)
+
+`test_drawing_parity.py` runs the 80 repository DXF files
+(`examples_dxf/`, `integration_tests/data/`) through `ezdxf.readfile` and
+`Drawing::load`:
+
+- **Load**: TABLES, BLOCKS, ENTITIES and OBJECTS as exported after load are
+  identical (length + sha256) on every file that Python loads and Rust
+  supports (>= 64 files pinned). Python raises on 5 files; Rust raises the
+  same exception type on those.
+- **Write**: `Drawing::write_string` (ASCII, R12-R2018, fixed test metadata)
+  equals `Drawing.write` on >= 64 files. Normalisation in the test:
+  GROUP members and CLASS records are sorted, because Python iterates hash-seeded
+  sets there.
+- Rust reports `Unsupported` (skipped, not passed) for: pre-R2018 MTEXT XDATA
+  columns (5 files), R13/R14 upgrade (4 files), `duplicate_handles`.
+
+## test_00_dxf_low_level_structs
+
+| Python module | Rust parity test | Status |
+|---|---|---|
+| 001_dxf_types | `test_tag_parity` | covered |
+| 003_dxf_binary_tag | `test_tag_parity`, `test_frontend_parity` | partial |
+| 011_codepage, 016_encoding, 056_special_string_decoding | `test_frontend_parity` | partial (undecodable bytes -> U+FFFD, see README) |
+| 015_entity_structure_validator | `test_validate_parity` | covered |
+| 040_tags | `test_text_parity` | covered |
+| 042_tags_loader, 051_load_dxf_structure | `test_frontend_parity` (corpus + error paths) | covered |
+| 050_extended_tags | `test_xtags_parity` | covered |
+| 052_tag_writer | `test_text_parity` (ASCII) | partial (binary writer not ported) |
+| 054_dxfattr | `test_ns_parity`, `test_pipeline_parity` | partial |
+| 055_recover_loader | `test_frontend_parity` (recover01/02 error parity only) | partial |
+| 012_crypt | `test_acis_parity` (SAT text codec) | partial |
+| 053_embedded_object_tags | `test_drawing_parity` (MTEXT R2018 columns) | partial |
+| 002, 004, 005, 010, 013, 014, 018, 019, 020, 021, 022, 023, 024, 041, 043, 057, 058 | none | not ported |
+
+## test_01_dxf_entities
+
+| Python module | Rust parity test | Status |
+|---|---|---|
+| 101_dxfnamespace | `test_ns_parity`, `test_pipeline_parity` | covered |
+| 102_appdata, 103_reactors, 105_xdata, 110_dxfentity | `test_entity_parity` | covered |
+| 104_extension_dict | `test_drawing_parity` (resolution on load/export) | partial |
+| 111_unknown_dxf_entity | `test_field_parity`, `test_tablestyle_parity` (DXFTagStorage semantics) | partial |
+| 112a_dxfgfx, 112b_dxfobj | entity lanes below | partial |
+| 113_dxfclass, 405 | `test_classes_parity`, `test_struct_parity` | covered |
+| 114_factory | `test_objects_section_parity` (type dispatch) | partial |
+| 116_dictionary | `test_view_dict_parity` | covered |
+| 117-124 table entries | `test_tables_parity`, `test_block_tables_parity`, `test_dimstyle_parity`, `test_appid_geodata_parity`, `test_view_dict_parity` | covered (scoped exclusions: complex LTYPE, layer transparency/XDATA, acad arrow blocks) |
+| 125_image_def, 126_image_def_reactor | `test_imagedef_parity` | partial (IMAGEDEF<->IMAGE reactor binding needs a document, not ported) |
+| 127_raster_variables, 129_xrecord, 130_id_buffer, 131_field_list, 132_layer_filter, 133_sun, 134_material, 135_geo_data, 136_vba_project, 137_sortentstable, 138_setup_visual_styles, 140_block_record | `test_field_parity`, `test_xrecord_parity`, `test_idbuffer_parity`, `test_fieldlist_parity`, `test_sun_parity`, `test_material_parity`, `test_appid_geodata_parity`, `test_struct_parity`, `test_visualstyle_parity`, `test_block_tables_parity` | covered |
+| 143_spatial_filter | `test_miscobj_parity` | covered |
+| 144_roundtrip_xrecord | `test_xrecord_parity`, whole-file round trip | covered |
+| 115_new_empty_drawing, 128_pdf_definition, 139_user_record, 141_layer_vp_override, 142_copy_strategy | none | not ported |
+
+## test_02_dxf_graphics
+
+Covered or partial by an entity parity test (each docstring lists its scope):
+200 line, 201 point, 202 circle, 203 arc, 204 shape, 205 solid, 206 text,
+207 attdef, 208 attrib, 209 vertex + 210 polyline (`test_polyline_parity`),
+211 viewport, 212 insert, 213 minsert (`test_insert_parity`), 214 block
+(`test_blockseq_parity`), 215 dimension (linear/aligned only, plus
+`test_tabledim_parity` for ARC_DIMENSION/LARGE_RADIAL_DIMENSION), 218 mesh
+polyline, 219 generics, 220 lwpolyline (`_1` only), 221 ellipse, 222 xline,
+223 ray, 224 group, 225 mtext, 226 spline, 227/228 mesh, 229a hatch,
+230 image, 231 underlay, 232a/232b acis (SAT), 233 helix, 234 light,
+235 leader, 236 multileader, 237 mline, 238 tolerance, 239 proxy graphic
+(`test_drawing_parity` corpus), 240 arc dimension, 244 large radial dimension,
+245 wipeout, 247 mtext columns R2018, 248 mpolygon, 252 acad proxy entity,
+253 ole2frame (`test_miscobj_parity`).
+
+Not ported: 210_polyline_explode/vertex_attributes/2, 216/217 dimlines
+(render), 220_lwpolyline_2/3/explode, 226_spline_with_linear_segments,
+229b/229c hatch extended and transformations, 230b image_in_layout_context,
+231_underlay_2 (map_resources/xref cloning), 232c-e acis surface/copy/
+transform, 241 hyperlink, 242 random_transform, 243 replace_entity,
+246 spline_audit, 248_mtext_linked_columns_R2000_to_R2013 (XDATA columns),
+249 boundary_paths, 250 virtual_boundary_path_entities, 251 upright,
+254 get_font_name.
+
+## test_03_dxf_layouts
+
+Layout loading, block linking and entity spaces are exercised through
+`test_blocks_section_parity`, `test_layout_parity` and `test_drawing_parity`.
+The modules themselves (300 layout, 301, 302, 303, 304, 305, 306, 307 groupby,
+308 query, 309 query_parser, 311, 312 virtual_layout, 313 redraw_order) have
+no dedicated Rust parity test: **not ported**. Query/groupby are pure Python
+API surface over entity lists and would sit above a Rust `Drawing` API that
+does not exist yet.
+
+## test_04_dxf_high_level_structs
+
+| Python module | Rust parity test | Status |
+|---|---|---|
+| 401_headersection | `test_header_parity` | covered |
+| 402_classessection, 405_classes | `test_classes_parity` | covered |
+| 403_entity_database | `test_drawing_parity` (handles, seed) | partial |
+| 404a_tables | `test_tables_section_parity` | covered |
+| 404b_object_collections | `test_objects_section_parity`, `test_drawing_parity` | partial |
+| 406_blocks_section | `test_blocks_section_parity` | covered (safe delete_block, block audit not ported) |
+| 407_entity_section | `test_drawing_parity`, `test_blocks_section_parity` | covered |
+| 408_objects_section | `test_objects_section_parity` | covered |
+| 409_create_objects | `test_objects_section_parity` | partial |
+| 411_acds_data | `test_drawing_parity` (SAB export from ACDSDATA) | partial |
+| 413_dxfgroups | `test_idbuffer_parity`, `test_drawing_parity` | partial |
+| 415_layout_management | `test_layout_parity`, `test_drawing_parity` | partial |
+| 420_load_dxf_file, 422_drawing_object | `test_drawing_parity` (load + write) | partial |
+| 425_limits_and_extents, 426_ezdxf_metadata | `test_drawing_parity` write test (fixed metadata) | partial (real clock/GUID metadata is nondeterministic and not compared) |
+| 410_table, 412_rename_layer, 414, 416a/b, 417_bbox, 418_copy_entities, 421_new_drawings, 423_read_proe_r2004, 424_audit, 427_appsettings, 428_r12_name_translator, 429_xclip | none | not ported |
+
+`424_audit` and `429_xclip`: audit walks live Python object graphs and reports
+through `Auditor`; a Rust port needs the full `Drawing` mutation API first.
+Not shown to be non-portable; it is queued behind the API.
+
+## test_05_tools, test_07_render, test_08_addons, test_09, test_10
+
+- `test_06_math`: `test_vec2_parity`, `test_vec3_parity`, `test_mat4_parity`
+  cover the constructors/arithmetic/transform surface of `test_602_vec3`,
+  `test_603_vec2`, `test_605_matrix44`. The other 57 modules (bezier, bspline,
+  ucs, ocs, constructions, clipping, rtree, ...) are **not ported**.
+- `test_05_tools`: `test_acis_parity` covers the SAT text codec of
+  `529_acis_sat`; 47 modules (fonts, text layout, mtext parser, xref, zoom,
+  transparency, itertools, ...) are **not ported**.
+- `test_07_render`, `test_08_addons`, `test_10_issues`: **not ported**.
+- `test_09_cython_acceleration`: the Rust backend is wired through the vec2/
+  vec3 parity tests only.
+
+## Justified non-portable gaps
+
+Only these have evidence today:
+
+- Hash-seeded set iteration order (GROUP members, required CLASS records):
+  Python output is not deterministic across runs, so the tests compare sorted
+  order and Rust writes a deterministic order.
+- `write` with the real clock/GUID: output differs on every call by design;
+  compared only with `options.write_fixed_meta_data_for_testing`.
+- Lone-surrogate `surrogateescape` decoding and integers beyond `i64`: Rust
+  strings/ints cannot hold them (README "Known divergences").
+- `matplotlib`/`PySide` path tools (`708c`, `708d`) depend on GUI/plotting
+  libraries that have no Rust counterpart in the port.

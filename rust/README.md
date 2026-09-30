@@ -454,8 +454,20 @@ exports per-section digests; `test_drawing_parity.py` compares them with
 `ezdxf.readfile` for every repository DXF file (51 files identical; the
 oracle's GROUP member order depends on the hash seed, the test sorts them).
 
+Whole-file writing: `Drawing::write_string` mirrors `Drawing.write` for ASCII
+DXF R12-R2018 with `options.write_fixed_meta_data_for_testing` (`update_all`:
+required classes, appids, `$CMATERIAL`/`$ACADMAINTVER`, extents and limits,
+EZDXF metadata as DICTIONARYVAR or, in R12, XDATA of the modelspace BLOCK,
+`$HANDSEED`, code page; R12 honours `$HANDLING`). Also ported since the first
+loader: R2018 embedded-object MTEXT columns, proxy graphics, ACDSDATA-backed
+SAB export. `test_drawing_parity.py` pins >= 64 loaded and >= 64 written files
+(GROUP members and CLASS records are sorted before comparing: Python iterates
+hash-seeded sets).
+
 Not modelled yet (reported `Unsupported`, the test skips those files):
-R13/R14 upgrade (arrow block creation), ACDSDATA and other unmanaged
-sections, header metadata (`_setup_metadata`, extents), writing a whole file,
-`DimStyle.set_handles` with acad arrow blocks, and every entity-level gap
-listed above (DXFTagStorage entities, proxy graphics, MTEXT columns, ...).
+R13/R14 upgrade (arrow block creation), pre-R2018 MTEXT XDATA columns,
+`duplicate_handles`, binary DXF output, unmanaged sections other than the raw
+pass-through, real-clock metadata on write, `DimStyle.set_handles` with acad
+arrow blocks, DXFTagStorage wrapping of unknown entity types, and the other
+entity-level gaps listed above. The Python-test to Rust-parity-test map is in
+`COVERAGE.md`.
