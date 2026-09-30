@@ -588,6 +588,25 @@ fn run(case: &Value) -> Value {
         "circle" => run_circle(a),
         "box" => run_box(a),
         "bbox" => run_bbox(a),
+        "local_cubic" => geo((|| {
+            // Args: [fit, method, tangents|null]; tangents entries may be
+            // null only when the whole list is null.
+            let fit = vecs(&a[0]);
+            let t = if a[2].is_null() {
+                None
+            } else {
+                Some(vecs(&a[2]))
+            };
+            let s = dxf_math::bspline::local_cubic_interpolation(
+                &fit,
+                a[1].as_str().expect("method"),
+                t,
+            )?;
+            Ok(json!([
+                Value::Array(s.control_points().into_iter().map(v3j).collect()),
+                s.knot_list(),
+            ]))
+        })()),
         "tvector" => geo((|| {
             let pts = vecs(&a[1]);
             Ok(match a[0].as_str().expect("method") {

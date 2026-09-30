@@ -1208,3 +1208,73 @@ pub fn double_knots(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64>, GeoError> {
     u.extend(vec![1.0; (p + 1).max(0) as usize]);
     Ok(u)
 }
+
+/// Mirrors `local_cubic_bspline_interpolation_from_tangents`.
+pub fn local_cubic_from_tangents(
+    fit: &[Vec3],
+    tangents: &[Vec3],
+) -> Result<(Vec<Vec3>, Vec<f64>), GeoError> {
+    // Oracle: bare `assert`s (AssertionError).
+    if fit.len() != tangents.len() {
+        return Err(GeoError::Assertion);
+    }
+    if fit.len() <= 2 {
+        return Err(GeoError::Assertion);
+    }
+    let mut control_points = vec![fit[0]];
+    let mut u = 0.0;
+    let mut params = vec![];
+    for i in 0..fit.len() - 1 {
+        let (p0, p3) = (fit[i], fit[i + 1]);
+        let (t0, t3) = (tangents[i], tangents[i + 1]);
+        let a = 16.0 - t0.add(t3).magnitude_square();
+        let b = 12.0 * p3.sub(p0).dot(t0.add(t3));
+        let c = -36.0 * p3.sub(p0).magnitude_square();
+        // Oracle: `linalg.quadratic_equation` never raises (returns 0-2
+        // roots); unpacking raises ValueError when empty.
+        let roots = crate::linalg::quadratic_equation(a, b, c, 1e-12);
+        let alpha_plus = *roots.first().ok_or(GeoError::Value)?;
+        // Oracle: `bspline.py` Vec3 is Cython — `/ 3.0` is reciprocal
+        // multiply, not true division.
+        let p1 = p0.add(t0.mul(alpha_plus).div(3.0));
+        let p2 = p3.sub(t3.mul(alpha_plus).div(3.0));
+        control_points.push(p1);
+        control_points.push(p2);
+        u += 3.0 * p1.sub(p0).magnitude();
+        params.push(u);
+    }
+    control_points.push(*fit.last().ok_or(GeoError::Index)?);
+    let mut knots = vec![0.0; 4];
+    // Oracle: `params[-1]` IndexError on empty; bare `/` raises.
+    let max_u = *params.last().ok_or(GeoError::Index)?;
+    if max_u == 0.0 {
+        return Err(GeoError::ZeroDivision);
+    }
+    for v in &params[..params.len().saturating_sub(1)] {
+        let knot = v / max_u;
+        knots.push(knot);
+        knots.push(knot);
+    }
+    knots.extend(vec![1.0; 4]);
+    // Oracle: bare assert on the knot count.
+    if knots.len() as i64 != crate::bspline::required_knot_values(control_points.len() as i64, 4)? {
+        return Err(GeoError::Assertion);
+    }
+    Ok((control_points, knots))
+}
+
+/// Mirrors `local_cubic_bspline_interpolation`.
+pub fn local_cubic_interpolation(
+    fit: &[Vec3],
+    method: &str,
+    tangents: Option<Vec<Vec3>>,
+) -> Result<BSpline, GeoError> {
+    let t = match tangents {
+        // Oracle: `if tangents:` — an EMPTY list is falsy and falls back
+        // to estimation (no error).
+        Some(t) if !t.is_empty() => t,
+        _ => crate::parametrize::estimate_tangents(fit, method, true)?,
+    };
+    let (cps, knots) = local_cubic_from_tangents(fit, &t)?;
+    BSpline::new(cps, 4, Some(knots), None)
+}
