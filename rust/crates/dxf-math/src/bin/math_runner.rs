@@ -576,6 +576,96 @@ fn run(case: &Value) -> Value {
         "circle" => run_circle(a),
         "box" => run_box(a),
         "bbox" => run_bbox(a),
+        "bspline_open" => geo((|| {
+            let s = dxf_math::bspline::open_uniform_bspline(
+                vecs(&a[0]),
+                a[1].as_i64().expect("order"),
+                if a[2].is_null() { None } else { Some(nums(&a[2])) },
+            )?;
+            Ok(match a.get(3).and_then(|v| v.as_str()) {
+                Some("approximate") => Value::Array(
+                    s.approximate(a[4].as_i64().expect("n"))?.into_iter().map(v3j).collect(),
+                ),
+                _ => json!([
+                    Value::Array(s.control_points().into_iter().map(v3j).collect()),
+                    s.order(),
+                    s.knot_list(),
+                    s.weight_list(),
+                ]),
+            })
+        })()),
+        "bspline_open_derivs" => geo((|| {
+            let s = dxf_math::bspline::open_uniform_bspline(
+                vecs(&a[0]),
+                a[1].as_i64().expect("order"),
+                if a[2].is_null() { None } else { Some(nums(&a[2])) },
+            )?;
+            let params = s.params(a[4].as_i64().expect("n"))?;
+            let e = dxf_math::bspline::Evaluator::new(
+                dxf_math::bspline::Basis::new(
+                    s.knot_list(),
+                    s.order(),
+                    s.count(),
+                    {
+                        let w = s.weight_list();
+                        if w.is_empty() {
+                            None
+                        } else {
+                            Some(w)
+                        }
+                    },
+                )?,
+                s.control_points(),
+            );
+            Ok(Value::Array(
+                params
+                    .into_iter()
+                    .map(|t| {
+                        Value::Array(
+                            e.derivative(t, 2).unwrap_or_default().into_iter().map(v3j).collect(),
+                        )
+                    })
+                    .collect(),
+            ))
+        })()),
+        "bspline_closed" => geo(
+            dxf_math::bspline::closed_uniform_bspline(
+                vecs(&a[0]), a[1].as_i64().expect("order"),
+                if a[2].is_null() { None } else { Some(nums(&a[2])) },
+            )
+            .map(|s| json!([
+                Value::Array(s.control_points().into_iter().map(v3j).collect()),
+                s.order(), s.knot_list(), s.weight_list(),
+            ])),
+        ),
+        "nurbs_arc" => geo(
+            dxf_math::bspline::nurbs_arc_parameters(num(&a[0]), num(&a[1]), a[2].as_i64().expect("segments")).map(
+                |(cps, w, k)| json!([Value::Array(cps.into_iter().map(v3j).collect()), w, k]),
+            ),
+        ),
+        "rbspline_arc" => geo(
+            dxf_math::bspline::rational_bspline_from_arc(
+                vec3(&a[0]), num(&a[1]), num(&a[2]), num(&a[3]), a[4].as_i64().expect("segments"),
+            )
+            .map(|s| json!([
+                Value::Array(s.control_points().into_iter().map(v3j).collect()),
+                s.order(), s.knot_list(), s.weight_list(),
+            ])),
+        ),
+        "rbspline_ellipse" => geo((|| {
+            // Spec: [center, major, extrusion, ratio, start, end, segments].
+            let e = dxf_math::ellipse::EllipseGeom::new(
+                vec3(&a[0]), vec3(&a[1]), vec3(&a[2]), num(&a[3]), num(&a[4]), num(&a[5]), true,
+            )?;
+            let s = dxf_math::bspline::rational_bspline_from_ellipse(
+                e.center, e.major_axis, e.minor_axis, e.start_param, e.end_param,
+                a[6].as_i64().expect("segments"),
+            )?;
+            Ok(json!([
+                Value::Array(s.control_points().into_iter().map(v3j).collect()),
+                s.order(), s.knot_list(), s.weight_list(),
+            ]))
+        })()),
         "normalize_knots" => geo(
             dxf_math::bspline::normalize_knots(&nums(&a[0])).map(|v| json!(v)),
         ),

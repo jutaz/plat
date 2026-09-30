@@ -921,3 +921,119 @@ impl BSpline {
         Ok(spline)
     }
 }
+
+/// Mirrors `open_uniform_bspline`.
+pub fn open_uniform_bspline(
+    cps: Vec<Vec3>,
+    order: i64,
+    weights: Option<Vec<f64>>,
+) -> Result<BSpline, GeoError> {
+    let count = cps.len() as i64;
+    let knots = uniform_knot_vector(count, order, false)?;
+    BSpline::new(cps, order, Some(knots), weights)
+}
+
+/// Mirrors `closed_uniform_bspline`.
+pub fn closed_uniform_bspline(
+    mut cps: Vec<Vec3>,
+    order: i64,
+    mut weights: Option<Vec<f64>>,
+) -> Result<BSpline, GeoError> {
+    // Oracle: `extend(cps[:order - 1])` (negative wraps like Python).
+    let n = (order - 1).max(0) as usize;
+    let extra: Vec<Vec3> = (0..n).map(|i| cps[i % cps.len().max(1)]).collect();
+    cps.extend(extra);
+    if let Some(w) = weights.as_mut() {
+        let extra_w: Vec<f64> = (0..n).map(|i| w[i % w.len().max(1)]).collect();
+        w.extend(extra_w);
+    }
+    open_uniform_bspline(cps, order, weights)
+}
+
+/// Mirrors `nurbs_arc_parameters` (radians in, control points/weights/knots
+/// out). `required_knot_values` cannot fail here (count/order consistent
+/// by construction).
+pub fn nurbs_arc_parameters(
+    start_angle: f64,
+    end_angle: f64,
+    segments: i64,
+) -> Result<(Vec<Vec3>, Vec<f64>, Vec<f64>), GeoError> {
+    const PI_2: f64 = std::f64::consts::FRAC_PI_2;
+    if segments < 1 {
+        return Err(GeoError::Value);
+    }
+    let delta = end_angle - start_angle;
+    let arc_count = ((delta / PI_2).ceil() as i64).max(segments);
+    let seg = delta / arc_count as f64;
+    let seg2 = seg / 2.0;
+    let arc_weight = seg2.cos();
+    let mut cps = vec![Vec3::from_xyz(start_angle.cos(), start_angle.sin(), 0.0)];
+    let mut weights = vec![1.0];
+    let mut angle = start_angle;
+    // Oracle: `d = 1.0 / cos(seg / 2)` evaluated once.
+    let d = 1.0 / (seg / 2.0).cos();
+    for _ in 0..arc_count.max(0) {
+        angle += seg2;
+        cps.push(Vec3::from_xyz(angle.cos() * d, angle.sin() * d, 0.0));
+        weights.push(arc_weight);
+        angle += seg2;
+        cps.push(Vec3::from_xyz(angle.cos(), angle.sin(), 0.0));
+        weights.push(1.0);
+    }
+    let mut knots = vec![0.0, 0.0, 0.0];
+    // Oracle: `max(len + 1, 4)` — NOT `max(len, 4)` (off-by-one in the
+    // step divisor); float ops mirrored exactly.
+    let step = 1.0 / ((cps.len().max(3) as f64 + 1.0 - 4.0) / 2.0 + 1.0);
+    let mut g = step;
+    while g < 1.0 {
+        knots.extend([g, g]);
+        g += step;
+    }
+    let need =
+        required_knot_values(cps.len() as i64, 3)? as usize - knots.len();
+    knots.extend(std::iter::repeat(1.0).take(need));
+    Ok((cps, weights, knots))
+}
+
+/// Mirrors `rational_bspline_from_arc`.
+pub fn rational_bspline_from_arc(
+    center: Vec3,
+    radius: f64,
+    start_deg: f64,
+    end_deg: f64,
+    segments: i64,
+) -> Result<BSpline, GeoError> {
+    // Oracle: `start % 360` is Python modulo (sign of divisor).
+    let start = crate::ocs::py_mod(start_deg, 360.0).to_radians();
+    let span = crate::ocs::arc_angle_span_deg(start_deg, end_deg).to_radians();
+    let (cps, weights, knots) = nurbs_arc_parameters(start, start + span, segments)?;
+    BSpline::new(
+        cps.into_iter().map(|p| center.add(p.mul(radius))).collect(),
+        3,
+        Some(knots),
+        Some(weights),
+    )
+}
+
+/// Mirrors `rational_bspline_from_ellipse`.
+pub fn rational_bspline_from_ellipse(
+    center: Vec3,
+    major: Vec3,
+    minor: Vec3,
+    start_param: f64,
+    end_param: f64,
+    segments: i64,
+) -> Result<BSpline, GeoError> {
+    // Oracle: `start % tau` is Python modulo; span via `param_span`.
+    let start = crate::ocs::py_mod(start_param, std::f64::consts::TAU);
+    let span = crate::ocs::arc_angle_span_rad(start_param, end_param);
+    let (cps, weights, knots) = nurbs_arc_parameters(start, start + span, segments)?;
+    BSpline::new(
+        cps.into_iter()
+            .map(|p| center.add(major.mul(p.x)).add(minor.mul(p.y)))
+            .collect(),
+        3,
+        Some(knots),
+        Some(weights),
+    )
+}
