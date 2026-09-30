@@ -1,7 +1,7 @@
 //! TABLES section mirroring `src/ezdxf/sections/tables.py` and `table.py`:
 //! the nine tables, their heads and entries, stored in an [`EntityDb`].
 
-use crate::entitydb::{ns_err, parse_hex_py, EntityDb, Id, Kind, OrdMap, Record, Res};
+use crate::entitydb::{ns_err, parse_hex_py, EntityDb, Extra, Id, Kind, OrdMap, Record, Res};
 use crate::pyval::{py_float, py_int, PyErr, PyVal};
 use crate::tabledefs::{defs, export_layout, index_of, ORDER};
 use dxf_codec::pynum::py_float_repr;
@@ -72,7 +72,7 @@ pub fn to_json(v: &PyVal) -> Res<Value> {
     })
 }
 
-fn key_of_py(name: &PyVal) -> Res<String> {
+pub(crate) fn key_of_py(name: &PyVal) -> Res<String> {
     match name {
         PyVal::Str(s) => Ok(s.to_lowercase()),
         _ => Err(dxf_type_error()),
@@ -99,7 +99,7 @@ fn pop(attribs: &mut Vec<(String, PyVal)>, key: &str) -> Option<PyVal> {
     Some(attribs.remove(pos).1)
 }
 
-fn code_of(item: &CompiledItem) -> i32 {
+pub(crate) fn code_of(item: &CompiledItem) -> i32 {
     match item {
         CompiledItem::Tag(t) => t.code,
         CompiledItem::Vertex(v) => v.code,
@@ -107,7 +107,7 @@ fn code_of(item: &CompiledItem) -> i32 {
     }
 }
 
-fn item_text(item: &CompiledItem) -> Res<String> {
+pub(crate) fn item_text(item: &CompiledItem) -> Res<String> {
     match item {
         CompiledItem::Tag(t) => Ok(match &t.value {
             TagValue::Str(s) => s.clone(),
@@ -118,13 +118,13 @@ fn item_text(item: &CompiledItem) -> Res<String> {
     }
 }
 
-fn first_tag_type(tags: &XTags) -> Res<String> {
+pub(crate) fn first_tag_type(tags: &XTags) -> Res<String> {
     let item = tags.subclasses.first().and_then(|s| s.first()).ok_or(PyErr::IndexError)?;
     item_text(item)
 }
 
 /// `{ACAD_XDICTIONARY` group validation; the handle stays unresolved.
-fn extract_xdict(tags: &XTags) -> Res<Option<String>> {
+pub(crate) fn extract_xdict(tags: &XTags) -> Res<Option<String>> {
     let mut found = None;
     for group in &tags.appdata {
         let is_xdict = matches!(group.first(), Some(CompiledItem::Tag(t))
@@ -140,7 +140,7 @@ fn extract_xdict(tags: &XTags) -> Res<Option<String>> {
     Ok(found)
 }
 
-fn finish_appdata(entity: &mut Entity) {
+pub(crate) fn finish_appdata(entity: &mut Entity) {
     let groups = std::mem::take(&mut entity.appdata);
     for (appid, group) in groups {
         if appid == XDICT_MARKER {
@@ -151,6 +151,24 @@ fn finish_appdata(entity: &mut Entity) {
             None => entity.appdata.push((appid, group)),
         }
     }
+}
+
+/// Exports the named attributes like `export_dxf_attribs`.
+pub(crate) fn write_names(ns: &Namespace, names: &[String], version: &str, out: &mut String) -> Res<()> {
+    let triples = export_attribs(&ns.schema_clone(), &ns.values_clone(), names, version, false)
+        .map_err(|e| py_err(&e))?;
+    for triple in triples {
+        let code = triple[1].as_i64().ok_or(PyErr::Unsupported)? as i32;
+        let text = match dxf_codec::tag::cast_tag_value(code, &triple[2]) {
+            Ok(cast) => cast.as_dxf_string(),
+            Err(_) => value_text(&triple[2])?,
+        };
+        if text.contains('\n') {
+            return Err(PyErr::AssertionError);
+        }
+        line(out, code, &text);
+    }
+    Ok(())
 }
 
 /// Reactor handles sorted by their integer value (invalid hex raises).
@@ -210,7 +228,7 @@ pub fn load_record(version: &str, tags: &XTags) -> Res<Record> {
     };
     finish_appdata(&mut entity);
     let base = if kind == Kind::Foreign { tags.subclasses[0].clone() } else { Vec::new() };
-    Ok(Record { kind, entity, pattern, xdict, base })
+    Ok(Record { kind, entity, pattern, xdict, base, extra: Extra::default() })
 }
 
 #[derive(Debug, Clone)]
@@ -229,11 +247,11 @@ pub struct TablesSection {
     pub tables: Vec<Table>,
 }
 
-fn line(out: &mut String, code: i32, value: &str) {
+pub(crate) fn line(out: &mut String, code: i32, value: &str) {
     out.push_str(&format!("{code:>3}\n{value}\n"));
 }
 
-fn value_text(v: &Value) -> Res<String> {
+pub(crate) fn value_text(v: &Value) -> Res<String> {
     Ok(match v {
         Value::String(s) => s.clone(),
         Value::Null => "None".to_string(),
@@ -246,7 +264,7 @@ fn value_text(v: &Value) -> Res<String> {
     })
 }
 
-fn is_truthy(v: &Value) -> bool {
+pub(crate) fn is_truthy(v: &Value) -> bool {
     match v {
         Value::Null => false,
         Value::Bool(b) => *b,
@@ -338,7 +356,7 @@ impl TablesSection {
             reactors: HashSet::new(),
             alive: true,
         };
-        Ok(self.db.push(Record { kind: Kind::Head, entity, pattern: None, xdict: None, base: Vec::new() }))
+        Ok(self.db.push(Record { kind: Kind::Head, entity, pattern: None, xdict: None, base: Vec::new(), extra: Extra::default() }))
     }
 
     fn reset_not_loaded(&mut self) -> Res<()> {
@@ -369,7 +387,7 @@ impl TablesSection {
         self.ns_value(self.head_id(idx), "handle")
     }
 
-    fn append(&mut self, idx: usize, id: Id) -> Res<()> {
+    pub(crate) fn append(&mut self, idx: usize, id: Id) -> Res<()> {
         if idx == STYLE && self.ns_value(id, "name")? == json!("") {
             let shape_file = match self.ns_value(id, "flags")? {
                 Value::Null => return Err(PyErr::TypeError),
@@ -489,6 +507,7 @@ impl TablesSection {
             pattern: if idx == LTYPE { Some(Vec::new()) } else { None },
             xdict: None,
             base: Vec::new(),
+            extra: Extra::default(),
         };
         let id = self.db.push(record);
         self.db.add(id)?;
@@ -781,19 +800,7 @@ impl TablesSection {
                 }
             }
         }
-        let triples = export_attribs(&ns.schema_clone(), &ns.values_clone(), &layout.names, version, false)
-            .map_err(|e| py_err(&e))?;
-        for triple in triples {
-            let code = triple[1].as_i64().ok_or(PyErr::Unsupported)? as i32;
-            let text = match dxf_codec::tag::cast_tag_value(code, &triple[2]) {
-                Ok(cast) => cast.as_dxf_string(),
-                Err(_) => value_text(&triple[2])?,
-            };
-            if text.contains('\n') {
-                return Err(PyErr::AssertionError);
-            }
-            line(out, code, &text);
-        }
+        write_names(ns, &layout.names, version, out)?;
         if idx == LTYPE {
             let pattern = record.pattern.as_deref().unwrap_or(&[]);
             if version == DXF12 {

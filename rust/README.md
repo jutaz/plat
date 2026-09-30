@@ -345,6 +345,20 @@ same cases; pytest asserts equality. No test logic is ever forked.
   `set_handles` with arrow blocks/styles/linetypes and its post-load hook,
   table audit, and export of entries carrying an extension dictionary (the
   handle stays unresolved until a real `Drawing` exists).
+- `dxf-doc::{entities, blocks, view}` mirror `sections/blocks.py` plus the
+  BLOCK/ENDBLK/INSERT/POLYLINE/VERTEX/SEQEND sub-entity linker
+  (`entities/subentity.py`) and the simple graphic entities (3DFACE, ARC,
+  CIRCLE, ELLIPSE, LINE, POINT, SHAPE, SOLID, TEXT, TRACE), generated from
+  `tools/export_entity_defs.py` into `data/entity_defs.json`.
+  `BlocksSection` covers load (name recovery, orphaned BLOCK_RECORD
+  reconstruction, duplicate names), `new`/`new_anonymous_block`/
+  `rename_block`/`__delitem__`, lookup and R12/R2000 export;
+  `test_blocks_section_parity.py` covers synthetic fixtures across R12-R2018
+  and the corpus files whose BLOCKS sections hold only supported types.
+  Scoped out (reported `Unsupported`): every other entity type (MTEXT,
+  LWPOLYLINE, HATCH, VIEWPORT, ATTRIB/ATTDEF, DIMENSION, SPLINE, ... are
+  ported by corpus frequency next), safe `delete_block`/`delete_all_blocks`
+  (need a real `Drawing`), block audit.
 - Known divergences (HEADER): floats of magnitude >= 1e16 cast to an
   integer group code and integers beyond `i64` are reported as
   `Unsupported` (Python produces bigints); `repr()` of non-ASCII strings

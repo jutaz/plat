@@ -1,0 +1,216 @@
+# Copyright (c) 2026, ezdxf contributors
+# License: MIT License
+"""Exports the definitions of the graphic entities stored in BLOCKS/ENTITIES
+(schema, simple loader group codes, R12 elevation folding, minimum export
+version and, for entities with a static export, the recorded export layout)
+as JSON for the Rust port.
+
+Usage: python tools/export_entity_defs.py [output.json]
+
+Default output: rust/crates/dxf-doc/data/entity_defs.json. The parity test
+`tests/test_rust_backend/test_blocks_section_parity.py` fails if the
+checked-in file drifts from the oracle classes.
+"""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import ezdxf
+from ezdxf.entities import factory
+from ezdxf.entities.dxfns import DXFNamespace, SubclassProcessor
+from ezdxf.lldxf.extendedtags import ExtendedTags
+from ezdxf.lldxf.tagwriter import TagCollector
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import export_table_defs as tabledefs  # noqa: E402
+
+DEFAULT_TARGET = (
+    Path(__file__).resolve().parent.parent
+    / "rust"
+    / "crates"
+    / "dxf-doc"
+    / "data"
+    / "entity_defs.json"
+)
+
+# Entities using the simple loader whose export is a static sequence of
+# subclass markers and attribute lists.
+STATIC_TYPES = [
+    "3DFACE",
+    "ARC",
+    "CIRCLE",
+    "ELLIPSE",
+    "LINE",
+    "POINT",
+    "SEQEND",
+    "SHAPE",
+    "SOLID",
+    "TEXT",
+    "TRACE",
+]
+
+# Simple loader entities with a state dependent export; the Rust port
+# implements their export by hand.
+CUSTOM_TYPES = ["BLOCK", "ENDBLK", "INSERT", "POLYLINE", "VERTEX"]
+
+EXPORT_VERSIONS = {"r12": "AC1009", "r2000": "AC1015", "r2007": "AC1021"}
+
+
+# Closure validators of the graphic entities, identified by (attribute name).
+CLOSURE_VALIDATORS = {
+    "halign": "halign:0:6",
+    "valign": "valign:0:4",
+    "text_generation_flag": "textgen:0,2,4,6",
+    "smooth_type": "smooth:0,5,6,8",
+}
+
+FIXERS = {
+    "_return_default": "default",
+    "fix_lineweight": "lineweight",
+    "clamp_axis_ratio": "clamp_ratio",
+    "fix_one_line_text": "fix_text",
+}
+
+
+def _schema(cls) -> dict:
+    """Like export_table_defs._schema() with the names of the closure
+    validators of the graphic entities."""
+    from ezdxf.lldxf.attributes import XType
+
+    schema = {}
+    for name, attrib in cls.DXFATTRIBS._attribs.items():
+        if attrib.xtype == XType.callback:
+            continue
+        validator = attrib.validator
+        validator_name = None if validator is None else validator.__name__
+        if validator_name == "_validator":
+            validator_name = CLOSURE_VALIDATORS[name]
+        fixer = attrib.fixer
+        fixer_name = None if fixer is None else FIXERS[fixer.__name__]
+        schema[name] = {
+            "code": attrib.code,
+            "default": tabledefs._freeze(attrib.default),
+            "optional": bool(attrib.optional),
+            "xtype": None if attrib.xtype is None else attrib.xtype.name,
+            "validator": validator_name,
+            "fixer": fixer_name,
+            "dxfversion": attrib.dxfversion,
+        }
+    return schema
+
+
+def _elevation_names() -> dict[str, list[str]]:
+    """Names passed to elevation_to_z_axis() by the loader of each type."""
+    import importlib
+    import pkgutil
+
+    import ezdxf.entities as entities
+
+    calls: list[list[str]] = []
+    modules = []
+    for info in pkgutil.iter_modules(entities.__path__):
+        module = importlib.import_module(f"ezdxf.entities.{info.name}")
+        if hasattr(module, "elevation_to_z_axis"):
+            modules.append(module)
+    original = modules[0].elevation_to_z_axis
+
+    def recorder(dxf, names):
+        names = list(names)
+        calls.append(names)
+        return original(dxf, names)
+
+    for module in modules:
+        module.elevation_to_z_axis = recorder
+    result = {}
+    try:
+        for dxftype in STATIC_TYPES + CUSTOM_TYPES:
+            calls.clear()
+            text = f"  0\n{dxftype}\n"
+            factory.cls(dxftype).load(ExtendedTags.from_text(text), None)
+            result[dxftype] = list(calls[0]) if calls else []
+    finally:
+        for module in modules:
+            module.elevation_to_z_axis = original
+    return result
+
+
+def _simple_mapping(cls) -> list:
+    captured = []
+    original = SubclassProcessor.simple_dxfattribs_loader
+
+    def recorder(self, dxf, mapping):
+        captured.append(mapping)
+        return original(self, dxf, mapping)
+
+    SubclassProcessor.simple_dxfattribs_loader = recorder
+    try:
+        cls.load(ExtendedTags.from_text(f"  0\n{cls.DXFTYPE}\n"), None)
+    finally:
+        SubclassProcessor.simple_dxfattribs_loader = original
+    assert len(captured) == 1, cls.DXFTYPE
+    return [[code, name] for code, name in captured[0].items()]
+
+
+def _record_static(cls) -> dict:
+    """Ordered ("m", marker) and ("n", names) events per writer version."""
+    events: list = []
+    original = DXFNamespace.export_dxf_attribs
+
+    def recorder(self, tagwriter, names):
+        events.append(["n", [names] if isinstance(names, str) else list(names)])
+        return original(self, tagwriter, names)
+
+    class Collector(TagCollector):
+        depth = 0
+
+        def write_tag2(self, code, value):
+            if code == 100 and not Collector.depth:
+                events.append(["m", value])
+            elif code not in (0, 5, 330) and not Collector.depth:
+                raise AssertionError(f"{cls.DXFTYPE}: dynamic tag {code}")
+            return super().write_tag2(code, value)
+
+    result = {}
+    DXFNamespace.export_dxf_attribs = recorder
+    try:
+        for key, version in EXPORT_VERSIONS.items():
+            events.clear()
+            entity = cls.new(handle="ABC", owner="1", dxfattribs={}, doc=None)
+            entity.export_dxf(Collector(dxfversion=version))
+            result[key] = list(events)
+    finally:
+        DXFNamespace.export_dxf_attribs = original
+    return result
+
+
+def export_entities() -> dict:
+    elevation = _elevation_names()
+    entries = {}
+    for dxftype in STATIC_TYPES + CUSTOM_TYPES:
+        cls = factory.cls(dxftype)
+        static = dxftype in STATIC_TYPES
+        entries[dxftype] = {
+            "schema": _schema(cls),
+            "mapping": _simple_mapping(cls),
+            "elevation": elevation[dxftype],
+            "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+            "export": _record_static(cls) if static else None,
+        }
+    return {"entries": entries}
+
+
+def render() -> str:
+    return json.dumps(export_entities(), indent=1, sort_keys=False) + "\n"
+
+
+def main() -> None:
+    ezdxf.new("R2018")  # registers all entity classes
+    target = Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_TARGET
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(render())
+
+
+if __name__ == "__main__":
+    main()

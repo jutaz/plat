@@ -156,6 +156,23 @@ pub enum Kind {
     Head,
     /// Anything else loaded from the TABLES section (generic storage).
     Foreign,
+    /// Graphic entity (or BLOCK/ENDBLK) loaded through `entities`.
+    Gfx,
+}
+
+/// Links between records that Python keeps as object references.
+#[derive(Debug, Clone, Default)]
+pub struct Extra {
+    /// BLOCK_RECORD: the BLOCK / ENDBLK entities.
+    pub block: Option<Id>,
+    pub endblk: Option<Id>,
+    /// BLOCK_RECORD: the entity space.
+    pub space: Vec<Id>,
+    /// BLOCK_RECORD: a `BlockLayout` exists.
+    pub has_layout: bool,
+    /// Linked entities (INSERT/POLYLINE): attached ATTRIB/VERTEX entities.
+    pub subs: Vec<Id>,
+    pub seqend: Option<Id>,
 }
 
 #[derive(Debug, Clone)]
@@ -168,6 +185,7 @@ pub struct Record {
     pub xdict: Option<String>,
     /// Base class tags, kept for `SECTION` heads.
     pub base: Vec<CompiledItem>,
+    pub extra: Extra,
 }
 
 #[derive(Debug, Clone)]
@@ -286,10 +304,63 @@ impl EntityDb {
         }
         let handle = self.handle_of(id)?.ok_or(PyErr::KeyError)?;
         self.map.remove(&handle).ok_or(PyErr::KeyError)?;
+        self.destroy_tree(id);
+        Ok(())
+    }
+
+    /// `DXFEntity.destroy` including the cascade of BLOCK_RECORD (block,
+    /// endblk, entity space) and linked entities (subs, seqend).
+    pub fn destroy_tree(&mut self, id: Id) {
+        if !self.records[id].entity.alive {
+            return;
+        }
+        let extra = std::mem::take(&mut self.records[id].extra);
         let record = &mut self.records[id];
         record.entity.destroy();
         record.pattern = None;
         record.xdict = None;
+        let children = extra
+            .subs
+            .iter()
+            .copied()
+            .chain(extra.seqend)
+            .chain(extra.block)
+            .chain(extra.endblk)
+            .chain(extra.space.iter().copied());
+        for child in children.collect::<Vec<_>>() {
+            self.destroy_tree(child);
+        }
+    }
+
+    /// `DXFGraphic.set_owner`: owner, paperspace when truthy, else discarded;
+    /// linked entities pass it on to their sub-entities and SEQEND.
+    pub fn set_owner(&mut self, id: Id, owner: Value, paperspace: i64) -> Res<()> {
+        {
+            let record = self.alive_mut(id)?;
+            record.entity.ns.set("owner", owner).map_err(ns_err)?;
+            if paperspace != 0 {
+                record.entity.ns.set("paperspace", Value::from(paperspace)).map_err(ns_err)?;
+            } else {
+                record.entity.ns.discard("paperspace");
+            }
+        }
+        self.take_ownership(id)
+    }
+
+    /// `LinkedEntities.take_ownership` (also a no-op for other entities).
+    pub fn take_ownership(&mut self, id: Id) -> Res<()> {
+        let record = self.alive(id)?;
+        let targets: Vec<Id> = record.extra.subs.iter().copied().chain(record.extra.seqend).collect();
+        if targets.is_empty() {
+            return Ok(());
+        }
+        let handle = record.entity.ns.attr("handle").map_err(ns_err)?;
+        let paperspace = record.entity.ns.attr("paperspace").map_err(ns_err)?;
+        for sub in targets {
+            let Ok(rec) = self.alive_mut(sub) else { continue };
+            rec.entity.ns.set("owner", handle.clone()).map_err(ns_err)?;
+            rec.entity.ns.set("paperspace", paperspace.clone()).map_err(ns_err)?;
+        }
         Ok(())
     }
 

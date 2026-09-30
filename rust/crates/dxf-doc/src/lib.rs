@@ -3,10 +3,13 @@
 
 pub mod classes;
 pub mod entitydb;
+pub mod blocks;
+pub mod entities;
 pub mod header;
 pub mod pyval;
 pub mod tabledefs;
 pub mod tables;
+pub mod view;
 pub mod table;
 
 pub use header::{CustomVars, HeaderSection, HeaderVar};

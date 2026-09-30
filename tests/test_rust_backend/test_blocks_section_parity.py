@@ -1,0 +1,639 @@
+# Copyright (c) 2026, ezdxf contributors
+# License: MIT License
+"""Parity: BLOCKS section (`BlocksSection`, BLOCK/ENDBLK, BLOCK_RECORD links,
+entity spaces, sub-entity linking) evaluated against Rust.
+
+Python is the oracle. Each case builds TABLES + BLOCKS against a stand-in
+document (see `test_tables_section_parity`), replays scripted steps and reports
+every step plus the final state as a result or exception type name.
+
+Rust loads the entity types listed in `entity_defs.json` (3DFACE, ARC, CIRCLE,
+ELLIPSE, LINE, POINT, SEQEND, SHAPE, SOLID, TEXT, TRACE, INSERT, POLYLINE,
+VERTEX, BLOCK, ENDBLK); the corpus test compares only files whose BLOCKS
+section contains nothing else. Scoped out (documented in rust/README.md):
+ATTRIB/ATTDEF, MTEXT, LWPOLYLINE, HATCH, ... (reported `Unsupported`), safe
+block deletion, block audit.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import sys
+from pathlib import Path
+
+from ezdxf.entities import factory
+from ezdxf.entities.subentity import LinkedEntities
+from ezdxf.lldxf import loader
+from ezdxf.lldxf.extendedtags import ExtendedTags
+from ezdxf.lldxf.tagwriter import TagWriter
+from ezdxf.lldxf.tags import internal_tag_compiler
+from ezdxf.math import NULLVEC
+from ezdxf.sections.blocks import BlocksSection
+from ezdxf.sections.tables import TablesSection
+
+from ._bridge import REPO_ROOT, assert_parity
+from ._pyval import decode, typed
+from .test_tables_section_parity import (
+    ENDSEC,
+    ENDTAB,
+    SECTION_HEAD,
+    VERSIONS,
+    bind_all,
+    case,
+    corpus,
+    dict_of,
+    file_facts,
+    head2000,
+    lines,
+    rec2000,
+    standin,
+    step,
+    tables12,
+    tag_lists_of_file,
+    view,
+)
+
+PKG = "dxf-doc"
+BIN = "blocks_runner"
+ENTITY_DEFS = REPO_ROOT / "rust" / "crates" / "dxf-doc" / "data" / "entity_defs.json"
+
+# -- Python oracle ------------------------------------------------------------
+
+
+def bind_texts(doc, texts):
+    return None if texts is None else bind_all(doc, [ExtendedTags.from_text(t) for t in texts])
+
+
+def build(spec: dict) -> BlocksSection:
+    doc = standin(spec)
+    kind = spec["kind"]
+    if kind == "new":
+        doc.tables = TablesSection(doc)
+        doc._create_required_block_records()
+        doc.blocks = BlocksSection(doc)
+        return doc.blocks
+    doc.is_loading = True
+    if kind == "entities":
+        tables = bind_texts(doc, spec["tables"])
+        blocks = bind_texts(doc, spec["blocks"])
+    else:
+        if kind == "text":
+            sections = loader.load_dxf_structure(internal_tag_compiler(spec["text"]), ignore_missing_eof=True)
+        else:
+            assert kind == "file", kind
+            sections = tag_lists_of_file(spec["path"])
+        raw = {name: sections.get(name) for name in ("TABLES", "BLOCKS")}
+        tables = None if raw["TABLES"] is None else bind_all(doc, [ExtendedTags(e) for e in raw["TABLES"]])
+        blocks = None if raw["BLOCKS"] is None else bind_all(doc, [ExtendedTags(e) for e in raw["BLOCKS"]])
+    doc.tables = TablesSection(doc, tables)
+    doc._create_required_block_records()
+    doc.blocks = BlocksSection(doc, blocks)
+    return doc.blocks
+
+
+def entity_view(e) -> dict:
+    out = view(e)
+    if isinstance(e, LinkedEntities):
+        out["subs"] = [view(s) for s in e._sub_entities if s.is_alive]
+        out["seqend"] = view(e.seqend) if e.seqend is not None and e.seqend.is_alive else None
+    return out
+
+
+def layout_view(record) -> dict:
+    def alive(e):
+        return view(e) if e is not None and e.is_alive else None
+
+    return {
+        "record": view(record),
+        "block": alive(record.block),
+        "endblk": alive(record.endblk),
+        "layout": record.block_layout is not None,
+        "space": [entity_view(e) for e in record.entity_space],
+    }
+
+
+def state(blocks: BlocksSection) -> dict:
+    doc = blocks.doc
+    table = doc.block_records
+    return {
+        "records": [layout_view(r) for r in table],
+        "keys": list(table.entries.keys()),
+        "db": [[h, e.dxftype()] for h, e in doc.entitydb.items()],
+        "seed": str(doc.entitydb.handles),
+        "counter": blocks._anonymous_block_counter,
+    }
+
+
+def export_text(blocks: BlocksSection, version: str) -> str:
+    stream = io.StringIO()
+    blocks.export_dxf(TagWriter(stream, dxfversion=version))
+    return stream.getvalue()
+
+
+def do_step(blocks: BlocksSection, s: dict):
+    op = s["op"]
+    name = decode(s["name"]) if "name" in s else None
+    if op == "export":
+        return export_text(blocks, s["version"])
+    if op == "digest":
+        text = export_text(blocks, s["version"])
+        return [len(text), hashlib.sha256(text.encode("utf-8")).hexdigest()]
+    if op == "len":
+        return len(blocks)
+    if op == "block_names":
+        return blocks.block_names()
+    if op == "contains":
+        return name in blocks
+    if op in ("getitem", "get"):
+        layout = blocks[name] if op == "getitem" else blocks.get(name)
+        if layout is None:
+            return None
+        return [typed(layout.block_record.dxf.handle), typed(layout.block_record.dxf.name)]
+    if op == "new":
+        base = decode(s["base_point"]) if "base_point" in s else NULLVEC
+        return layout_view(blocks.new(name, base, dict_of(s.get("dxfattribs"))).block_record)
+    if op == "new_anonymous":
+        base = decode(s["base_point"]) if "base_point" in s else NULLVEC
+        return layout_view(blocks.new_anonymous_block(s["type_char"], base).block_record)
+    if op == "anonymous_name":
+        return blocks.anonymous_block_name(s["type_char"])
+    if op == "rename":
+        blocks.rename_block(name, decode(s["new_name"]))
+        return None
+    if op == "delete":
+        del blocks[name]
+        return None
+    if op == "state":
+        return state(blocks)
+    raise AssertionError(op)
+
+
+def expected(case_: dict):
+    try:
+        blocks = build(case_["init"])
+    except Exception as e:  # noqa: BLE001 - the bridge compares type names
+        return {"error": type(e).__name__}
+    steps = []
+    for s in case_["steps"]:
+        try:
+            steps.append({"ok": do_step(blocks, s)})
+        except Exception as e:  # noqa: BLE001
+            steps.append({"error": type(e).__name__})
+    try:
+        final = {"ok": state(blocks)}
+    except Exception as e:  # noqa: BLE001
+        final = {"error": type(e).__name__}
+    return {"ok": {"steps": steps, "state": final}}
+
+
+# -- case helpers ---------------------------------------------------------------
+
+
+def new(version="AC1015", seed="1") -> dict:
+    return {"kind": "new", "version": version, "seed": seed}
+
+
+def text_init(text, version="AC1015", seed="1000") -> dict:
+    return {"kind": "text", "text": text, "version": version, "seed": seed}
+
+
+def entities_init(tables, blocks, version="AC1015", seed="1000") -> dict:
+    return {"kind": "entities", "tables": tables, "blocks": blocks, "version": version, "seed": seed}
+
+
+def exports(versions=VERSIONS) -> list[dict]:
+    return [step("export", version=v) for v in versions]
+
+
+def inspect() -> list[dict]:
+    return [step("len"), step("block_names"), step("state")]
+
+
+# -- fixtures -------------------------------------------------------------------
+
+
+def ent(dxftype, *subs, layer="0", common=()):
+    """Entity spec: `subs` are (subclass marker, [(code, value), ...])."""
+    return dxftype, subs, layer, tuple(common)
+
+
+def render(e, handle, owner, version) -> str:
+    dxftype, subs, layer, common = e
+    if version == "AC1009":
+        pairs = [(0, dxftype), (5, handle), (8, layer), *common]
+        for _, body in subs:
+            pairs += body
+        return lines(*pairs)
+    pairs = [(0, dxftype), (5, handle), (330, owner), (100, "AcDbEntity"), (8, layer), *common]
+    for marker, body in subs:
+        pairs += [(100, marker), *body]
+    return lines(*pairs)
+
+
+def block_text(name, handle, owner, version, flags=0, base=(0.0, 0.0, 0.0), layer="0", name3=None) -> str:
+    name3 = name if name3 is None else name3
+    if version == "AC1009":
+        return lines((0, "BLOCK"), (5, handle), (8, layer), (2, name), (70, flags), (10, base[0]), (20, base[1]), (30, base[2]), (3, name3))
+    return lines(
+        (0, "BLOCK"), (5, handle), (330, owner), (100, "AcDbEntity"), (8, layer), (100, "AcDbBlockBegin"),
+        (2, name), (70, flags), (10, base[0]), (20, base[1]), (30, base[2]), (3, name3), (1, ""),
+    )
+
+
+def endblk_text(handle, owner, version) -> str:
+    if version == "AC1009":
+        return lines((0, "ENDBLK"), (5, handle), (8, "0"))
+    return lines((0, "ENDBLK"), (5, handle), (330, owner), (100, "AcDbEntity"), (8, "0"), (100, "AcDbBlockEnd"))
+
+
+def seqend() -> tuple:
+    return ent("SEQEND")
+
+
+def xyz(code, x, y, z=None):
+    pairs = [(code, x), (code + 10, y)]
+    if z is not None:
+        pairs.append((code + 20, z))
+    return pairs
+
+
+class Fixture:
+    """TABLES (BLOCK_RECORD table only) plus BLOCKS text for `version`."""
+
+    def __init__(self, version, blocks, records=None):
+        self.version = version
+        self.blocks = blocks
+        names = records if records is not None else [name for name, _ in blocks]
+        self.record_handles = {name: f"{0x20 + i:X}" for i, name in enumerate(names)}
+        self.next = 0x100
+
+    def handle(self) -> str:
+        self.next += 1
+        return f"{self.next:X}"
+
+    def tables(self) -> str:
+        if self.version == "AC1009":
+            return tables12()
+        out = SECTION_HEAD + head2000("BLOCK_RECORD", "1", len(self.record_handles))
+        for name, handle in self.record_handles.items():
+            out += rec2000("BLOCK_RECORD", "AcDbBlockTableRecord", handle, "1", (2, name), (340, "0"))
+        return out + ENDTAB + ENDSEC
+
+    def blocks_text(self) -> str:
+        v = self.version
+        out = lines((0, "SECTION"), (2, "BLOCKS"))
+        for name, content in self.blocks:
+            owner = self.record_handles.get(name, "0")
+            out += block_text(name, self.handle(), owner, v)
+            for e in content:
+                out += render(e, self.handle(), owner, v)
+            out += endblk_text(self.handle(), owner, v)
+        return out + ENDSEC
+
+    def text(self) -> str:
+        return self.tables() + self.blocks_text()
+
+    def init(self) -> dict:
+        return text_init(self.text(), self.version)
+
+
+def block_of(*content, name="Blk") -> list:
+    return [("*Model_Space", []), ("*Paper_Space", []), (name, list(content))]
+
+
+# -- entity catalog -------------------------------------------------------------
+
+P1 = [(10, 1.0), (20, 2.0), (30, 3.0)]
+V2D = [(10, 1.0), (20, 2.0), (30, 0.0)]
+
+LINE = ent("LINE", ("AcDbLine", [*P1, (11, 4.0), (21, 5.0), (31, 6.0)]))
+LINE_STYLED = ent("LINE", ("AcDbLine", [*P1, (11, 4.0), (21, 5.0), (31, 6.0)]), layer="Walls", common=[(6, "DASHED"), (62, 1), (370, 35), (48, 0.5)])
+POINT = ent("POINT", ("AcDbPoint", [*P1, (50, 15.0)]))
+CIRCLE = ent("CIRCLE", ("AcDbCircle", [*P1, (40, 2.5)]))
+ARC = ent("ARC", ("AcDbCircle", [*P1, (40, 2.5)]), ("AcDbArc", [(50, 10.0), (51, 90.0)]))
+ELLIPSE = ent("ELLIPSE", ("AcDbEllipse", [*P1, (11, 2.0), (21, 0.0), (31, 0.0), (40, 0.5), (41, 0.0), (42, 6.283185307179586)]))
+SHAPE = ent("SHAPE", ("AcDbShape", [(39, 0.5), *P1, (40, 2.0), (2, "shp"), (50, 0.0), (41, 1.0), (51, 0.0)]))
+SOLID4 = ent("SOLID", ("AcDbTrace", [(10, 0.0), (20, 0.0), (30, 0.0), (11, 1.0), (21, 0.0), (31, 0.0), (12, 0.0), (22, 1.0), (32, 0.0), (13, 1.0), (23, 1.0), (33, 0.0)]))
+SOLID3 = ent("SOLID", ("AcDbTrace", [(10, 0.0), (20, 0.0), (30, 0.0), (11, 1.0), (21, 0.0), (31, 0.0), (12, 0.0), (22, 1.0), (32, 0.0)]))
+TRACE = ent("TRACE", ("AcDbTrace", [(10, 0.0), (20, 0.0), (30, 0.0), (11, 1.0), (21, 0.0), (31, 0.0), (12, 0.0), (22, 1.0), (32, 0.0)]))
+FACE3D = ent("3DFACE", ("AcDbFace", [(10, 0.0), (20, 0.0), (30, 0.0), (11, 1.0), (21, 0.0), (31, 0.0), (12, 0.0), (22, 1.0), (32, 0.0), (13, 1.0), (23, 1.0), (33, 1.0), (70, 3)]))
+TEXT = ent("TEXT", ("AcDbText", [*P1, (40, 2.5), (1, "hello"), (50, 15.0), (41, 0.8), (51, 5.0), (7, "Standard")]), ("AcDbText", [(72, 1), (11, 1.0), (21, 2.0), (31, 3.0), (73, 2)]))
+TEXT_MIN = ent("TEXT", ("AcDbText", [(10, 0.0), (20, 0.0), (30, 0.0), (40, 1.0), (1, "x")]), ("AcDbText", []))
+INSERT = ent("INSERT", ("AcDbBlockReference", [(2, "Blk1"), *P1, (41, 2.0), (42, 3.0), (43, 4.0), (50, 45.0)]))
+INSERT_MULTI = ent("INSERT", ("AcDbMInsertBlock", [(2, "Blk1"), *P1, (70, 3), (71, 2), (44, 1.5), (45, 2.5), (210, 0.0), (220, 0.0), (230, -1.0)]))
+INSERT_FOLLOW = ent("INSERT", ("AcDbBlockReference", [(66, 1), (2, "Blk1"), *P1]))
+
+
+def poly(flags, *, vertices, vertex_flags=0, common=(), extra=()):
+    head = ent("POLYLINE", ({0: "AcDb2dPolyline", 8: "AcDb3dPolyline", 16: "AcDbPolygonMesh", 64: "AcDbPolyFaceMesh"}[flags & 88], [(66, 1), (10, 0.0), (20, 0.0), (30, 0.0), (70, flags), *extra]), common=common)
+    verts = []
+    for i, (x, y, z) in enumerate(vertices):
+        body = [(10, x), (20, y), (30, z), (70, vertex_flags)]
+        markers = ("AcDbVertex", "AcDb2dVertex")
+        if vertex_flags & 192 == 192:
+            markers = ("AcDbVertex", "AcDbPolyFaceMeshVertex")
+        elif vertex_flags & 128:
+            markers = ("AcDbFaceRecord",)
+            body = [(10, 0.0), (20, 0.0), (30, 0.0), (70, 128), (71, 1), (72, 2), (73, 3)]
+        elif vertex_flags & 64:
+            markers = ("AcDbVertex", "AcDbPolygonMeshVertex")
+        elif vertex_flags & 32:
+            markers = ("AcDbVertex", "AcDb3dPolylineVertex")
+        verts.append(ent("VERTEX", *[(m, body if m == markers[-1] else []) for m in markers]))
+    return [head, *verts, seqend()]
+
+
+POLY2D = poly(1, vertices=[(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0)], extra=[(40, 0.1), (41, 0.2)])
+POLY3D = poly(8, vertices=[(0.0, 0.0, 0.0), (1.0, 0.0, 1.0), (1.0, 1.0, 2.0)], vertex_flags=32)
+POLYMESH = poly(16, vertices=[(0.0, 0.0, 0.0), (1.0, 0.0, 1.0)], vertex_flags=64, extra=[(71, 2), (72, 1), (73, 2), (74, 3), (75, 6)])
+POLYFACE = poly(64, vertices=[(0.0, 0.0, 0.0), (1.0, 0.0, 1.0)], vertex_flags=192) + poly(64, vertices=[(0.0, 0.0, 0.0)], vertex_flags=128)
+POLY_EMPTY = [ent("POLYLINE", ("AcDb2dPolyline", [(66, 1), (70, 0)])), seqend()]
+
+SINGLE = {
+    "LINE": [LINE],
+    "LINE-styled": [LINE_STYLED],
+    "POINT": [POINT],
+    "CIRCLE": [CIRCLE],
+    "ARC": [ARC],
+    "ELLIPSE": [ELLIPSE],
+    "SHAPE": [SHAPE],
+    "SOLID4": [SOLID4],
+    "SOLID3": [SOLID3],
+    "TRACE": [TRACE],
+    "3DFACE": [FACE3D],
+    "TEXT": [TEXT],
+    "TEXT-min": [TEXT_MIN],
+    "INSERT": [INSERT],
+    "INSERT-multi": [INSERT_MULTI],
+    "INSERT-follow": [INSERT_FOLLOW, seqend()],
+    "POLY2D": POLY2D,
+    "POLY3D": POLY3D,
+    "POLYMESH": POLYMESH,
+    "POLYFACE": POLYFACE,
+    "POLY-empty": POLY_EMPTY,
+    "mixed": [LINE, INSERT, *POLY2D, CIRCLE, *POLY3D, TEXT],
+}
+
+
+def flat(content) -> list:
+    return [e for item in content for e in (item if isinstance(item, list) else [item])]
+
+
+def fixture(version, content, **kw) -> Fixture:
+    return Fixture(version, block_of(*flat(content)), **kw)
+
+
+# -- tests ------------------------------------------------------------------------
+
+
+def test_generated_entity_defs_are_current():
+    sys.path.insert(0, str(REPO_ROOT / "tools"))
+    import export_entity_defs
+
+    assert export_entity_defs.DEFAULT_TARGET.read_text() == export_entity_defs.render()
+
+
+def test_new_section(tmp_path):
+    cases = []
+    for version in VERSIONS:
+        cases.append(case(f"new/{version}", new(version), *inspect(), *exports()))
+    ops = [
+        step("new", name="Blk"),
+        step("new", name="blk"),
+        step("new", name="Other", base_point=[1, 2]),
+        step("new", name="Third", base_point=[1.5, 2.5, 3.5], dxfattribs={"flags": 2, "description": "d"}),
+        step("new", name="*U9"),
+        step("new", name=""),
+        step("new", name="a<b"),
+        step("new", name=5),
+        step("new", name="Bad", dxfattribs={"nope": 1}),
+        step("new", name="Bad2", dxfattribs={"flags": "x"}),
+        step("new", name="Bad3", base_point=[1]),
+        step("new", name="Bad4", dxfattribs={"name": "Other2"}),
+        step("contains", name="BLK"),
+        step("contains", name="nope"),
+        step("contains", name=5),
+        step("getitem", name="Blk"),
+        step("getitem", name="nope"),
+        step("getitem", name=5),
+        step("get", name="OTHER"),
+        step("get", name="nope"),
+        step("get", name=5),
+        *inspect(),
+        *exports(["AC1009", "AC1015", "AC1027"]),
+    ]
+    cases.append(case("new/ops", new(), *ops))
+    cases.append(case("new/ops-r12", new("AC1009"), *ops))
+    cases.append(case("new/seed", new("AC1015", "FF"), step("new", name="a"), step("new", name="b"), *inspect()))
+    assert_parity(cases, expected, tmp_path, PKG, BIN)
+
+
+def test_anonymous_and_rename_delete(tmp_path):
+    ops = [
+        step("anonymous_name", type_char="U"),
+        step("anonymous_name", type_char="U"),
+        step("new_anonymous", type_char="U"),
+        step("new_anonymous", type_char="D", base_point=[1, 2, 3]),
+        step("new", name="*E5"),
+        step("new_anonymous", type_char="E"),
+        step("new_anonymous", type_char="X"),
+        step("state"),
+        step("rename", name="a", new_name="b"),
+        step("rename", name="nope", new_name="b"),
+        step("rename", name="Blk", new_name="Renamed"),
+        step("rename", name="Renamed", new_name="blk"),
+        step("rename", name="blk", new_name="Other"),
+        step("rename", name="Other", new_name=""),
+        step("rename", name="Other", new_name="a<b"),
+        step("rename", name="Other", new_name="*Model_Space"),
+        step("rename", name=5, new_name="x"),
+        step("rename", name="Other", new_name=5),
+        step("state"),
+        step("delete", name="other"),
+        step("delete", name="other"),
+        step("delete", name=5),
+        step("delete", name="*U1"),
+        step("new", name="Other"),
+        step("state"),
+        *exports(["AC1009", "AC1015"]),
+    ]
+    base = [step("new", name="Blk"), step("new", name="Other")]
+    cases = [
+        case("ops/new", new(), *base, *ops),
+        case("ops/new-r12", new("AC1009"), *base, *ops),
+    ]
+    fx = fixture("AC1015", [LINE, CIRCLE, *POLY2D])
+    cases.append(case("ops/loaded", fx.init(), step("new", name="Blk"), *ops, step("delete", name="Blk"), step("state")))
+    assert_parity(cases, expected, tmp_path, PKG, BIN)
+
+
+def test_loaded_single_entities(tmp_path):
+    cases = []
+    for version in ("AC1015", "AC1027", "AC1009"):
+        for label, content in SINGLE.items():
+            if version == "AC1009" and label == "ELLIPSE":
+                continue
+            fx = fixture(version, content)
+            cases.append(case(f"single/{version}/{label}", fx.init(), *inspect(), *exports(), step("digest", version=version)))
+    assert_parity(cases, expected, tmp_path, PKG, BIN)
+
+
+def test_r12_elevation_and_names(tmp_path):
+    elev = [(38, 5.0)]
+    content = [
+        ent("CIRCLE", ("", [(10, 1.0), (20, 2.0), *elev, (40, 1.0)])),
+        ent("CIRCLE", ("", [(10, 1.0), (20, 2.0), (30, 3.0), *elev, (40, 1.0)])),
+        ent("CIRCLE", ("", [(10, 1.0), (20, 2.0), (38, 0.0), (40, 1.0)])),
+        ent("ARC", ("", [(10, 1.0), (20, 2.0), *elev, (40, 1.0), (50, 0.0), (51, 90.0)])),
+        ent("TEXT", ("", [(10, 1.0), (20, 2.0), (38, 2.5), (40, 1.0), (1, "t"), (72, 1), (11, 3.0), (21, 4.0)])),
+        ent("SOLID", ("", [(10, 0.0), (20, 0.0), (11, 1.0), (21, 0.0), (12, 0.0), (22, 1.0), (38, 4.0)])),
+        ent("INSERT", ("", [(2, "Blk1"), (10, 1.0), (20, 2.0), (38, 7.0)])),
+        ent("SHAPE", ("", [(10, 1.0), (20, 2.0), (38, 8.0), (40, 1.0), (2, "s")])),
+        ent("POINT", ("", [(10, 1.0), (20, 2.0), (38, 9.0)])),
+        ent("POLYLINE", ("", [(66, 1), (10, 0.0), (20, 0.0), (30, 6.0), (70, 0)])),
+        ent("VERTEX", ("", [(10, 0.0), (20, 0.0), (70, 0)])),
+        seqend(),
+    ]
+    names = [("$MODEL_SPACE", []), ("$Paper_Space", []), ("*paper_space0", []), ("Blk", content)]
+    out = lines((0, "SECTION"), (2, "BLOCKS"))
+    for i, (name, ents) in enumerate(names):
+        out += block_text(name, f"{0x100 + 10 * i:X}", "0", "AC1009")
+        for j, e in enumerate(ents):
+            out += render(e, f"{0x100 + 10 * i + j + 1:X}", "0", "AC1009")
+        out += endblk_text(f"{0x100 + 10 * i + 9:X}", "0", "AC1009")
+    out += ENDSEC
+    cases = [case("r12/elevation", text_init(tables12() + out, "AC1009", "2000"), *inspect(), *exports())]
+    cases.append(case("r12/as-2000", text_init(tables12() + out, "AC1015", "2000"), *inspect(), *exports()))
+    fx = fixture("AC1015", [CIRCLE])
+    fx.blocks = [("*Model_Space", []), ("$PAPER_SPACE", []), ("*Paper_Space1", [LINE]), ("Blk", [])]
+    fx.record_handles = {"*Model_Space": "20", "*Paper_Space": "21", "*Paper_Space1": "22", "Blk": "23"}
+    cases.append(case("r2000/paper-space-blocks", fx.init(), *inspect(), *exports()))
+    assert_parity(cases, expected, tmp_path, PKG, BIN)
+
+
+def test_block_records_and_names(tmp_path):
+    cases = []
+    # BLOCK without BLOCK_RECORD (R2000 tables lacking the record)
+    fx = fixture("AC1015", [LINE], records=["*Model_Space", "*Paper_Space"])
+    cases.append(case("names/missing-record", fx.init(), *inspect(), *exports()))
+    # BLOCK_RECORD without BLOCK: orphaned records get a BLOCK
+    fx = Fixture("AC1015", [("*Model_Space", []), ("*Paper_Space", [])], records=["*Model_Space", "*Paper_Space", "Orphan"])
+    cases.append(case("names/orphan-record", fx.init(), *inspect(), *exports()))
+    # duplicate block names reuse the record
+    fx = Fixture("AC1015", [("*Model_Space", []), ("*Paper_Space", []), ("Dup", [LINE]), ("dup", [CIRCLE])], records=["*Model_Space", "*Paper_Space", "Dup"])
+    cases.append(case("names/duplicate", fx.init(), *inspect(), *exports()))
+    # name recovered from the owner block record
+    text = fixture("AC1015", [LINE]).text().replace("  2\nBlk\n", "  2\n\n", 1)
+    cases.append(case("names/recover-owner", text_init(text), *inspect(), *exports()))
+    text = fixture("AC1015", [LINE]).text().replace("  2\nBlk\n", "", 1).replace("  2\nBlk\n", "", 1)
+    cases.append(case("names/no-name-tag", text_init(text), *inspect(), *exports()))
+    text = fixture("AC1015", [LINE]).text().replace("  2\nBlk\n", "  2\n\n", 1).replace("  3\nBlk\n", "  3\n\n", 1)
+    text = text.replace(" 20\nBlk\n", "", 1)
+    cases.append(case("names/empty-name-unowned", text_init(text.replace("330\n20\n", "330\n0\n", 3)), *inspect(), *exports()))
+    # invalid block names
+    for bad in ("a<b", "a>b", "*", "*a<b", "x" * 300):
+        text = fixture("AC1015", [LINE]).text().replace("  2\nBlk\n", f"  2\n{bad}\n", 1)
+        cases.append(case(f"names/invalid/{bad[:6]}", text_init(text), *inspect()))
+    fx = fixture("AC1015", [LINE])
+    cases.append(case("names/base-flags", fx.init(), *inspect()))
+    text = fixture("AC1015", [LINE]).text().replace(" 70\n0\n", " 70\n2\n", 3)
+    cases.append(case("names/flags-cleared", text_init(text), *exports(["AC1015"]), step("state")))
+    assert_parity(cases, expected, tmp_path, PKG, BIN)
+
+
+def test_structure_errors_and_linking(tmp_path):
+    def tail(name, *content, version="AC1015"):
+        return fixture(version, [*content]).init()
+
+    v = "AC1015"
+    fx = Fixture(v, block_of())
+    hdr = lines((0, "SECTION"), (2, "BLOCKS"))
+    texts = {
+        "no-endblk": hdr + block_text("Blk", "101", "20", v) + render(LINE, "102", "20", v) + block_text("Blk2", "103", "21", v) + endblk_text("104", "21", v),
+        "endblk-only": hdr + endblk_text("101", "20", v) + block_text("Blk", "102", "20", v) + endblk_text("103", "20", v),
+        "block-in-block": hdr + block_text("A", "101", "20", v) + block_text("Blk", "102", "20", v) + render(LINE, "103", "20", v) + endblk_text("104", "20", v),
+        "content-outside": hdr + render(LINE, "101", "20", v) + block_text("Blk", "102", "20", v) + endblk_text("103", "20", v) + render(CIRCLE, "104", "20", v),
+        "polyline-then-line": hdr + block_text("Blk", "101", "20", v) + render(POLY2D[0], "102", "20", v) + render(LINE, "103", "20", v) + endblk_text("104", "20", v),
+        "polyline-no-seqend": hdr + block_text("Blk", "101", "20", v) + render(POLY2D[0], "102", "20", v) + render(POLY2D[1], "103", "20", v) + endblk_text("104", "20", v),
+        "polyline-wrong-vertex-order": hdr + block_text("Blk", "101", "20", v) + render(POLY2D[0], "102", "20", v) + render(POLY2D[-1], "103", "20", v) + render(POLY2D[1], "104", "20", v) + endblk_text("105", "20", v),
+        "insert-follow-line": hdr + block_text("Blk", "101", "20", v) + render(INSERT_FOLLOW, "102", "20", v) + render(LINE, "103", "20", v) + endblk_text("104", "20", v),
+        "insert-follow-seqend": hdr + block_text("Blk", "101", "20", v) + render(INSERT_FOLLOW, "102", "20", v) + render(seqend(), "103", "20", v) + endblk_text("104", "20", v),
+        "insert-plain-seqend": hdr + block_text("Blk", "101", "20", v) + render(INSERT, "102", "20", v) + render(seqend(), "103", "20", v) + endblk_text("104", "20", v),
+        "seqend-alone": hdr + block_text("Blk", "101", "20", v) + render(seqend(), "102", "20", v) + endblk_text("103", "20", v),
+        "two-polylines": hdr + block_text("Blk", "101", "20", v) + "".join(render(e, f"{0x110 + i:X}", "20", v) for i, e in enumerate(POLY2D + POLY3D)) + endblk_text("104", "20", v),
+        "empty": hdr,
+        "head-only-endsec": hdr + ENDSEC,
+        "wrong-head": lines((0, "SECTION"), (2, "ENTITIES")),
+    }
+    tables = fx.tables()
+    cases = []
+    for label, blocks in texts.items():
+        text = tables + (blocks if blocks.endswith(ENDSEC) else blocks + ENDSEC)
+        cases.append(case(f"linking/{label}", text_init(text), *inspect(), *exports()))
+    assert_parity(cases, expected, tmp_path, PKG, BIN)
+
+
+def test_entities_kind(tmp_path):
+    v = "AC1015"
+    fx = Fixture(v, block_of(LINE))
+    tables = [t for t in _split_entities(fx.tables())]
+    blocks = [t for t in _split_entities(fx.blocks_text())]
+    cases = [
+        case("entities/ok", entities_init(tables, blocks), *inspect(), *exports()),
+        case("entities/no-blocks", entities_init(tables, None), *inspect(), *exports()),
+        case("entities/no-tables", entities_init(None, blocks), *inspect()),
+        case("entities/none", entities_init(None, None), *inspect(), *exports()),
+        case("entities/empty-blocks", entities_init(tables, []), *inspect()),
+        case("entities/wrong-head", entities_init(tables, [lines((0, "SECTION"), (2, "TABLES"))] + blocks[1:]), *inspect()),
+        case("entities/not-section", entities_init(tables, blocks[1:]), *inspect()),
+        case("entities/head-no-name", entities_init(tables, [lines((0, "SECTION"))] + blocks[1:]), *inspect()),
+    ]
+    assert_parity(cases, expected, tmp_path, PKG, BIN)
+
+
+def _split_entities(text: str) -> list[str]:
+    parts, current = [], []
+    pairs = text.split("\n")
+    pairs = [(pairs[i], pairs[i + 1]) for i in range(0, len(pairs) - 1, 2)]
+    for code, value in pairs:
+        if code.strip() == "0":
+            if current:
+                parts.append(current)
+            current = []
+        current.append((code, value))
+    parts.append(current)
+    result = ["".join(f"{c}\n{v}\n" for c, v in p) for p in parts]
+    return [r for r in result if not r.startswith("  0\nENDSEC") and not r.startswith("  0\nENDTAB")]
+
+
+def supported_types() -> set[str]:
+    return {"SECTION", *json.loads(ENTITY_DEFS.read_text())["entries"]}
+
+
+def blocks_supported(path: str) -> bool:
+    try:
+        sections = tag_lists_of_file(path)
+    except Exception:  # noqa: BLE001 - rejected files compare the error instead
+        return True
+    types = {e[0].value for e in sections.get("BLOCKS", [])}
+    return types <= supported_types()
+
+
+def test_corpus_blocks(tmp_path):
+    cases = []
+    for path in corpus():
+        if not blocks_supported(path):
+            continue
+        version, seed = file_facts(path)
+        init = {"kind": "file", "path": path, "version": version, "seed": seed}
+        steps = [step("digest", version=version), step("len"), step("block_names")]
+        case_ = case(f"corpus/{'/'.join(Path(path).parts[-2:])}", init, *steps)
+        want = expected(case_)
+        # Rust strings cannot hold lone surrogates from undecodable bytes
+        if "ok" in want and want["ok"]["steps"][0] == {"error": "UnicodeEncodeError"}:
+            continue
+        cases.append(case_)
+    assert len(cases) > 20
+    assert_parity(cases, expected, tmp_path, PKG, BIN)
