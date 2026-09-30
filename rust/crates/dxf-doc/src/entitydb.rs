@@ -177,6 +177,8 @@ pub struct Extra {
     pub seqend: Option<Id>,
     /// LWPOLYLINE: packed vertices `[x, y, start_width, end_width, bulge]`.
     pub lw: Vec<[f64; 5]>,
+    /// SPLINE: fit/control points, knots and weights.
+    pub spline: Option<SplineData>,
     /// MTEXT: the content (`MText.text`), stored with escaped line endings.
     pub text: Option<String>,
     /// ATTRIB/ATTDEF: the `AcDbXrecord` subclass tags.
@@ -189,6 +191,14 @@ pub struct Extra {
     pub hatch: Option<crate::hatch::Hatch>,
     /// OBJECTS section: state of dictionaries, XRECORDs and tag storage.
     pub obj: Option<Obj>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SplineData {
+    pub fit_points: Vec<[f64; 3]>,
+    pub control_points: Vec<[f64; 3]>,
+    pub knots: Vec<f64>,
+    pub weights: Vec<f64>,
 }
 
 /// State of an OBJECTS section entry beyond its namespace.

@@ -186,6 +186,13 @@ fn entity_view(tables: &TablesSection, id: Id) -> Res<Value> {
     let extra = &tables.db.records[id].extra;
     match tables.db.records[id].entity.dxftype.as_str() {
         "LWPOLYLINE" => out["lwpoints"] = json!(extra.lw),
+        "SPLINE" => {
+            let data = extra.spline.clone().unwrap_or_default();
+            out["spline"] = json!({
+                "fit": data.fit_points, "control": data.control_points,
+                "knots": data.knots, "weights": data.weights,
+            });
+        }
         "MTEXT" => out["text"] = json!(extra.text.as_deref().unwrap_or("")),
         "VIEWPORT" => out["frozen_layers"] = json!(extra.frozen),
         "HATCH" => out["hatch"] = extra.hatch.as_ref().map_or(Value::Null, |h| h.to_json()),

@@ -51,6 +51,10 @@ STATIC_TYPES = [
     "TRACE",
 ]
 
+# `fast_load_dxfattribs(dxf, mapping, subclass=2, recover=True)` after the
+# `DXFGraphic` loader, static export.
+GFX2_TYPES = ["XLINE", "RAY"]
+
 # Simple loader entities with a state dependent export; the Rust port
 # implements their export by hand.
 CUSTOM_TYPES = ["BLOCK", "ENDBLK", "INSERT", "POLYLINE", "VERTEX"]
@@ -253,6 +257,27 @@ def export_entities() -> dict:
             "elevation": [],
             "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
             "export": None,
+        }
+    from ezdxf.entities import spline, xline
+
+    entries["SPLINE"] = {
+        "loader": "spline",
+        "schema": _schema(factory.cls("SPLINE")),
+        "mapping": _mapping_pairs(spline.acdb_spline_group_codes),
+        "elevation": [],
+        "min_version": factory.cls("SPLINE").MIN_DXF_VERSION_FOR_EXPORT,
+        "export": None,
+    }
+
+    for dxftype in GFX2_TYPES:
+        cls = factory.cls(dxftype)
+        entries[dxftype] = {
+            "loader": "gfx2",
+            "schema": _schema(cls),
+            "mapping": _mapping_pairs(xline.acdb_xline_group_codes),
+            "elevation": [],
+            "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+            "export": _record_static(cls),
         }
     from ezdxf.entities import attrib, text
 

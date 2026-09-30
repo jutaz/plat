@@ -171,6 +171,13 @@ def entity_view(e) -> dict:
     out = view(e)
     if e.dxftype() == "LWPOLYLINE":
         out["lwpoints"] = [[float(v) for v in p] for p in e.lwpoints]
+    elif e.dxftype() == "SPLINE":
+        out["spline"] = {
+            "fit": [[float(x) for x in p] for p in e.fit_points],
+            "control": [[float(x) for x in p] for p in e.control_points],
+            "knots": [float(x) for x in e.knots],
+            "weights": [float(x) for x in e.weights],
+        }
     elif e.dxftype() == "MTEXT":
         out["text"] = e.text
     elif e.dxftype() == "VIEWPORT":
@@ -721,7 +728,33 @@ HATCH_PROXY = hatch([poly_path(SQUARE)], common=[(160, 2), (310, "AABB")])
 HATCH_XDATA = hatch([poly_path(SQUARE)], xdata=BGCOLOR, common=[(62, 3)])
 HATCH_R12 = ent("HATCH", ("", [*HATCH_HEAD, (2, "SOLID")]))
 
+XLINE = ent("XLINE", ("AcDbXline", [*P1, (11, 0.0), (21, 1.0), (31, 0.0)]))
+RAY = ent("RAY", ("AcDbXline", [*P1, (11, 1.0), (21, 0.0), (31, 0.0)]), layer="Rays", common=[(62, 3)])
+XLINE_NULL_VECTOR = ent("XLINE", ("AcDbXline", [*P1, (11, 0.0), (21, 0.0), (31, 0.0)]))
+XLINE_EMPTY = ent("XLINE", ("AcDbXline", []))
+XLINE_NOSUB = ent("XLINE")
+SPLINE_SUB = [(70, 8), (71, 3), (72, 8), (73, 4), (74, 2), (42, 1e-9), (12, 1.0), (22, 0.0), (32, 0.0), (13, 0.0), (23, 1.0), (33, 0.0)]
+SPLINE_DATA = [(40, float(k)) for k in (0, 0, 0, 0, 1, 1, 1, 1)] + [(41, 1.0)] * 4
+SPLINE_CP = [(10, 0.0), (20, 0.0), (30, 0.0), (10, 1.0), (20, 2.0), (30, 0.5), (10, 2.0), (20, 2.0), (30, 0.0), (10, 3.0), (20, 0.0), (30, 1.0)]
+SPLINE_FP = [(11, 0.5), (21, 0.5), (31, 0.0), (11, 2.5), (21, 1.0), (31, 0.0)]
+SPLINE = ent("SPLINE", ("AcDbSpline", [(210, 0.0), (220, 0.0), (230, 1.0), *SPLINE_SUB, *SPLINE_DATA, *SPLINE_CP, *SPLINE_FP]))
+SPLINE_NULL_TANGENT = ent("SPLINE", ("AcDbSpline", [(70, 0), (71, 2), (12, 0.0), (22, 0.0), (32, 0.0), (13, 0.0), (23, 0.0), (33, 0.0), *SPLINE_CP]))
+SPLINE_2D = ent("SPLINE", ("AcDbSpline", [(70, 0), (71, 1), (10, 1.0), (20, 2.0), (10, 3.0), (20, 4.0), (11, 5.0), (21, 6.0)]))
+SPLINE_EMPTY = ent("SPLINE", ("AcDbSpline", []))
+SPLINE_NOSUB = ent("SPLINE")
+SPLINE_DEGREE = ent("SPLINE", ("AcDbSpline", [(70, 0), (71, 0), (73, 1), (10, 0.0), (20, 0.0), (30, 0.0)]))
 SINGLE = {
+    "SPLINE": [SPLINE],
+    "SPLINE-null-tangent": [SPLINE_NULL_TANGENT],
+    "SPLINE-2d": [SPLINE_2D],
+    "SPLINE-empty": [SPLINE_EMPTY],
+    "SPLINE-nosub": [SPLINE_NOSUB],
+    "SPLINE-degree0": [SPLINE_DEGREE],
+    "XLINE": [XLINE],
+    "RAY": [RAY],
+    "XLINE-null-vector": [XLINE_NULL_VECTOR],
+    "XLINE-empty": [XLINE_EMPTY],
+    "XLINE-nosub": [XLINE_NOSUB],
     "HATCH-solid": [HATCH_SOLID],
     "HATCH-bulge": [HATCH_BULGE],
     "HATCH-3d": [HATCH_3D],

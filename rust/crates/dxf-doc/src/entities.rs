@@ -70,6 +70,8 @@ pub struct EntityDef {
     pub viewport: bool,
     /// Loaded by the HATCH loader (paths, pattern, gradient, seeds).
     pub hatch: bool,
+    pub gfx2: bool,
+    pub spline: bool,
 }
 
 /// Group codes of misplaced graphic attributes that `recover=True` accepts.
@@ -159,6 +161,8 @@ fn build() -> HashMap<String, EntityDef> {
                 text_mapping: e.get("text_mapping").map(mapping_of).unwrap_or_default(),
                 viewport: e["loader"].as_str() == Some("viewport"),
                 hatch: e["loader"].as_str() == Some("hatch"),
+                gfx2: e["loader"].as_str() == Some("gfx2"),
+                spline: e["loader"].as_str() == Some("spline"),
             },
         );
     }
@@ -234,10 +238,14 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
     let xdict = extract_xdict(tags)?;
     let def = def_of(&dxftype).ok_or(PyErr::Unsupported)?;
     let mut extra = Extra::default();
-    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch {
+    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline {
         let mut entity = Entity::load(&dxftype, def.schema.clone(), &HashMap::new(), tags);
         finish_appdata(&mut entity);
-        if def.hatch {
+        if def.spline {
+            load_spline(def, version, tags, &mut entity, &mut extra)?;
+        } else if def.gfx2 {
+            load_gfx2(def, version, tags, &mut entity)?;
+        } else if def.hatch {
             load_hatch(def, version, tags, &mut entity, &mut extra)?;
         } else if def.attrib {
             load_attrib(def, version, tags, &mut entity, &mut extra)?;
@@ -329,6 +337,8 @@ fn number_of(item: &CompiledItem) -> Res<f64> {
 }
 
 /// `LWPolylinePoints.from_tags`: (vertices, unprocessed tags).
+const NULL_VECTOR_TOL: f64 = 1e-12;
+
 fn load_vertices(tags: &[CompiledItem]) -> Res<(Vec<[f64; 5]>, Vec<CompiledItem>)> {
     let mut vertices = Vec::new();
     let mut rest = Vec::new();
@@ -579,6 +589,46 @@ fn load_hatch(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity,
     let (hatch, rest) = Hatch::load(own)?;
     extra.hatch = Some(hatch);
     load_group(&mut entity.ns, &def.mapping, &rest, r12, true)?;
+    Ok(())
+}
+
+/// `Spline.load_dxf_attribs`: fit/control points, knots and weights are taken
+/// out of the subclass, null start/end tangents are dropped.
+fn load_spline(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
+    let (subclasses, r12) = load_acdb_entity(version, tags, entity)?;
+    let own = subclasses.get(2).filter(|s| !s.is_empty()).ok_or(PyErr::DxfStructureError)?;
+    let mut data = crate::entitydb::SplineData::default();
+    let mut rest = Vec::new();
+    for item in own {
+        match (code_of(item), item) {
+            (10 | 11, CompiledItem::Vertex(v)) => {
+                let at = |i: usize| v.coords.get(i).copied().unwrap_or(0.0);
+                let point = [at(0), at(1), at(2)];
+                if code_of(item) == 10 {
+                    data.control_points.push(point);
+                } else {
+                    data.fit_points.push(point);
+                }
+            }
+            (40, _) => data.knots.push(number_of(item)?),
+            (41, _) => data.weights.push(number_of(item)?),
+            (12 | 13, CompiledItem::Vertex(v)) if v.coords.iter().take(3).all(|c| c.abs() <= NULL_VECTOR_TOL) => {}
+            (12 | 13, CompiledItem::Vertex(_)) => rest.push(item.clone()),
+            (10 | 11 | 12 | 13, _) => return Err(PyErr::Unsupported),
+            _ => rest.push(item.clone()),
+        }
+    }
+    extra.spline = Some(data);
+    let source: &[CompiledItem] = if r12 { &subclasses[0] } else { &rest };
+    load_group(&mut entity.ns, &def.mapping, source, r12, true)?;
+    Ok(())
+}
+
+/// XLINE/RAY: the own subclass is taken by index, a missing one loads nothing.
+fn load_gfx2(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity) -> Res<()> {
+    let (subclasses, r12) = load_acdb_entity(version, tags, entity)?;
+    let source: &[CompiledItem] = if r12 { &subclasses[0] } else { subclasses.get(2).map_or(&[], |s| s.as_slice()) };
+    load_group(&mut entity.ns, &def.mapping, source, r12, true)?;
     Ok(())
 }
 
@@ -1009,6 +1059,36 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                     "vertex_identifier",
                 ]);
                 write_names(ns, &list, version, out)?;
+            }
+            "SPLINE" => {
+                let data = db.records[id].extra.spline.clone().unwrap_or_default();
+                write_events(ns, &graphic_prefix(slot), version, out)?;
+                line(out, 100, "AcDbSpline");
+                write_names(ns, &names(&["extrusion", "flags", "degree"]), version, out)?;
+                line(out, 72, &data.knots.len().to_string());
+                line(out, 73, &data.control_points.len().to_string());
+                line(out, 74, &data.fit_points.len().to_string());
+                let tail = names(&[
+                    "knot_tolerance",
+                    "control_point_tolerance",
+                    "fit_tolerance",
+                    "start_tangent",
+                    "end_tangent",
+                ]);
+                write_names(ns, &tail, version, out)?;
+                for value in &data.knots {
+                    line(out, 40, &py_float_repr(*value));
+                }
+                for value in &data.weights {
+                    line(out, 41, &py_float_repr(*value));
+                }
+                for (code, points) in [(10, &data.control_points), (11, &data.fit_points)] {
+                    for [x, y, z] in points {
+                        line(out, code, &py_float_repr(*x));
+                        line(out, code + 10, &py_float_repr(*y));
+                        line(out, code + 20, &py_float_repr(*z));
+                    }
+                }
             }
             "LWPOLYLINE" => {
                 write_events(ns, &graphic_prefix(slot), version, out)?;
