@@ -295,7 +295,7 @@ fn do_step(world: &mut World, s: &Value) -> Res<Value> {
         }
         "objects_export" | "objects_digest" => {
             let mut out = String::new();
-            world.objects.export_dxf(&world.tables.db, str_of(s, "version"), &mut out)?;
+            world.objects.export_dxf(&mut world.tables.db, str_of(s, "version"), &mut out)?;
             return Ok(if op == "objects_export" { json!(out) } else { digest(&out) });
         }
         "objects_len" => return Ok(json!(world.objects.len())),

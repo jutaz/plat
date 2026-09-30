@@ -387,13 +387,18 @@ same cases; pytest asserts equality. No test logic is ever forked.
 - `dxf-doc::objects` mirrors `sections/objects.py`. Typed objects come from
   `data/object_defs.json` (`tools/export_object_defs.py`, drift-checked):
   ACDBPLACEHOLDER, DICTIONARYVAR, RASTERVARIABLES, WIPEOUTVARIABLES, SUN,
-  MLEADERSTYLE, DICTIONARY, ACDBDICTIONARYWDFLT, XRECORD. Every type Python
-  does not register is kept as `DXFTagStorage` equivalent (`Obj::Storage`:
-  subclasses, embedded objects, faked `paperspace`). Dictionary entries stay
-  unresolved handle strings. Registered types without a definition (LAYOUT,
-  MATERIAL, VISUALSTYLE, MLINESTYLE, SORTENTSTABLE, FIELDLIST, SPATIAL_FILTER,
-  GROUP, ...) are reported `Unsupported` and filtered from the corpus test
-  (`test_objects_section_parity.py`, 14 files) until ported.
+  MLEADERSTYLE, LAYOUT, DICTIONARY, ACDBDICTIONARYWDFLT, XRECORD, MLINESTYLE,
+  SORTENTSTABLE, FIELDLIST, MATERIAL (mapper matrices), VISUALSTYLE (acad
+  xdata behind the 291 tag), SPATIAL_FILTER (boundary + matrices) and GROUP.
+  Every type Python does not register is kept as `DXFTagStorage` equivalent
+  (`Obj::Storage`: subclasses, embedded objects, faked `paperspace`).
+  Dictionary entries and GROUP members stay unresolved handle strings.
+  LAYOUT export sets the model-type flag from the name first, so
+  `export_object` takes `&mut EntityDb`. GROUP export needs `doc.layouts`
+  (`purge`), so it reports `TypeError` like the oracle's stand-in document
+  until Rust has a real `Drawing`. Registered types without a definition
+  (IDBUFFER, IMAGEDEF, ...) are reported `Unsupported` and filtered from the
+  corpus test (`test_objects_section_parity.py`, 81 files).
 - Known divergences (HEADER): floats of magnitude >= 1e16 cast to an
   integer group code and integers beyond `i64` are reported as
   `Unsupported` (Python produces bigints); `repr()` of non-ASCII strings

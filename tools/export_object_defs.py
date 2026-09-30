@@ -45,15 +45,43 @@ FLAT_TYPES = [
     "WIPEOUTVARIABLES",
     "SUN",
     "MLEADERSTYLE",
+    "LAYOUT",
 ]
 DICTIONARY_TYPES = ["DICTIONARY", "ACDBDICTIONARYWDFLT"]
 XRECORD_TYPES = ["XRECORD"]
+# Loaded by fast_load_dxfattribs plus a hand-coded remainder in Rust: the
+# entries after the first attribute event are inserted at export time.
+FIELDLIST_TYPES = ["FIELDLIST"]
+SORTENTS_TYPES = ["SORTENTSTABLE"]
+MLINESTYLE_TYPES = ["MLINESTYLE"]
+MATERIAL_TYPES = ["MATERIAL"]
+VISUALSTYLE_TYPES = ["VISUALSTYLE"]
+GROUP_TYPES = ["GROUP"]
+SPATIAL_TYPES = ["SPATIAL_FILTER"]
 
 # Closure validators (`is_in_integer_range`) by attribute name.
 CLOSURE_VALIDATORS = {
     "cloning": "intrange:0:6",
     "units": "intrange:0:9",
 }
+
+
+def _range_name(validator, name: str) -> str:
+    """`is_in_integer_range(lo, hi)` closures: the bounds are the cell contents."""
+    if name in entities.CLOSURE_VALIDATORS:
+        return entities.CLOSURE_VALIDATORS[name]
+    cells = [c.cell_contents for c in validator.__closure__ or ()]
+    if len(cells) == 2 and all(isinstance(c, int) for c in cells):
+        return f"intrange:{min(cells)}:{max(cells)}"
+    raise KeyError(name)
+
+
+def _fit_name(fixer, name: str) -> str:
+    """`fit_into_integer_range(lo, hi)` closures."""
+    cells = [c.cell_contents for c in fixer.__closure__ or ()]
+    if len(cells) == 2 and all(isinstance(c, int) for c in cells):
+        return f"fitint:{min(cells)}:{max(cells)}"
+    raise KeyError(name)
 
 
 def _schema(cls) -> dict:
@@ -67,12 +95,12 @@ def _schema(cls) -> dict:
         validator_name = None if validator is None else validator.__name__
         validator_name = entities.VALIDATOR_ALIASES.get(validator_name, validator_name)
         if validator_name == "_validator":
-            validator_name = CLOSURE_VALIDATORS.get(name) or entities.CLOSURE_VALIDATORS[name]
+            validator_name = CLOSURE_VALIDATORS.get(name) or _range_name(validator, name)
         fixer = attrib.fixer
         if fixer is None:
             fixer_name = None
         elif fixer.__name__ == "_fixer":
-            fixer_name = entities.CLOSURE_FIXERS[name]
+            fixer_name = entities.CLOSURE_FIXERS.get(name) or _fit_name(fixer, name)
         else:
             fixer_name = entities.FIXERS[fixer.__name__]
         schema[name] = {
@@ -116,6 +144,24 @@ def _entry(cls) -> dict:
     }
 
 
+def _entry_without_loads(cls) -> dict:
+    return {
+        "schema": _schema(cls),
+        "loads": [],
+        "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+        "export": entities._record_static(cls),
+    }
+
+
+def _entry_without_export(cls) -> dict:
+    return {
+        "schema": _schema(cls),
+        "loads": _loads(cls),
+        "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+        "export": None,
+    }
+
+
 def export_objects() -> dict:
     entries = {}
     for dxftype in FLAT_TYPES:
@@ -131,6 +177,66 @@ def export_objects() -> dict:
             "loads": [],
             "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
             "export": None,
+        }
+    for dxftype in FIELDLIST_TYPES:
+        entries[dxftype] = {"kind": "fieldlist", **_entry(factory.cls(dxftype))}
+    for dxftype in SORTENTS_TYPES:
+        entries[dxftype] = {"kind": "sortents", **_entry(factory.cls(dxftype))}
+    for dxftype in MLINESTYLE_TYPES:
+        from ezdxf.entities import mline
+
+        cls = factory.cls(dxftype)
+        # loaded with `fast_load_dxfattribs(..., tags)` after cutting off the
+        # elements, exported with dynamic element tags
+        names = list(mline.acdb_mline_style.attribs.keys())
+        entries[dxftype] = {
+            "kind": "mlinestyle",
+            "schema": _schema(cls),
+            "loads": [[1, entities._mapping_pairs(mline.acdb_mline_style_group_codes)]],
+            "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+            "export": {
+                "r12": [],
+                "r2000": [["m", mline.acdb_mline_style.name], ["n", names]],
+                "r2007": [["m", mline.acdb_mline_style.name], ["n", names]],
+            },
+        }
+    for dxftype in MATERIAL_TYPES:
+        from ezdxf.entities import material
+
+        # the mapper matrices follow the first seven attribute events
+        original = material.export_matrix
+        material.export_matrix = lambda *args: None
+        try:
+            entries[dxftype] = {"kind": "material", **_entry(factory.cls(dxftype))}
+        finally:
+            material.export_matrix = original
+    for dxftype in VISUALSTYLE_TYPES:
+        from ezdxf.entities import visualstyle
+
+        # loaded with `fast_load_dxfattribs(..., tags)` after cutting off the
+        # acad xdata behind the 291 tag
+        cls = factory.cls(dxftype)
+        entry = _entry_without_loads(cls)
+        entry["loads"] = [[1, entities._mapping_pairs(visualstyle.acdb_visualstyle_group_codes)]]
+        entries[dxftype] = {"kind": "visualstyle", **entry}
+    for dxftype in GROUP_TYPES:
+        # exports through `preprocess_export`, which needs `doc.layouts`
+        cls = factory.cls(dxftype)
+        entries[dxftype] = {"kind": "group", **_entry_without_export(cls)}
+    for dxftype in SPATIAL_TYPES:
+        from ezdxf.entities import spatial_filter
+
+        # loaded with `fast_load_dxfattribs(..., subclass=<AcDbSpatialFilter tags>)`
+        # (index 1 stands for the found subclass), dynamic export tail
+        cls = factory.cls(dxftype)
+        names = ["extrusion", "origin", "is_clipping_enabled"]
+        events = [["m", "AcDbFilter"], ["m", "AcDbSpatialFilter"], ["n", names]]
+        entries[dxftype] = {
+            "kind": "spatialfilter",
+            "schema": _schema(cls),
+            "loads": [[1, entities._mapping_pairs(spatial_filter.acdb_spatial_filter_group_codes)]],
+            "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+            "export": {"r12": [], "r2000": events, "r2007": events},
         }
     return {"registered": sorted(factory.ENTITY_CLASSES), "entries": entries}
 

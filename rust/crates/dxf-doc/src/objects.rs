@@ -6,9 +6,10 @@
 use crate::entities::{events, find_subclass, mapping_of, slot, write_base, write_events, write_tail, Ev};
 use crate::entitydb::{ns_err, EntityDb, Extra, Id, Kind, Obj, Record, Res};
 use crate::pyval::PyErr;
-use crate::tables::{extract_xdict, finish_appdata, first_tag_type, line, py_err, value_text};
+use crate::view::typed_json;
+use crate::tables::{code_of, extract_xdict, finish_appdata, first_tag_type, line, py_err, value_text};
 use crate::tabledefs::defs as table_defs;
-use dxf_codec::tag::TagValue;
+use dxf_codec::tag::{DxfTag, TagValue};
 use dxf_codec::text::{write_items, CompiledItem};
 use dxf_codec::xtags::XTags;
 use dxf_entity::attr::Schema;
@@ -31,6 +32,13 @@ enum ObjKind {
     Flat,
     Dictionary,
     Xrecord,
+    Fieldlist,
+    Sortents,
+    Mlinestyle,
+    Material,
+    Visualstyle,
+    Group,
+    Spatialfilter,
 }
 
 #[derive(Debug)]
@@ -62,6 +70,13 @@ fn defs() -> &'static Defs {
             let kind = match e["kind"].as_str().expect("kind") {
                 "flat" => ObjKind::Flat,
                 "dictionary" => ObjKind::Dictionary,
+                "fieldlist" => ObjKind::Fieldlist,
+                "sortents" => ObjKind::Sortents,
+                "mlinestyle" => ObjKind::Mlinestyle,
+                "material" => ObjKind::Material,
+                "visualstyle" => ObjKind::Visualstyle,
+                "group" => ObjKind::Group,
+                "spatialfilter" => ObjKind::Spatialfilter,
                 _ => ObjKind::Xrecord,
             };
             let loads = e["loads"]
@@ -122,6 +137,123 @@ fn load_dict(unprocessed: &[Value]) -> (Vec<(String, String)>, i32) {
     (entries, value_code)
 }
 
+const MLINE_COUNT_CODE: i32 = 71;
+const VSTYLE_XDATA_ANCHOR: i32 = 291;
+const MATRIX_LEN: usize = 16;
+const SPATIAL_FILTER_SUBCLASS: &str = "AcDbSpatialFilter";
+const SPATIAL_MATRIX_CODE: i32 = 40;
+const SPATIAL_MATRIX_VALUES: usize = 12;
+const SPATIAL_IDENTITY: [f64; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+const GROUP_ITEM_CODE: i64 = 340;
+
+/// `SpatialFilter._load_boundary_data`: matrices load only from at least 24
+/// group 40 values (`IndexError` otherwise, which Python turns into a warning).
+fn load_spatial(tags: &[CompiledItem]) -> Obj {
+    let mut vertices: Vec<[f64; 2]> = Vec::new();
+    let mut values: Vec<f64> = Vec::new();
+    for item in tags {
+        match item {
+            CompiledItem::Vertex(v) if v.code == 10 => {
+                vertices.push([v.coords.first().copied().unwrap_or(0.0), v.coords.get(1).copied().unwrap_or(0.0)])
+            }
+            CompiledItem::Tag(t) if t.code == SPATIAL_MATRIX_CODE => match &t.value {
+                TagValue::Float(x) => values.push(*x),
+                TagValue::Int(n) => values.push(*n as f64),
+                TagValue::Str(_) => {}
+            },
+            _ => {}
+        }
+    }
+    let (mut inverse, mut transform) = (SPATIAL_IDENTITY, SPATIAL_IDENTITY);
+    if values.len() >= 2 * SPATIAL_MATRIX_VALUES {
+        let tail = &values[values.len() - 2 * SPATIAL_MATRIX_VALUES..];
+        inverse.copy_from_slice(&tail[..SPATIAL_MATRIX_VALUES]);
+        transform.copy_from_slice(&tail[SPATIAL_MATRIX_VALUES..]);
+    }
+    Obj::Spatial { vertices, inverse, transform }
+}
+/// Fetch and export order of the mapper matrices (the last one reuses 43).
+const MATERIAL_MATRIX_CODES: [i32; 7] = [43, 47, 49, 142, 144, 147, 43];
+
+/// `fetch_matrix`: 16 values of one group code make a matrix; anything else
+/// leaves the tags untouched.
+fn fetch_matrix(tags: Vec<Value>, code: i32) -> (Vec<Value>, Option<Vec<f64>>) {
+    let mut values: Vec<f64> = Vec::new();
+    let mut remaining: Vec<Value> = Vec::new();
+    let mut active = true;
+    for tag in &tags {
+        if active && tag[1].as_i64() == Some(code as i64) {
+            values.push(tag[2].as_f64().unwrap_or(0.0));
+            if values.len() == MATRIX_LEN {
+                active = false;
+            }
+        } else {
+            remaining.push(tag.clone());
+        }
+    }
+    if values.len() == MATRIX_LEN {
+        (remaining, Some(values))
+    } else {
+        (tags, None)
+    }
+}
+
+fn load_matrices(unprocessed: &[Value]) -> Vec<Option<Vec<f64>>> {
+    let mut tags = unprocessed.to_vec();
+    let mut matrices = Vec::new();
+    for code in MATERIAL_MATRIX_CODES {
+        let (rest, matrix) = fetch_matrix(tags, code);
+        tags = rest;
+        matrices.push(matrix);
+    }
+    matrices
+}
+const SORT_HANDLE_CODE: i64 = 331;
+
+/// `MLineStyleElements.parse_tags`: a color or linetype tag before the first
+/// offset tag raises `TypeError` like the oracle's `None` collector.
+fn mline_elements(tags: &[CompiledItem]) -> Res<Vec<[TagValue; 3]>> {
+    let mut out: Vec<[TagValue; 3]> = Vec::new();
+    let mut collector: Option<[TagValue; 3]> = None;
+    for item in tags {
+        let CompiledItem::Tag(tag) = item else {
+            continue;
+        };
+        match tag.code {
+            49 => {
+                out.extend(collector.take());
+                collector = Some([tag.value.clone(), TagValue::Int(0), TagValue::Str("BYLAYER".into())]);
+            }
+            62 => collector.as_mut().ok_or(PyErr::TypeError)?[1] = tag.value.clone(),
+            6 => collector.as_mut().ok_or(PyErr::TypeError)?[2] = tag.value.clone(),
+            _ => {}
+        }
+    }
+    out.extend(collector);
+    Ok(out)
+}
+
+/// `SortEntsTable.load_table`: pairs of 331/5 tags (a trailing odd tag is dropped).
+fn load_sort_table(unprocessed: &[Value]) -> Res<Vec<(String, String)>> {
+    let mut table: Vec<(String, String)> = Vec::new();
+    for pair in unprocessed.chunks_exact(2) {
+        if pair[0][1].as_i64() != Some(SORT_HANDLE_CODE) || pair[1][1].as_i64() != Some(5) {
+            return Err(PyErr::DxfStructureError);
+        }
+        let key = pair[0][2].as_str().ok_or(PyErr::Unsupported)?.to_string();
+        let value = pair[1][2].as_str().ok_or(PyErr::Unsupported)?.to_string();
+        match table.iter_mut().find(|(k, _)| *k == key) {
+            Some(slot) => slot.1 = value,
+            None => table.push((key, value)),
+        }
+    }
+    Ok(table)
+}
+
+fn tag_line(out: &mut String, code: i32, value: &TagValue) {
+    out.push_str(&write_items(&[CompiledItem::Tag(DxfTag { code, value: value.clone() })]));
+}
+
 fn load_typed(def: &ObjDef, dxftype: &str, version: &str, tags: &XTags, xdict: Option<String>) -> Res<Record> {
     let mut entity = Entity::load(dxftype, def.schema.clone(), &HashMap::new(), tags);
     finish_appdata(&mut entity);
@@ -138,13 +270,76 @@ fn load_typed(def: &ObjDef, dxftype: &str, version: &str, tags: &XTags, xdict: O
         obj = Some(Obj::Xrecord(sub[start.min(sub.len())..].to_vec()));
     } else {
         let r12 = is_r12(tags.subclasses.len(), Some(version));
+        let mut subclasses = tags.subclasses.clone();
+        if def.kind == ObjKind::Mlinestyle {
+            let sub = subclasses.get(1).ok_or(PyErr::DxfStructureError)?;
+            if let Some(index) = sub.iter().position(|i| code_of(i) == MLINE_COUNT_CODE) {
+                obj = Some(Obj::MLine(mline_elements(&sub[index + 1..])?));
+                subclasses[1].truncate(index);
+            } else {
+                obj = Some(Obj::MLine(Vec::new()));
+            }
+        }
+        if def.kind == ObjKind::Spatialfilter {
+            match find_subclass(&subclasses, SPATIAL_FILTER_SUBCLASS).cloned() {
+                Some(found) => {
+                    obj = Some(load_spatial(&found));
+                    subclasses = vec![subclasses[0].clone(), found];
+                }
+                None => {
+                    obj = Some(Obj::Spatial { vertices: Vec::new(), inverse: SPATIAL_IDENTITY, transform: SPATIAL_IDENTITY });
+                    subclasses = vec![subclasses[0].clone()];
+                }
+            }
+        }
+        if def.kind == ObjKind::Visualstyle {
+            let sub = subclasses.get(1).filter(|s| !s.is_empty()).ok_or(PyErr::DxfStructureError)?;
+            let index = sub
+                .iter()
+                .position(|i| code_of(i) == VSTYLE_XDATA_ANCHOR)
+                .ok_or(PyErr::DxfValueError)?;
+            obj = Some(Obj::VStyle(sub[index + 1..].to_vec()));
+            subclasses[1].truncate(index + 1);
+        }
+        if def.kind == ObjKind::Fieldlist {
+            if subclasses.len() < 3 {
+                return Err(PyErr::DxfStructureError);
+            }
+            let handles = subclasses[1].iter().filter(|i| code_of(i) == 330).filter_map(|i| match i {
+                CompiledItem::Tag(t) => match &t.value {
+                    TagValue::Str(s) => Some(s.clone()),
+                    _ => None,
+                },
+                _ => None,
+            });
+            obj = Some(Obj::Handles(handles.collect()));
+        }
         for (index, (selector, mapping)) in def.loads.iter().enumerate() {
-            let loaded = fast_load(mapping, &tags.subclasses, *selector, r12).map_err(|e| py_err(&e))?;
+            let loaded = fast_load(mapping, &subclasses, *selector, r12).map_err(|e| py_err(&e))?;
             for (key, value) in loaded.values {
                 if key == "handle" || key == "owner" {
                     continue;
                 }
                 entity.ns.unprotected_set(&key, value);
+            }
+            if index == 0 && def.kind == ObjKind::Group {
+                let mut handles: Vec<String> = Vec::new();
+                for item in &loaded.unprocessed {
+                    if item[1].as_i64() != Some(GROUP_ITEM_CODE) {
+                        continue;
+                    }
+                    let handle = item[2].as_str().ok_or(PyErr::Unsupported)?.to_string();
+                    if !handles.contains(&handle) {
+                        handles.push(handle);
+                    }
+                }
+                obj = Some(Obj::Group(handles));
+            }
+            if index == 0 && def.kind == ObjKind::Material {
+                obj = Some(Obj::Material(load_matrices(&loaded.unprocessed)));
+            }
+            if index == 0 && def.kind == ObjKind::Sortents {
+                obj = Some(Obj::Sort(load_sort_table(&loaded.unprocessed)?));
             }
             if index == 0 && def.kind == ObjKind::Dictionary {
                 let (entries, value_code) = load_dict(&loaded.unprocessed);
@@ -204,12 +399,35 @@ pub fn bind_object(db: &mut EntityDb, id: Id) -> Res<()> {
     db.add(id)
 }
 
-fn export_typed(db: &EntityDb, id: Id, version: &str, out: &mut String) -> Res<()> {
-    let record = &db.records[id];
-    let def = defs().entries.get(&record.entity.dxftype).ok_or(PyErr::Unsupported)?;
+const LAYOUT_MODEL_FLAG: i64 = 1024;
+
+/// `DXFLayout.export_entity`: the model type flag follows the layout name.
+fn set_model_type_flag(db: &mut EntityDb, id: Id) -> Res<()> {
+    let ns = &mut db.records[id].entity.ns;
+    let is_model = match ns.attr("name").map_err(ns_err)? {
+        Value::String(name) => name.to_uppercase() == "MODEL",
+        _ => return Err(PyErr::Unsupported),
+    };
+    let flags = ns.get("plot_layout_flags", json!(0)).map_err(ns_err)?.as_i64().ok_or(PyErr::Unsupported)?;
+    let flags = if is_model { flags | LAYOUT_MODEL_FLAG } else { flags & !LAYOUT_MODEL_FLAG };
+    ns.set("plot_layout_flags", json!(flags)).map_err(ns_err)
+}
+
+fn export_typed(db: &mut EntityDb, id: Id, version: &str, out: &mut String) -> Res<()> {
+    let dxftype = db.records[id].entity.dxftype.clone();
+    let def = defs().entries.get(&dxftype).ok_or(PyErr::Unsupported)?;
     if version < def.min_version.as_str() {
         return Ok(());
     }
+    if dxftype == "LAYOUT" {
+        set_model_type_flag(db, id)?;
+    }
+    if def.kind == ObjKind::Group {
+        // `preprocess_export` purges through `doc.layouts`, which the stand-in
+        // document of the oracle does not have (`TypeError`).
+        return Err(PyErr::TypeError);
+    }
+    let record = &db.records[id];
     write_base(db, id, version, out)?;
     let ns = &record.entity.ns;
     match (&record.extra.obj, def.kind) {
@@ -228,6 +446,80 @@ fn export_typed(db: &EntityDb, id: Id, version: &str, out: &mut String) -> Res<(
                 line(out, *value_code, handle);
             }
             write_events(ns, &events[split..], version, out)?;
+        }
+        (Some(Obj::Handles(handles)), _) => {
+            let events = def.export[slot(version)].as_deref().unwrap_or(&[]);
+            let split = events.iter().position(|e| matches!(e, Ev::Names(_))).map_or(0, |p| p + 1);
+            write_events(ns, &events[..split], version, out)?;
+            for handle in handles {
+                line(out, 330, handle);
+            }
+            write_events(ns, &events[split..], version, out)?;
+        }
+        (Some(Obj::Sort(table)), _) => {
+            let events = def.export[slot(version)].as_deref().unwrap_or(&[]);
+            write_events(ns, events, version, out)?;
+            line(out, 330, &value_text(&ns.attr("block_record_handle").map_err(ns_err)?)?);
+            for (handle, sort_handle) in table {
+                line(out, SORT_HANDLE_CODE as i32, handle);
+                line(out, 5, sort_handle);
+            }
+        }
+        (Some(Obj::Spatial { vertices, inverse, transform }), _) => {
+            let events = def.export[slot(version)].as_deref().unwrap_or(&[]);
+            let (markers, names) = events.split_at(events.len().saturating_sub(1));
+            write_events(ns, markers, version, out)?;
+            line(out, 70, &vertices.len().to_string());
+            for [x, y] in vertices {
+                tag_line(out, 10, &TagValue::Float(*x));
+                tag_line(out, 20, &TagValue::Float(*y));
+            }
+            write_events(ns, names, version, out)?;
+            for (flag, distance, code) in [
+                ("has_front_clipping_plane", "front_clipping_plane_distance", 72),
+                ("has_back_clipping_plane", "back_clipping_plane_distance", 73),
+            ] {
+                let enabled = ns.attr(flag).map_err(ns_err)?;
+                line(out, code, &value_text(&enabled)?);
+                if enabled.as_i64().map_or(true, |n| n != 0) {
+                    line(out, code - 32, &value_text(&ns.attr(distance).map_err(ns_err)?)?);
+                }
+            }
+            for value in inverse.iter().chain(transform.iter()) {
+                tag_line(out, SPATIAL_MATRIX_CODE, &TagValue::Float(*value));
+            }
+        }
+        (Some(Obj::Material(matrices)), _) => {
+            let events = def.export[slot(version)].as_deref().unwrap_or(&[]);
+            let mut names_seen = 0;
+            for event in events {
+                write_events(ns, std::slice::from_ref(event), version, out)?;
+                if !matches!(event, Ev::Names(_)) {
+                    continue;
+                }
+                names_seen += 1;
+                let Some(code) = MATERIAL_MATRIX_CODES.get(names_seen - 1) else {
+                    continue;
+                };
+                for value in matrices[names_seen - 1].iter().flatten() {
+                    tag_line(out, *code, &TagValue::Float(*value));
+                }
+            }
+        }
+        (Some(Obj::VStyle(xdata)), _) => {
+            let events = def.export[slot(version)].as_deref().unwrap_or(&[]);
+            write_events(ns, events, version, out)?;
+            out.push_str(&write_items(xdata));
+        }
+        (Some(Obj::MLine(elements)), _) => {
+            let events = def.export[slot(version)].as_deref().unwrap_or(&[]);
+            write_events(ns, events, version, out)?;
+            line(out, MLINE_COUNT_CODE, &elements.len().to_string());
+            for [offset, color, linetype] in elements {
+                tag_line(out, 49, offset);
+                tag_line(out, 62, color);
+                tag_line(out, 6, linetype);
+            }
         }
         _ => {
             let events = def.export[slot(version)].as_deref().unwrap_or(&[]);
@@ -251,7 +543,7 @@ fn export_storage(db: &EntityDb, id: Id, version: &str, out: &mut String) -> Res
 }
 
 /// `DXFEntity.export_dxf` of an object.
-pub fn export_object(db: &EntityDb, id: Id, version: &str, out: &mut String) -> Res<()> {
+pub fn export_object(db: &mut EntityDb, id: Id, version: &str, out: &mut String) -> Res<()> {
     match db.records[id].extra.obj {
         Some(Obj::Storage { .. }) => export_storage(db, id, version, out),
         _ => export_typed(db, id, version, out),
@@ -264,6 +556,28 @@ pub fn object_view(db: &EntityDb, id: Id) -> Value {
     match &db.records[id].extra.obj {
         Some(Obj::Dict { entries, value_code }) => json!({"dict": entries, "value_code": value_code}),
         Some(Obj::Xrecord(tags)) => json!({"payload": items(tags)}),
+        Some(Obj::Sort(table)) => json!({"table": table}),
+        Some(Obj::Handles(handles)) => json!({"handles": handles}),
+        Some(Obj::Material(matrices)) => json!({
+            "matrices": matrices.iter().map(|m| m.as_ref().map(|v| v.iter().map(|x| typed_json(&json!(x))).collect::<Vec<_>>())).collect::<Vec<_>>(),
+        }),
+        Some(Obj::Group(handles)) => {
+            let mut sorted = handles.clone();
+            sorted.sort();
+            json!({"handles": sorted})
+        }
+        Some(Obj::Spatial { vertices, inverse, transform }) => {
+            let floats = |v: &[f64]| v.iter().map(|x| typed_json(&json!(x))).collect::<Vec<_>>();
+            json!({
+                "vertices": vertices.iter().map(|v| floats(v)).collect::<Vec<_>>(),
+                "inverse": floats(inverse),
+                "transform": floats(transform),
+            })
+        }
+        Some(Obj::VStyle(xdata)) => json!({"xdata": items(xdata)}),
+        Some(Obj::MLine(elements)) => json!({
+            "elements": elements.iter().map(|e| e.iter().map(|v| typed_json(&v.to_json())).collect::<Vec<_>>()).collect::<Vec<_>>(),
+        }),
         Some(Obj::Storage { subclasses, embedded }) => json!({
             "storage": subclasses.iter().map(|s| items(s)).collect::<Vec<_>>(),
             "embedded": embedded.as_ref().map(|e| e.iter().map(|s| items(s)).collect::<Vec<_>>()),
@@ -306,7 +620,7 @@ impl ObjectsSection {
         self.ids.is_empty()
     }
 
-    pub fn export_dxf(&self, db: &EntityDb, version: &str, out: &mut String) -> Res<()> {
+    pub fn export_dxf(&self, db: &mut EntityDb, version: &str, out: &mut String) -> Res<()> {
         out.push_str("  0\nSECTION\n  2\nOBJECTS\n");
         for &id in &self.ids {
             if db.records[id].entity.alive {

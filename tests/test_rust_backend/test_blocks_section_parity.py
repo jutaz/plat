@@ -245,6 +245,30 @@ def object_view(e) -> dict:
     if name in ("Dictionary", "DictionaryWithDefault"):
         out["dict"] = [[k, v] for k, v in e._data.items()]
         out["value_code"] = e._value_code
+    elif name == "SortEntsTable":
+        out["table"] = [[k, v] for k, v in e.table.items()]
+    elif name == "FieldList":
+        out["handles"] = list(e.handles)
+    elif name == "Material":
+        out["matrices"] = [
+            None if m is None else [typed(x) for x in m]
+            for m in (
+                e.diffuse_mapper_matrix, e.specular_mapper_matrix, e.reflexion_mapper_matrix,
+                e.opacity_mapper_matrix, e.bump_mapper_matrix, e.refraction_mapper_matrix,
+                e.normal_mapper_matrix,
+            )
+        ]
+    elif name == "DXFGroup":
+        out["handles"] = sorted(e._handles)
+    elif name == "SpatialFilter":
+        cols = lambda m: [typed(x) for i in range(3) for x in m.get_col(i)]  # noqa: E731
+        out["vertices"] = [[typed(x) for x in v] for v in e.boundary_vertices]
+        out["inverse"] = cols(e.inverse_insert_matrix)
+        out["transform"] = cols(e.transform_matrix)
+    elif name == "VisualStyle":
+        out["xdata"] = freeze_tags(e.acad_xdata)
+    elif name == "MLineStyle":
+        out["elements"] = [[typed(x) for x in el] for el in e.elements]
     elif name == "XRecord":
         out["payload"] = freeze_tags(e.tags)
     elif name == "DXFTagStorage":

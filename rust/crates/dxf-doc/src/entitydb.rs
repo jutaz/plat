@@ -200,6 +200,20 @@ pub enum Obj {
     Xrecord(Vec<CompiledItem>),
     /// `DXFTagStorage`: subclasses after the base class, embedded objects.
     Storage { subclasses: Vec<Vec<CompiledItem>>, embedded: Option<Vec<Vec<CompiledItem>>> },
+    /// `SortEntsTable.table`: entity handle -> sort handle.
+    Sort(Vec<(String, String)>),
+    /// `IDBuffer.handles` (FIELDLIST).
+    Handles(Vec<String>),
+    /// `MLineStyleElements`: (offset, color, linetype).
+    MLine(Vec<[dxf_codec::tag::TagValue; 3]>),
+    /// `Material` mapper matrices in `MATERIAL_MATRIX_CODES` order.
+    Material(Vec<Option<Vec<f64>>>),
+    /// `VisualStyle.acad_xdata`: the tags behind the 291 tag.
+    VStyle(Vec<CompiledItem>),
+    /// `DXFGroup._handles` in load order.
+    Group(Vec<String>),
+    /// `SpatialFilter` boundary and the first 12 values of both matrices.
+    Spatial { vertices: Vec<[f64; 2]>, inverse: [f64; 12], transform: [f64; 12] },
 }
 
 /// `EmbeddedMText`: the AcDbMText attributes and the content.
