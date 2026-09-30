@@ -96,3 +96,34 @@ impl EulerSpiral {
         p.add(Vec3::from_xyz(-tan.y, tan.x, tan.z))
     }
 }
+
+/// Mirrors `EulerSpiral.bspline`: fit points + length-scaled tangents
+/// through global interpolation, knots scaled back to `length`.
+/// Solved points diverge from LAPACK ~1e-12 like all interpolation.
+pub fn euler_bspline(
+    curvature: f64,
+    length: f64,
+    segments: i64,
+    degree: i64,
+    method: &str,
+) -> Result<crate::bspline::BSpline, GeoError> {
+    let e = EulerSpiral::new(curvature);
+    let fit = e.approximate(length, segments)?;
+    // Oracle `_params`: `delta * index` per index (NOT pinned linspace).
+    let n = segments.max(0);
+    let delta = length / segments as f64;
+    let mut derivs = vec![];
+    for i in 0..=n {
+        let t = delta * i as f64;
+        let tan = e.tangent(t);
+        // Oracle: `.normalize(length)` raises on zero vectors.
+        if tan.magnitude() == 0.0 {
+            return Err(GeoError::ZeroDivision);
+        }
+        derivs.push(tan.normalize(length));
+    }
+    let spline = crate::interpolate::global(&fit, degree, Some(derivs), method)?;
+    // Oracle rebuild: same control points/order, knots scaled by length.
+    let knots: Vec<f64> = spline.knot_list().into_iter().map(|v| v * length).collect();
+    crate::bspline::BSpline::new(spline.control_points(), spline.order(), Some(knots), None)
+}

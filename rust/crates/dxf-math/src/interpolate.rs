@@ -17,8 +17,26 @@ use crate::constructions::GeoError;
 use crate::vec3::Vec3;
 
 fn solve_points(rows: Vec<Vec<f64>>, fit: &[Vec3]) -> Result<Vec<Vec3>, GeoError> {
+    // Oracle `_get_best_solver`: NumpySolver below 20 rows, else the
+    // banded-LU path (m1/m2 detected with check_all=False). Mirror it:
+    // small systems go through Gauss (bit-close to LAPACK at ~1e-12),
+    // large ones through the ported banded LU.
     let rhs: Vec<Vec<f64>> = fit.iter().map(|v| vec![v.x, v.y, v.z]).collect();
-    let sol = crate::linalg::gauss_matrix_solver(&rows, &rhs)?;
+    let sol = if rows.len() < 20 {
+        crate::linalg::gauss_matrix_solver(&rows, &rhs)?
+    } else {
+        let (m1, m2) = crate::linalg::detect_banded_matrix(&rows, false);
+        let cm = crate::linalg::compact_banded_matrix(&rows, m1, m2)?;
+        let (upper, lower, index) = crate::linalg::lu_decompose_band(&cm, m1, m2)?;
+        let cols = rhs.first().map_or(0, |r| r.len());
+        let mut solved: Vec<Vec<f64>> = Vec::with_capacity(cols);
+        for c in 0..cols {
+            let col: Vec<f64> = rhs.iter().map(|r| r[c]).collect();
+            solved.push(crate::linalg::solve_banded_vector(&col, &upper, &lower, &index, m1, m2)?);
+        }
+        let n = rows.len();
+        (0..n).map(|r| solved.iter().map(|c| c[r]).collect()).collect()
+    };
     Ok(sol.into_iter().map(|r| Vec3::from_xyz(r[0], r[1], r[2])).collect())
 }
 
@@ -182,12 +200,17 @@ pub fn with_first_derivatives(
         a.push(r);
     }
     for t in &t_vector[1..t_vector.len().saturating_sub(1)] {
-        for mut row in nbasis(*t)? {
-            row.resize(ncols, 0.0);
-            row.truncate(ncols);
-            a.push(row);
+        // Oracle: `A.extend([row[:ncols] for row in f])` — rows TRUNCATED
+        // to ncols. The oracle pads NOTHING (front/back already include
+        // the full width); truncation only cuts the over-long tail.
+        for row in nbasis(*t)? {
+            a.push(row.into_iter().take(ncols).collect());
         }
     }
+    // NOTE: `take(ncols)` on a SHORT row would pad nothing (oracle keeps
+    // it short and the assert below fires). Replicate: only truncate,
+    // never extend.
+    let _ = ncols;
     // Swapped tail: Dn then Qn (oracle appends Dn first).
     {
         let mut r = vec![0.0; ncols];

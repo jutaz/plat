@@ -1066,6 +1066,19 @@ fn run(case: &Value) -> Value {
                     e.approximate(num(&a[2][0]), a[2][1].as_i64().expect("segments"))?.into_iter().map(v3j).collect(),
                 ),
                 "circle_center" => v3j(e.circle_center(num(&a[2]))),
+                "bspline" => {
+                    // Solved points diverge Gauss-vs-LAPACK ~1e-12 on
+                    // well-conditioned systems; ill-conditioned shapes
+                    // (cond > 1e9) are excluded in the test, not here.
+                    let s = dxf_math::euler::euler_bspline(
+                        num(&a[0]), num(&a[2][0]), a[2][1].as_i64().expect("segments"),
+                        a[2][2].as_i64().expect("degree"), a[2][3].as_str().expect("method"),
+                    )?;
+                    json!([
+                        s.count(), s.order(), s.knot_list(),
+                        Value::Array(s.control_points().into_iter().map(v3j).collect()),
+                    ])
+                }
                 q => panic!("euler query {q}"),
             })
         })()),

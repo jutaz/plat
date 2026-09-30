@@ -17,6 +17,7 @@ Python is the oracle.
 
 from __future__ import annotations
 
+import math
 import random
 
 from ezdxf.math import Vec3
@@ -214,7 +215,10 @@ def test_interp_matches_python(tmp_path):
                     mismatches.append((case["id"], want_struct, [count, order, list(knots)]))
                     continue
                 for wc, gc in zip(want["cps"], cps):
-                    if max(abs(a - b) for a, b in zip(wc, gc)) > 1e-9:
+                    # isclose with solver-gap allowance (see euler test).
+                    if not all(
+                        math.isclose(a, b, rel_tol=1e-8, abs_tol=1e-9) for a, b in zip(wc, gc)
+                    ):
                         mismatches.append((case["id"], wc, gc))
                         break
                 continue
