@@ -225,7 +225,7 @@ def entity_view(e) -> dict:
         out["text"] = e.text
     elif e.dxftype() == "VIEWPORT":
         out["frozen_layers"] = list(e.frozen_layers)
-    elif e.dxftype() == "HATCH":
+    elif e.dxftype() in ("HATCH", "MPOLYGON"):
         out["hatch"] = hatch_view(e)
     elif e.dxftype() in ("ATTRIB", "ATTDEF"):
         out["xrecord"] = None if e._xrecord is None else freeze_tags(e._xrecord)
@@ -680,6 +680,23 @@ def hatch(paths=(), *, head=None, pattern_name="SOLID", solid=1, style=0, ptype=
     return ent("HATCH", *subs, common=common)
 
 
+def mpolygon(paths=(), *, solid=0, pattern=None, gradient=None, extra=(), pixel=None, head=None, tail=()):
+    body = [(70, 1), *(HATCH_HEAD if head is None else head), (2, "SOLID"), (71, solid)]
+    if paths is not None:
+        body += [(91, len(paths)), *[t for p in paths for t in p]]
+    body += [(76, 1), *extra]
+    if pattern is not None:
+        body += [(52, 15.0), (41, 2.0), (77, 0)]
+    if pixel is not None:
+        body += [(47, pixel)]
+    if pattern is not None:
+        body += [(78, len(pattern)), *[t for p in pattern for t in p]]
+    body += [(63, 5), (11, 0.5), (21, 0.25), (99, 1), *tail]
+    if gradient is not None:
+        body += gradient
+    return ent("MPOLYGON", ("AcDbMPolygon", body))
+
+
 def poly_path(points, closed=1, flags=7, bulges=False, source=(), three_d=False):
     tags = [(92, flags), (72, int(bulges)), (73, closed), (93, len(points))]
     for p in points:
@@ -1014,6 +1031,18 @@ SINGLE = {
     "LIGHT": [LIGHT],
     "LIGHT-empty": [ent("LIGHT", ("AcDbLight", []))],
     "LIGHT-nosub": [ent("LIGHT")],
+    "MPOLYGON": [mpolygon([poly_path(SQUARE)])],
+    "MPOLYGON-solid": [mpolygon([poly_path(SQUARE)], solid=1)],
+    "MPOLYGON-bulge": [mpolygon([poly_path([(0.0, 0.0, 0.0), (4.0, 0.0, 0.5), (4.0, 4.0, -0.25)], bulges=True)])],
+    "MPOLYGON-multi": [mpolygon([poly_path(SQUARE, flags=7), poly_path([(1.0, 1.0), (2.0, 1.0), (2.0, 2.0)], flags=23, closed=0)])],
+    "MPOLYGON-pattern": [mpolygon([poly_path(SQUARE)], pattern=[DASHES, DASHES_SOLID], pixel=0.5)],
+    "MPOLYGON-pattern-empty": [mpolygon([poly_path(SQUARE)], pattern=[])],
+    "MPOLYGON-gradient": [mpolygon([poly_path(SQUARE)], solid=1, gradient=GRADIENT)],
+    "MPOLYGON-seeds": [mpolygon([poly_path(SQUARE)], tail=[(98, 1), (10, 1.0), (20, 1.0)])],
+    "MPOLYGON-edges": [mpolygon([edge_path([E_LINE, E_ARC])])],
+    "MPOLYGON-nopaths": [mpolygon([])],
+    "MPOLYGON-no91": [mpolygon(None)],
+    "MPOLYGON-nosub": [ent("MPOLYGON")],
     "HATCH-solid": [HATCH_SOLID],
     "HATCH-bulge": [HATCH_BULGE],
     "HATCH-3d": [HATCH_3D],

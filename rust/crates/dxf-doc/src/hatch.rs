@@ -391,6 +391,11 @@ impl Hatch {
     /// `DXFPolygon.load_dxf_attribs` up to `fast_load_dxfattribs`: takes the
     /// AcDbHatch subclass tags and returns the remaining attribute tags.
     pub fn load(subclass: &[CompiledItem]) -> Res<(Hatch, Vec<CompiledItem>)> {
+        Self::load_polygon(subclass, true)
+    }
+
+    /// `DXFPolygon.load_dxf_attribs`; MPOLYGON keeps the seed tags (`load_seeds` is a no-op).
+    pub fn load_polygon(subclass: &[CompiledItem], seeds: bool) -> Res<(Hatch, Vec<CompiledItem>)> {
         let mut tags: Vec<CompiledItem> = subclass.iter().skip(1).cloned().collect();
         let mut hatch = Hatch::default();
 
@@ -415,6 +420,9 @@ impl Hatch {
             delete_range(&mut tags, index, index + pattern_tags.len() + 1);
         }
 
+        if !seeds {
+            return Ok((hatch, tags));
+        }
         if let Some(index) = tags.iter().position(|i| code_of(i) == SEED_POINT_COUNT) {
             let seed_data = collect_consecutive(&tags, &SEED_CODES, index);
             // The count tag is part of `seed_data`, the deletion still takes one more.
@@ -584,13 +592,18 @@ fn write_edge(edge: &mut Edge, version: &str, out: &mut String) -> Res<()> {
     Ok(())
 }
 
-fn write_path(path: &mut Path, version: &str, out: &mut String) -> Res<()> {
+fn write_path(path: &mut Path, mpolygon: bool, version: &str, out: &mut String) -> Res<()> {
     match path {
         Path::Polyline { flags, is_closed, vertices, source } => {
             let has_bulge = vertices.iter().any(|v| v[2] != 0.0);
             write_int(out, PATH_FLAGS, *flags);
-            write_int(out, 72, i64::from(has_bulge));
-            write_int(out, 73, *is_closed);
+            if mpolygon {
+                write_int(out, 73, *is_closed);
+                write_int(out, 72, i64::from(has_bulge));
+            } else {
+                write_int(out, 72, i64::from(has_bulge));
+                write_int(out, 73, *is_closed);
+            }
             write_len(out, 93, vertices.len());
             for v in vertices.iter() {
                 write_point(out, 10, [v[0], v[1]]);
@@ -598,7 +611,9 @@ fn write_path(path: &mut Path, version: &str, out: &mut String) -> Res<()> {
                     write_float(out, 42, v[2]);
                 }
             }
-            write_source_boundary_objects(out, source);
+            if !mpolygon {
+                write_source_boundary_objects(out, source);
+            }
         }
         Path::Edges { flags, edges, source } => {
             write_int(out, PATH_FLAGS, *flags);
@@ -614,10 +629,10 @@ fn write_path(path: &mut Path, version: &str, out: &mut String) -> Res<()> {
 
 impl Hatch {
     /// `BoundaryPaths.export_dxf`.
-    pub fn write_paths(&mut self, version: &str, out: &mut String) -> Res<()> {
+    pub fn write_paths(&mut self, mpolygon: bool, version: &str, out: &mut String) -> Res<()> {
         write_len(out, NUMBER_OF_BOUNDARY_PATHS, self.paths.len());
         for path in &mut self.paths {
-            write_path(path, version, out)?;
+            write_path(path, mpolygon, version, out)?;
         }
         Ok(())
     }
@@ -647,6 +662,16 @@ impl Hatch {
         for seed in &self.seeds {
             write_point(out, 10, *seed);
         }
+    }
+
+    /// `MPolygon.export_gradient`: a missing gradient is exported as an empty one.
+    pub fn write_mpolygon_gradient(&mut self, version: &str, out: &mut String) {
+        if version < "AC1018" {
+            return;
+        }
+        let empty = Gradient { kind: 0, number_of_colors: 0, name: String::new(), ..Gradient::default() };
+        self.gradient.get_or_insert(empty);
+        self.write_gradient(version, out);
     }
 
     /// `Gradient.export_dxf`, written for versions after R2000.

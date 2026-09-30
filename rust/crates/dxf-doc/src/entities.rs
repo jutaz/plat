@@ -639,7 +639,7 @@ fn load_viewport(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Enti
 fn load_hatch(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
     let (subclasses, r12) = load_acdb_entity(version, tags, entity)?;
     let own = subclasses.get(2).ok_or(PyErr::IndexError)?;
-    let (hatch, rest) = Hatch::load(own)?;
+    let (hatch, rest) = Hatch::load_polygon(own, def.dxftype != "MPOLYGON")?;
     extra.hatch = Some(hatch);
     load_group(&mut entity.ns, &def.mapping, &rest, r12, true)?;
     Ok(())
@@ -1432,6 +1432,12 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
     if dxftype == "LEADER" && db.records[id].extra.vertices.len() < 2 {
         return Ok(());
     }
+    if dxftype == "MPOLYGON" {
+        let edges = db.records[id].extra.hatch.as_ref().map_or(false, |h| h.paths.iter().any(|p| matches!(p, crate::hatch::Path::Edges { .. })));
+        if edges {
+            return Ok(());
+        }
+    }
     if dxftype == "MLINE" {
         if db.records[id].extra.mline.len() < 2 {
             return Ok(());
@@ -1907,6 +1913,33 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                 ]);
                 write_names(ns, &rest, version, out)?;
             }
+            "MPOLYGON" => {
+                write_events(ns, &graphic_prefix(slot), version, out)?;
+                let record = &mut db.records[id];
+                let ns = &record.entity.ns;
+                let hatch = record.extra.hatch.as_mut().ok_or(PyErr::Unsupported)?;
+                line(out, 100, "AcDbMPolygon");
+                write_names(ns, &names(&["version", "elevation", "extrusion", "pattern_name", "solid_fill"]), version, out)?;
+                hatch.write_paths(true, version, out)?;
+                write_names(ns, &names(&["pattern_type"]), version, out)?;
+                let solid = ns.get("solid_fill", json!(0)).map_err(ns_err)?.as_i64().ok_or(PyErr::Unsupported)?;
+                if solid == 0 {
+                    write_names(ns, &names(&["pattern_angle", "pattern_scale", "pattern_double"]), version, out)?;
+                }
+                write_names(ns, &names(&["annotated_boundary", "pixel_size"]), version, out)?;
+                if solid == 0 {
+                    let lines = hatch.pattern.as_deref().unwrap_or(&[]);
+                    if lines.is_empty() {
+                        line(out, 78, "0");
+                    }
+                    Hatch::write_pattern_lines(lines, out);
+                }
+                if version > "AC1015" {
+                    write_names(ns, &names(&["fill_color"]), version, out)?;
+                }
+                write_names(ns, &names(&["offset_vector", "degenerated_loops"]), version, out)?;
+                hatch.write_mpolygon_gradient(version, out);
+            }
             "HATCH" => {
                 write_events(ns, &graphic_prefix(slot), version, out)?;
                 let record = &mut db.records[id];
@@ -1915,7 +1948,7 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                 line(out, 100, "AcDbHatch");
                 let first = names(&["elevation", "extrusion", "pattern_name", "solid_fill", "associative"]);
                 write_names(ns, &first, version, out)?;
-                hatch.write_paths(version, out)?;
+                hatch.write_paths(false, version, out)?;
                 write_names(ns, &names(&["hatch_style", "pattern_type"]), version, out)?;
                 if let Some(lines) = &hatch.pattern {
                     write_names(ns, &names(&["pattern_angle", "pattern_scale", "pattern_double"]), version, out)?;

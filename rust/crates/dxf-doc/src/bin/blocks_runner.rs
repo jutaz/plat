@@ -226,7 +226,7 @@ fn entity_view(tables: &TablesSection, id: Id) -> Res<Value> {
         }
         "MTEXT" => out["text"] = json!(extra.text.as_deref().unwrap_or("")),
         "VIEWPORT" => out["frozen_layers"] = json!(extra.frozen),
-        "HATCH" => out["hatch"] = extra.hatch.as_ref().map_or(Value::Null, |h| h.to_json()),
+        "HATCH" | "MPOLYGON" => out["hatch"] = extra.hatch.as_ref().map_or(Value::Null, |h| h.to_json()),
         "ATTRIB" | "ATTDEF" => {
             out["xrecord"] = match &extra.xrecord {
                 Some(tags) => json!(tags.iter().map(dxf_codec::text::CompiledItem::to_json).collect::<Vec<_>>()),

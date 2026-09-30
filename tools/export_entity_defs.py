@@ -501,6 +501,17 @@ def export_entities() -> dict:
         "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
         "export": None,
     }
+    from ezdxf.entities import mpolygon
+
+    cls = factory.cls("MPOLYGON")
+    entries["MPOLYGON"] = {
+        "loader": "hatch",
+        "schema": _schema(cls),
+        "mapping": _mapping_pairs(mpolygon.acdb_mpolygon_group_code),
+        "elevation": [],
+        "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+        "export": None,
+    }
     return {"graphic_mapping": _mapping_pairs(entity_mapping), "entries": entries}
 
 
