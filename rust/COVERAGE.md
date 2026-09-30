@@ -27,7 +27,7 @@ layers are mostly not ported. The counts below are from
 | `test_03_dxf_layouts` | 13 | not ported as modules; layout loading covered indirectly |
 | `test_04_dxf_high_level_structs` | 30 | sections covered, Drawing API modules not ported |
 | `test_05_tools` | 48 | SAT codec only |
-| `test_06_math` | 60 | vec2, vec3, matrix44, bulge, construct2d/3d pure-vector subset (see below) |
+| `test_06_math` | 60 | vec2, vec3, matrix44, bulge, construct*, constructions, box, arc, bbox, ucs/ocs, bezier3p/4p (see below) |
 | `test_07_render` | 21 | not ported |
 | `test_08_addons` | 28 | not ported |
 | `test_09_cython_acceleration` | 6 | vec2/vec3 backends only |
@@ -154,8 +154,12 @@ Not shown to be non-portable; it is queued behind the API.
   `test_construct2d_parity` covers the pure-float parts of 600, 609, 662, 663
   (`math_runner` bin in `dxf-math`); `test_construct_parity` covers 608, 613, 617
   and the mercator tools; `test_construct3d_parity` covers the vector-only part
-  of 614. The rest (banded matrix, linalg, ucs, plane, clipping, bspline,
-  bezier, euler spiral, bbox, rtree, dbscan, k-means, earcut, ...) is **not
+  of 614; `test_constructions_parity` covers 641, 642, 644, 646;
+  `test_box_parity` 643; `test_arc_parity` 645; `test_bbox_parity` 640;
+  `test_ucs_parity` 610/611 (OCS/UCS, vector parts); `test_bezier_parity`
+  the Bezier3P/Bezier4P (3D) and cubic arc parts of 630/632 (Cython classes are
+  the oracle). The rest (banded matrix, linalg, plane, clipping, bspline,
+  euler spiral, generic Bezier, rtree, dbscan, k-means, earcut, ...) is **not
   ported**.
 - `test_05_tools`: `test_acis_parity` covers the SAT text codec of
   `529_acis_sat`; 47 modules (fonts, text layout, mtext parser, xref, zoom,
