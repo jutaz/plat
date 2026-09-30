@@ -167,7 +167,10 @@ Not shown to be non-portable; it is queued behind the API.
   `test_wcs_insert_parity` covers the `WCSTransform`/`InsertCoordinateSystem`
   remainder of `transformtools.py` (no dedicated `test_06_math` module); `test_euler_parity`
   covers 631 without `bspline()` (needs the unported knot solver);
-  `test_bezier_parity`
+  `test_linalg_parity` covers 604 (legacy gauss/LU/tridiagonal solvers,
+  banded detect/compact/LU/solve, quadratic/cubic equations, binomial
+  coefficient; the numpy-backed `Matrix` container and `NumpySolver` are
+  **not ported**); `test_bezier_parity`
   the Bezier3P/Bezier4P (3D) and cubic arc parts of 630/632 (Cython classes are
   the oracle); `test_beziern_parity` covers the generic 629 `Bezier`
   (2D/3D points, `t ** n` via C `pow`; tuple-immutability is Python API

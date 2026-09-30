@@ -1,0 +1,652 @@
+//! Port of the pure-Python linear solvers: `legacy.py` (Gauss elimination,
+//! Gauss-Jordan, LU decomposition), the tridiagonal solvers and the banded
+//! LU path from `linalg.py`, plus `quadratic_equation` / `cubic_equation`
+//! and `binomial_coefficient`.
+//!
+//! The numpy-backed `Matrix` container and `NumpySolver` are out of scope:
+//! solver inputs/outputs cross the bridge as plain row lists. Only exact
+//! float-op ports (no BLAS/LAPACK) so results are bit-identical.
+
+use crate::constructions::GeoError;
+
+pub type Mat = Vec<Vec<f64>>;
+
+fn copy_matrix(a: &[Vec<f64>]) -> Mat {
+    a.iter().map(|r| r.to_vec()).collect()
+}
+
+fn check_square(a: &[Vec<f64>]) -> Result<usize, GeoError> {
+    let n = a.len();
+    if n == 0 || a.iter().any(|r| r.len() != n) {
+        return Err(GeoError::Value);
+    }
+    Ok(n)
+}
+
+/// Mirrors `legacy._build_upper_triangle` (partial pivoting, in place).
+fn build_upper(a: &mut Mat, b: &mut Mat, b_cols: usize) -> Result<(), GeoError> {
+    let num = a.len();
+    for i in 0..num {
+        let mut max_element = a[i][i].abs();
+        let mut max_row = i;
+        for row in (i + 1)..num {
+            let value = a[row][i].abs();
+            if value > max_element {
+                max_element = value;
+                max_row = row;
+            }
+        }
+        a.swap(max_row, i);
+        b.swap(max_row, i);
+        for row in (i + 1)..num {
+            // Oracle: float division raises on a zero pivot.
+            let c = -fdiv(a[row][i], a[i][i])?;
+            for col in i..num {
+                if i == col {
+                    a[row][col] = 0.0;
+                } else {
+                    a[row][col] += c * a[i][col];
+                }
+            }
+            if b_cols == 1 {
+                b[row][0] += c * b[i][0];
+            } else {
+                for col in 0..b_cols {
+                    b[row][col] += c * b[i][col];
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Mirrors `legacy._backsubstitution`.
+fn backsubstitution(a: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, GeoError> {
+    let num = a.len();
+    let mut x = vec![0.0; num];
+    let mut b = b.to_vec();
+    for i in (0..num).rev() {
+        // Oracle: float division raises on a zero diagonal.
+        x[i] = fdiv(b[i], a[i][i])?;
+        for row in (0..i).rev() {
+            b[row] -= a[row][i] * x[i];
+        }
+    }
+    Ok(x)
+}
+
+/// FPU division mirroring Python `/`: any zero divisor raises
+/// ZeroDivisionError (Rust yields inf/NaN instead).
+fn fdiv(x: f64, y: f64) -> Result<f64, GeoError> {
+    if y == 0.0 {
+        return Err(GeoError::ZeroDivision);
+    }
+    Ok(x / y)
+}
+
+/// Mirrors `legacy.gauss_vector_solver`.
+pub fn gauss_vector_solver(a: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, GeoError> {
+    let num = check_square(a)?;
+    if b.len() != num {
+        return Err(GeoError::Value);
+    }
+    let mut ma = copy_matrix(a);
+    let mut mb: Mat = b.iter().map(|v| vec![*v]).collect();
+    build_upper(&mut ma, &mut mb, 1)?;
+    backsubstitution(&ma, &mb.iter().map(|r| r[0]).collect::<Vec<_>>())
+}
+
+/// Mirrors `legacy.gauss_matrix_solver`.
+pub fn gauss_matrix_solver(a: &[Vec<f64>], b: &[Vec<f64>]) -> Result<Mat, GeoError> {
+    let num = check_square(a)?;
+    if b.len() != num || b.iter().any(|r| r.is_empty()) {
+        return Err(GeoError::Value);
+    }
+    let cols = b[0].len();
+    if b.iter().any(|r| r.len() != cols) {
+        return Err(GeoError::Value);
+    }
+    let mut ma = copy_matrix(a);
+    let mut mb = copy_matrix(b);
+    build_upper(&mut ma, &mut mb, cols)?;
+    let mut out = vec![vec![0.0; cols]; num];
+    for c in 0..cols {
+        let col: Vec<f64> = mb.iter().map(|r| r[c]).collect();
+        let x = backsubstitution(&ma, &col)?;
+        for r in 0..num {
+            out[r][c] = x[r];
+        }
+    }
+    Ok(out)
+}
+
+/// Mirrors `legacy.gauss_jordan_solver`. Returns `(A, x)`.
+pub fn gauss_jordan_solver(a: &[Vec<f64>], b: &[Vec<f64>]) -> Result<(Mat, Mat), GeoError> {
+    let n = check_square(a)?;
+    if b.len() != n || b.iter().any(|r| r.is_empty()) {
+        return Err(GeoError::Value);
+    }
+    let m = b[0].len();
+    if b.iter().any(|r| r.len() != m) {
+        return Err(GeoError::Value);
+    }
+    let mut ma = copy_matrix(a);
+    let mut mb = copy_matrix(b);
+    let (mut icol, mut irow) = (0usize, 0usize);
+    let mut col_idx = vec![0usize; n];
+    let mut row_idx = vec![0usize; n];
+    let mut ipiv = vec![0i64; n];
+    for i in 0..n {
+        let mut big = 0.0;
+        for j in 0..n {
+            if ipiv[j] != 1 {
+                for k in 0..n {
+                    if ipiv[k] == 0 && ma[j][k].abs() >= big {
+                        big = ma[j][k].abs();
+                        irow = j;
+                        icol = k;
+                    }
+                }
+            }
+        }
+        ipiv[icol] += 1;
+        if irow != icol {
+            ma.swap(irow, icol);
+            mb.swap(irow, icol);
+        }
+        row_idx[i] = irow;
+        col_idx[i] = icol;
+        // Oracle: `1.0 / pivot` raises on a zero pivot.
+        let pivinv = fdiv(1.0, ma[icol][icol])?;
+        ma[icol][icol] = 1.0;
+        for v in ma[icol].iter_mut() {
+            *v *= pivinv;
+        }
+        for v in mb[icol].iter_mut() {
+            *v *= pivinv;
+        }
+        for row in 0..n {
+            if row == icol {
+                continue;
+            }
+            let dum = ma[row][icol];
+            ma[row][icol] = 0.0;
+            for col in 0..n {
+                ma[row][col] -= ma[icol][col] * dum;
+            }
+            for col in 0..m {
+                mb[row][col] -= mb[icol][col] * dum;
+            }
+        }
+    }
+    for i in (0..n).rev() {
+        let (r, c) = (row_idx[i], col_idx[i]);
+        if r != c {
+            for row in ma.iter_mut() {
+                row.swap(r, c);
+            }
+        }
+    }
+    Ok((ma, mb))
+}
+
+/// Mirrors `legacy.gauss_jordan_inverse`.
+pub fn gauss_jordan_inverse(a: &[Vec<f64>]) -> Result<Mat, GeoError> {
+    let n = check_square(a)?;
+    let eye: Mat = (0..n)
+        .map(|r| (0..n).map(|c| if r == c { 1.0 } else { 0.0 }).collect())
+        .collect();
+    // Oracle passes `repeat([0.0], n)` rows as B and returns modified A.
+    Ok(gauss_jordan_solver(a, &eye)?.0)
+}
+
+/// Mirrors `legacy.LUDecomposition`.
+#[derive(Debug, Clone)]
+pub struct Lu {
+    pub matrix: Mat,
+    pub index: Vec<usize>,
+    det: f64,
+}
+
+impl Lu {
+    pub fn new(a: &[Vec<f64>]) -> Result<Lu, GeoError> {
+        let mut lu = copy_matrix(a);
+        let n = check_square(&lu)?;
+        let mut det = 1.0;
+        let mut index = vec![];
+        // Oracle: `1.0 / max(...)` raises ZeroDivisionError on an
+        // all-zero row (max is 0.0).
+        let mut scaling: Vec<f64> = Vec::with_capacity(n);
+        for row in lu.iter() {
+            let m = row.iter().fold(0.0f64, |x, v| x.max(v.abs()));
+            if m == 0.0 {
+                return Err(GeoError::ZeroDivision);
+            }
+            scaling.push(1.0 / m);
+        }
+        for k in 0..n {
+            let mut big = 0.0;
+            let mut imax = k;
+            for i in k..n {
+                let temp = scaling[i] * lu[i][k].abs();
+                if temp > big {
+                    big = temp;
+                    imax = i;
+                }
+            }
+            if k != imax {
+                lu.swap(imax, k);
+                det = -det;
+                scaling.swap(imax, k);
+            }
+            index.push(imax);
+            for i in (k + 1)..n {
+                // Oracle: float division raises on a zero pivot.
+                if lu[k][k] == 0.0 {
+                    return Err(GeoError::ZeroDivision);
+                }
+                let temp = lu[i][k] / lu[k][k];
+                lu[i][k] = temp;
+                for j in (k + 1)..n {
+                    lu[i][j] -= temp * lu[k][j];
+                }
+            }
+        }
+        Ok(Lu { matrix: lu, index, det })
+    }
+
+    pub fn nrows(&self) -> usize {
+        self.matrix.len()
+    }
+
+    /// Mirrors `LUDecomposition.solve_vector`.
+    pub fn solve_vector(&self, b: &[f64]) -> Result<Vec<f64>, GeoError> {
+        let n = self.nrows();
+        if b.len() != n {
+            return Err(GeoError::Value);
+        }
+        let mut x = b.to_vec();
+        let mut ii = 0usize;
+        let mut nz = false;
+        for i in 0..n {
+            let ip = self.index[i];
+            let mut sum = x[ip];
+            x[ip] = x[i];
+            if nz {
+                for j in (ii - 1)..i {
+                    sum -= self.matrix[i][j] * x[j];
+                }
+            } else if sum != 0.0 {
+                ii = i + 1;
+                nz = true;
+            }
+            x[i] = sum;
+        }
+        for row in (0..n).rev() {
+            let mut sum = x[row];
+            for col in (row + 1)..n {
+                sum -= self.matrix[row][col] * x[col];
+            }
+            // Oracle: float division raises on a zero diagonal.
+            x[row] = fdiv(sum, self.matrix[row][row])?;
+        }
+        Ok(x)
+    }
+
+    /// Mirrors `LUDecomposition.solve_matrix` (column loop + transpose).
+    pub fn solve_matrix(&self, b: &[Vec<f64>]) -> Result<Mat, GeoError> {
+        if b.len() != self.nrows() {
+            return Err(GeoError::Value);
+        }
+        let cols = b[0].len();
+        if b.iter().any(|r| r.len() != cols) {
+            return Err(GeoError::Value);
+        }
+        let mut solved: Mat = Vec::with_capacity(cols);
+        for c in 0..cols {
+            let col: Vec<f64> = b.iter().map(|r| r[c]).collect();
+            solved.push(self.solve_vector(&col)?);
+        }
+        // Transpose back to row-major.
+        let n = self.nrows();
+        Ok((0..n).map(|r| solved.iter().map(|c| c[r]).collect()).collect())
+    }
+
+    /// Mirrors `LUDecomposition.inverse`.
+    pub fn inverse(&self) -> Result<Mat, GeoError> {
+        let n = self.nrows();
+        let eye: Mat = (0..n)
+            .map(|r| (0..n).map(|c| if r == c { 1.0 } else { 0.0 }).collect())
+            .collect();
+        self.solve_matrix(&eye)
+    }
+
+    /// Mirrors `LUDecomposition.determinant`.
+    pub fn determinant(&self) -> f64 {
+        let mut det = self.det;
+        for i in 0..self.nrows() {
+            det *= self.matrix[i][i];
+        }
+        det
+    }
+}
+
+/// Mirrors `linalg._solve_tridiagonal_matrix`.
+fn solve_tridiag(a: &[f64], b: &[f64], c: &[f64], r: &[f64]) -> Result<Vec<f64>, GeoError> {
+    // Oracle: NO length validation and NO zero guards — bare indexing
+    // (IndexError) and bare `/` (ZeroDivisionError) decide. The `?` on
+    // indexing maps out-of-range to IndexError like the oracle. NaN (0/0
+    // on FPU) must ALSO surface as ZeroDivisionError: the oracle raises
+    // on `0.0 / 0.0` even though Rust yields NaN.
+    let n = a.len();
+    let mut u = vec![0.0; n];
+    let mut gam = vec![0.0; n];
+    let mut bet = *b.get(0).ok_or(GeoError::Index)?;
+    u[0] = fdiv(*r.get(0).ok_or(GeoError::Index)?, bet)?;
+    for j in 1..n {
+        gam[j] = fdiv(*c.get(j - 1).ok_or(GeoError::Index)?, bet)?;
+        bet = *b.get(j).ok_or(GeoError::Index)?
+            - *a.get(j).ok_or(GeoError::Index)? * gam[j];
+        u[j] = fdiv(
+            *r.get(j).ok_or(GeoError::Index)? - *a.get(j).ok_or(GeoError::Index)? * u[j - 1],
+            bet,
+        )?;
+    }
+    for j in (0..n.saturating_sub(1)).rev() {
+        u[j] -= gam[j + 1] * u[j + 1];
+    }
+    Ok(u)
+}
+
+/// Mirrors `linalg.tridiagonal_vector_solver`. Diagonals as
+/// `[a0..an-1], [b0..bn-1], [c0..cn-2]` (a0 unused, cn-1 absent).
+pub fn tridiagonal_vector_solver(a: &[f64], b: &[f64], c: &[f64], r: &[f64]) -> Result<Vec<f64>, GeoError> {
+    solve_tridiag(a, b, c, r)
+}
+
+/// Mirrors `linalg.tridiagonal_matrix_solver`.
+pub fn tridiagonal_matrix_solver(
+    a: &[f64],
+    b: &[f64],
+    c: &[f64],
+    mat: &[Vec<f64>],
+) -> Result<Mat, GeoError> {
+    if mat.len() != b.len() {
+        return Err(GeoError::Value);
+    }
+    let cols = mat[0].len();
+    if mat.iter().any(|r| r.len() != cols) {
+        return Err(GeoError::Value);
+    }
+    let mut solved: Mat = Vec::with_capacity(cols);
+    for col in 0..cols {
+        let rhs: Vec<f64> = mat.iter().map(|r| r[col]).collect();
+        solved.push(solve_tridiag(a, b, c, &rhs)?);
+    }
+    let n = b.len();
+    Ok((0..n).map(|r| solved.iter().map(|c| c[r]).collect()).collect())
+}
+
+/// Mirrors `linalg.detect_banded_matrix`. `any()` on a diagonal of exact
+/// zeros matches numpy truthiness of float arrays element-wise.
+pub fn detect_banded_matrix(a: &[Vec<f64>], check_all: bool) -> (i64, i64) {
+    let (nrows, ncols) = (a.len() as i64, a.first().map_or(0, |r| r.len() as i64));
+    let diag = |d: i64| -> Vec<f64> {
+        let mut out = vec![];
+        if d >= 0 {
+            for r in 0..nrows {
+                let c = r + d;
+                if c < ncols {
+                    out.push(a[r as usize][c as usize]);
+                }
+            }
+        } else {
+            for r in (-d)..nrows {
+                let c = r + d;
+                out.push(a[r as usize][c as usize]);
+            }
+        }
+        out
+    };
+    let mut m2 = 0;
+    for d in 1..ncols {
+        if diag(d).iter().any(|v| *v != 0.0) {
+            m2 = d;
+        } else if !check_all {
+            break;
+        }
+    }
+    let mut m1 = 0;
+    for d in 1..nrows {
+        if diag(-d).iter().any(|v| *v != 0.0) {
+            m1 = d;
+        } else if !check_all {
+            break;
+        }
+    }
+    (m1, m2)
+}
+
+/// Mirrors `linalg.compact_banded_matrix`.
+pub fn compact_banded_matrix(a: &[Vec<f64>], m1: i64, m2: i64) -> Result<Mat, GeoError> {
+    let n = check_square(a)?;
+    let diag = |d: i64| -> Vec<f64> {
+        let mut out = vec![];
+        if d >= 0 {
+            for r in 0..n as i64 {
+                let c = r + d;
+                if c < n as i64 {
+                    out.push(a[r as usize][c as usize]);
+                }
+            }
+        } else {
+            for r in (-d)..n as i64 {
+                let c = r + d;
+                out.push(a[r as usize][c as usize]);
+            }
+        }
+        out
+    };
+    let mut cols: Mat = vec![];
+    for d in (1..=m1).rev() {
+        let mut col = vec![0.0; d as usize];
+        col.extend(diag(-d));
+        cols.push(col);
+    }
+    cols.push(diag(0));
+    for d in 1..=m2 {
+        let mut col = diag(d);
+        col.extend(vec![0.0; d as usize]);
+        cols.push(col);
+    }
+    // Columns to row-major.
+    let nrows = cols.first().map_or(0, |c| c.len());
+    Ok((0..nrows).map(|r| cols.iter().map(|c| c[r]).collect()).collect())
+}
+
+/// Mirrors `linalg._lu_decompose` (pure-Python version; the Cython
+/// `np_support` twin is op-identical). Compact banded matrix in, upper /
+/// lower / 1-based index out.
+pub fn lu_decompose_band(a: &[Vec<f64>], m1: i64, m2: i64) -> Result<(Mat, Mat, Vec<i64>), GeoError> {
+    let n = a.len() as i64;
+    let (m1u, m2u) = (m1.max(0) as usize, m2.max(0) as usize);
+    let mm = m1 + m2 + 1;
+    let mut upper = copy_matrix(a);
+    let mut lower = vec![vec![0.0; m1u]; n as usize];
+    let mut index = vec![0i64; n as usize];
+    // Oracle: the alignment loop runs `for i in range(m1)` with a
+    // snapshot read per row (`upper[i][j]` RHS values are the ORIGINAL
+    // row when source and destination overlap — numpy basic-slice
+    // semantics). Replicate with a row snapshot.
+    let mut l = m1;
+    for i in 0..m1u.min(n as usize) {
+        let row = upper[i].clone();
+        for j in (m1 as usize - i)..(mm as usize) {
+            upper[i][(j as i64 - l) as usize] = row[j];
+        }
+        l -= 1;
+        for j in ((mm - l - 1).max(0) as usize)..(mm as usize) {
+            upper[i][j] = 0.0;
+        }
+    }
+    let mut l = m1;
+    for k in 0..n {
+        let ku = k as usize;
+        let mut dum = upper[ku][0];
+        let mut i = k;
+        if l < n {
+            l += 1;
+        }
+        for j in (k + 1)..l {
+            if upper[j as usize][0].abs() > dum.abs() {
+                dum = upper[j as usize][0];
+                i = j;
+            }
+        }
+        index[ku] = i + 1;
+        if i != k {
+            upper.swap(ku, i as usize);
+        }
+        for i in (k + 1)..l {
+            // Oracle: float division raises on a zero pivot.
+            let dum = fdiv(upper[i as usize][0], upper[ku][0])?;
+            lower[ku][(i - k - 1) as usize] = dum;
+            for j in 1..mm {
+                let ju = j as usize;
+                upper[i as usize][ju - 1] = upper[i as usize][ju] - dum * upper[ku][ju];
+            }
+            upper[i as usize][mm as usize - 1] = 0.0;
+        }
+    }
+    Ok((upper, lower, index))
+}
+
+/// Mirrors `linalg._solve_vector_banded_matrix` (pure-Python version).
+pub fn solve_banded_vector(
+    x: &[f64],
+    upper: &[Vec<f64>],
+    lower: &[Vec<f64>],
+    index: &[i64],
+    m1: i64,
+    m2: i64,
+) -> Result<Vec<f64>, GeoError> {
+    let n = upper.len() as i64;
+    if x.len() as i64 != n {
+        return Err(GeoError::Value);
+    }
+    let mut x = x.to_vec();
+    let mm = m1 + m2 + 1;
+    let mut l = m1;
+    for k in 0..n {
+        let ku = k as usize;
+        let j = index[ku] - 1;
+        if j != k {
+            x.swap(ku, j as usize);
+        }
+        if l < n {
+            l += 1;
+        }
+        for j in (k + 1)..l {
+            let ju = j as usize;
+            x[ju] -= lower[ku][(j - k - 1) as usize] * x[ku];
+        }
+    }
+    let mut l = 1i64;
+    for i in (0..n).rev() {
+        let iu = i as usize;
+        let mut dum = x[iu];
+        for k in 1..l {
+            dum -= upper[iu][k as usize] * x[(k + i) as usize];
+        }
+        // Oracle: float division raises on a zero diagonal.
+        x[iu] = fdiv(dum, upper[iu][0])?;
+        if l < mm {
+            l += 1;
+        }
+    }
+    Ok(x)
+}
+
+/// Mirrors `linalg.quadratic_equation`.
+pub fn quadratic_equation(a: f64, b: f64, c: f64, abs_tol: f64) -> Vec<f64> {
+    if a.abs() < abs_tol {
+        if b.abs() < abs_tol {
+            return vec![-c];
+        }
+        return vec![-c / b];
+    }
+    // Oracle: `b**2` is C pow; use it directly for bit parity.
+    let disc = crate::euler::c_pow(b, 2) - 4.0 * a * c;
+    if disc < 0.0 {
+        // Oracle: math.sqrt raises ValueError -> empty tuple.
+        return vec![];
+    }
+    let d = disc.sqrt();
+    vec![(-b + d) / (2.0 * a), (-b - d) / (2.0 * a)]
+}
+
+/// Mirrors `linalg.cubic_equation`.
+pub fn cubic_equation(a: f64, b: f64, c: f64, d: f64) -> Vec<f64> {
+    if a.abs() < 1e-12 {
+        return quadratic_equation(b, c, d, 1e-12);
+    }
+    let (aa, bb, cc) = (b / a, c / a, d / a);
+    let (aaa, a3) = (aa * aa, aa / 3.0);
+    let q = (3.0 * bb - aaa) / 9.0;
+    let r = (9.0 * aa * bb - 27.0 * cc - 2.0 * (aaa * aa)) / 54.0;
+    let qqq = q * q * q;
+    let disc = qqq + r * r;
+    if disc >= 0.0 {
+        let sq = disc.sqrt();
+        let exp = 1.0 / 3.0;
+        // Oracle: copysign * pow(abs, 1/3) — C pow, not cbrt.
+        // Oracle: `copysign(1.0, v) * pow(abs(v), 1/3)` via C pow.
+        // `math.pow` == C pow, bit-identical to euler::c_pow(v, n) only
+        // for integer n; here the exponent is fractional so call libm
+        // pow directly through a local FFI (same as c_pow does).
+        let s = (r + sq).signum() * c_pow_frac((r + sq).abs(), exp);
+        let t = (r - sq).signum() * c_pow_frac((r - sq).abs(), exp);
+        let st = s + t;
+        if s - t != 0.0 {
+            return vec![-a3 + st];
+        }
+        let st2 = st / 2.0;
+        return vec![-a3 + st, -a3 - st2, -a3 - st2];
+    }
+    // Oracle: acos domain is guarded by disc < 0 (R/sqrt(-QQQ) in [-1, 1]).
+    let th = (r / (-qqq).sqrt()).acos();
+    let sq2 = (-q).sqrt() * 2.0;
+    let pi = std::f64::consts::PI;
+    vec![
+        sq2 * (th / 3.0).cos() - a3,
+        sq2 * ((th + 2.0 * pi) / 3.0).cos() - a3,
+        sq2 * ((th + 4.0 * pi) / 3.0).cos() - a3,
+    ]
+}
+
+/// C `pow` with a fractional exponent (mirrors `math.pow`).
+#[link(name = "m")]
+extern "C" {
+    fn pow(x: f64, y: f64) -> f64;
+}
+
+fn c_pow_frac(x: f64, e: f64) -> f64 {
+    // SAFETY: pure function.
+    unsafe { pow(x, std::hint::black_box(e)) }
+}
+
+/// Mirrors `linalg.binomial_coefficient` (exact-int factorials, float divide).
+pub fn binomial_coefficient(k: i64, i: i64) -> f64 {
+    if i > k {
+        return 0.0;
+    }
+    // Oracle: math.factorial exact ints, then true float division.
+    fn fact(n: i64) -> u128 {
+        (1..=n.max(1) as u128).product::<u128>().max(1)
+    }
+    // Guard: factorial overflow would panic; inputs here are tiny.
+    if k > 34 || i < 0 {
+        return 0.0;
+    }
+    fact(k) as f64 / (fact(k - i) as f64 * fact(i) as f64)
+}

@@ -10,6 +10,7 @@ pub mod ellipse;
 pub mod euler;
 pub mod bspline;
 pub mod gbezier;
+pub mod linalg;
 pub mod perlin;
 pub mod mat4;
 pub mod ocs;

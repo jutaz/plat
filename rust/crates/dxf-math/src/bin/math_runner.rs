@@ -479,6 +479,18 @@ fn run_ocstransform(a: &[Value]) -> Value {
     })())
 }
 
+fn mats(v: &Value) -> Vec<Vec<f64>> {
+    v.as_array().expect("matrix").iter().map(|r| nums(r)).collect()
+}
+
+/// Mirrors the oracle-side `banded_matrix()` + `compact` setup: detect
+/// bands, build the compact form. Returns `(compact, m1, m2)`.
+fn banded_setup(a: &[Vec<f64>]) -> Result<(Vec<Vec<f64>>, i64, i64), GeoError> {
+    let (m1, m2) = dxf_math::linalg::detect_banded_matrix(a, true);
+    let cm = dxf_math::linalg::compact_banded_matrix(a, m1, m2)?;
+    Ok((cm, m1, m2))
+}
+
 fn points(v: &Value) -> Vec<Point> {
     v.as_array().expect("points").iter().map(point).collect()
 }
@@ -576,6 +588,69 @@ fn run(case: &Value) -> Value {
         "circle" => run_circle(a),
         "box" => run_box(a),
         "bbox" => run_bbox(a),
+        "linalg_gauss_vector" => geo(
+            dxf_math::linalg::gauss_vector_solver(&mats(&a[0]), &nums(&a[1])).map(|v| json!(v)),
+        ),
+        "linalg_gauss_matrix" => geo(
+            dxf_math::linalg::gauss_matrix_solver(&mats(&a[0]), &mats(&a[1])).map(|m| json!(m)),
+        ),
+        "linalg_gauss_jordan" => geo((|| {
+            let (ra, rb) = dxf_math::linalg::gauss_jordan_solver(&mats(&a[0]), &mats(&a[1]))?;
+            Ok(json!([ra, rb]))
+        })()),
+        "linalg_gauss_jordan_inverse" => geo(
+            dxf_math::linalg::gauss_jordan_inverse(&mats(&a[0])).map(|m| json!(m)),
+        ),
+        "linalg_lu" => geo((|| {
+            let lu = dxf_math::linalg::Lu::new(&mats(&a[0]))?;
+            Ok(match a[1].as_str().expect("op") {
+                "matrix" => json!(lu.matrix),
+                "index" => json!(lu.index),
+                "nrows" => json!(lu.nrows()),
+                "solve_vector" => json!(lu.solve_vector(&nums(&a[2]))?),
+                "solve_matrix" => json!(lu.solve_matrix(&mats(&a[2]))?),
+                "inverse" => json!(lu.inverse()?),
+                "determinant" => json!(lu.determinant()),
+                q => panic!("lu op {q}"),
+            })
+        })()),
+        "linalg_tridiag_vector" => geo(
+            dxf_math::linalg::tridiagonal_vector_solver(&nums(&a[0]), &nums(&a[1]), &nums(&a[2]), &nums(&a[3]))
+                .map(|v| json!(v)),
+        ),
+        "linalg_tridiag_matrix" => geo(
+            dxf_math::linalg::tridiagonal_matrix_solver(&nums(&a[0]), &nums(&a[1]), &nums(&a[2]), &mats(&a[3]))
+                .map(|m| json!(m)),
+        ),
+        "linalg_detect_banded" => json!(dxf_math::linalg::detect_banded_matrix(&mats(&a[0]), flag(a.get(1), true))),
+        "linalg_compact_banded" => geo(
+            dxf_math::linalg::compact_banded_matrix(&mats(&a[0]), a[1].as_i64().expect("m1"), a[2].as_i64().expect("m2"))
+                .map(|m| json!(m)),
+        ),
+        "linalg_banded_lu" => geo((|| {
+            // Args: [square, m1, m2]; mirrors the oracle-side setup
+            // (banded_matrix + BandedMatrixLU).
+            let (cm, m1, m2) = banded_setup(&mats(&a[0]))?;
+            let (upper, lower, index) =
+                dxf_math::linalg::lu_decompose_band(&cm, m1, m2)?;
+            Ok(json!([upper, lower, index]))
+        })()),
+        "linalg_banded_solve" => geo((|| {
+            // Args: [square, bvec]; the LU triple is rebuilt from the
+            // square matrix (mirrors the oracle-side setup).
+            let (cm, m1, m2) = banded_setup(&mats(&a[0]))?;
+            let (upper, lower, index) =
+                dxf_math::linalg::lu_decompose_band(&cm, m1, m2)?;
+            dxf_math::linalg::solve_banded_vector(&nums(&a[1]), &upper, &lower, &index, m1, m2)
+                .map(|v| json!(v))
+        })()),
+        "linalg_quadratic" => json!(dxf_math::linalg::quadratic_equation(
+            num(&a[0]), num(&a[1]), num(&a[2]), a.get(3).map_or(1e-12, num),
+        )),
+        "linalg_cubic" => json!(dxf_math::linalg::cubic_equation(num(&a[0]), num(&a[1]), num(&a[2]), num(&a[3]))),
+        "linalg_binom" => json!(dxf_math::linalg::binomial_coefficient(
+            a[0].as_i64().expect("k"), a[1].as_i64().expect("i"),
+        )),
         "bspline_open" => geo((|| {
             let s = dxf_math::bspline::open_uniform_bspline(
                 vecs(&a[0]),
