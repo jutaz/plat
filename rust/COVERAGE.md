@@ -183,6 +183,10 @@ Not shown to be non-portable; it is queued behind the API.
   covers 651 (`ConstructionPolyline`), 652 (`ApproxParamT` over the ported
   Bezier/BSpline samplers, incl. the non-normalized 652 twin) and 653
   (2D/3D polyline intersections, order-insensitive compare);
+  `test_clipping_parity` covers 618 (convex/rect/concave line+polyline
+  paths, Cohen-Sutherland, intersection helpers, inverted-polygon
+  construction) and the 664/665 line/polyline paths (polygon-polygon
+  Greiner-Hormann 619 stays **not ported**);
 - `test_05_tools`: `test_acis_parity` covers the SAT text codec of
   `529_acis_sat`; 47 modules (fonts, text layout, mtext parser, xref, zoom,
   transparency, itertools, ...) are **not ported**.

@@ -594,6 +594,92 @@ fn run(case: &Value) -> Value {
         "circle" => run_circle(a),
         "box" => run_box(a),
         "bbox" => run_bbox(a),
+        "clip_convex" => geo((|| {
+            // Args: [vertices, ccw_check, abs_tol, query, arg].
+            let c = dxf_math::clipping::ConvexClip::new(
+                points(&a[0]), flag(a.get(1), true), a.get(2).map_or(c2::TOLERANCE, num),
+            )?;
+            Ok(match a[3].as_str().expect("query") {
+                "clip_line" => json!(c.clip_line(point(&a[4][0]), point(&a[4][1]))
+                    .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>()),
+                "clip_polyline" => json!(c.clip_polyline(&points(&a[4]))
+                    .into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
+                "clip_polygon" => json!(c.clip_polygon(&points(&a[4]))
+                    .into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
+                "is_inside" => json!(c.is_inside(point(&a[4]))),
+                q => panic!("clip_convex query {q}"),
+            })
+        })()),
+        "clip_rect" => geo((|| {
+            // Args: [lo, hi, abs_tol, query, arg]. Polygon path via
+            // ConvexClip, line path via Cohen-Sutherland (like oracle).
+            let tol = a.get(2).map_or(c2::TOLERANCE, num);
+            let (lo, hi) = (point(&a[0]), point(&a[1]));
+            let (x0, y0) = (lo.0.min(hi.0), lo.1.min(hi.1));
+            let (x1, y1) = (hi.0.max(lo.0), hi.1.max(lo.1));
+            let poly = dxf_math::clipping::ConvexClip::new(
+                vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)], false, tol,
+            )?;
+            let cs = dxf_math::clipping::CohenSutherland { x_min: x0, x_max: x1, y_min: y0, y_max: y1 };
+            Ok(match a[3].as_str().expect("query") {
+                "clip_line" => json!(cs.clip_line(point(&a[4][0]), point(&a[4][1]))
+                    .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>()),
+                "clip_polyline" => json!(dxf_math::clipping::clip_polyline_with(
+                    &points(&a[4]), tol,
+                    |s, e| cs.clip_line(s, e),
+                ).into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
+                "clip_polygon" => json!(poly.clip_polygon(&points(&a[4]))
+                    .into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
+                "is_inside" => json!(poly.is_inside(point(&a[4]))),
+                q => panic!("clip_rect query {q}"),
+            })
+        })()),
+        "clip_concave" => geo((|| {
+            // Args: [vertices, abs_tol, query, arg].
+            let c = dxf_math::clipping::ConcaveClip::new(
+                points(&a[0]), a.get(1).map_or(c2::TOLERANCE, num),
+            )?;
+            Ok(match a[2].as_str().expect("query") {
+                "clip_line" => json!(c.clip_line(point(&a[3][0]), point(&a[3][1]))
+                    .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>()),
+                "clip_polyline" => json!(c.clip_polyline(&points(&a[3]))
+                    .into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
+                "is_inside" => json!(c.is_inside(point(&a[3]))),
+                q => panic!("clip_concave query {q}"),
+            })
+        })()),
+        "clip_cohen" => {
+            let cs = dxf_math::clipping::CohenSutherland {
+                x_min: num(&a[0][0]), y_min: num(&a[0][1]),
+                x_max: num(&a[1][0]), y_max: num(&a[1][1]),
+            };
+            json!(cs.clip_line(point(&a[2][0]), point(&a[2][1]))
+                .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>())
+        }
+        "clip_helpers" => {
+            let r: Result<Value, GeoError> = (|| {
+                Ok(match a[0].as_str().expect("op") {
+                    "intersections" => json!(dxf_math::clipping::polygon_line_intersections(
+                        &points(&a[1]), (point(&a[2][0]), point(&a[2][1])), num(&a[3]),
+                    ).into_iter().map(pt).collect::<Vec<_>>()),
+                    "collinear" => json!(dxf_math::clipping::has_collinear_edge(
+                        &points(&a[1]), point(&a[2][0]), point(&a[2][1]),
+                    )),
+                    "closest" => {
+                        let (i, j) = dxf_math::clipping::find_closest_vertices(&points(&a[1]), &points(&a[2]));
+                        json!([i, j])
+                    }
+                    "inverted" => {
+                        let b = &a[2];
+                        json!(dxf_math::clipping::make_inverted_polygon(
+                            &points(&a[1]), point(&b[0]), point(&b[1]), num(&a[3]),
+                        )?.into_iter().map(pt).collect::<Vec<_>>())
+                    }
+                    q => panic!("clip_helpers op {q}"),
+                })
+            })();
+            r.unwrap_or_else(|e| json!({"error": e.name()}))
+        }
         "polyline" => geo((|| {
             // Args: [[vertices, close, rel_tol], query, arg].
             let spec = &a[0];

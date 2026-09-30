@@ -14,6 +14,7 @@ pub mod linalg;
 pub mod parametrize;
 pub mod interpolate;
 pub mod perlin;
+pub mod clipping;
 pub mod polyline;
 pub mod mat4;
 pub mod ocs;
