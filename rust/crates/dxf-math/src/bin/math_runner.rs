@@ -395,6 +395,52 @@ fn run_plane(a: &[Value]) -> Value {
     })())
 }
 
+fn ellipse_of(v: &Value) -> Result<dxf_math::ellipse::EllipseGeom, GeoError> {
+    dxf_math::ellipse::EllipseGeom::new(
+        vec3(&v[0]), vec3(&v[1]), vec3(&v[2]), num(&v[3]), num(&v[4]), num(&v[5]), flag(v.get(6), true),
+    )
+}
+
+fn ellipse_out(e: &dxf_math::ellipse::EllipseGeom) -> Value {
+    json!([v3j(e.center), v3j(e.major_axis), v3j(e.extrusion), e.ratio, e.start_param, e.end_param])
+}
+
+/// `[spec, ops, query, arg]`; spec `[center, major, extrusion, ratio, start, end, ccw?]`.
+fn run_ellipse(a: &[Value]) -> Value {
+    geo((|| {
+        let mut e = ellipse_of(&a[0])?;
+        for op in a[1].as_array().expect("ops") {
+            let o = op.as_array().expect("op");
+            match o[0].as_str().expect("name") {
+                "swap_axis" => e.swap_axis()?,
+                "transform" => {
+                    let m = dxf_math::Matrix44::from_slice(&nums(&o[1])).map_err(|_| GeoError::Value)?;
+                    e.transform(&m)?;
+                }
+                n => panic!("ellipse op {n}"),
+            }
+        }
+        Ok(match a[2].as_str().expect("query") {
+            "props" => json!([ellipse_out(&e), v3j(e.minor_axis), e.param_span()]),
+            "start_point" => v3j(e.start_point()?),
+            "end_point" => v3j(e.end_point()?),
+            "dxfattribs" => {
+                let d = e.dxfattribs()?;
+                json!({"center": v3j(d.center), "major_axis": v3j(d.major_axis), "extrusion": v3j(d.extrusion),
+                    "ratio": d.ratio, "start_param": d.start_param, "end_param": d.end_param})
+            }
+            "main_axis_points" => Value::Array(e.main_axis_points()?.into_iter().map(v3j).collect()),
+            "params" => json!(e.params(a[3].as_i64().expect("num"))?),
+            "vertices" => Value::Array(e.vertices(&nums(&a[3]))?.into_iter().map(v3j).collect()),
+            "tangents" => Value::Array(e.tangents(&nums(&a[3]))?.into_iter().map(v3j).collect()),
+            "params_from_vertices" => json!(e.params_from_vertices(&vecs(&a[3]))?),
+            "flattening" => Value::Array(e.flattening(num(&a[3][0]), a[3][1].as_i64().expect("segments"))?.into_iter().map(v3j).collect()),
+            "to_ocs" => ellipse_out(&e.to_ocs()?),
+            q => panic!("ellipse query {q}"),
+        })
+    })())
+}
+
 fn points(v: &Value) -> Vec<Point> {
     v.as_array().expect("points").iter().map(point).collect()
 }
@@ -492,6 +538,20 @@ fn run(case: &Value) -> Value {
         "circle" => run_circle(a),
         "box" => run_box(a),
         "bbox" => run_bbox(a),
+        "ellipse" => run_ellipse(a),
+        "ellipse_from_arc" => geo(
+            dxf_math::ellipse::EllipseGeom::from_arc(
+                vec3(&a[0]), num(&a[1]), vec3(&a[2]), num(&a[3]), num(&a[4]), flag(a.get(5), true),
+            )
+            .map(|e| ellipse_out(&e)),
+        ),
+        "ellipse_angle_to_param" => geo(dxf_math::ellipse::angle_to_param(num(&a[0]), num(&a[1])).map(|v| json!(v))),
+        "ellipse_param_to_angle" => json!(dxf_math::ellipse::param_to_angle(num(&a[0]), num(&a[1]))),
+        "ellipse_mid_param" => json!(dxf_math::ellipse::mid_param(num(&a[0]), num(&a[1]))),
+        "ellipse_minor_axis" => geo(dxf_math::ellipse::ellipse_minor_axis(vec3(&a[0]), vec3(&a[1]), num(&a[2])).map(v3j)),
+        "ellipse_rytz" => geo(
+            dxf_math::ellipse::rytz(vec3(&a[0]), vec3(&a[1])).map(|(maj, min, r)| json!([v3j(maj), v3j(min), r])),
+        ),
         "plane" => run_plane(a),
         "plane_from_3p" => checked(c3::Plane::from_3p(vec3(&a[0]), vec3(&a[1]), vec3(&a[2])).map(plane_out)),
         "plane_from_vector" => checked(c3::Plane::from_vector(vec3(&a[0])).map(plane_out)),
