@@ -1,4 +1,5 @@
 pub mod bezier;
+pub mod bbox;
 pub mod bulge;
 pub mod ucs;
 pub mod construct;

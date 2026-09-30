@@ -10,6 +10,7 @@ use dxf_math::construct2d::{self as c2, MathError};
 use dxf_math::construct as c1;
 use dxf_math::construct3d as c3;
 use dxf_math::constructions::{self as cc, Arc, BBox, Circle, GeoError, Line, Ray};
+use dxf_math::bbox::{self, BBox as Box3};
 use dxf_math::ucs::{self, Ucs};
 use dxf_math::Vec3;
 use serde_json::{json, Value};
@@ -296,6 +297,68 @@ fn run_ucs(a: &[Value]) -> Value {
     })())
 }
 
+fn p3(v: &Value) -> bbox::P {
+    let a = v.as_array().expect("p3");
+    [num(&a[0]), num(&a[1]), num(&a[2])]
+}
+
+fn p3s(v: &Value) -> Vec<bbox::P> {
+    v.as_array().expect("p3s").iter().map(p3).collect()
+}
+
+fn p3j(p: bbox::P, dim: usize) -> Value {
+    Value::Array(p[..dim].iter().map(|x| json!(x)).collect())
+}
+
+fn box_from(v: &Value) -> Box3 {
+    let dim = v[0].as_u64().expect("dim") as usize;
+    if v[1].is_null() {
+        return Box3::empty(dim);
+    }
+    Box3::new(dim, &p3s(&v[1]))
+}
+
+fn box_out(b: &Box3) -> Value {
+    if !b.has_data() {
+        return Value::Null;
+    }
+    json!([p3j(b.min, b.dim), p3j(b.max, b.dim)])
+}
+
+/// `[box, ops, query, arg]`; box `[dim, vertices|null]`, ops `[name, arg]`.
+fn run_bbox(a: &[Value]) -> Value {
+    geo((|| {
+        let mut b = box_from(&a[0]);
+        let dim = b.dim;
+        for op in a[1].as_array().expect("ops") {
+            let o = op.as_array().expect("op");
+            match o[0].as_str().expect("name") {
+                "extend" => b.extend(&p3s(&o[1])),
+                "grow" => b.grow(num(&o[1]))?,
+                n => panic!("bbox op {n}"),
+            }
+        }
+        Ok(match a[2].as_str().expect("query") {
+            "state" => json!([
+                box_out(&b), b.has_data(), b.is_empty(),
+                if b.has_data() { p3j(b.size(), dim) } else { Value::Null },
+                if b.has_data() { p3j(b.center(), dim) } else { Value::Null }
+            ]),
+            "inside" => json!(b.inside(p3(&a[3]))),
+            "any_inside" => json!(b.any_inside(&p3s(&a[3]))),
+            "all_inside" => json!(b.all_inside(&p3s(&a[3]))),
+            "has_intersection" => json!(b.has_intersection(&box_from(&a[3]))),
+            "has_overlap" => json!(b.has_overlap(&box_from(&a[3]))),
+            "contains" => json!(b.contains(&box_from(&a[3]))),
+            "intersection" => box_out(&b.intersection(&box_from(&a[3]))),
+            "union" => box_out(&b.union(&box_from(&a[3]))),
+            "rect_vertices" => Value::Array(b.rect_vertices()?.into_iter().map(|p| p3j(p, 2)).collect()),
+            "cube_vertices" => Value::Array(b.cube_vertices()?.into_iter().map(|p| p3j(p, 3)).collect()),
+            q => panic!("bbox query {q}"),
+        })
+    })())
+}
+
 fn points(v: &Value) -> Vec<Point> {
     v.as_array().expect("points").iter().map(point).collect()
 }
@@ -392,6 +455,7 @@ fn run(case: &Value) -> Value {
         "line" => run_line(a),
         "circle" => run_circle(a),
         "box" => run_box(a),
+        "bbox" => run_bbox(a),
         "ocs" => run_ocs(a),
         "ucs" => run_ucs(a),
         "bezier3p" => run_bezier(a, 3),
