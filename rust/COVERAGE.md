@@ -154,10 +154,12 @@ Not shown to be non-portable; it is queued behind the API.
   `test_construct2d_parity` covers the pure-float parts of 600, 609, 662, 663
   plus 606 (`convex_hull_2d`, incl. the `cx_set*` datasets)
   (`math_runner` bin in `dxf-math`); `test_construct_parity` covers 608, 613, 617
-  and the mercator tools; `test_construct3d_parity` covers the vector-only part
+  and the mercator tools (incl. the 666 WGS84 roundtrips); `test_construct3d_parity` covers the vector-only part
   of 614 (incl. `BarycentricCoordinates`); `test_constructions_parity` covers 641, 642, 644, 646;
   `test_box_parity` 643; `test_arc_parity` 645; `test_bbox_parity` 640;
-  `test_ucs_parity` 610/611 (OCS/UCS, vector parts); `test_ellipse_parity`
+  `test_ucs_parity` 610/611 (OCS/UCS, vector parts);
+  `test_ucs_passthrough_parity` covers 612 (angle queries out of scope:
+  `PassTroughUCS` returns angles verbatim); `test_ellipse_parity`
   648/650 (ConstructionEllipse + module helpers; entity `transform` lane
   untouched) and 615 (`rytz_axis_construction`); `test_plane_parity`
   616/659/660 (Plane, split_polygon_by_plane, line/ray-polygon intersections);

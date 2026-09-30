@@ -71,7 +71,8 @@ for _ in range(60):
         CONCAVE,
     )
 
-for lon, lat in ((0, 0), (8.5, 47.3), (-122.4, 37.8), (179.9, -60.0), (12.3, 80.0), (-45.0, -1.5)):
+for lon, lat in ((0, 0), (8.5, 47.3), (-122.4, 37.8), (179.9, -60.0), (12.3, 80.0), (-45.0, -1.5),
+                  (15, 47), (-15, 47), (15, -47), (-15, -47)):
     case("gps_to_world_mercator", lon, lat)
     x, y = py.gps_to_world_mercator(lon, lat)
     case("world_mercator_to_gps", x, y)
