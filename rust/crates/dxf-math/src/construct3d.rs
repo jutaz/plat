@@ -399,3 +399,44 @@ pub fn intersection_ray_polygon_3d(
         Some(ip) => Ok(inside_3d_polygon(ip, polygon, normal, boundary, abs_tol)),
     }
 }
+
+/// Port of `ezdxf.math.construct3d.BarycentricCoordinates`.
+#[derive(Debug, Clone, Copy)]
+pub struct Barycentric {
+    a: Vec3,
+    b: Vec3,
+    c: Vec3,
+    e1: Vec3,
+    e2: Vec3,
+    e3: Vec3,
+    n: Vec3,
+    denom: f64,
+}
+
+impl Barycentric {
+    pub fn new(a: Vec3, b: Vec3, c: Vec3) -> Result<Barycentric, MathError> {
+        let (e1, e2, e3) = (c.sub(b), a.sub(c), b.sub(a));
+        let cross = e1.cross(e2);
+        // Oracle: `normalize()` raises ZeroDivisionError on a null vector.
+        if cross.magnitude() == 0.0 {
+            return Err(MathError::ZeroDivision);
+        }
+        let n = cross.normalize(1.0);
+        let denom = cross.dot(n);
+        if denom.abs() < 1e-9 {
+            return Err(MathError::Value);
+        }
+        Ok(Barycentric { a, b, c, e1, e2, e3, n, denom })
+    }
+
+    pub fn from_cartesian(&self, p: Vec3) -> Vec3 {
+        let b1 = self.e1.cross(p.sub(self.c)).dot(self.n) / self.denom;
+        let b2 = self.e2.cross(p.sub(self.a)).dot(self.n) / self.denom;
+        let b3 = self.e3.cross(p.sub(self.b)).dot(self.n) / self.denom;
+        Vec3::from_xyz(b1, b2, b3)
+    }
+
+    pub fn to_cartesian(&self, b: Vec3) -> Vec3 {
+        self.a.mul(b.x).add(self.b.mul(b.y)).add(self.c.mul(b.z))
+    }
+}

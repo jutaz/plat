@@ -441,6 +441,39 @@ fn run_ellipse(a: &[Value]) -> Value {
     })())
 }
 
+/// `[extrusion, matrix16, query, arg]`. Uses the exact `from_extrusion`
+/// constructor (raw extrusion, oracle error behavior).
+fn run_ocstransform(a: &[Value]) -> Value {
+    geo((|| {
+        let m = dxf_math::Matrix44::from_slice(&nums(&a[1])).map_err(|_| GeoError::Value)?;
+        let t = dxf_math::OcsTransform::from_extrusion(vec3(&a[0]), &m)?;
+        Ok(match a[2].as_str().expect("query") {
+            "props" => json!([v3j(t.old_ocs.uz()), v3j(t.new_ocs.uz()), t.scale_uniform]),
+            "transform_length" => json!(t.transform_length(vec3(&a[3][0]), num(&a[3][1]))),
+            "transform_width" => json!(t.transform_width(num(&a[3]))),
+            "transform_thickness" => json!(t.transform_thickness(num(&a[3]))),
+            "transform_vertex" => v3j(t.transform_vertex(vec3(&a[3]))),
+            "transform_2d_vertex" => {
+                let v = t.transform_2d_vertex(vec3(&a[3][0]), num(&a[3][1]));
+                json!([v.x, v.y])
+            }
+            "transform_direction" => v3j(t.transform_direction(vec3(&a[3]))),
+            "transform_angle" => json!(t.transform_angle(num(&a[3]))),
+            "transform_deg_angle" => json!(t.transform_deg_angle(num(&a[3]))),
+            "transform_ccw_arc_angles" => {
+                let (s, e) = t.transform_ccw_arc_angles(num(&a[3][0]), num(&a[3][1]));
+                json!([s, e])
+            }
+            "transform_ccw_arc_angles_deg" => {
+                let (s, e) = t.transform_ccw_arc_angles_deg(num(&a[3][0]), num(&a[3][1]));
+                json!([s, e])
+            }
+            "transform_scale_vector" => v3j(t.transform_scale_vector(vec3(&a[3]))?),
+            q => panic!("ocstransform query {q}"),
+        })
+    })())
+}
+
 fn points(v: &Value) -> Vec<Point> {
     v.as_array().expect("points").iter().map(point).collect()
 }
@@ -538,6 +571,15 @@ fn run(case: &Value) -> Value {
         "circle" => run_circle(a),
         "box" => run_box(a),
         "bbox" => run_bbox(a),
+        "ocstransform" => run_ocstransform(a),
+        "barycentric" => checked((|| {
+            let bc = c3::Barycentric::new(vec3(&a[0]), vec3(&a[1]), vec3(&a[2]))?;
+            Ok(match a[3].as_str().expect("query") {
+                "from_cartesian" => v3j(bc.from_cartesian(vec3(&a[4]))),
+                "to_cartesian" => v3j(bc.to_cartesian(vec3(&a[4]))),
+                q => panic!("barycentric query {q}"),
+            })
+        })()),
         "ellipse" => run_ellipse(a),
         "ellipse_from_arc" => geo(
             dxf_math::ellipse::EllipseGeom::from_arc(

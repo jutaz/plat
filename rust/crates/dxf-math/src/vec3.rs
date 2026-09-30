@@ -118,7 +118,7 @@ impl Vec3 {
         self.x * self.x + self.y * self.y + self.z * self.z
     }
 
-    /// Mirrors `magnitude` (`magnitude_square**0.5`, same op order).
+    /// Mirrors `v3_magnitude` (`sqrt(mag2)`, correctly rounded like C `sqrt`).
     pub fn magnitude(self) -> f64 {
         self.magnitude_square().sqrt()
     }

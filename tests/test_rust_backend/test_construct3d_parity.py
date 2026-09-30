@@ -2,9 +2,9 @@
 # License: MIT License
 """Parity: pure-vector subset of `ezdxf.math.construct3d` against Rust.
 
-Mirrors the corresponding cases in `test_614_construct_3d.py` and
-`test_663_is_axes_aligned_rectange.py`. Python is the oracle, exceptions are
-compared by name.
+Mirrors the corresponding cases in `test_614_construct_3d.py` (incl.
+`TestBarycentricCoords`) and `test_663_is_axes_aligned_rectange.py`.
+Python is the oracle, exceptions are compared by name.
 """
 
 from __future__ import annotations
@@ -81,6 +81,22 @@ RECTS = [
 for r in RECTS:
     case("is_axes_aligned_rectangle_2d", r)
 
+TRIS = [
+    ([0, 0, 0], [5, 0, 0], [5, 4, 0]),
+    ([0, 0, 0], [1, 0, 0], [0, 1, 0]),
+    ([0, 0, 0], [1, 0, 0], [2, 0, 0]),
+    ([1, 1, 1], [1, 1, 1], [2, 2, 2]),
+    ([0, 0, 0], [0, 0, 0], [0, 0, 0]),
+    ([rv(), rv(), rv()]),
+    ([rv(), rv(), rv()]),
+]
+BARRY_POINTS = [[0, 0, 0], [5, 0, 0], [5, 4, 0], [4, 1, 0], [4, 1, 1], [0, 4, 0], [7, 0, 0], [1, 2, 3]]
+for tri in TRIS:
+    for p in BARRY_POINTS:
+        case("barycentric", tri[0], tri[1], tri[2], "from_cartesian", p)
+    for b in ([1, 0, 0], [0, 1, 0], [0, 0, 1], [1 / 3, 1 / 3, 1 / 3], [0.5, 0.25, 0.25], [-0.5, 1, 0.5]):
+        case("barycentric", tri[0], tri[1], tri[2], "to_cartesian", b)
+
 
 def _norm(value):
     if isinstance(value, Vec3):
@@ -112,6 +128,11 @@ def python_expected(c: dict):
             return py.inscribe_circle_tangent_length(Vec3(a[0]), Vec3(a[1]), a[2])
         if fn == "bending_angle":
             return py.bending_angle(*[Vec3(x) for x in a])
+        if fn == "barycentric":
+            bc = py.BarycentricCoordinates(Vec3(a[0]), Vec3(a[1]), Vec3(a[2]))
+            if a[3] == "from_cartesian":
+                return _norm(bc.from_cartesian(Vec3(a[4])))
+            return _norm(bc.to_cartesian(Vec3(a[4])))
     except ZeroDivisionError:
         return {"error": "ZeroDivisionError"}
     except ValueError:

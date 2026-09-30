@@ -4,6 +4,7 @@
 //! extrusion vector, `to_wcs` / `from_wcs`, and the axis accessors.
 
 use crate::{Matrix44, Vec3};
+use crate::constructions::GeoError;
 
 /// Mirrors `sign()` in `construct2d.py`: -1 only for negative, else +1.
 pub fn sign(f: f64) -> f64 {
@@ -110,6 +111,10 @@ pub struct OcsTransform {
 }
 
 impl OcsTransform {
+    /// Legacy entity-lane constructor: takes an already-built OCS, so the
+    /// extrusion is normalized twice (a rare 1-ulp deviation from the oracle,
+    /// preserved to keep entity-lane output byte-identical). Degenerate input
+    /// yields NaN, as before.
     pub fn new(old_ocs: Ocs, m: &Matrix44) -> Self {
         let (new_extrusion, scale_uniform) = transform_extrusion(old_ocs.uz(), m);
         Self {
@@ -118,6 +123,36 @@ impl OcsTransform {
             m: *m,
             scale_uniform,
         }
+    }
+
+    /// Exact port of `OCSTransform(extrusion, m)`: the raw extrusion vector
+    /// is used throughout (no double normalization), and degenerate input
+    /// raises like the oracle instead of producing NaN.
+    pub fn from_extrusion(extrusion: Vec3, m: &Matrix44) -> Result<Self, GeoError> {
+        // Oracle: `OCS(null)` raises ZeroDivisionError via normalize().
+        if extrusion.magnitude() == 0.0 {
+            return Err(GeoError::ZeroDivision);
+        }
+        let old_ocs = Ocs::new(extrusion);
+        let xa = old_ocs.to_wcs(Vec3::from_xyz(1.0, 0.0, 0.0));
+        let ya = old_ocs.to_wcs(Vec3::from_xyz(0.0, 1.0, 0.0));
+        let xt = m.transform_direction(xa.x, xa.y, xa.z);
+        let yt = m.transform_direction(ya.x, ya.y, ya.z);
+        let x_axis = Vec3::from_xyz(xt[0], xt[1], xt[2]);
+        let y_axis = Vec3::from_xyz(yt[0], yt[1], yt[2]);
+        let scale_uniform = py_isclose(x_axis.magnitude_square(), y_axis.magnitude_square(), 1e-9);
+        let cross = x_axis.cross(y_axis);
+        // Oracle: `normalize()` raises ZeroDivisionError on a null vector.
+        if cross.magnitude() == 0.0 {
+            return Err(GeoError::ZeroDivision);
+        }
+        let new_extrusion = cross.normalize(1.0);
+        Ok(Self {
+            old_ocs,
+            new_ocs: Ocs::new(new_extrusion),
+            m: *m,
+            scale_uniform,
+        })
     }
 
     /// Mirrors `transform_vertex`: old-OCS to WCS, matrix, WCS to new OCS.
@@ -171,6 +206,68 @@ impl OcsTransform {
     pub fn new_extrusion(&self) -> Vec3 {
         self.new_ocs.uz()
     }
+
+    /// Mirrors `transform_2d_vertex(vertex, elevation)`.
+    pub fn transform_2d_vertex(&self, vertex: Vec3, elevation: f64) -> Vec3 {
+        self.transform_vertex(Vec3::from_xyz(vertex.x, vertex.y, elevation))
+    }
+
+    /// Mirrors `transform_scale_vector`.
+    pub fn transform_scale_vector(&self, vec: Vec3) -> Result<Vec3, GeoError> {
+        let t = |v: Vec3| {
+            let r = self.m.transform_direction(v.x, v.y, v.z);
+            Vec3::from_xyz(r[0], r[1], r[2])
+        };
+        let (ux, uy, uz) = (t(self.old_ocs.ux()), t(self.old_ocs.uy()), t(self.old_ocs.uz()));
+        let (mut x_scale, mut y_scale, z_scale) =
+            (ux.magnitude() * vec.x, uy.magnitude() * vec.y, uz.magnitude() * vec.z);
+        // Oracle: both normalizes raise ZeroDivisionError on null vectors.
+        if ux.magnitude() == 0.0 || uy.magnitude() == 0.0 || uz.magnitude() == 0.0 {
+            return Err(GeoError::ZeroDivision);
+        }
+        let cross = uz.cross(ux);
+        if cross.magnitude() == 0.0 {
+            return Err(GeoError::ZeroDivision);
+        }
+        let expected_uy = cross.normalize(1.0);
+        if !expected_uy.isclose(uy.normalize(1.0), 1e-9, 1e-12) {
+            y_scale = -y_scale;
+        }
+        Ok(Vec3::from_xyz(x_scale, y_scale, z_scale))
+    }
+
+    /// Mirrors `transform_ccw_arc_angles` (radians).
+    pub fn transform_ccw_arc_angles(&self, start: f64, end: f64) -> (f64, f64) {
+        // Oracle: old span via arc_angle_span_rad (full circle -> tau).
+        let old_span = arc_angle_span_rad(start, end);
+        let (new_start, new_end) = (self.transform_angle(start), self.transform_angle(end));
+        if py_isclose(old_span, std::f64::consts::PI, 0.0) {
+            // Oracle: semicircle uses an arbitrary 1.0 checkpoint span.
+            let check = self.transform_angle(start + 1.0);
+            let new_span = arc_angle_span_rad(new_start, check);
+            let diff = (1.0 - new_span).abs();
+            if !(diff <= 1e-8 * new_span.abs() || diff <= 1e-8) {
+                return (new_end, new_start);
+            }
+        } else if py_isclose(old_span, std::f64::consts::TAU, 0.0) {
+            return (new_start, new_start + std::f64::consts::TAU);
+        } else {
+            let new_span = arc_angle_span_rad(new_start, new_end);
+            // Oracle: math.isclose(old, new, rel_tol=1e-8).
+            let diff = (old_span - new_span).abs();
+            if !(diff <= 1e-8 * new_span.abs() || diff <= 1e-8 * old_span.abs()) {
+                return (new_end, new_start);
+            }
+        }
+        (new_start, new_end)
+    }
+
+    /// Mirrors `transform_ccw_arc_angles_deg`.
+    pub fn transform_ccw_arc_angles_deg(&self, start: f64, end: f64) -> (f64, f64) {
+        const DEG: f64 = 180.0 / std::f64::consts::PI;
+        let (s, e) = self.transform_ccw_arc_angles(start / DEG, end / DEG);
+        (s * DEG, e * DEG)
+    }
 }
 
 /// Mirrors `transform_extrusion(extrusion, m)`: new extrusion from the
@@ -183,8 +280,8 @@ pub fn transform_extrusion(extrusion: Vec3, m: &Matrix44) -> (Vec3, bool) {
     let yt = m.transform_direction(ya.x, ya.y, ya.z);
     let x_axis = Vec3::from_xyz(xt[0], xt[1], xt[2]);
     let y_axis = Vec3::from_xyz(yt[0], yt[1], yt[2]);
-    // math.isclose(x.mag2, y.mag2, abs_tol=1e-9).
-    let uniform = (x_axis.magnitude_square() - y_axis.magnitude_square()).abs() <= 1e-9;
+    // math.isclose(x.mag2, y.mag2, abs_tol=1e-9) with default rel_tol=1e-9.
+    let uniform = py_isclose(x_axis.magnitude_square(), y_axis.magnitude_square(), 1e-9);
     (x_axis.cross(y_axis).normalize(1.0), uniform)
 }
 
