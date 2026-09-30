@@ -68,6 +68,10 @@ EXPORT_VERSIONS = {"r12": "AC1009", "r2000": "AC1015", "r2007": "AC1021"}
 
 # Closure validators of the graphic entities, identified by (attribute name).
 CLOSURE_VALIDATORS = {
+    "brightness": "pctrange:0:101",
+    "contrast": "pctrange:0:101",
+    "fade": "pctrange:0:101",
+    "clipping_boundary_type": "clipb:1,2",
     "halign": "halign:0:6",
     "valign": "valign:0:4",
     "text_generation_flag": "textgen:0,2,4,6",
@@ -86,6 +90,9 @@ CLOSURE_VALIDATORS = {
 }
 
 CLOSURE_FIXERS = {
+    "brightness": "pctrange:0:101",
+    "contrast": "pctrange:0:101",
+    "fade": "pctrange:0:101",
     "line_spacing_factor": "floatrange:0.25:4.0",
     "bg_fill": "bitmask:19",
 }
@@ -258,7 +265,18 @@ def export_entities() -> dict:
             "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
             "export": None,
         }
-    from ezdxf.entities import spline, xline
+    from ezdxf.entities import image, spline, xline
+
+    for dxftype, mapping in (("IMAGE", image.acdb_image_group_codes), ("WIPEOUT", image.acdb_wipeout_group_codes)):
+        cls = factory.cls(dxftype)
+        entries[dxftype] = {
+            "loader": "image",
+            "schema": _schema(cls),
+            "mapping": _mapping_pairs(mapping),
+            "elevation": [],
+            "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+            "export": None,
+        }
 
     entries["SPLINE"] = {
         "loader": "spline",

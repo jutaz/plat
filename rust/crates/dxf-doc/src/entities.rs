@@ -27,6 +27,7 @@ const RAW: &str = include_str!("../data/entity_defs.json");
 
 const DXF12: &str = "AC1009";
 const DXF2000: &str = "AC1015";
+const DXF2010: &str = "AC1024";
 const DXF2018: &str = "AC1032";
 const MODEL_SPACE: &str = "*Model_Space";
 const PAPER_SPACE: &str = "*Paper_Space";
@@ -72,6 +73,7 @@ pub struct EntityDef {
     pub hatch: bool,
     pub gfx2: bool,
     pub spline: bool,
+    pub image: bool,
 }
 
 /// Group codes of misplaced graphic attributes that `recover=True` accepts.
@@ -163,6 +165,7 @@ fn build() -> HashMap<String, EntityDef> {
                 hatch: e["loader"].as_str() == Some("hatch"),
                 gfx2: e["loader"].as_str() == Some("gfx2"),
                 spline: e["loader"].as_str() == Some("spline"),
+                image: e["loader"].as_str() == Some("image"),
             },
         );
     }
@@ -238,10 +241,12 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
     let xdict = extract_xdict(tags)?;
     let def = def_of(&dxftype).ok_or(PyErr::Unsupported)?;
     let mut extra = Extra::default();
-    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline {
+    let mut entity = if def.graphic || def.attrib || def.viewport || def.hatch || def.gfx2 || def.spline || def.image {
         let mut entity = Entity::load(&dxftype, def.schema.clone(), &HashMap::new(), tags);
         finish_appdata(&mut entity);
-        if def.spline {
+        if def.image {
+            load_image(def, version, tags, &mut entity, &mut extra)?;
+        } else if def.spline {
             load_spline(def, version, tags, &mut entity, &mut extra)?;
         } else if def.gfx2 {
             load_gfx2(def, version, tags, &mut entity)?;
@@ -589,6 +594,48 @@ fn load_hatch(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity,
     let (hatch, rest) = Hatch::load(own)?;
     extra.hatch = Some(hatch);
     load_group(&mut entity.ns, &def.mapping, &rest, r12, true)?;
+    Ok(())
+}
+
+const IMAGE_BOUNDARY_CODE: i32 = 14;
+const IMAGE_USE_CLIPPING_BOUNDARY: i64 = 4;
+
+/// `ImageBase.reset_boundary_path`: the default rectangle of the image size.
+fn reset_boundary_path(ns: &mut Namespace) -> Res<Vec<[f64; 2]>> {
+    let size = ns.attr("image_size").map_err(ns_err)?;
+    let coords = size.as_array().ok_or(PyErr::TypeError)?;
+    let at = |i: usize| coords.get(i).and_then(Value::as_f64).ok_or(PyErr::Unsupported);
+    let boundary = vec![[-0.5, -0.5], [at(0)? - 0.5, at(1)? - 0.5]];
+    let flags = ns.get("flags", json!(0)).map_err(ns_err)?.as_i64().ok_or(PyErr::Unsupported)?;
+    ns.set("flags", json!(flags & !IMAGE_USE_CLIPPING_BOUNDARY)).map_err(ns_err)?;
+    ns.set("clipping", json!(0)).map_err(ns_err)?;
+    ns.set("clipping_boundary_type", json!(1)).map_err(ns_err)?;
+    ns.set("count_boundary_points", json!(2)).map_err(ns_err)?;
+    Ok(boundary)
+}
+
+/// `ImageBase.load_dxf_attribs` (IMAGE, WIPEOUT).
+fn load_image(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
+    let (subclasses, r12) = load_acdb_entity(version, tags, entity)?;
+    let own = subclasses.get(2).ok_or(PyErr::IndexError)?;
+    let mut boundary: Vec<[f64; 2]> = Vec::new();
+    let mut rest = Vec::new();
+    for item in own {
+        if code_of(item) != IMAGE_BOUNDARY_CODE {
+            rest.push(item.clone());
+            continue;
+        }
+        let CompiledItem::Vertex(v) = item else {
+            return Err(PyErr::Unsupported);
+        };
+        boundary.push([v.coords.first().copied().unwrap_or(0.0), v.coords.get(1).copied().unwrap_or(0.0)]);
+    }
+    let source: &[CompiledItem] = if r12 { &subclasses[0] } else { &rest };
+    load_group(&mut entity.ns, &def.mapping, source, r12, true)?;
+    if boundary.len() < 2 {
+        boundary = reset_boundary_path(&mut entity.ns)?;
+    }
+    extra.boundary = boundary;
     Ok(())
 }
 
@@ -1059,6 +1106,35 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                     "vertex_identifier",
                 ]);
                 write_names(ns, &list, version, out)?;
+            }
+            "IMAGE" | "WIPEOUT" => {
+                let boundary = db.records[id].extra.boundary.clone();
+                let ns = &mut db.records[id].entity.ns;
+                if dxftype == "WIPEOUT" {
+                    ns.set("image_def_reactor_handle", json!("0")).map_err(ns_err)?;
+                    ns.set("image_def_handle", json!("0")).map_err(ns_err)?;
+                }
+                ns.set("count_boundary_points", json!(boundary.len())).map_err(ns_err)?;
+                let ns = &db.records[id].entity.ns;
+                write_events(ns, &graphic_prefix(slot), version, out)?;
+                line(out, 100, if dxftype == "IMAGE" { "AcDbRasterImage" } else { "AcDbWipeout" });
+                write_names(
+                    ns,
+                    &names(&[
+                        "class_version", "insert", "u_pixel", "v_pixel", "image_size", "image_def_handle", "flags",
+                        "clipping", "brightness", "contrast", "fade", "image_def_reactor_handle",
+                        "clipping_boundary_type", "count_boundary_points",
+                    ]),
+                    version,
+                    out,
+                )?;
+                for [x, y] in &boundary {
+                    line(out, IMAGE_BOUNDARY_CODE, &py_float_repr(*x));
+                    line(out, IMAGE_BOUNDARY_CODE + 10, &py_float_repr(*y));
+                }
+                if version >= DXF2010 {
+                    write_names(ns, &names(&["clip_mode"]), version, out)?;
+                }
             }
             "SPLINE" => {
                 let data = db.records[id].extra.spline.clone().unwrap_or_default();

@@ -171,6 +171,8 @@ def entity_view(e) -> dict:
     out = view(e)
     if e.dxftype() == "LWPOLYLINE":
         out["lwpoints"] = [[float(v) for v in p] for p in e.lwpoints]
+    elif e.dxftype() in ("IMAGE", "WIPEOUT"):
+        out["boundary"] = [[float(v.x), float(v.y)] for v in e.boundary_path]
     elif e.dxftype() == "SPLINE":
         out["spline"] = {
             "fit": [[float(x) for x in p] for p in e.fit_points],
@@ -743,7 +745,30 @@ SPLINE_2D = ent("SPLINE", ("AcDbSpline", [(70, 0), (71, 1), (10, 1.0), (20, 2.0)
 SPLINE_EMPTY = ent("SPLINE", ("AcDbSpline", []))
 SPLINE_NOSUB = ent("SPLINE")
 SPLINE_DEGREE = ent("SPLINE", ("AcDbSpline", [(70, 0), (71, 0), (73, 1), (10, 0.0), (20, 0.0), (30, 0.0)]))
+IMG_HEAD = [(90, 0), (10, 1.0), (20, 2.0), (30, 0.0), (11, 1.0), (21, 0.0), (31, 0.0), (12, 0.0), (22, 1.0), (32, 0.0), (13, 5.0), (23, 4.0), (340, "AA"), (70, 7), (280, 1), (281, 60), (282, 40), (283, 10), (360, "BB"), (71, 1), (91, 2)]
+IMG_RECT = [(14, -0.5), (24, -0.5), (14, 4.5), (24, 3.5)]
+IMG_POLY = [(14, -0.5), (24, -0.5), (14, 4.5), (24, -0.5), (14, 4.5), (24, 3.5), (14, -0.5), (24, -0.5)]
+IMAGE = ent("IMAGE", ("AcDbRasterImage", [*IMG_HEAD, *IMG_RECT, (290, 1)]))
+IMAGE_POLY = ent("IMAGE", ("AcDbRasterImage", [*IMG_HEAD[:-1], (71, 2), (91, 4), *IMG_POLY]))
+IMAGE_NO_PATH = ent("IMAGE", ("AcDbRasterImage", IMG_HEAD))
+IMAGE_ONE_POINT = ent("IMAGE", ("AcDbRasterImage", [*IMG_HEAD, (14, 1.0), (24, 1.0)]))
+IMAGE_EMPTY = ent("IMAGE", ("AcDbRasterImage", []))
+IMAGE_NO_SIZE = ent("IMAGE", ("AcDbRasterImage", [(90, 0), (10, 1.0), (20, 2.0), (30, 0.0)]))
+IMAGE_BAD_RANGE = ent("IMAGE", ("AcDbRasterImage", [*IMG_HEAD[:15], (281, 300), (282, -5), *IMG_RECT]))
+WIPEOUT = ent("WIPEOUT", ("AcDbWipeout", [*IMG_HEAD, *IMG_RECT]))
+WIPEOUT_POLY = ent("WIPEOUT", ("AcDbWipeout", [*IMG_HEAD[:-1], (91, 4), *IMG_POLY]), layer="Cover", common=[(62, 2)])
+WIPEOUT_NO_PATH = ent("WIPEOUT", ("AcDbWipeout", IMG_HEAD))
 SINGLE = {
+    "IMAGE": [IMAGE],
+    "IMAGE-poly": [IMAGE_POLY],
+    "IMAGE-no-path": [IMAGE_NO_PATH],
+    "IMAGE-one-point": [IMAGE_ONE_POINT],
+    "IMAGE-empty": [IMAGE_EMPTY],
+    "IMAGE-no-size": [IMAGE_NO_SIZE],
+    "IMAGE-bad-range": [IMAGE_BAD_RANGE],
+    "WIPEOUT": [WIPEOUT],
+    "WIPEOUT-poly": [WIPEOUT_POLY],
+    "WIPEOUT-no-path": [WIPEOUT_NO_PATH],
     "SPLINE": [SPLINE],
     "SPLINE-null-tangent": [SPLINE_NULL_TANGENT],
     "SPLINE-2d": [SPLINE_2D],

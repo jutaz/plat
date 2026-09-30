@@ -375,7 +375,11 @@ same cases; pytest asserts equality. No test logic is ever forked.
   tangents) and reports `DXFValueError` for mismatched weights or empty
   knots. Scoped out (reported `Unsupported`): proxy graphic data (code 310)
   and MTEXT columns (embedded object / ACAD xdata) and every other entity
-  type (DIMENSION, SPLINE, ... are ported by corpus frequency next),
+  type (DIMENSION, ACAD_TABLE, MULTILEADER, MESH, 3DSOLID are ported by
+  corpus frequency next). XLINE/RAY (`gfx2` loader), SPLINE (fit/control
+  points, knots, weights; null tangents dropped) and IMAGE/WIPEOUT (boundary
+  path, reset to the image rectangle below two points; `IMAGEDEF` binding
+  needs a real `Drawing`) are ported,
   safe `delete_block`/`delete_all_blocks` (need a real `Drawing`), block audit.
 - `dxf-doc::entity_section` mirrors `sections/entities.py`: the loader routes
   entities to the `*Model_Space`/`*Paper_Space` block records by owner handle,

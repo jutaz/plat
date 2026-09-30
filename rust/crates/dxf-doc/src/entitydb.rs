@@ -177,6 +177,8 @@ pub struct Extra {
     pub seqend: Option<Id>,
     /// LWPOLYLINE: packed vertices `[x, y, start_width, end_width, bulge]`.
     pub lw: Vec<[f64; 5]>,
+    /// IMAGE, WIPEOUT: the boundary path in pixel coordinates.
+    pub boundary: Vec<[f64; 2]>,
     /// SPLINE: fit/control points, knots and weights.
     pub spline: Option<SplineData>,
     /// MTEXT: the content (`MText.text`), stored with escaped line endings.
