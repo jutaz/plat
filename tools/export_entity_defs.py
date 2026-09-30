@@ -74,6 +74,9 @@ CLOSURE_VALIDATORS = {
     "line_spacing_factor": "floatrange:0.25:4.0",
     "bg_fill": "bitmask:19",
     "attribute_type": "attribtype:1,2,4",
+    "render_mode": "intrange:0:7",
+    "ucs_ortho_type": "intrange:0:7",
+    "shade_plot_mode": "intrange:0:4",
 }
 
 CLOSURE_FIXERS = {
@@ -265,6 +268,17 @@ def export_entities() -> dict:
             "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
             "export": None,
         }
+    from ezdxf.entities import viewport
+
+    cls = factory.cls("VIEWPORT")
+    entries["VIEWPORT"] = {
+        "loader": "viewport",
+        "schema": _schema(cls),
+        "mapping": _mapping_pairs(viewport.acdb_viewport_group_codes),
+        "elevation": [],
+        "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+        "export": None,
+    }
     return {"graphic_mapping": _mapping_pairs(entity_mapping), "entries": entries}
 
 

@@ -102,6 +102,8 @@ def entity_view(e) -> dict:
         out["lwpoints"] = [[float(v) for v in p] for p in e.lwpoints]
     elif e.dxftype() == "MTEXT":
         out["text"] = e.text
+    elif e.dxftype() == "VIEWPORT":
+        out["frozen_layers"] = list(e.frozen_layers)
     elif e.dxftype() in ("ATTRIB", "ATTDEF"):
         out["xrecord"] = None if e._xrecord is None else freeze_tags(e._xrecord)
         m = e._embedded_mtext
@@ -241,13 +243,16 @@ def render(e, handle, owner, version) -> str:
     dxftype, subs, layer, common = e
     if version == "AC1009":
         pairs = [(0, dxftype), (5, handle), (8, layer), *common]
+        xdata = []
         for marker, body in subs:
-            if marker not in ("AcDbXrecord", None):
+            if marker == "XDATA":
+                xdata += body
+            elif marker not in ("AcDbXrecord", None):
                 pairs += body
-        return lines(*pairs)
+        return lines(*pairs, *xdata)
     pairs = [(0, dxftype), (5, handle), (330, owner), (100, "AcDbEntity"), (8, layer), *common]
     for marker, body in subs:
-        pairs += body if marker is None else [(100, marker), *body]
+        pairs += body if marker in (None, "XDATA") else [(100, marker), *body]
     return lines(*pairs)
 
 
@@ -295,7 +300,12 @@ class Fixture:
     def tables(self) -> str:
         if self.version == "AC1009":
             return tables12()
-        out = SECTION_HEAD + head2000("BLOCK_RECORD", "1", len(self.record_handles))
+        out = SECTION_HEAD + head2000("LAYER", "2", 3)
+        out += rec2000("LAYER", "AcDbLayerTableRecord", "50", "2", (2, "0"), (70, 0), (62, 7), (6, "Continuous"))
+        out += rec2000("LAYER", "AcDbLayerTableRecord", "51", "2", (2, "Frozen"), (70, 0), (62, 1), (6, "Continuous"))
+        out += rec2000("LAYER", "AcDbLayerTableRecord", "52", "2", (2, "Other"), (70, 0), (62, 2), (6, "Continuous"))
+        out += ENDTAB
+        out += head2000("BLOCK_RECORD", "1", len(self.record_handles))
         for name, handle in self.record_handles.items():
             out += rec2000("BLOCK_RECORD", "AcDbBlockTableRecord", handle, "1", (2, name), (340, "0"))
         return out + ENDTAB + ENDSEC
@@ -416,7 +426,52 @@ ATTRIB_2018 = ent("ATTRIB", ("AcDbText", TEXT_PART), ("AcDbAttribute", [(280, 0)
 ATTDEF_2018 = ent("ATTDEF", ("AcDbText", TEXT_PART), ("AcDbAttributeDefinition", [(3, "P"), (2, "T"), (70, 0), (71, 4), (72, 0)]), EMBED)
 ATTRIB_XREC = ent("ATTRIB", ("AcDbText", TEXT_PART), ("AcDbAttribute", [(2, "T"), (70, 0)]), XREC)
 
+def mview(*frozen, hide=0, drop=0):
+    body = [
+        (1001, "ACAD"), (1000, "MVIEW"), (1002, "{"), (1070, 16),
+        *xyz(1010, 1.0, 2.0, 3.0), *xyz(1010, 0.0, 0.0, 1.0),
+        (1040, 15.0), (1040, 20.0), (1040, 5.0), (1040, 6.0), (1040, 50.0), (1040, 1.0), (1040, -1.0),
+        (1070, 2), (1070, 100), (1070, 1), (1070, 1), (1070, 0), (1070, 1), (1070, 0), (1070, 0),
+        (1040, 5.0), (1040, 0.5), (1040, 0.25), (1040, 10.0), (1040, 11.0), (1040, 12.0), (1040, 13.0),
+        (1070, hide), (1002, "{"), *[(1003, n) for n in frozen], (1002, "}"), (1002, "}"),
+    ]
+    return body[: len(body) - drop] if drop else body
+
+
+VP_BODY = [
+    (10, 1.0), (20, 2.0), (30, 0.0), (40, 100.0), (41, 50.0), (68, 1), (69, 2),
+    (12, 5.0), (22, 6.0), (13, 1.0), (23, 2.0), (14, 5.0), (24, 5.0), (15, 8.0), (25, 8.0),
+    (16, 0.0), (26, 0.0), (36, 1.0), (17, 1.0), (27, 2.0), (37, 3.0),
+    (42, 55.0), (43, 1.0), (44, -1.0), (45, 30.0), (50, 5.0), (51, 15.0), (72, 200),
+]
+VP_TAIL = [(90, 32768), (340, "AB"), (1, "plot"), (281, 3), (71, 1), (74, 3), (110, 1.0), (120, 2.0), (130, 3.0),
+           (345, "CC"), (346, "DD"), (79, 2), (146, 0.5)]
+VIEWPORT = ent("VIEWPORT", ("AcDbViewport", [*VP_BODY, *VP_TAIL]))
+VIEWPORT_FROZEN = ent("VIEWPORT", ("AcDbViewport", [*VP_BODY, (331, "51"), (331, "52"), (331, "ZZ"), *VP_TAIL]))
+VIEWPORT_2007 = ent("VIEWPORT", ("AcDbViewport", [*VP_BODY, *VP_TAIL, (170, 2), (61, 5), (332, "E1"), (333, "E2"), (348, "E3"), (292, 0), (282, 2), (141, 0.5), (142, 0.6), (63, 1), (421, 2), (431, 3), (361, "F1"), (335, "R1"), (343, "R2")]))
+VIEWPORT_MIN = ent("VIEWPORT", ("AcDbViewport", [(10, 0.0), (20, 0.0), (30, 0.0), (40, 1.0), (41, 1.0)]))
+VIEWPORT_NOSUB = ent("VIEWPORT")
+VIEWPORT_BAD = ent("VIEWPORT", ("AcDbViewport", [*VP_BODY, (281, 9), (79, 9), (71, 3), (111, 0.0), (121, 0.0), (131, 0.0)]))
+VIEWPORT_PROXY = ent("VIEWPORT", ("AcDbViewport", VP_BODY), common=[(160, 2), (310, "AABB")])
+VIEWPORT_R12 = ent("VIEWPORT", ("", VP_BODY), common=[(1, "x")])
+VP12 = lambda *frozen, **kw: ent("VIEWPORT", ("", [*VP_BODY]), ("XDATA", mview(*frozen, **kw)))
+VP12_XDATA_SHORT = ent("VIEWPORT", ("", [*VP_BODY]), ("XDATA", mview(drop=20)))
+VP12_OTHER_APP = ent("VIEWPORT", ("", [*VP_BODY]), ("XDATA", [(1001, "OTHER"), (1000, "x")]))
+VP12_NOXDATA = ent("VIEWPORT", ("", [*VP_BODY]))
+
 SINGLE = {
+    "VIEWPORT": [VIEWPORT],
+    "VIEWPORT-frozen": [VIEWPORT_FROZEN],
+    "VIEWPORT-2007": [VIEWPORT_2007],
+    "VIEWPORT-min": [VIEWPORT_MIN],
+    "VIEWPORT-nosub": [VIEWPORT_NOSUB],
+    "VIEWPORT-bad": [VIEWPORT_BAD],
+    "VIEWPORT-mview": [VP12()],
+    "VIEWPORT-mview-frozen": [VP12("Frozen", "other", "Nope", hide=1)],
+    "VIEWPORT-mview-one": [VP12("Frozen")],
+    "VIEWPORT-mview-short": [VP12_XDATA_SHORT],
+    "VIEWPORT-mview-otherapp": [VP12_OTHER_APP],
+    "VIEWPORT-mview-none": [VP12_NOXDATA],
     "ATTDEF": [ATTDEF],
     "ATTDEF-full": [ATTDEF_FULL],
     "ATTDEF-min": [ATTDEF_MIN],
@@ -716,10 +771,13 @@ def blocks_supported(path: str) -> bool:
     if not {e[0].value for e in entities} <= supported_types():
         return False
     for e in entities:
+        # proxy graphic data (310) stays Unsupported
+        if e[0].value not in ("BLOCK", "ENDBLK", "SEQEND") and any(t.code == 310 for t in e):
+            return False
         if e[0].value not in ("MTEXT", "LWPOLYLINE", "ATTRIB", "ATTDEF"):
             continue
-        # proxy graphic data, columns (embedded object / ACAD xdata) stay Unsupported
-        if any(t.code == 310 for t in e) or any(t.code == 1001 and t.value == "ACAD" for t in e):
+        # columns (embedded object / ACAD xdata) stay Unsupported
+        if any(t.code == 1001 and t.value == "ACAD" for t in e):
             return False
         if e[0].value == "MTEXT" and any(t.code == 101 for t in e):
             return False

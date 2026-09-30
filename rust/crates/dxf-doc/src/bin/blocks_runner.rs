@@ -163,6 +163,7 @@ fn entity_view(tables: &TablesSection, id: Id) -> Res<Value> {
     match tables.db.records[id].entity.dxftype.as_str() {
         "LWPOLYLINE" => out["lwpoints"] = json!(extra.lw),
         "MTEXT" => out["text"] = json!(extra.text.as_deref().unwrap_or("")),
+        "VIEWPORT" => out["frozen_layers"] = json!(extra.frozen),
         "ATTRIB" | "ATTDEF" => {
             out["xrecord"] = match &extra.xrecord {
                 Some(tags) => json!(tags.iter().map(dxf_codec::text::CompiledItem::to_json).collect::<Vec<_>>()),

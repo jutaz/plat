@@ -5,7 +5,8 @@
 use crate::entities::{create_db_entry, export_entity, Linker, ATTRIB_CONST, BLK_NON_CONSTANT_ATTRIBUTES};
 use crate::entitydb::{ns_err, EntityDb, Id, Res};
 use crate::pyval::{PyErr, PyVal};
-use crate::tables::{dxf_type_error, line, put, to_json, TablesSection, BLOCK_RECORD};
+use crate::tables::{dxf_type_error, line, put, to_json, value_text, TablesSection, BLOCK_RECORD, LAYER};
+use std::collections::HashMap;
 use dxf_codec::tag::TagValue;
 use dxf_codec::text::CompiledItem;
 use serde_json::{json, Value};
@@ -134,6 +135,19 @@ fn load_block_record(tables: &mut TablesSection, block: Id, endblk: Id, content:
 #[derive(Debug, Clone, Default)]
 pub struct BlocksSection {
     counter: u64,
+}
+
+/// Lower-cased layer name -> handle text of the LAYER table.
+fn layer_handles(tables: &TablesSection) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    for id in tables.iter_entries(LAYER) {
+        let ns = &tables.db.records[id].entity.ns;
+        let (Ok(Value::String(name)), Ok(handle)) = (ns.attr("name"), ns.attr("handle")) else { continue };
+        if let Ok(text) = value_text(&handle) {
+            map.entry(name.to_lowercase()).or_insert(text);
+        }
+    }
+    map
 }
 
 impl BlocksSection {
@@ -344,6 +358,7 @@ impl BlocksSection {
 
     pub fn export_dxf(&self, tables: &mut TablesSection, version: &str, out: &mut String) -> Res<()> {
         out.push_str("  0\nSECTION\n  2\nBLOCKS\n");
+        tables.db.layer_handles = layer_handles(tables);
         for record in tables.iter_entries(BLOCK_RECORD) {
             Self::export_block_definition(tables, version, record, out)?;
         }

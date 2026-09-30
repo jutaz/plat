@@ -181,6 +181,8 @@ pub struct Extra {
     pub xrecord: Option<Vec<CompiledItem>>,
     /// ATTRIB/ATTDEF: the embedded MTEXT object.
     pub embedded: Option<Embedded>,
+    /// VIEWPORT: frozen layers (raw handles until resolved, names at R12).
+    pub frozen: Vec<String>,
 }
 
 /// `EmbeddedMText`: the AcDbMText attributes and the content.
@@ -208,11 +210,14 @@ pub struct EntityDb {
     pub records: Vec<Record>,
     handles: HandleGenerator,
     map: OrdMap<Id>,
+    /// Lower-cased layer name -> layer handle, filled by the exporter for the
+    /// entities that resolve layer names (`doc.layers.get(name)`).
+    pub layer_handles: HashMap<String, String>,
 }
 
 impl EntityDb {
     pub fn new(seed: &str) -> Res<Self> {
-        Ok(Self { records: Vec::new(), handles: HandleGenerator::from_seed(seed)?, map: OrdMap::default() })
+        Ok(Self { records: Vec::new(), handles: HandleGenerator::from_seed(seed)?, map: OrdMap::default(), layer_handles: HashMap::new() })
     }
 
     pub fn push(&mut self, record: Record) -> Id {

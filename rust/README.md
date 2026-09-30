@@ -360,9 +360,14 @@ same cases; pytest asserts equality. No test logic is ever forked.
   recovery); vertices and MTEXT content live in `Extra`. ATTRIB/ATTDEF add the
   AcDbText + AcDbAttribute(Definition) passes, the `AcDbXrecord` subclass and
   the R2018 embedded MTEXT object (`Extra.xrecord`/`Extra.embedded`); block
-  export recomputes the non-constant-attribute flag from the ATTDEFs. Scoped out (reported
+  export recomputes the non-constant-attribute flag from the ATTDEFs.
+  VIEWPORT keeps its frozen layers in `Extra.frozen` (raw 331 handles, or the
+  layer names of the R12 `ACAD`/`MVIEW` XDATA, which is validated and then
+  dropped exactly like Python does); R2000+ export resolves them through the
+  LAYER table. The `post_load_hook` that turns handles into names needs a
+  real `Drawing` and is not modelled yet. Scoped out (reported
   `Unsupported`): proxy graphic data (code 310) and MTEXT columns (embedded
-  object / ACAD xdata) and every other entity type (HATCH, VIEWPORT,
+  object / ACAD xdata) and every other entity type (HATCH,
   DIMENSION, SPLINE, ... are ported by corpus frequency next),
   safe `delete_block`/`delete_all_blocks` (need a real `Drawing`), block audit.
 - Known divergences (HEADER): floats of magnitude >= 1e16 cast to an

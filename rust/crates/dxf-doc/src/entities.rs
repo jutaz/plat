@@ -65,6 +65,8 @@ pub struct EntityDef {
     /// `mapping` (AcDbAttribute / AcDbAttributeDefinition).
     pub attrib: bool,
     pub text_mapping: HashMap<i32, MappingEntry>,
+    /// Loaded by the VIEWPORT loader (frozen layers, R12 MVIEW xdata).
+    pub viewport: bool,
 }
 
 /// Group codes of misplaced graphic attributes that `recover=True` accepts.
@@ -90,6 +92,12 @@ const BASE_CLASS_CODES: [i32; 4] = [0, 5, 102, 330];
 const MTEXT_COLUMN_APPID: &str = "ACAD";
 const MTEXT_CHUNK_SIZE: usize = 250;
 const PROXY_GRAPHIC_DATA: i32 = 310;
+const FROZEN_LAYER_GROUP_CODE: i32 = 331;
+const VSF_FAST_ZOOM: i64 = 0x80;
+const VSF_SNAP_MODE: i64 = 0x100;
+const VSF_GRID_MODE: i64 = 0x200;
+const VSF_ISOMETRIC_SNAP_STYLE: i64 = 0x400;
+const VSF_HIDE_PLOT_MODE: i64 = 0x800;
 
 fn strings(v: &Value) -> Vec<String> {
     v.as_array().expect("string list").iter().map(|s| s.as_str().expect("string").to_string()).collect()
@@ -146,6 +154,7 @@ fn build() -> HashMap<String, EntityDef> {
                 graphic: e["loader"].as_str() == Some("graphic"),
                 attrib: e["loader"].as_str() == Some("attrib"),
                 text_mapping: e.get("text_mapping").map(mapping_of).unwrap_or_default(),
+                viewport: e["loader"].as_str() == Some("viewport"),
             },
         );
     }
@@ -221,11 +230,13 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
     let xdict = extract_xdict(tags)?;
     let def = def_of(&dxftype).ok_or(PyErr::Unsupported)?;
     let mut extra = Extra::default();
-    let mut entity = if def.graphic || def.attrib {
+    let mut entity = if def.graphic || def.attrib || def.viewport {
         let mut entity = Entity::load(&dxftype, def.schema.clone(), &HashMap::new(), tags);
         finish_appdata(&mut entity);
         if def.attrib {
             load_attrib(def, version, tags, &mut entity, &mut extra)?;
+        } else if def.viewport {
+            load_viewport(def, version, tags, &mut entity, &mut extra)?;
         } else {
             load_graphic(def, version, tags, &mut entity, &mut extra)?;
         }
@@ -400,6 +411,157 @@ fn load_attrib(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity
         }
         parts.push_str(&tail);
         extra.embedded = Some(Embedded { ns, text: parts.replace('\r', "").replace('\n', "\\P") });
+    }
+    Ok(())
+}
+
+/// A value of an XDATA tag.
+enum Xv {
+    Str(String),
+    Num(Value),
+    Vertex(Vec<f64>),
+}
+
+fn xv_of(item: &CompiledItem) -> Res<Xv> {
+    match item {
+        CompiledItem::Tag(t) => Ok(match &t.value {
+            TagValue::Str(s) => Xv::Str(s.clone()),
+            TagValue::Int(n) => Xv::Num(json!(n)),
+            TagValue::Float(x) => Xv::Num(json!(x)),
+        }),
+        CompiledItem::Vertex(v) => Ok(Xv::Vertex(v.coords.clone())),
+        CompiledItem::Binary(_) => Err(PyErr::Unsupported),
+    }
+}
+
+fn is_list_marker(item: &CompiledItem, marker: &str) -> bool {
+    matches!(item, CompiledItem::Tag(t) if t.code == 1002 && matches!(&t.value, TagValue::Str(s) if s == marker))
+}
+
+/// `get_start_and_end_of_named_list_in_xdata`: `None` when the list is absent.
+fn named_list_range(name: &str, tags: &[CompiledItem]) -> Res<Option<(usize, usize)>> {
+    let mut start = None;
+    let mut level = 0;
+    for (index, tag) in tags.iter().enumerate() {
+        let named = matches!(tag, CompiledItem::Tag(t) if t.code == 1000 && matches!(&t.value, TagValue::Str(s) if s == name));
+        if start.is_none() && named {
+            let next = tags.get(index + 1).ok_or(PyErr::IndexError)?;
+            if is_list_marker(next, "{") {
+                start = Some(index);
+                continue;
+            }
+        }
+        let Some(first) = start else { continue };
+        if is_list_marker(tag, "{") {
+            level += 1;
+        } else if is_list_marker(tag, "}") {
+            level -= 1;
+        }
+        if level == 0 {
+            return Ok(Some((first, index + 1)));
+        }
+    }
+    match start {
+        None => Ok(None),
+        Some(_) => Err(PyErr::DxfStructureError),
+    }
+}
+
+fn xv_truthy(v: &Xv) -> Res<bool> {
+    match v {
+        Xv::Str(s) => Ok(!s.is_empty()),
+        Xv::Num(n) => Ok(is_truthy(n)),
+        Xv::Vertex(_) => Err(PyErr::Unsupported),
+    }
+}
+
+fn xv_number(v: &Xv) -> Res<Value> {
+    match v {
+        Xv::Num(n) => Ok(n.clone()),
+        _ => Err(PyErr::Unsupported),
+    }
+}
+
+fn xv_point3(v: &Xv) -> Res<Value> {
+    match v {
+        Xv::Vertex(c) if c.len() == 3 => Ok(json!(c)),
+        _ => Err(PyErr::Unsupported),
+    }
+}
+
+/// `Viewport.load_xdata_into_dxf_namespace` (R12).
+fn load_viewport_xdata(def: &EntityDef, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
+    if entity.xdata.is_empty() {
+        return Err(PyErr::AttributeError);
+    }
+    let Some((_, group)) = entity.xdata.iter().find(|(appid, _)| appid == "ACAD") else {
+        return Ok(());
+    };
+    let Some((start, end)) = named_list_range("MVIEW", group)? else {
+        return Ok(());
+    };
+    let all: Vec<Xv> = group[start..end].iter().map(xv_of).collect::<Res<_>>()?;
+    let lo = 3.min(all.len());
+    let hi = all.len().saturating_sub(2).max(lo);
+    let tags = &all[lo..hi];
+    let at = |i: usize| tags.get(i).ok_or(PyErr::IndexError);
+    let mut flags = 0;
+    for (index, bit) in [
+        (11, VSF_FAST_ZOOM),
+        (13, VSF_SNAP_MODE),
+        (14, VSF_GRID_MODE),
+        (15, VSF_ISOMETRIC_SNAP_STYLE),
+        (24, VSF_HIDE_PLOT_MODE),
+    ] {
+        if xv_truthy(at(index)?)? {
+            flags |= bit;
+        }
+    }
+    // Python assigns to the constructor's placeholder namespace (`self.dxf` is
+    // replaced by the loaded one afterwards): the values are validated and lost.
+    let mut scratch = Namespace::new(def.schema.clone());
+    let mut set = |name: &str, value: Value| scratch.set(name, value).map_err(ns_err);
+    set("view_target_point", xv_point3(at(0)?)?)?;
+    set("view_direction_vector", xv_point3(at(1)?)?)?;
+    set("view_twist_angle", xv_number(at(2)?)?)?;
+    set("view_height", xv_number(at(3)?)?)?;
+    set("view_center_point", json!([xv_number(at(4)?)?, xv_number(at(5)?)?]))?;
+    set("perspective_lens_length", xv_number(at(6)?)?)?;
+    set("front_clip_plane_z_value", xv_number(at(7)?)?)?;
+    set("back_clip_plane_z_value", xv_number(at(8)?)?)?;
+    set("render_mode", xv_number(at(9)?)?)?;
+    set("circle_zoom", xv_number(at(10)?)?)?;
+    set("ucs_icon", xv_number(at(12)?)?)?;
+    set("snap_angle", xv_number(at(17)?)?)?;
+    set("snap_base_point", json!([xv_number(at(18)?)?, xv_number(at(19)?)?]))?;
+    set("snap_spacing", json!([xv_number(at(20)?)?, xv_number(at(21)?)?]))?;
+    set("grid_spacing", json!([xv_number(at(22)?)?, xv_number(at(23)?)?]))?;
+    set("flags", json!(flags))?;
+    let mut frozen = Vec::new();
+    for v in tags.iter().skip(26) {
+        match v {
+            Xv::Str(s) => frozen.push(s.clone()),
+            _ => return Err(PyErr::Unsupported),
+        }
+    }
+    extra.frozen = frozen;
+    entity.xdata.retain(|(appid, _)| appid != "ACAD");
+    Ok(())
+}
+
+/// `Viewport.load_dxf_attribs`.
+fn load_viewport(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entity, extra: &mut Extra) -> Res<()> {
+    let (subclasses, r12) = load_acdb_entity(version, tags, entity)?;
+    let empty = Vec::new();
+    let source = if r12 { &subclasses[0] } else { subclasses.get(2).unwrap_or(&empty) };
+    let rest = load_group(&mut entity.ns, &def.mapping, source, r12, false)?;
+    if r12 {
+        return load_viewport_xdata(def, entity, extra);
+    }
+    for item in &rest {
+        if let (FROZEN_LAYER_GROUP_CODE, CompiledItem::Tag(t)) = (code_of(item), item) {
+            extra.frozen.push(item_text_of(t)?);
+        }
     }
     Ok(())
 }
@@ -876,6 +1038,38 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
                     write_attrib_2018(db, id, version, out)?;
                 }
             }
+            "VIEWPORT" => {
+                write_events(ns, &graphic_prefix(slot), version, out)?;
+                if !not_r12 {
+                    write_names(ns, &names(&["center", "width", "height", "status", "id"]), version, out)?;
+                    write_viewport_mview(ns, &db.records[id].extra.frozen, out)?;
+                } else {
+                    line(out, 100, "AcDbViewport");
+                    let first = names(&[
+                        "center", "width", "height", "status", "id", "view_center_point", "snap_base_point",
+                        "snap_spacing", "grid_spacing", "view_direction_vector", "view_target_point",
+                        "perspective_lens_length", "front_clip_plane_z_value", "back_clip_plane_z_value",
+                        "view_height", "snap_angle", "view_twist_angle", "circle_zoom",
+                    ]);
+                    write_names(ns, &first, version, out)?;
+                    let frozen = &db.records[id].extra.frozen;
+                    for name in frozen {
+                        if let Some(handle) = db.layer_handles.get(&name.to_lowercase()) {
+                            line(out, FROZEN_LAYER_GROUP_CODE, handle);
+                        }
+                    }
+                    let rest = names(&[
+                        "flags", "clipping_boundary_handle", "plot_style_name", "render_mode", "ucs_per_viewport",
+                        "ucs_icon", "ucs_origin", "ucs_x_axis", "ucs_y_axis", "ucs_handle", "base_ucs_handle",
+                        "ucs_ortho_type", "elevation", "shade_plot_mode", "grid_frequency", "background_handle",
+                        "shade_plot_handle", "visual_style_handle", "default_lighting_flag", "default_lighting_type",
+                        "view_brightness", "view_contrast", "ambient_light_color_1", "ambient_light_color_2",
+                        "ambient_light_color_3", "sun_handle", "ref_vp_object_1", "ref_vp_object_2",
+                        "ref_vp_object_3", "ref_vp_object_4",
+                    ]);
+                    write_names(ns, &rest, version, out)?;
+                }
+            }
             "MTEXT" => {
                 write_events(ns, &graphic_prefix(slot), version, out)?;
                 line(out, 100, "AcDbMText");
@@ -904,6 +1098,60 @@ pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String)
         }
     }
     write_tail(db, id, version, out)
+}
+
+/// `Viewport.dxftags`: the R12 MVIEW XDATA block.
+fn write_viewport_mview(ns: &Namespace, frozen: &[String], out: &mut String) -> Res<()> {
+    let flags = int_attr(ns, "flags")?;
+    let flag = |bit: i64| if flags & bit != 0 { "1" } else { "0" };
+    let attr = |name: &str| ns.attr(name).map_err(ns_err);
+    let vertex = |name: &str, out: &mut String| -> Res<()> {
+        let Value::Array(point) = attr(name)? else { return Err(PyErr::Unsupported) };
+        for (i, c) in point.iter().enumerate() {
+            line(out, 1010 + 10 * i as i32, &py_float_repr(c.as_f64().ok_or(PyErr::Unsupported)?));
+        }
+        Ok(())
+    };
+    let component = |name: &str, index: usize| -> Res<String> {
+        let Value::Array(point) = attr(name)? else { return Err(PyErr::Unsupported) };
+        Ok(py_float_repr(point.get(index).and_then(Value::as_f64).ok_or(PyErr::Unsupported)?))
+    };
+    line(out, 1001, "ACAD");
+    line(out, 1000, "MVIEW");
+    line(out, 1002, "{");
+    line(out, 1070, "16");
+    vertex("view_target_point", out)?;
+    vertex("view_direction_vector", out)?;
+    line(out, 1040, &value_text(&attr("view_twist_angle")?)?);
+    line(out, 1040, &value_text(&attr("view_height")?)?);
+    line(out, 1040, &component("view_center_point", 0)?);
+    line(out, 1040, &component("view_center_point", 1)?);
+    line(out, 1040, &value_text(&attr("perspective_lens_length")?)?);
+    line(out, 1040, &value_text(&attr("front_clip_plane_z_value")?)?);
+    line(out, 1040, &value_text(&attr("back_clip_plane_z_value")?)?);
+    line(out, 1070, &value_text(&attr("render_mode")?)?);
+    line(out, 1070, &value_text(&attr("circle_zoom")?)?);
+    line(out, 1070, flag(VSF_FAST_ZOOM));
+    line(out, 1070, &value_text(&attr("ucs_icon")?)?);
+    line(out, 1070, flag(VSF_SNAP_MODE));
+    line(out, 1070, flag(VSF_GRID_MODE));
+    line(out, 1070, flag(VSF_ISOMETRIC_SNAP_STYLE));
+    line(out, 1070, "0");
+    line(out, 1040, &value_text(&attr("snap_angle")?)?);
+    line(out, 1040, &component("snap_base_point", 0)?);
+    line(out, 1040, &component("snap_base_point", 1)?);
+    line(out, 1040, &component("snap_spacing", 0)?);
+    line(out, 1040, &component("snap_spacing", 1)?);
+    line(out, 1040, &component("grid_spacing", 0)?);
+    line(out, 1040, &component("grid_spacing", 1)?);
+    line(out, 1070, flag(VSF_HIDE_PLOT_MODE));
+    line(out, 1002, "{");
+    for name in frozen {
+        line(out, 1003, name);
+    }
+    line(out, 1002, "}");
+    line(out, 1002, "}");
+    Ok(())
 }
 
 /// `export_mtext_content` on the `chunks` of `text`.
