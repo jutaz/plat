@@ -571,6 +571,20 @@ fn run(case: &Value) -> Value {
         "circle" => run_circle(a),
         "box" => run_box(a),
         "bbox" => run_bbox(a),
+        "euler" => geo((|| {
+            let e = dxf_math::euler::EulerSpiral::new(num(&a[0]));
+            Ok(match a[1].as_str().expect("query") {
+                "radius" => json!(e.radius(num(&a[2]))),
+                "tangent" => v3j(e.tangent(num(&a[2]))),
+                "distance" => json!(e.distance(num(&a[2]))?),
+                "point" => v3j(e.point(num(&a[2]))),
+                "approximate" => Value::Array(
+                    e.approximate(num(&a[2][0]), a[2][1].as_i64().expect("segments"))?.into_iter().map(v3j).collect(),
+                ),
+                "circle_center" => v3j(e.circle_center(num(&a[2]))),
+                q => panic!("euler query {q}"),
+            })
+        })()),
         "ocstransform" => run_ocstransform(a),
         "barycentric" => checked((|| {
             let bc = c3::Barycentric::new(vec3(&a[0]), vec3(&a[1]), vec3(&a[2]))?;
