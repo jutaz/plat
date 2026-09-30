@@ -1,4 +1,5 @@
 pub mod bulge;
+pub mod construct;
 pub mod construct2d;
 pub mod ellipse;
 pub mod mat4;

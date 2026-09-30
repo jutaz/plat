@@ -6,6 +6,7 @@
 
 use dxf_math::bulge::{self, Point, ZeroDivision};
 use dxf_math::construct2d::{self as c2, MathError};
+use dxf_math::construct as c1;
 use dxf_math::Vec3;
 use serde_json::{json, Value};
 use std::fs;
@@ -82,6 +83,26 @@ fn run(case: &Value) -> Value {
                 None => Value::Null,
             }
         }
+        "has_clockwise_orientation" => checked(c1::has_clockwise_orientation(&points(&a[0])).map(|v| json!(v))),
+        "intersection_line_line_2d" => {
+            let l1 = points(&a[0]);
+            let l2 = points(&a[1]);
+            match c1::intersection_line_line_2d([l1[0], l1[1]], [l2[0], l2[1]], flag(a.get(2), true), a.get(3).map_or(c1::DEFAULT_TOL, num)) {
+                Some(p) => pt(p),
+                None => Value::Null,
+            }
+        }
+        "intersection_ray_ray_3d" => {
+            let r1: Vec<Vec3> = a[0].as_array().expect("ray").iter().map(vec3).collect();
+            let r2: Vec<Vec3> = a[1].as_array().expect("ray").iter().map(vec3).collect();
+            checked(
+                c1::intersection_ray_ray_3d([r1[0], r1[1]], [r2[0], r2[1]], a.get(2).map_or(c1::DEFAULT_TOL, num))
+                    .map(|v| Value::Array(v.into_iter().map(|p| json!([p.x, p.y, p.z])).collect())),
+            )
+        }
+        "is_point_in_polygon_2d" => json!(c1::is_point_in_polygon_2d(point(&a[0]), &points(&a[1]), a.get(2).map_or(c1::DEFAULT_TOL, num))),
+        "gps_to_world_mercator" => pt(c1::gps_to_world_mercator(num(&a[0]), num(&a[1]))),
+        "world_mercator_to_gps" => pt(c1::world_mercator_to_gps(num(&a[0]), num(&a[1]), a.get(2).map_or(1e-6, num))),
         other => panic!("unknown fn {other}"),
     }
 }
