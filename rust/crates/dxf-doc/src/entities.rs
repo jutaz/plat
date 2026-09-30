@@ -1371,9 +1371,7 @@ pub(crate) fn write_base(db: &EntityDb, id: Id, version: &str, out: &mut String)
     for (_, group) in &entity.appdata {
         out.push_str(&write_items(group));
     }
-    if record.xdict.is_some() {
-        return Err(PyErr::AssertionError);
-    }
+    db.write_xdict(id, out)?;
     if !entity.reactors.is_empty() {
         let handles = sorted_reactors(entity)?;
         line(out, 102, "{ACAD_REACTORS");

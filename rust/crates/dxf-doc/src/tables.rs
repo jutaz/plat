@@ -740,9 +740,7 @@ impl TablesSection {
         let count = value_text(&ns.attr("count").map_err(ns_err)?)?;
         if version >= DXF2000 {
             line(out, 5, &value_text(&handle)?);
-            if record.xdict.is_some() {
-                return Err(PyErr::AssertionError);
-            }
+            self.db.write_xdict(id, out)?;
             line(out, 330, &value_text(&ns.attr("owner").map_err(ns_err)?)?);
             line(out, 100, "AcDbSymbolTable");
             line(out, 70, &count);
@@ -777,9 +775,7 @@ impl TablesSection {
             for (_, group) in &entity.appdata {
                 out.push_str(&write_items(group));
             }
-            if record.xdict.is_some() {
-                return Err(PyErr::AssertionError);
-            }
+            self.db.write_xdict(id, out)?;
             if !entity.reactors.is_empty() {
                 let handles = sorted_reactors(entity)?;
                 line(out, 102, "{ACAD_REACTORS");

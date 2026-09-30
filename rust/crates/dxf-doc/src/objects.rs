@@ -4,7 +4,7 @@
 //! types without a definition are reported as `Unsupported`.
 
 use crate::entities::{events, find_subclass, mapping_of, slot, write_base, write_events, write_tail, Ev};
-use crate::entitydb::{ns_err, EntityDb, Extra, Id, Kind, Obj, Record, Res};
+use crate::entitydb::{ns_err, parse_hex_py, EntityDb, Extra, Id, Kind, Obj, Record, Res};
 use crate::pyval::PyErr;
 use crate::view::typed_json;
 use crate::tables::{code_of, extract_xdict, finish_appdata, first_tag_type, line, py_err, value_text};
@@ -586,9 +586,56 @@ pub fn object_view(db: &EntityDb, id: Id) -> Value {
     }
 }
 
+const OBJECT_TABLE_NAMES: [&str; 11] = [
+    "ACAD_COLOR",
+    "ACAD_GROUP",
+    "ACAD_LAYOUT",
+    "ACAD_MATERIAL",
+    "ACAD_MLEADERSTYLE",
+    "ACAD_MLINESTYLE",
+    "ACAD_PLOTSETTINGS",
+    "ACAD_PLOTSTYLENAME",
+    "ACAD_SCALELIST",
+    "ACAD_TABLESTYLE",
+    "ACAD_VISUALSTYLE",
+];
+
 #[derive(Debug, Clone, Default)]
 pub struct ObjectsSection {
     ids: Vec<Id>,
+}
+
+/// `ObjectsSection.new_entity` for a DICTIONARY-like or flat object.
+fn new_object(db: &mut EntityDb, section: &mut ObjectsSection, dxftype: &str, attribs: &[(&str, Value)]) -> Res<Id> {
+    let def = defs().entries.get(dxftype).ok_or(PyErr::Unsupported)?;
+    let mut ns = dxf_entity::ns::Namespace::new(def.schema.clone());
+    for (key, value) in attribs {
+        ns.set(key, value.clone()).map_err(ns_err)?;
+    }
+    let entity = Entity { dxftype: dxftype.to_string(), ns, appdata: Vec::new(), xdata: Vec::new(), reactors: HashSet::new(), alive: true };
+    let obj = (def.kind == ObjKind::Dictionary).then(|| Obj::Dict { entries: Vec::new(), value_code: DICT_VALUE_CODE });
+    let id = db.push(Record { kind: Kind::Object, entity, pattern: None, xdict: None, base: Vec::new(), extra: Extra { obj, ..Extra::default() } });
+    db.add(id)?;
+    section.ids.push(id);
+    Ok(id)
+}
+
+fn dict_entries(db: &mut EntityDb, id: Id) -> Res<&mut Vec<(String, String)>> {
+    match &mut db.alive_mut(id)?.extra.obj {
+        Some(Obj::Dict { entries, .. }) => Ok(entries),
+        _ => Err(PyErr::Unsupported),
+    }
+}
+
+/// `Dictionary.add` of an entity that is not a handle string.
+fn dict_add(db: &mut EntityDb, dict: Id, key: &str, entity: Id) -> Res<()> {
+    let handle = db.handle_of(entity)?.ok_or(PyErr::Unsupported)?;
+    let entries = dict_entries(db, dict)?;
+    match entries.iter_mut().find(|(k, _)| k == key) {
+        Some(slot) => slot.1 = handle,
+        None => entries.push((key.to_string(), handle)),
+    }
+    Ok(())
 }
 
 impl ObjectsSection {
@@ -606,6 +653,52 @@ impl ObjectsSection {
             return Err(PyErr::DxfStructureError);
         }
         Ok(Self { ids: ids[1..].to_vec() })
+    }
+
+    /// `ObjectsSection.rootdict`.
+    pub fn rootdict(&mut self, db: &mut EntityDb) -> Res<Id> {
+        if let Some(&first) = self.ids.first() {
+            return Ok(first);
+        }
+        new_object(db, self, "DICTIONARY", &[("owner", json!("0")), ("hard_owned", json!(false))])
+    }
+
+    /// `ObjectsSection.setup_object_management_tables`.
+    pub fn setup_object_management_tables(&mut self, db: &mut EntityDb, rootdict: Id) -> Res<()> {
+        let root_handle = db.handle_of(rootdict)?.ok_or(PyErr::Unsupported)?;
+        for name in OBJECT_TABLE_NAMES {
+            let entry = dict_entries(db, rootdict)?.iter().find(|(k, _)| k == name).map(|(_, h)| h.clone());
+            let existing = entry.as_deref().and_then(|h| db.get(h)).filter(|&id| db.records[id].entity.alive);
+            if let Some(id) = existing {
+                if db.records[id].entity.dxftype == "DICTIONARY" || db.records[id].entity.dxftype == "ACDBDICTIONARYWDFLT" {
+                    continue;
+                }
+            }
+            let created = if name == "ACAD_PLOTSTYLENAME" {
+                let dict = new_object(
+                    db,
+                    self,
+                    "ACDBDICTIONARYWDFLT",
+                    &[("owner", json!(root_handle)), ("default", json!("0")), ("hard_owned", json!(false))],
+                )?;
+                let dict_handle = db.handle_of(dict)?.ok_or(PyErr::Unsupported)?;
+                let placeholder = new_object(db, self, "ACDBPLACEHOLDER", &[("owner", json!(dict_handle))])?;
+                let placeholder_handle = db.handle_of(placeholder)?.ok_or(PyErr::Unsupported)?;
+                db.set_ns(dict, "default", json!(placeholder_handle))?;
+                dict_add(db, dict, "Normal", placeholder)?;
+                dict_add(db, rootdict, name, dict)?;
+                dict
+            } else {
+                let dict = new_object(db, self, "DICTIONARY", &[("owner", json!(root_handle)), ("hard_owned", json!(false))])?;
+                dict_add(db, rootdict, name, dict)?;
+                dict
+            };
+            let Some(old) = entry.filter(|h| parse_hex_py(h).is_some()) else { continue };
+            if db.reset_handle(created, &old)? {
+                dict_add(db, rootdict, name, created)?;
+            }
+        }
+        Ok(())
     }
 
     pub fn ids(&self) -> &[Id] {

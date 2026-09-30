@@ -302,11 +302,13 @@ pub struct EntityDb {
     /// Lower-cased layer name -> layer handle, filled by the exporter for the
     /// entities that resolve layer names (`doc.layers.get(name)`).
     pub layer_handles: HashMap<String, String>,
+    /// `Drawing._2nd_loading_stage` ran: extension dicts are resolved.
+    pub xdicts_resolved: bool,
 }
 
 impl EntityDb {
     pub fn new(seed: &str) -> Res<Self> {
-        Ok(Self { records: Vec::new(), handles: HandleGenerator::from_seed(seed)?, map: OrdMap::default(), layer_handles: HashMap::new() })
+        Ok(Self { records: Vec::new(), handles: HandleGenerator::from_seed(seed)?, map: OrdMap::default(), layer_handles: HashMap::new(), xdicts_resolved: false })
     }
 
     pub fn push(&mut self, record: Record) -> Id {
@@ -404,6 +406,46 @@ impl EntityDb {
             }
         };
         self.set_item(handle, id)
+    }
+
+    /// `ExtensionDict.load_resources` for every entity: a handle without an
+    /// entity in the database destroys the extension dict reference.
+    pub fn resolve_xdicts(&mut self) {
+        for id in 0..self.records.len() {
+            let Some(handle) = self.records[id].xdict.clone() else { continue };
+            if self.get(&handle).is_none() {
+                self.records[id].xdict = None;
+            }
+        }
+        self.xdicts_resolved = true;
+    }
+
+    /// `has_extension_dict` plus `ExtensionDict.export_dxf`. Before the second
+    /// loading stage the handle is unresolved and the export asserts.
+    pub fn write_xdict(&self, id: Id, out: &mut String) -> Res<()> {
+        let Some(handle) = &self.records[id].xdict else { return Ok(()) };
+        if !self.xdicts_resolved {
+            return Err(PyErr::AssertionError);
+        }
+        let alive = self.get(handle).is_some_and(|d| self.records[d].entity.alive);
+        if !alive {
+            return Ok(());
+        }
+        out.push_str(&format!("102\n{{ACAD_XDICTIONARY\n360\n{handle}\n102\n}}\n"));
+        Ok(())
+    }
+
+    /// `EntityDB.reset_handle`: false when the handle is taken.
+    pub fn reset_handle(&mut self, id: Id, handle: &str) -> Res<bool> {
+        if self.map.contains(handle) {
+            return Ok(false);
+        }
+        if let Some(old) = self.handle_of(id)? {
+            self.map.remove(&old);
+        }
+        self.set_ns(id, "handle", Value::String(handle.to_string()))?;
+        self.add(id)?;
+        Ok(true)
     }
 
     /// `EntityDB.delete_entity`.

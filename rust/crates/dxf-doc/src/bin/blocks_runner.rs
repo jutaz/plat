@@ -164,11 +164,18 @@ fn build(spec: &Value) -> Res<World> {
     let entity_ids = raw_entities.map(|raw| bind_blocks(version, &mut db, raw)).transpose()?;
     let block_ids = raw_blocks.map(|raw| bind_blocks(version, &mut db, raw)).transpose()?;
     let object_ids = raw_objects.map(|raw| bind_objects(version, &mut db, raw)).transpose()?;
-    let objects = ObjectsSection::new(&db, object_ids)?;
+    let mut objects = ObjectsSection::new(&db, object_ids)?;
+    if spec["resolve_xdicts"].as_bool() == Some(true) {
+        db.resolve_xdicts();
+    }
     let mut tables = TablesSection::new(version, db, table_ids)?;
     create_required(&mut tables)?;
     let blocks = BlocksSection::new(&mut tables, block_ids)?;
     let entities = EntitySection::new(&mut tables, entity_ids)?;
+    if spec["setup_objects"].as_bool() == Some(true) {
+        let root = objects.rootdict(&mut tables.db)?;
+        objects.setup_object_management_tables(&mut tables.db, root)?;
+    }
     Ok(World { tables, blocks, entities, objects })
 }
 
