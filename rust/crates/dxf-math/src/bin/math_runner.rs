@@ -571,6 +571,53 @@ fn run(case: &Value) -> Value {
         "circle" => run_circle(a),
         "box" => run_box(a),
         "bbox" => run_bbox(a),
+        "knots_required" => geo(dxf_math::bspline::required_knot_values(a[0].as_i64().expect("count"), a[1].as_i64().expect("order")).map(|v| json!(v))),
+        "knots_uniform" => geo(dxf_math::bspline::uniform_knot_vector(
+            a[0].as_i64().expect("count"), a[1].as_i64().expect("order"), flag(a.get(2), false),
+        ).map(|v| json!(v))),
+        "knots_open" => geo(dxf_math::bspline::open_uniform_knot_vector(
+            a[0].as_i64().expect("count"), a[1].as_i64().expect("order"), flag(a.get(2), false),
+        ).map(|v| json!(v))),
+        "bbasis" => geo(
+            dxf_math::bspline::bspline_basis(num(&a[0]), a[1].as_i64().expect("index"), a[2].as_i64().expect("degree"), &nums(&a[3]))
+                .map(|v| json!(v)),
+        ),
+        "bbasis_vector" => geo(
+            dxf_math::bspline::bspline_basis_vector(
+                num(&a[0]), a[1].as_i64().expect("count"), a[2].as_i64().expect("degree"), &nums(&a[3]),
+            )
+            .map(|v| json!(v)),
+        ),
+        "basis" => geo((|| {
+            let s = &a[0];
+            let weights = if s[3].is_null() { None } else { Some(nums(&s[3])) };
+            let b = dxf_math::bspline::Basis::new(
+                nums(&s[0]), s[1].as_i64().expect("order"), s[2].as_i64().expect("count"), weights,
+            )?;
+            Ok(match a[1].as_str().expect("query") {
+                "props" => json!([b.degree(), b.order(), b.max_t()?, b.knots(), b.weights(), b.is_rational()]),
+                "find_span" => json!(b.find_span(num(&a[2]))?),
+                "basis_funcs" => json!(b.basis_funcs(a[2].as_i64().expect("span"), num(&a[3]))?),
+                "basis_vector" => json!(b.basis_vector(num(&a[2]))?),
+                "derivatives" => json!(b.basis_funcs_derivatives(a[2].as_i64().expect("span"), num(&a[3]), a[4].as_i64().expect("n"))?),
+                q => panic!("basis query {q}"),
+            })
+        })()),
+        "evals" => geo((|| {
+            let s = &a[0];
+            let weights = if s[3].is_null() { None } else { Some(nums(&s[3])) };
+            let b = dxf_math::bspline::Basis::new(
+                nums(&s[0]), s[1].as_i64().expect("order"), s[2].as_i64().expect("count"), weights,
+            )?;
+            let e = dxf_math::bspline::Evaluator::new(b, vecs(&a[1]));
+            Ok(match a[2].as_str().expect("query") {
+                "point" => v3j(e.point(num(&a[3]))?),
+                "derivative" => Value::Array(
+                    e.derivative(num(&a[3][0]), a[3][1].as_i64().expect("n"))?.into_iter().map(v3j).collect(),
+                ),
+                q => panic!("evals query {q}"),
+            })
+        })()),
         "perlin2" => json!(dxf_math::perlin::snoise2(num(&a[0]), num(&a[1]))),
         "perlin3" => json!(dxf_math::perlin::snoise3(num(&a[0]), num(&a[1]), num(&a[2]))),
         "wcs" => geo((|| {

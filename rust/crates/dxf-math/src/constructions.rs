@@ -18,6 +18,8 @@ pub enum GeoError {
     Recursion,
     Type,
     Index,
+    DxfValue,
+    Assertion,
 }
 
 impl GeoError {
@@ -30,6 +32,8 @@ impl GeoError {
             GeoError::Recursion => "RecursionError",
             GeoError::Type => "TypeError",
             GeoError::Index => "IndexError",
+            GeoError::DxfValue => "DXFValueError",
+            GeoError::Assertion => "AssertionError",
         }
     }
 }
