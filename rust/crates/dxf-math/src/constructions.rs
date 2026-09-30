@@ -20,6 +20,7 @@ pub enum GeoError {
     Index,
     DxfValue,
     Assertion,
+    Unsupported,
 }
 
 impl GeoError {
@@ -34,6 +35,7 @@ impl GeoError {
             GeoError::Index => "IndexError",
             GeoError::DxfValue => "DXFValueError",
             GeoError::Assertion => "AssertionError",
+            GeoError::Unsupported => "Unsupported",
         }
     }
 }
@@ -42,6 +44,20 @@ const ABS_TOL: f64 = 1e-12;
 
 /// `math.hypot(x, y)` of CPython >= 3.10: (nearly) correctly rounded, unlike
 /// libm `hypot`. Uses an fma two-product residual and one Newton correction.
+/// CPython 3.12+ `sum()` on floats: Neumaier-compensated summation
+/// (gh-100425 made `sum` exact-ish). Bit-identical to `math.fsum` on the
+/// probed inputs; naive left-to-right `+` differs by 1 ulp.
+pub fn py_sum(v: &[f64]) -> f64 {
+    let mut sum = 0.0;
+    let mut comp = 0.0;
+    for &x in v {
+        let t = sum + x;
+        comp += if sum.abs() >= x.abs() { (sum - t) + x } else { (x - t) + sum };
+        sum = t;
+    }
+    sum + comp
+}
+
 pub fn py_hypot(x: f64, y: f64) -> f64 {
     let (ax, ay) = (x.abs(), y.abs());
     if !ax.is_finite() || !ay.is_finite() {

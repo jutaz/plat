@@ -429,16 +429,9 @@ pub fn bspline_basis_vector(
 }
 
 /// Neumaier-compensated summation replicating the oracle's `sum()` on
-/// the weighting products bit-for-bit.
+/// the weighting products bit-for-bit (shared as `py_sum`).
 fn fsum(v: &[f64]) -> f64 {
-    let mut sum = 0.0;
-    let mut comp = 0.0;
-    for &x in v {
-        let t = sum + x;
-        comp += if sum.abs() >= x.abs() { (sum - t) + x } else { (x - t) + sum };
-        sum = t;
-    }
-    sum + comp
+    crate::constructions::py_sum(v)
 }
 
 /// Mirrors `_bspline.Evaluator` over explicit control points.
@@ -1036,4 +1029,182 @@ pub fn rational_bspline_from_ellipse(
         Some(knots),
         Some(weights),
     )
+}
+
+/// Mirrors `knots_from_parametrization`.
+pub fn knots_from_parametrization(
+    n: i64,
+    p: i64,
+    t: &[f64],
+    method: &str,
+    constrained: bool,
+) -> Result<Vec<f64>, GeoError> {
+    let order = p + 1;
+    if order > n + 1 {
+        return Err(GeoError::DxfValue);
+    }
+    // Oracle: `t[0]` / `t[-1]` IndexError on empty; `!= 0.0` ValueError;
+    // `not isclose(t[-1], 1.0)` ValueError.
+    let first = t.first().copied().ok_or(GeoError::Index)?;
+    let last = t.last().copied().ok_or(GeoError::Index)?;
+    if first != 0.0 || !crate::ocs::py_isclose(last, 1.0, 0.0) {
+        return Err(GeoError::Value);
+    }
+    match method {
+        "average" => Ok(if constrained {
+            averaged_knots_constrained(n, p, t)?
+        } else {
+            averaged_knots_unconstrained(n, p, t)?
+        }),
+        "natural" => Ok(if constrained {
+            natural_knots_constrained(n, p, t)?
+        } else {
+            natural_knots_unconstrained(n, p, t)?
+        }),
+        _ => Err(GeoError::Value),
+    }
+}
+
+fn check_t(t: &[f64]) -> Result<(), GeoError> {
+    // Oracle: `assert t[0] == 0.0` (AssertionError) + isclose on the end.
+    if t.first().copied().ok_or(GeoError::Index)? != 0.0 {
+        return Err(GeoError::Assertion);
+    }
+    if !crate::ocs::py_isclose(t.last().copied().ok_or(GeoError::Index)?, 1.0, 0.0) {
+        return Err(GeoError::Assertion);
+    }
+    Ok(())
+}
+
+/// Mirrors `averaged_knots_unconstrained`.
+pub fn averaged_knots_unconstrained(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64>, GeoError> {
+    check_t(t)?;
+    let mut knots = vec![0.0; (p + 1).max(0) as usize];
+    for j in 1..(n - p + 1) {
+        // Oracle: `sum(t[j:j+p]) / p` — Python slicing CLAMPS (short
+        // slices just average fewer elements); bare `/` raises on p == 0.
+        let (mut lo, mut hi) = (j, j + p);
+        if lo < 0 {
+            lo += t.len() as i64;
+        }
+        if hi < 0 {
+            hi += t.len() as i64;
+        }
+        lo = lo.max(0).min(t.len() as i64);
+        hi = hi.max(0).min(t.len() as i64);
+        let mut s = 0.0;
+        if lo <= hi {
+            for v in &t[lo as usize..hi as usize] {
+                s += v;
+            }
+        }
+        if p == 0 {
+            return Err(GeoError::ZeroDivision);
+        }
+        let avg = s / p as f64;
+        if avg > 1.0 {
+            return Err(GeoError::Value);
+        }
+        knots.push(avg);
+    }
+    knots.extend(vec![1.0; (p + 1).max(0) as usize]);
+    Ok(knots)
+}
+
+/// Mirrors `averaged_knots_constrained`.
+pub fn averaged_knots_constrained(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64>, GeoError> {
+    check_t(t)?;
+    let mut knots = vec![0.0; (p + 1).max(0) as usize];
+    for j in 0..(n - p) {
+        // Oracle: `sum(t[j:j+p-1]) / p` with clamping slice semantics.
+        let (mut lo, mut hi) = (j, j + p - 1);
+        if lo < 0 {
+            lo += t.len() as i64;
+        }
+        if hi < 0 {
+            hi += t.len() as i64;
+        }
+        lo = lo.max(0).min(t.len() as i64);
+        hi = hi.max(0).min(t.len() as i64);
+        let mut s = 0.0;
+        if lo <= hi {
+            for v in &t[lo as usize..hi as usize] {
+                s += v;
+            }
+        }
+        if p == 0 {
+            return Err(GeoError::ZeroDivision);
+        }
+        knots.push(s / p as f64);
+    }
+    knots.extend(vec![1.0; (p + 1).max(0) as usize]);
+    Ok(knots)
+}
+
+/// Mirrors `natural_knots_unconstrained`.
+pub fn natural_knots_unconstrained(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64>, GeoError> {
+    check_t(t)?;
+    let mut knots = vec![0.0; (p + 1).max(0) as usize];
+    let (mut lo, mut hi) = (2i64, n - p + 2);
+    if lo < 0 {
+        lo += t.len() as i64;
+    }
+    if hi < 0 {
+        hi += t.len() as i64;
+    }
+    lo = lo.max(0).min(t.len() as i64);
+    hi = hi.max(0).min(t.len() as i64);
+    if lo <= hi {
+        knots.extend_from_slice(&t[lo as usize..hi as usize]);
+    }
+    knots.extend(vec![1.0; (p + 1).max(0) as usize]);
+    Ok(knots)
+}
+
+/// Mirrors `natural_knots_constrained`.
+pub fn natural_knots_constrained(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64>, GeoError> {
+    check_t(t)?;
+    let mut knots = vec![0.0; (p + 1).max(0) as usize];
+    let (mut lo, mut hi) = (1i64, n - p + 1);
+    if lo < 0 {
+        lo += t.len() as i64;
+    }
+    if hi < 0 {
+        hi += t.len() as i64;
+    }
+    lo = lo.max(0).min(t.len() as i64);
+    hi = hi.max(0).min(t.len() as i64);
+    if lo <= hi {
+        knots.extend_from_slice(&t[lo as usize..hi as usize]);
+    }
+    knots.extend(vec![1.0; (p + 1).max(0) as usize]);
+    Ok(knots)
+}
+
+/// Mirrors `double_knots`.
+pub fn double_knots(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64>, GeoError> {
+    check_t(t)?;
+    let mut u = vec![0.0; (p + 1).max(0) as usize];
+    let mut prev_t = 0.0;
+    let mut u1 = vec![];
+    for &t1 in &t[1..t.len().saturating_sub(1)] {
+        if p == 2 {
+            u1.push((prev_t + t1) / 2.0);
+            u1.push(t1);
+        } else if prev_t == 0.0 {
+            u1.push(t1 / 2.0);
+        } else {
+            u1.push((2.0 * prev_t + t1) / 3.0);
+            u1.push((prev_t + 2.0 * t1) / 3.0);
+        }
+        prev_t = t1;
+    }
+    // Oracle: `u1[: n*2 - p]` (negative clamps to empty).
+    let take = (n * 2 - p).max(0) as usize;
+    u.extend(u1.into_iter().take(take));
+    // Oracle: `(t[-2] + 1.0) / 2.0` — IndexError on short t.
+    let t2 = t[t.len().checked_sub(2).ok_or(GeoError::Index)?];
+    u.push((t2 + 1.0) / 2.0);
+    u.extend(vec![1.0; (p + 1).max(0) as usize]);
+    Ok(u)
 }

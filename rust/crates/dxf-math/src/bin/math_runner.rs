@@ -588,6 +588,69 @@ fn run(case: &Value) -> Value {
         "circle" => run_circle(a),
         "box" => run_box(a),
         "bbox" => run_bbox(a),
+        "tvector" => geo((|| {
+            let pts = vecs(&a[1]);
+            Ok(match a[0].as_str().expect("method") {
+                "uniform" => json!(dxf_math::parametrize::uniform_t_vector(pts.len() as i64)?),
+                "distance" => json!(dxf_math::parametrize::distance_t_vector(&pts)),
+                "centripetal" => json!(dxf_math::parametrize::centripetal_t_vector(&pts)),
+                "arc" => json!(dxf_math::parametrize::arc_t_vector(&pts)),
+                "chord_length" => json!(dxf_math::parametrize::chord_length(&pts)),
+                "arc_distances" => json!(dxf_math::parametrize::arc_distances(&pts)),
+                "linear_distances" => json!(dxf_math::parametrize::linear_distances(&pts)),
+                "create" => json!(dxf_math::parametrize::create_t_vector(&pts, a[2].as_str().expect("kind"))?),
+                q => panic!("tvector query {q}"),
+            })
+        })()),
+        "tangents" => geo((|| {
+            let pts = vecs(&a[1]);
+            Ok(match a[0].as_str().expect("method") {
+                "estimate" => Value::Array(
+                    dxf_math::parametrize::estimate_tangents(&pts, a[2].as_str().expect("kind"), flag(a.get(3), true))?
+                        .into_iter().map(v3j).collect(),
+                ),
+                "t3" => Value::Array(
+                    dxf_math::parametrize::tangents_3_point(&pts, a[2].as_str().expect("kind"), flag(a.get(3), true))?
+                        .into_iter().map(v3j).collect(),
+                ),
+                "t5" => Value::Array(
+                    dxf_math::parametrize::tangents_5_point(&pts, flag(a.get(2), true))?.into_iter().map(v3j).collect(),
+                ),
+                "diff" => Value::Array(
+                    dxf_math::parametrize::finite_differences(&pts, flag(a.get(2), true))?.into_iter().map(v3j).collect(),
+                ),
+                "endmag" => {
+                    let (s, e) = dxf_math::parametrize::estimate_end_tangent_magnitude(&pts, a[2].as_str().expect("kind"))?;
+                    json!([s, e])
+                }
+                q => panic!("tangents query {q}"),
+            })
+        })()),
+        "knotgen" => geo((|| {
+            let t = nums(&a[2]);
+            Ok(match a[0].as_str().expect("method") {
+                "from_param" => json!(dxf_math::bspline::knots_from_parametrization(
+                    a[1].as_i64().expect("n"), a[3].as_i64().expect("p"), &t,
+                    a[4].as_str().expect("kind"), flag(a.get(5), false),
+                )?),
+                "avg" => json!(dxf_math::bspline::averaged_knots_unconstrained(
+                    a[1].as_i64().expect("n"), a[3].as_i64().expect("p"), &t,
+                )?),
+                "avg_c" => json!(dxf_math::bspline::averaged_knots_constrained(
+                    a[1].as_i64().expect("n"), a[3].as_i64().expect("p"), &t,
+                )?),
+                "nat" => json!(dxf_math::bspline::natural_knots_unconstrained(
+                    a[1].as_i64().expect("n"), a[3].as_i64().expect("p"), &t,
+                )?),
+                "nat_c" => json!(dxf_math::bspline::natural_knots_constrained(
+                    a[1].as_i64().expect("n"), a[3].as_i64().expect("p"), &t,
+                )?),
+                "double" => json!(dxf_math::bspline::double_knots(
+                    a[1].as_i64().expect("n"), a[3].as_i64().expect("p"), &t,
+                )?),
+                q => panic!("knotgen query {q}"),
+            })
+        })()),
         "linalg_gauss_vector" => geo(
             dxf_math::linalg::gauss_vector_solver(&mats(&a[0]), &nums(&a[1])).map(|v| json!(v)),
         ),
