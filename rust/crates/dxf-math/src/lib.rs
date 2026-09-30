@@ -9,6 +9,7 @@ pub mod constructions;
 pub mod ellipse;
 pub mod euler;
 pub mod gbezier;
+pub mod perlin;
 pub mod mat4;
 pub mod ocs;
 pub mod vec2;

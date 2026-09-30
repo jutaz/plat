@@ -571,6 +571,8 @@ fn run(case: &Value) -> Value {
         "circle" => run_circle(a),
         "box" => run_box(a),
         "bbox" => run_bbox(a),
+        "perlin2" => json!(dxf_math::perlin::snoise2(num(&a[0]), num(&a[1]))),
+        "perlin3" => json!(dxf_math::perlin::snoise3(num(&a[0]), num(&a[1]), num(&a[2]))),
         "wcs" => geo((|| {
             let m = dxf_math::Matrix44::from_slice(&nums(&a[0])).map_err(|_| GeoError::Value)?;
             let t = dxf_math::ocs::WcsTransform::new(&m);
