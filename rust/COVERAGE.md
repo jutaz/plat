@@ -17,6 +17,34 @@ Whole-file load and write are in place; the math, tools, render and addon
 layers are mostly not ported. The counts below are from
 `find tests/<dir> -name 'test_*.py'`.
 
+## Status update (commit 6e3489420, gate 1909 passed + cargo clean)
+
+The status columns in the tables below pre-date several waves and are STALE.
+The goal is still **not reached**. Added since those tables were written:
+crates `dxf-edgeminer`, `dxf-acis` (SAT/SAB/entities/mesh/cache), `dxf-shapes`,
+`dxf-path`, `dxf-render` (forms, mesh builders, menger/sierpinski), `dxf-addons`
+(binpacking, genetic, pycsg, hpgl2 PE, drawing layout), `dxf-backends`
+(hpgl2/json/svg/plotter, crc), `dxf-lldxf`, `dxf-fonts` (SHX/SHP, LFF),
+`dxf-select` (select, zoom, edgesmith subset), `dxf-addons2` (acadctb, drawing
+properties pure part); in `dxf-doc`: `Drawing::new`, layout core, query/groupby,
+virtual layout, auditor subset, blkrefs, layer rename, xref (conflict + blocks);
+in `dxf-entity`: entity ops, extents/disassemble/make_path, transform/explode.
+
+Known non-portable (evidence in parity-test docstrings): TrueType metrics
+(fontTools, 515a, TTF part of 523), matplotlib/Qt path tools (708c/708d),
+CPython hash-seed ordering, Python object identity, numpy `Matrix`/`NumpySolver`.
+
+Still open (uncovered or partial; no gap is yet documented as justified):
+- test_07: 704/704a/712 dimension rendering, 713/714 mleader builder/render,
+  715 hatching, 701 block creation, layout `render_*` parts of 703/707.
+- test_08: 800, 802, 803, 804, 811a/b/c, 812, 813, 814, 815, 818 meshex,
+  820 openscad, 807 loader, 810 RenderContext part, 823 `Page.from_dxf_layout`.
+- test_04: 425, 429 xclip, 403/404b/409/411/413/415/422/426 collection APIs.
+- test_02: 215 (angular/radial/ordinate dims), 216/217 dimension render, 229a/b,
+  230a/b, 232a/b/d/e, 236, 237, 243, 247, 248 columns.
+- test_00/01/05/06/10: 041 group_tags, 056, 141, 142, 114, 138, 508 read_zip,
+  518, 658, 666, xref (535 beyond blocks), issues 557/574/589/873, 06 partials.
+
 ## Summary
 
 | Python suite | Modules | Rust parity status |
