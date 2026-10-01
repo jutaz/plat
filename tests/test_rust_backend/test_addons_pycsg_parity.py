@@ -2,9 +2,10 @@
 # License: MIT License
 """Parity: addons.pycsg against Rust (mirrors 805), driven by explicit polygons.
 
-`CSG(mesh)` / `CSG.mesh()` need render.MeshBuilder / render.forms (the upstream
-cube/sphere/cylinder/bolt tests): not ported; the same boolean operations are
-exercised on hand-built polygon lists instead. Polygons cross as [vertices, meshid].
+The upstream cube/sphere/cylinder/bolt tests (`CSG(mesh)`, `CSG.mesh()`) run as
+"csg_mesh" cases: a mesh-expression tree built with render.forms (dxf-render) and
+combined by CSG ops, compared as raw polygons plus the merged `CSG.mesh()` result.
+Other cases use hand-built polygon lists. Polygons cross as [vertices, meshid].
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ import math
 import random
 
 from ezdxf.addons.pycsg import CSG, BSPNode, Plane, Polygon, Vec3
+from ezdxf.render import forms
 
 from ._bridge import assert_parity
 
@@ -165,6 +167,85 @@ for _ in range(8):
         case(f"csg_{_op}", CUBE_A, cube(*_o, _s))
 
 
+# --- upstream 805 mesh tests via render.forms -------------------------------
+def X(op, *args):
+    return [op, *args]
+
+
+def tr(m, *t):
+    return X("translate", m, list(t) + [0.0] * (3 - len(t)))
+
+
+def sc(m, *s):
+    return X("scale", m, list(s))
+
+
+def csg(op, a, b):
+    return X(op, a, b)
+
+
+def case_mesh(expr):
+    case("csg_mesh", expr)
+
+
+_cube = X("cube", True)
+_cube2 = tr(X("cube", True), 0.5, 0.5)
+for _op in ("union", "subtract", "intersect"):
+    case_mesh(csg(_op, _cube, _cube2))  # test_cube_intersect/union/subtract
+    _sph = tr(X("sphere", 8, 4, 0.5), 0.5, 0.5, 0.5)
+    _cyl = X("cylinder_2p", 16, 0.3, [0, 0, 0], [1, 0, 0])
+    case_mesh(csg(_op, _sph, _cyl))  # test_sphere_cylinder_*
+case_mesh(_cube)
+case_mesh(X("cube", False))
+case_mesh(X("sphere", 8, 4, 0.5))
+case_mesh(X("cylinder_2p", 16, 0.3, [0, 0, 0], [1, 0, 0]))
+case_mesh(X("cone_2p", 16, 0.25, [-0.12, 0, 0], [0.1, 0, 0]))
+case_mesh(X("cone_2p", 0, 0.25, [-0.12, 0, 0], [0.1, 0, 0]))  # error path
+_shaft = X("cylinder_2p", 32, 0.1, [0, 0, 0], [1, 0, 0])
+_head = X("cone_2p", 16, 0.25, [-0.12, 0, 0], [0.1, 0, 0])
+_n1 = sc(tr(X("cube", True), -0.1, 0, 0), 0.02, 0.20, 0.02)
+_n2 = sc(tr(X("cube", True), -0.1, 0, 0), 0.02, 0.02, 0.20)
+case_mesh(csg("subtract", csg("subtract", csg("union", _shaft, _head), _n1), _n2))  # test_bolt
+
+_mrng = random.Random(8051)
+for _ in range(6):
+    _a = tr(X("sphere", _mrng.randint(3, 8), _mrng.randint(2, 5), _mrng.uniform(0.3, 1)), *[_mrng.uniform(-0.5, 0.5) for _ in range(3)])
+    _b = X("cylinder_2p", _mrng.randint(3, 12), _mrng.uniform(0.1, 0.6), [0, 0, 0], [_mrng.uniform(-1, 1), 1, 0.2])
+    case_mesh(csg(_mrng.choice(["union", "subtract", "intersect"]), _a, _b))
+
+
+def mesh_expected(e):
+    op = e[0]
+    if op == "cube":
+        return forms.cube(e[1])
+    if op == "sphere":
+        return forms.sphere(count=e[1], stacks=e[2], radius=e[3])
+    if op == "cylinder_2p":
+        return forms.cylinder_2p(count=e[1], radius=e[2], base_center=e[3], top_center=e[4])
+    if op == "cone_2p":
+        return forms.cone_2p(count=e[1], radius=e[2], base_center=e[3], apex=e[4])
+    if op == "translate":
+        return mesh_expected(e[1]).translate(*e[2])
+    if op == "scale":
+        return mesh_expected(e[1]).scale(*e[2])
+    x, y = csg_expected(e[1]), csg_expected(e[2])
+    return {"union": x.union, "subtract": x.subtract, "intersect": x.intersect}[op](y)
+
+
+def csg_expected(e):
+    m = mesh_expected(e)
+    return m if isinstance(m, CSG) else CSG(mesh=m)
+
+
+def csg_mesh_expected(e):
+    try:
+        c = csg_expected(e)
+    except (ValueError, ZeroDivisionError, TypeError, IndexError, AssertionError) as ex:
+        return {"error": type(ex).__name__}
+    mesh = c.mesh()
+    return {"polygons": psj(c.polygons), "mesh": {"vertices": [vj(v) for v in mesh.vertices], "faces": [list(f) for f in mesh.faces]}}
+
+
 # --- oracle driver -----------------------------------------------------------
 def V(p) -> Vec3:
     return Vec3(*p)
@@ -200,6 +281,8 @@ def tj(n: BSPNode | None):
 def python_expected(c: dict):
     name, a = c["fn"], c["args"]
     try:
+        if name == "csg_mesh":
+            return csg_mesh_expected(a[0])
         if name == "polygon":
             return pj(Polygon([V(v) for v in a[0]], meshid=a[1]))
         if name == "plane_from_points":

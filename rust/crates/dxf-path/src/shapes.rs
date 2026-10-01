@@ -1,4 +1,4 @@
-//! Port of `ezdxf.path.shapes` (without the `forms` based ngon/star/gear)
+//! Port of `ezdxf.path.shapes`
 //! and `converter.from_vertices`.
 
 use crate::*;
@@ -150,6 +150,39 @@ pub fn helix(radius: f64, pitch: f64, turns: f64, ccw: bool, segments: i64) -> R
     Ok(path)
 }
 
+fn render_err(e: dxf_render::forms::Err) -> PyErr {
+    e
+}
+
+fn from_forms(vertices: Vec<Vec3>, transform: Option<&Matrix44>) -> Path {
+    let vertices: Vec<Vec3> = match transform {
+        None => vertices,
+        Some(m) => vertices
+            .iter()
+            .map(|v| {
+                let [x, y, z] = m.transform(v.x, v.y, v.z);
+                Vec3::from_xyz(x, y, z)
+            })
+            .collect(),
+    };
+    from_vertices(&vertices, true)
+}
+
+pub fn ngon(count: i64, length: Option<f64>, radius: f64, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
+    let v = dxf_render::forms::ngon(count, length, Some(radius), 0.0, 0.0, false).map_err(render_err)?;
+    Ok(from_forms(v, transform))
+}
+
+pub fn star(count: i64, r1: f64, r2: f64, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
+    let v = dxf_render::forms::star(count, r1, r2, 0.0, 0.0, false).map_err(render_err)?;
+    Ok(from_forms(v, transform))
+}
+
+pub fn gear(count: i64, top: f64, bottom: f64, height: f64, outside: f64, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
+    let v = dxf_render::forms::gear(count, top, bottom, height, outside, 0.0, false).map_err(render_err)?;
+    Ok(from_forms(v, transform))
+}
+
 fn mat_from_json(v: &Value) -> Option<Matrix44> {
     let a = v.as_array()?;
     let vals: Vec<f64> = a.iter().map(|x| x.as_f64().unwrap()).collect();
@@ -175,6 +208,9 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
         }
         "basic_transformation" => Ok(mat_to_json(&basic_transformation(vec_from_json(&a[0]), vec_from_json(&a[1]), f(2)))),
         "rect" => rect(f(0), f(1), mat_from_json(&a[2]).as_ref()).map(|p| path_to_json(&p)),
+        "ngon" => ngon(n(0), a[1].as_f64(), f(2), mat_from_json(&a[3]).as_ref()).map(|p| path_to_json(&p)),
+        "star" => star(n(0), f(1), f(2), mat_from_json(&a[3]).as_ref()).map(|p| path_to_json(&p)),
+        "gear" => gear(n(0), f(1), f(2), f(3), f(4), mat_from_json(&a[5]).as_ref()).map(|p| path_to_json(&p)),
         "helix" => helix(f(0), f(1), f(2), a[3].as_bool().unwrap(), n(4)).map(|p| path_to_json(&p)),
         _ => return None,
     })

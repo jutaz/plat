@@ -689,9 +689,66 @@ fn csg_run(name: &str, a: &[Value]) -> PyResult<Value> {
     }
 }
 
+fn mesh_build(e: &Value) -> Result<dxf_render::mesh::MeshBuilder, &'static str> {
+    use dxf_render::forms;
+    let n = |i: usize| e[i].as_i64().expect("int");
+    let x = |i: usize| num(&e[i]);
+    match e[0].as_str().expect("op") {
+        "cube" => Ok(forms::cube(e[1].as_bool().unwrap())),
+        "sphere" => forms::sphere(n(1), n(2), x(3), true),
+        "cylinder_2p" => forms::cylinder_2p(n(1), x(2), v3(&e[3]), v3(&e[4]), true),
+        "cone_2p" => forms::cone_2p(n(1), x(2), v3(&e[3]), v3(&e[4]), true),
+        "translate" => {
+            let mut m = mesh_build(&e[1])?;
+            m.translate(v3(&e[2]));
+            Ok(m)
+        }
+        "scale" => {
+            let mut m = mesh_build(&e[1])?;
+            let s = v3(&e[2]);
+            m.scale(s.x, s.y, s.z);
+            Ok(m)
+        }
+        other => panic!("mesh {other}"),
+    }
+}
+
+fn mesh_expr(e: &Value) -> Result<Vec<Polygon>, &'static str> {
+    let op = e[0].as_str().expect("op");
+    let cop = match op {
+        "union" => CsgOp::Union,
+        "subtract" => CsgOp::Subtract,
+        "intersect" => CsgOp::Intersect,
+        _ => {
+            let mut m = mesh_build(e)?.copy_plain();
+            m.normalize_faces();
+            return m.faces_as_vertices()?.into_iter().map(|f| Polygon::new(f, 0).map_err(|e| e.name())).collect();
+        }
+    };
+    let (a, b) = (mesh_expr(&e[1])?, mesh_expr(&e[2])?);
+    pycsg::csg_op(cop, &a, &b).map_err(|e| e.name())
+}
+
+fn csg_mesh(e: &Value) -> Value {
+    match mesh_expr(e) {
+        Err(err) => json!({"error": err}),
+        Ok(polys) => {
+            let mut m = dxf_render::mesh::MeshBuilder::new(dxf_render::mesh::Kind::Merger, 6);
+            for p in polys.iter().filter(|p| p.meshid == 0) {
+                m.add_face(&p.vertices);
+            }
+            json!({
+                "polygons": polys_json(&polys),
+                "mesh": {"vertices": m.vertices.iter().map(|v| v3j(*v)).collect::<Vec<_>>(), "faces": m.faces},
+            })
+        }
+    }
+}
+
 fn run(c: &Value) -> Value {
     let fn_ = c["fn"].as_str().expect("fn");
     match fn_ {
+        "csg_mesh" => csg_mesh(&c["args"][0]),
         f if f == "polygon" || f == "plane_from_points" || f == "split" || f.starts_with("bsp_") || f == "bsp" || f.starts_with("csg_") => {
             csg_run(f, c["args"].as_array().expect("args")).unwrap_or_else(jerr)
         }

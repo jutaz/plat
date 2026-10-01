@@ -249,6 +249,18 @@ pub fn add(db: &mut EntityDb, version: &str, layout: Id, op: &str, args: &Args, 
             put(&mut attribs, "end_angle", PyVal::Float(end));
             new_entity(db, layout, "ARC", &attribs)
         }
+        "add_attdef" => {
+            put(&mut attribs, "tag", PyVal::Str(args.get(0)?.py_str()));
+            put(&mut attribs, "insert", floats(args.opt(1).map_or(Ok([0.0; 3]), vec3)?));
+            put(&mut attribs, "text", PyVal::Str(args.opt(2).map_or(String::new(), PyVal::py_str)));
+            if let Some(height) = &args.height {
+                put(&mut attribs, "height", PyVal::Float(py_float(height)?));
+            }
+            if let Some(rotation) = &args.rotation {
+                put(&mut attribs, "rotation", PyVal::Float(py_float(rotation)?));
+            }
+            new_entity(db, layout, "ATTDEF", &attribs)
+        }
         "add_ellipse" => add_ellipse(db, layout, version, args, &attribs),
         "add_solid" => add_quadrilateral(db, layout, "SOLID", args.get(0)?, &attribs),
         "add_trace" => add_quadrilateral(db, layout, "TRACE", args.get(0)?, &attribs),

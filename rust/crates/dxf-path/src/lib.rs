@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 
 pub mod nesting;
 pub mod shapes;
+pub mod spline;
 pub mod tools;
 
 /// Python exception class name, as compared across the bridge.

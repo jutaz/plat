@@ -3,7 +3,7 @@
 use dxf_math::Vec3;
 use dxf_math::Matrix44;
 use dxf_math::ucs::Ucs;
-use dxf_render::forms;
+use dxf_render::{forms, menger};
 use dxf_render::mesh::{self, Face, Kind, MeshBuilder};
 use serde_json::{json, Value};
 use std::fs;
@@ -45,6 +45,10 @@ fn jvs(vs: &[Vec3]) -> Value {
 
 fn jmesh(m: &MeshBuilder) -> Value {
     json!({"vertices": jvs(&m.vertices), "faces": m.faces})
+}
+
+fn jdefs(d: &[(Vec3, f64)]) -> Value {
+    Value::Array(d.iter().map(|(l, n)| json!([jv(l), n])).collect())
 }
 
 fn jprofiles(ps: &[Vec<Vec3>]) -> Value {
@@ -311,6 +315,28 @@ fn run_inner(fn_: &str, a: &[Value]) -> R {
         "sweep_profile" => forms::sweep_profile(&pvs(&a[0]), &pvs(&a[1])).map(|p| jprofiles(&p)),
         "debug_sweep_profiles" => forms::debug_sweep_profiles(&pvs(&a[0]), &pvs(&a[1]), b(&a[2])).map(|p| jprofiles(&p)),
         "sweep" => forms::sweep(&pvs(&a[0]), &pvs(&a[1]), b(&a[2]), b(&a[3]), b(&a[4])).map(|m| jmesh(&m)),
+        "menger" => (|| {
+            let defs = menger::menger_sponge(pv(&a[0]), f(&a[1]), i(&a[2]), i(&a[3]))?;
+            let cubes = menger::menger_cubes(&defs)?;
+            Ok(json!({
+                "defs": jdefs(&defs),
+                "vertices": menger::menger_vertices(&defs).iter().map(|v| jvs(v)).collect::<Vec<_>>(),
+                "cubes": cubes.iter().map(jmesh).collect::<Vec<_>>(),
+                "mesh": jmesh(&menger::menger_mesh(&defs)?),
+            }))
+        })(),
+        "sierpinski" => (|| {
+            let sides = i(&a[3]);
+            let defs = menger::sierpinski_pyramid(pv(&a[0]), f(&a[1]), i(&a[2]), sides)?;
+            let pyramids = menger::sierpinski_pyramids(&defs, sides)?;
+            Ok(json!({
+                "defs": jdefs(&defs),
+                "vertices": menger::sierpinski_vertices(&defs, sides)?.iter().map(|v| jvs(v)).collect::<Vec<_>>(),
+                "faces": menger::sierpinski_faces(sides)?,
+                "pyramids": pyramids.iter().map(jmesh).collect::<Vec<_>>(),
+                "mesh": jmesh(&menger::sierpinski_mesh(&defs, sides)?),
+            }))
+        })(),
         "connection_faces" => forms::connection_faces(&pvs(&a[0]), &pvs(&a[1]), b(&a[2]))
             .map(|fs| Value::Array(fs.iter().map(|f| jvs(f)).collect())),
         other => panic!("unknown fn {other}"),

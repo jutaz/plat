@@ -64,6 +64,7 @@ fn run(c: &Value) -> Value {
         "path" => script(&a[0], a[1].as_array().expect("ops")),
         other => nesting::run(other, a)
             .or_else(|| shapes::run(other, a))
+            .or_else(|| spline::run(other, a))
             .or_else(|| tools::run(other, a))
             .unwrap_or_else(|| panic!("unknown fn {other}")),
     };
