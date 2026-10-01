@@ -221,8 +221,11 @@ Not shown to be non-portable; it is queued behind the API.
   `dxf-tools` crate + `tools_runner` bridge, 504
   (`suppress_zeros`) and 542 (`take2`, `pairwise`; the
   `close=True` identical-object skip is pinned oracle-side as
-  non-portable); 42 modules (fonts, text layout, mtext parser, xref, zoom,
-  transparency, itertools, ...) are **not ported**.
+  non-portable); `test_binstream_parity` covers 510/511
+  (`ByteStream`/`BitStream` full reader surface via op scripts, string
+  codecs, DWG helpers, hex helpers; codec/error-name map in the test
+  docstring); 40 modules (fonts, text layout, mtext parser, xref, zoom,
+  ...) are **not ported**.
 - `test_07_render`, `test_08_addons`, `test_10_issues`: **not ported**.
 - `test_09_cython_acceleration`: the Rust backend is wired through the vec2/
   vec3 parity tests only.

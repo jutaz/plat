@@ -11,6 +11,26 @@ fn tool(r: Result<Value, ToolError>) -> Value {
     r.unwrap_or_else(|e| json!({"error": e.name()}))
 }
 
+fn err_stream(r: Result<Value, dxf_tools::binstream::StreamError>) -> Value {
+    r.unwrap_or_else(|e| json!({"error": e.name()}))
+}
+
+fn hex_bytes(v: &Value) -> Result<Vec<u8>, dxf_tools::binstream::StreamError> {
+    use dxf_tools::binstream::StreamError;
+    let s = v.as_str().expect("hex");
+    let clean: Vec<u8> = s.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if clean.len() % 2 != 0 {
+        return Err(StreamError::Value);
+    }
+    let mut out = vec![];
+    for pair in clean.chunks(2) {
+        let h = (pair[0] as char).to_digit(16).ok_or(StreamError::Value)?;
+        let l = (pair[1] as char).to_digit(16).ok_or(StreamError::Value)?;
+        out.push(((h << 4) | l) as u8);
+    }
+    Ok(out)
+}
+
 fn num(v: &Value) -> f64 {
     v.as_f64().expect("number")
 }
@@ -145,6 +165,144 @@ fn run(c: &Value) -> Value {
             a[2].as_bool().unwrap_or(false),
             a[3].as_bool().unwrap_or(true),
         ).map(Value::String)),
+        "bytestream" => err_stream((|| {
+            use dxf_tools::binstream::{ByteStream, StructValue};
+            let data = hex_bytes(&a[0])?;
+            let mut bs = ByteStream::new(data, a[1].as_u64().expect("align") as usize);
+            let mut out = vec![];
+            for op in a[2].as_array().expect("ops") {
+                let name = op[0].as_str().expect("op");
+                out.push(match name {
+                    "struct" => Value::Array(
+                        bs.read_struct(op[1].as_str().expect("fmt"))?
+                            .into_iter()
+                            .map(|v| match v {
+                                StructValue::Int(i) => json!(i),
+                                StructValue::Float(f) => json!(f),
+                                StructValue::Bool(b) => json!(b),
+                            })
+                            .collect(),
+                    ),
+                    "float" => json!(bs.read_struct("<d")?[0].as_f64()),
+                    "long" => json!(bs.read_struct("<L")?[0].as_i64()),
+                    "slong" => json!(bs.read_struct("<l")?[0].as_i64()),
+                    "vertex" => Value::Array(
+                        bs.read_struct("<3d")?.into_iter().map(|v| json!(v.as_f64())).collect(),
+                    ),
+                    "pstr" => json!(bs.read_padded_string(op[1].as_str().unwrap_or("utf_8"))?),
+                    "pustr" => json!(bs.read_padded_unicode_string()?),
+                    "index" => json!(bs.index),
+                    "has_data" => json!(bs.has_data()),
+                    "alignidx" => json!(bs.align_index(op[1].as_u64().expect("i") as usize)),
+                    q => panic!("bytestream op {q}"),
+                });
+            }
+            Ok(Value::Array(vec![Value::Array(out), json!(bs.index)]))
+        })()),
+        "bitstream" => err_stream((|| {
+            use dxf_tools::binstream::{BitStream, CmEnc, CodeValue};
+            let data = hex_bytes(&a[0])?;
+            let mut bs = BitStream::new(data, a[1].as_str().unwrap_or("AC1015"), a[2].as_str().unwrap_or("cp1252"));
+            let mut out = vec![];
+            for op in a[3].as_array().expect("ops") {
+                let name = op[0].as_str().expect("op");
+                let arg = op.get(1);
+                let iarg = || arg.map(|v| v.as_i64().expect("int")).unwrap_or(0);
+                out.push(match name {
+                    "bit" => json!(bs.read_bit()?),
+                    "bits" => json!(bs.read_bits(iarg())?),
+                    "ubyte" => json!(bs.read_unsigned_byte()?),
+                    "sbyte" => json!(bs.read_signed_byte()?),
+                    "ushort" => json!(bs.read_unsigned_short()?),
+                    "sshort" => json!(bs.read_signed_short()?),
+                    "ulong" => json!(bs.read_unsigned_long()?),
+                    "slong" => json!(bs.read_signed_long()?),
+                    "float" => json!(bs.read_float()?),
+                    "bit3" => json!(bs.read_3_bits()?),
+                    "bitshort" => match arg.map(|v| v.as_i64().expect("n")) {
+                        // count == 1 returns a scalar like the oracle
+                        None => json!(bs.read_bit_short(1)?[0]),
+                        Some(n) => Value::Array(bs.read_bit_short(n)?.into_iter().map(|v| json!(v)).collect()),
+                    },
+                    "bitlong" => match arg.map(|v| v.as_i64().expect("n")) {
+                        None => json!(bs.read_bit_long(1)?[0]),
+                        Some(n) => Value::Array(bs.read_bit_long(n)?.into_iter().map(|v| json!(v)).collect()),
+                    },
+                    "bitlonglong" => json!(bs.read_bit_long_long()?),
+                    "rawdouble" => json!(bs.read_raw_double(1)?[0]),
+                    "rawdoubles" => Value::Array(bs.read_raw_double(iarg())?.into_iter().map(|v| json!(v)).collect()),
+                    "bitdouble" => json!(bs.read_bit_double(1)?[0]),
+                    "bitdoubles" => Value::Array(bs.read_bit_double(iarg())?.into_iter().map(|v| json!(v)).collect()),
+                    "bitdoubledef" => {
+                        let n = op[1].as_i64().expect("n");
+                        let v = bs.read_bit_double_default(n, op[2].as_f64().expect("default"))?;
+                        // count == 1 returns a scalar like the oracle
+                        if n == 1 {
+                            json!(v[0])
+                        } else {
+                            Value::Array(v.into_iter().map(|x| json!(x)).collect())
+                        }
+                    }
+                    "modchars_signed" => json!(bs.read_signed_modular_chars()?),
+                    "modchars_unsigned" => json!(bs.read_unsigned_modular_chars()?),
+                    "modshorts" => json!(bs.read_modular_shorts()?),
+                    "extrusion" => {
+                        let e = bs.read_bit_extrusion()?;
+                        json!([e[0], e[1], e[2]])
+                    }
+                    "thickness" => json!(bs.read_bit_thickness(op[1].as_str().unwrap_or("AC1015"))?),
+                    "cmcolor" => json!(bs.read_bit_short(1)?[0]),
+                    "cms" => {
+                        let (rgb, cn, bn) = bs.read_cm_color_cms()?;
+                        json!([rgb, cn, bn])
+                    }
+                    "enc" => match bs.read_cm_color_enc()? {
+                        CmEnc::Index(i) => json!(i),
+                        CmEnc::Full { rgb, handle, ttype, transparency } => json!([
+                            rgb.map(|v| json!(v)).unwrap_or(Value::Null),
+                            handle.map(|v| json!(v)).unwrap_or(Value::Null),
+                            ttype.map(|v| json!(v)).unwrap_or(Value::Null),
+                            transparency.map(|v| json!(v)).unwrap_or(Value::Null),
+                        ]),
+                    },
+                    "objtype" => json!(bs.read_object_type()?),
+                    "text" => json!(bs.read_text()?),
+                    "textu" => json!(bs.read_text_unicode()?),
+                    "textv" => json!(bs.read_text_variable()?),
+                    "handle" => json!(bs.read_handle(iarg())?),
+                    "hexhandle" => json!(format!("{:X}", bs.read_handle(iarg())?)),
+                    "aligned" => Value::Array(bs.read_aligned_bytes(iarg())?.into_iter().map(|v| json!(v)).collect()),
+                    "skip" => {
+                        bs.skip(iarg());
+                        Value::Null
+                    }
+                    "align" => {
+                        bs.align(iarg());
+                        Value::Null
+                    }
+                    "has_data" => json!(bs.has_data()),
+                    "code" => match bs.read_code(op[1].as_str().expect("code"))? {
+                        CodeValue::Int(i) => json!(i),
+                        CodeValue::Ints(v) => Value::Array(v.into_iter().map(|i| json!(i)).collect()),
+                        CodeValue::Floats(v) => Value::Array(v.into_iter().map(|f| json!(f)).collect()),
+                        CodeValue::Str(s) => json!(s),
+                    },
+                    q => panic!("bitstream op {q}"),
+                });
+            }
+            Ok(Value::Array(vec![Value::Array(out), json!(bs.bit_index)]))
+        })()),
+        "binhelpers" => err_stream((|| {
+            Ok(match a[0][0].as_str().expect("op") {
+                "unhex" => Value::Array(
+                    dxf_tools::binstream::hex_strings_to_bytes(
+                        &a[0][1].as_array().expect("hex").iter().map(|v| v.as_str().expect("s").to_string()).collect::<Vec<_>>(),
+                    )?.into_iter().map(|v| json!(v)).collect(),
+                ),
+                "hexstr" => json!(dxf_tools::binstream::bytes_to_hexstr(&hex_bytes(&a[0][1])?)),
+                q => panic!("binhelpers op {q}"),
+            })
+        })()),
         other => panic!("unknown fn {other}"),
     }
 }
