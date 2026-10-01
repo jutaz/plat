@@ -32,3 +32,9 @@ impl ToolError {
         }
     }
 }
+pub mod difftags;
+pub mod dwginfo;
+pub mod comments;
+pub mod revcloud;
+pub mod gfxattribs;
+pub mod version;

@@ -127,6 +127,7 @@ dependencies = [
 name = "dxf-tools"
 version = "0.1.0"
 dependencies = [
+ "dxf-codec",
  "dxf-math",
  "serde",
  "serde_json",
