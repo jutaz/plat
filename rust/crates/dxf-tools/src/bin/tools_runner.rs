@@ -583,6 +583,65 @@ fn run(c: &Value) -> Value {
             }
             Ok(Value::Array(out))
         })()),
+        "texthelp" => tool((|| {
+            use dxf_tools::texthelp;
+            Ok(match a[0].as_str().expect("op") {
+                "plain_text" => json!(texthelp::plain_text(a[1].as_str().expect("t"))),
+                "fast_plain" => {
+                    let lines = texthelp::fast_plain_mtext(
+                        a[1].as_str().expect("t"),
+                        a[2].as_bool().unwrap_or(false),
+                    );
+                    if a[2].as_bool().unwrap_or(false) {
+                        Value::Array(lines.into_iter().map(|s| json!(s)).collect())
+                    } else {
+                        json!(lines.join("\n"))
+                    }
+                }
+                "plain_mtext" => {
+                    let lines = texthelp::plain_mtext(
+                        a[1].as_str().expect("t"),
+                        a[2].as_bool().unwrap_or(false),
+                        a[3].as_u64().expect("tab") as usize,
+                    )?;
+                    if a[2].as_bool().unwrap_or(false) {
+                        Value::Array(lines.into_iter().map(|s| json!(s)).collect())
+                    } else {
+                        json!(lines.join("\n"))
+                    }
+                }
+                "split_chunks" => Value::Array(
+                    texthelp::split_mtext_string(
+                        a[1].as_str().expect("s"),
+                        a[2].as_u64().expect("size") as usize,
+                    ).into_iter().map(|s| json!(s)).collect(),
+                ),
+                "escape_endings" => json!(texthelp::escape_dxf_line_endings(a[1].as_str().expect("t"))),
+                "replace_nonprint" => json!(texthelp::replace_non_printable_characters(
+                    a[1].as_str().expect("t"),
+                    a.get(2).map(|v| v.as_str().expect("r")).unwrap_or("▯"),
+                )),
+                "is_nonprint" => json!(texthelp::is_non_printable_char(
+                    a[1].as_str().expect("c").chars().next().expect("char"),
+                )),
+                "rstrip0" => json!(match &a[1] {
+                    Value::Number(n) if n.as_i64().is_some() => texthelp::rstrip0_int(n.as_i64().unwrap()),
+                    Value::Number(n) => texthelp::rstrip0_float(n.as_f64().expect("f")),
+                    Value::String(s) => s.clone(),
+                    _ => panic!("rstrip0 arg"),
+                }),
+                "has_inline" => json!(texthelp::has_inline_formatting_codes(a[1].as_str().expect("t"))),
+                "upside" => json!(texthelp::is_upside_down_text_angle(num(&a[1]), num(&a[2]))),
+                "upright" => json!(texthelp::upright_text_angle(num(&a[1]), num(&a[2]))),
+                "scale_cmds" => json!(texthelp::scale_mtext_inline_commands(
+                    a[1].as_str().expect("c"),
+                    num(&a[2]),
+                )),
+                "valid_height" => json!(texthelp::valid_text_height(num(&a[1]), num(&a[2]))),
+                "leading" => json!(texthelp::leading(num(&a[1]), num(&a[2]))),
+                q => panic!("texthelp op {q}"),
+            })
+        })()),
         other => panic!("unknown fn {other}"),
     }
 }
