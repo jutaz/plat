@@ -4,6 +4,7 @@ use crate::construct::{intersection_ray_ray_3d, unit};
 use crate::construct2d::{MathError, P2};
 use crate::ocs::py_isclose;
 use crate::vec3::Vec3;
+use std::collections::HashSet;
 
 const PI2: f64 = std::f64::consts::FRAC_PI_2;
 
@@ -438,5 +439,87 @@ impl Barycentric {
 
     pub fn to_cartesian(&self, b: Vec3) -> Vec3 {
         self.a.mul(b.x).add(self.b.mul(b.y)).add(self.c.mul(b.z))
+    }
+}
+
+/// CPython `round(v, 6)`: format/parse is bit-identical (probed over
+/// 200k values plus halfway cases like 2.675 and 1.5e-6).
+fn round6(v: f64) -> f64 {
+    format!("{:.6}", v).parse().unwrap_or(v)
+}
+
+fn round6_bits(p: Vec3) -> [u64; 3] {
+    [round6(p.x).to_bits(), round6(p.y).to_bits(), round6(p.z).to_bits()]
+}
+
+/// Mirrors `any_vertex_inside_face` (first earcut triangle centroid).
+pub fn any_vertex_inside_face(vertices: &[Vec3]) -> Result<Vec3, MathError> {
+    let t = crate::earcut::earcut_3d(vertices, &[])?;
+    // Oracle `next(it)` raises StopIteration on an empty triangulation;
+    // that needs a degenerate-yet-normal-safe face, unreachable through
+    // the callers (safe_normal_vector fails first).
+    let tri = t.into_iter().next().ok_or(MathError::Value)?;
+    let mut s = Vec3::new();
+    for p in tri {
+        s = s.add(p);
+    }
+    Ok(s.div(3.0))
+}
+
+/// Mirrors `front_faces_intersect_face_normal` (unique-hit count).
+pub fn front_faces_intersect_face_normal(
+    faces: &[Vec<Vec3>],
+    face: &[Vec3],
+    abs_tol: f64,
+) -> Result<usize, MathError> {
+    let face_normal = safe_normal_vector(face)?;
+    let origin = any_vertex_inside_face(face)?;
+    let detector = Plane::new(face_normal, face_normal.dot(origin))?;
+    let mut hits: HashSet<[u64; 3]> = HashSet::new();
+    for f in faces {
+        if f.len() < 3 {
+            continue;
+        }
+        if !f.iter().any(|v| detector.signed_distance_to(*v) > abs_tol) {
+            continue;
+        }
+        if let Some(ip) = intersection_ray_polygon_3d(origin, face_normal, f, true, abs_tol)? {
+            if detector.signed_distance_to(ip) > abs_tol {
+                hits.insert(round6_bits(ip));
+            }
+        }
+    }
+    Ok(hits.len())
+}
+
+/// Mirrors `is_face_normal_pointing_outwards`.
+pub fn is_face_normal_pointing_outwards(
+    faces: &[Vec<Vec3>],
+    face: &[Vec3],
+    abs_tol: f64,
+) -> Result<bool, MathError> {
+    Ok(front_faces_intersect_face_normal(faces, face, abs_tol)? % 2 == 0)
+}
+
+#[cfg(test)]
+mod face_round_tests {
+    use super::round6;
+
+    #[test]
+    fn round6_matches_python_probes() {
+        for (v, w) in [
+            (2.675, 2.675),
+            (-2.675, -2.675),
+            (0.0000005, 0.0),
+            (0.0000015, 0.000002),
+            (123.4567895, 123.456789),
+            (1000000000000000.5, 1000000000000000.5),
+            (1.0, 1.0),
+            (-0.0, 0.0),
+        ] {
+            assert_eq!(round6(v), w, "v={v}");
+        }
+        assert!(round6(f64::INFINITY).is_infinite());
+        assert!(round6(f64::NAN).is_nan());
     }
 }

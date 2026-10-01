@@ -1431,6 +1431,22 @@ fn run(case: &Value) -> Value {
             }),
         ),
         "arc" => run_arc(a),
+        "face_normal" => checked((|| {
+            // Args: [faces, index, abs_tol, query].
+            let faces: Vec<Vec<Vec3>> = a[0]
+                .as_array()
+                .expect("faces")
+                .iter()
+                .map(|f| vecs(f))
+                .collect();
+            let face = &faces[a[1].as_i64().expect("index") as usize];
+            let tol = num(&a[2]);
+            Ok(match a[3].as_str().expect("query") {
+                "count" => json!(c3::front_faces_intersect_face_normal(&faces, face, tol)?),
+                "outwards" => json!(c3::is_face_normal_pointing_outwards(&faces, face, tol)?),
+                q => panic!("face_normal query {q}"),
+            })
+        })()),
         "earcut" => checked((|| {
             // Args: [exterior, holes, op]. 2D returns coordinate
             // triples in output order; 3D goes through the OCS.

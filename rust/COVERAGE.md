@@ -163,6 +163,14 @@ Not shown to be non-portable; it is queued behind the API.
   648/650 (ConstructionEllipse + module helpers; entity `transform` lane
   untouched) and 615 (`rytz_axis_construction`); `test_plane_parity`
   616/659/660 (Plane, split_polygon_by_plane, line/ray-polygon intersections);
+  `test_face_normal_parity` covers 661 (`front_faces_intersect_face_normal`
+  exact counts, `is_face_normal_pointing_outwards`, degenerate-normal
+  errors; `round(v, 6)` via format/parse, probed identical to CPython);
+  658 is split: its `construct3d` half (`inscribe_circle_tangent_length`,
+  `bending_angle`) is already covered by `test_construct3d_parity`, the
+  `ezdxf.path.tools` half (`chamfer`, `chamfer2`, `fillet`,
+  `polygonal_fillet`) returns `Path` objects and stays **not ported**
+  behind a future path lane;
   `test_ocstransform_parity` covers 647 (`OCSTransform`);
   `test_wcs_insert_parity` covers the `WCSTransform`/`InsertCoordinateSystem`
   remainder of `transformtools.py` (no dedicated `test_06_math` module); `test_euler_parity`
