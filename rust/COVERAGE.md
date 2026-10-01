@@ -231,9 +231,13 @@ Not shown to be non-portable; it is queued behind the API.
   OS-random, pattern asserted both sides); `test_pattern_index_parity`
   covers 503 (`Index` incl. slice normalization) and 512 (ISO table
   loads, rotated/scaled patterns, .pat parsing, analyser queries);
+  `test_mtext_tools_parity` covers 519/520/521 (editor op-scripts incl.
+  int/float number kinds, paragraph `:g` formatting, bullet lists;
+  full parser token streams with per-token context snapshots; caret
+  decoding; custom initial parser contexts out of scope);
   506 (`version`) is behavior-free consts with no parity surface and
-  `comments` needs the tag layer — both queued; 36 modules (fonts,
-  text layout, mtext parser, xref, zoom, ...) are **not ported**.
+  `comments` needs the tag layer — both queued; 35 modules (fonts,
+  text layout, xref, zoom, ...) are **not ported**.
 - `test_07_render`, `test_08_addons`, `test_10_issues`: **not ported**.
 - `test_09_cython_acceleration`: the Rust backend is wired through the vec2/
   vec3 parity tests only.

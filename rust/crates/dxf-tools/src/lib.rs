@@ -7,6 +7,7 @@ pub mod julian;
 pub mod handle;
 pub mod pattern;
 pub mod index;
+pub mod mtext;
 
 /// Bridge error names matching Python exception type names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

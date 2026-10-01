@@ -435,6 +435,143 @@ fn run(c: &Value) -> Value {
                 q => panic!("index op {q}"),
             })
         })()),
+        "index" => tool((|| {
+            fn opt(v: &Value) -> Option<i64> {
+                if v.is_null() { None } else { Some(v.as_i64().expect("int")) }
+            }
+            Ok(match a[0].as_str().expect("op") {
+                "index" => json!(dxf_tools::index::index(
+                    a[1].as_i64().expect("len"),
+                    a[2].as_i64().expect("i"),
+                    a[3].as_str().is_some(),
+                )?),
+                "slicing" => Value::Array(
+                    dxf_tools::index::slicing(
+                        a[1].as_i64().expect("len"),
+                        opt(&a[2]), opt(&a[3]), opt(&a[4]),
+                    )?.into_iter().map(|v| json!(v)).collect(),
+                ),
+                q => panic!("index op {q}"),
+            })
+        })()),
+        "mtext" => tool((|| {
+            use dxf_tools::mtext::{EditorOp, MTextContext, MTextEditor, Num, Paragraph, Parser, TabStop};
+            fn num(v: &Value) -> Num {
+                if let Some(i) = v.as_i64() {
+                    Num::Int(i)
+                } else {
+                    Num::Float(v.as_f64().expect("num"))
+                }
+            }
+            fn tab(v: &Value) -> TabStop {
+                match v[0].as_str().expect("tabkind") {
+                    "i" => TabStop::Int(v[1].as_i64().expect("i")),
+                    "f" => TabStop::Float(v[1].as_f64().expect("f")),
+                    _ => TabStop::Str(v[1].as_str().expect("s").to_string()),
+                }
+            }
+            fn para(v: &Value) -> Paragraph {
+                Paragraph {
+                    indent: num(&v[0]),
+                    left: num(&v[1]),
+                    right: num(&v[2]),
+                    align: v[3].as_i64().expect("align"),
+                    tabs: v[4].as_array().expect("tabs").iter().map(tab).collect(),
+                }
+            }
+            fn ctx_json(c: &MTextContext) -> Value {
+                let tabs: Vec<Value> = c.paragraph.tabs.iter().map(|t| match t {
+                    TabStop::Int(i) => json!(["i", i]),
+                    TabStop::Float(f) => json!(["f", f]),
+                    TabStop::Str(s) => json!(["s", s]),
+                }).collect();
+                fn num_json(n: &dxf_tools::mtext::Num) -> Value {
+                    match n {
+                        dxf_tools::mtext::Num::Int(i) => json!(i),
+                        dxf_tools::mtext::Num::Float(f) => json!(f),
+                    }
+                }
+                json!([
+                    c.stroke, c.continue_stroke, c.aci,
+                    c.rgb.map(|r| json!([r[0], r[1], r[2]])).unwrap_or(Value::Null),
+                    c.align,
+                    [c.font_face.filename, c.font_face.family, c.font_face.style,
+                     json!(c.font_face.weight), json!(c.font_face.width)],
+                    c.cap_height, c.width_factor, c.char_tracking_factor, c.oblique,
+                    [num_json(&c.paragraph.indent), num_json(&c.paragraph.left),
+                     num_json(&c.paragraph.right), c.paragraph.align, tabs],
+                ])
+            }
+            Ok(match a[0].as_str().expect("op") {
+                "editor" => {
+                    let init = match &a[1] {
+                        Value::Number(n) => n.to_string(),
+                        Value::String(s) => s.clone(),
+                        _ => panic!("editor init"),
+                    };
+                    let mut ed = MTextEditor::new(&init);
+                    for op in a[2..].iter() {
+                        let o = op.as_array().expect("op");
+                        let eop = match o[0].as_str().expect("name") {
+                            "append" => EditorOp::Append(o[1].as_str().expect("t").to_string()),
+                            "stack" => EditorOp::Stack(
+                                o[1].as_str().expect("u").to_string(),
+                                o[2].as_str().expect("l").to_string(),
+                                o[3].as_str().expect("t").to_string(),
+                            ),
+                            "color" => EditorOp::Color(o[1].as_str().expect("n").to_string()),
+                            "aci" => EditorOp::Aci(o[1].as_i64().expect("a")),
+                            "rgb" => EditorOp::Rgb([
+                                o[1][0].as_i64().expect("r"),
+                                o[1][1].as_i64().expect("g"),
+                                o[1][2].as_i64().expect("b"),
+                            ]),
+                            "font" => EditorOp::Font(
+                                o[1].as_str().expect("n").to_string(),
+                                o[2].as_bool().expect("b"),
+                                o[3].as_bool().expect("i"),
+                            ),
+                            "height" => EditorOp::Height(num(&o[1])),
+                            "scale_height" => EditorOp::ScaleHeight(num(&o[1])),
+                            "width_factor" => EditorOp::WidthFactor(num(&o[1])),
+                            "char_tracking_factor" => EditorOp::CharTracking(num(&o[1])),
+                            "oblique" => EditorOp::Oblique(o[1].as_f64().expect("o")),
+                            "group" => EditorOp::Group(o[1].as_str().expect("t").to_string()),
+                            "underline" => EditorOp::Underline(o[1].as_str().expect("t").to_string()),
+                            "overline" => EditorOp::Overline(o[1].as_str().expect("t").to_string()),
+                            "strike" => EditorOp::Strike(o[1].as_str().expect("t").to_string()),
+                            "paragraph" => EditorOp::Paragraph(para(&o[1])),
+                            "bullet_list" => EditorOp::BulletList(
+                                o[1].as_f64().expect("indent"),
+                                o[2].as_array().expect("b").iter().map(|v| v.as_str().expect("s").to_string()).collect(),
+                                o[3].as_array().expect("c").iter().map(|v| v.as_str().expect("s").to_string()).collect(),
+                            ),
+                            "clear" => EditorOp::Clear,
+                            q => panic!("editor op {q}"),
+                        };
+                        ed.apply(&eop)?;
+                    }
+                    json!(ed.result())
+                }
+                "parse" => {
+                    let mut p = Parser::new(a[1].as_str().expect("content"), a[2].as_bool().unwrap_or(false));
+                    let (toks, final_ctx) = p.parse()?;
+                    Value::Array(vec![
+                        Value::Array(toks.into_iter().map(|(t, c, d)| {
+                            let dj = match d {
+                                None => Value::Null,
+                                Some(dxf_tools::mtext::TokData::Str(s)) => json!(s),
+                                Some(dxf_tools::mtext::TokData::Stack(u, l, ty)) => json!([u, l, ty]),
+                            };
+                            json!([t, ctx_json(&c), dj])
+                        }).collect()),
+                        ctx_json(&final_ctx),
+                    ])
+                }
+                "caret" => json!(dxf_tools::mtext::caret_decode(a[1].as_str().expect("t"))),
+                q => panic!("mtext op {q}"),
+            })
+        })()),
         other => panic!("unknown fn {other}"),
     }
 }
