@@ -22,15 +22,16 @@ import hashlib
 import io
 
 import pytest
-from ezdxf.entities import BlockRecord
+from ezdxf.entities import BlockRecord, DXFTagStorage
 from ezdxf.layouts.blocklayout import BlockLayout
 from ezdxf.lldxf.const import DXFKeyError
 from ezdxf.lldxf.tagwriter import TagWriter
 
 from ._bridge import assert_parity
 from ._pyval import decode
+from . import test_blocks_section_parity as blocks_module
 from .test_blocks_section_parity import build as build_blocks
-from .test_blocks_section_parity import entity_view, layout_view, state
+from .test_blocks_section_parity import entity_view, layout_view, object_view, state
 from .test_tables_section_parity import case, dict_of, new, step
 
 PKG = "dxf-doc"
@@ -50,6 +51,12 @@ class _Layouts:
     def __init__(self, doc):
         self.doc = doc
 
+    def get_layout_for_entity(self, entity):
+        owner = entity.dxf.owner
+        if owner is None:
+            raise DXFKeyError("No associated layout, owner is None.")
+        return self.get_layout_by_key(owner)
+
     def get_layout_by_key(self, key):
         record = self.doc.entitydb.get(key)
         if (
@@ -59,6 +66,33 @@ class _Layouts:
         ):
             return layout_of(record)
         raise DXFKeyError(key)
+
+
+def _view_with_xdict_handle(e):
+    """The shared `view` types the resolved extension dictionary object and
+    fails; report its handle like the unresolved state does."""
+    xdict = e.extension_dict
+    if xdict is None or isinstance(xdict._xdict, str) or xdict._xdict is None:
+        return _plain_view(e)
+    saved = xdict._xdict
+    xdict._xdict = saved.dxf.handle
+    try:
+        return _plain_view(e)
+    finally:
+        xdict._xdict = saved
+
+
+def _object_view(e):
+    out = _plain_object_view(e)
+    if "dict" in out:
+        out["dict"] = [[k, v.dxf.handle if hasattr(v, "dxf") else v] for k, v in e._data.items()]
+    return out
+
+
+_plain_view = blocks_module.view
+_plain_object_view = object_view
+blocks_module.view = _view_with_xdict_handle
+object_view = _object_view
 
 
 def build(spec: dict):
@@ -104,6 +138,20 @@ def do_step(blocks, s: dict, names: dict):
     attribs = dict_of(s.get("dxfattribs"))
     if op == "state":
         return state(blocks)
+    if op == "add_tag_storage":
+        if "text" in s:
+            storage = DXFTagStorage.from_text(s["text"])
+        else:
+            storage = DXFTagStorage()
+        return keep(storage)
+    if op == "set_units":
+        layout().units = decode(s["value"])
+        return None
+    if op == "units":
+        return layout().units
+    if op == "layout_for_entity":
+        found = doc.layouts.get_layout_for_entity(entity())
+        return found.block_record.dxf.handle
     if op == "layout_view":
         return layout_view(doc.block_records.get(decode(s["layout"])))
     if op == "new_block":
@@ -149,6 +197,21 @@ def do_step(blocks, s: dict, names: dict):
         source = layout("source") if "source" in s else None
         entity().move_to_layout(layout("target"), source)
         return None
+    if op == "set_redraw_order":
+        ref = lambda v: resolve(doc, names, v).dxf.handle if v.startswith("$") else v  # noqa: E731
+        layout().set_redraw_order([(ref(a), ref(b)) for a, b in s["pairs"]])
+        return None
+    if op == "get_redraw_order":
+        return [list(p) for p in layout().get_redraw_order()]
+    if op == "new_xdict":
+        entity().new_extension_dict()
+        return None
+    if op == "xdict_add":
+        xdict = entity().get_extension_dict()
+        add = xdict.add_xrecord if s["kind"] == "xrecord" else xdict.add_placeholder
+        return keep(add(s["name"]))
+    if op == "objects":
+        return [object_view(e) for e in doc.objects]
     if op == "copy_to_layout":
         return keep(entity().copy_to_layout(layout("target")))
     if op == "duplicate":
@@ -167,7 +230,36 @@ def do_step(blocks, s: dict, names: dict):
     if op == "attribs_follow":
         return entity().attribs_follow
     if op == "has_attrib":
-        return entity().has_attrib(decode(s["tag"]))
+        return entity().has_attrib(decode(s["tag"]), search_const=s.get("search_const", False))
+    if op == "get_attrib":
+        found = entity().get_attrib(decode(s["tag"]), search_const=s.get("search_const", False))
+        return None if found is None else entity_view(found)
+    if op == "get_attrib_text":
+        return entity().get_attrib_text(
+            decode(s["tag"]), decode(s.get("default", "")), search_const=s.get("search_const", False)
+        )
+    if op == "place":
+        kw = {k: decode(s[k]) for k in ("insert", "scale", "rotation") if k in s}
+        entity().place(**kw)
+        return None
+    if op == "grid":
+        kw = {k: decode(s[k]) for k in ("size", "spacing") if k in s}
+        entity().grid(**kw)
+        return None
+    if op == "add_auto_attribs":
+        entity().add_auto_attribs(s.get("values", {}))
+        return None
+    if op == "add_auto_blockref":
+        return keep(layout().add_auto_blockref(decode(s["a"]), decode(s["b"]), s.get("values", {}), dxfattribs=attribs))
+    if op == "has_attdef":
+        return layout().has_attdef(decode(s["tag"]))
+    if op == "get_attdef":
+        found = layout().get_attdef(decode(s["tag"]))
+        return None if found is None else entity_view(found)
+    if op == "get_attdef_text":
+        return layout().get_attdef_text(decode(s["tag"]), decode(s.get("default", "")))
+    if op == "attdefs":
+        return [e.dxf.handle for e in layout().attdefs()]
     factory = getattr(layout(), op, None)
     assert op.startswith("add_") and factory is not None, op
     args = [decode(s[k]) for k in ("a", "b", "c", "d", "e") if k in s]
@@ -175,20 +267,53 @@ def do_step(blocks, s: dict, names: dict):
     return keep(factory(*args, dxfattribs=attribs, **kwargs))
 
 
+class Docs:
+    """Document A (`init`) and the optional second document B."""
+
+    def __init__(self, a):
+        self.a = a
+        self.b = None
+        self.names_a: dict = {}
+        self.names_b: dict = {}
+
+
+def docs_step(docs: Docs, s: dict):
+    op = s["op"]
+    if op == "new_world_b":
+        docs.b = build({"kind": "new", "version": s["version"], "seed": s["seed"]})
+        return None
+    if op == "new_linetype":
+        target = docs.b if s.get("world") == "b" else docs.a
+        target.doc.linetypes.new(decode(s["name"]))
+        return None
+    if op == "add_foreign_entity":
+        layout = layout_of(docs.a.doc.block_records.get(decode(s["layout"])))
+        names = docs.names_a if s.get("src") == "a" else docs.names_b
+        source = docs.a if s.get("src") == "a" else docs.b
+        entity = resolve(source.doc, names, s["handle"])
+        layout.add_foreign_entity(entity, copy=s.get("copy", True))
+        added = layout[-1]
+        if "as" in s:
+            docs.names_a[s["as"]] = added
+        return entity_view(added)
+    if s.get("world") == "b":
+        return do_step(docs.b, s, docs.names_b)
+    return do_step(docs.a, s, docs.names_a)
+
+
 def expected(case_: dict):
     try:
-        blocks = build(case_["init"])
+        docs = Docs(build(case_["init"]))
     except Exception as e:  # noqa: BLE001 - the bridge compares type names
         return {"error": type(e).__name__}
     steps = []
-    names: dict = {}
     for s in case_["steps"]:
         try:
-            steps.append({"ok": do_step(blocks, s, names)})
+            steps.append({"ok": docs_step(docs, s)})
         except Exception as e:  # noqa: BLE001
             steps.append({"error": type(e).__name__})
     try:
-        final = {"ok": state(blocks)}
+        final = {"ok": state(docs.a)}
     except Exception as e:  # noqa: BLE001
         final = {"error": type(e).__name__}
     return {"ok": {"steps": steps, "state": final}}

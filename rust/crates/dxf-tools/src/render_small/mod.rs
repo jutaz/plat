@@ -6,3 +6,4 @@ pub mod shape;
 pub mod trace;
 pub mod point;
 pub mod arrows;
+pub mod curves;

@@ -261,6 +261,27 @@ pub fn dispatch(fn_: &str, a: &[Value]) -> Option<Value> {
         "trace_builder" => trace_builder(a),
         "shape_ops" => shape_ops(a),
         "linetype_ops" => linetype_ops(a),
+        "mat44_ops" => mat44_ops(a),
+        "r12spline" => rep((|| {
+            let pts: Vec<Vec3> = a[0].as_array().expect("pts").iter().map(v3).collect();
+            let ucs = match a[4].as_array() {
+                Some(u) => Some(dxf_math::ucs::Ucs::new(v3(&u[0]), Some(v3(&u[1])), Some(v3(&u[2])), None)?),
+                None => None,
+            };
+            let v = crate::render_small::curves::r12spline_approximate(
+                pts, int(&a[1]), a[2].as_bool().expect("closed"), int(&a[3]), ucs.as_ref(),
+            )?;
+            Ok(jverts(v))
+        })()),
+        "cy_bezier_from_ellipse" => rep((|| {
+            let r = crate::render_small::curves::cubic_bezier_from_ellipse(
+                v3(&a[0]), v3(&a[1]), v3(&a[2]), num(&a[3]), num(&a[4]), num(&a[5]), int(&a[6]),
+            )?;
+            Ok(json!(r.into_iter().map(|c| c.into_iter().map(j3).collect::<Vec<_>>()).collect::<Vec<_>>()))
+        })()),
+        "curve_bezier" => curve_bezier(a),
+        "curve_spline" => curve_spline(a),
+        "curve_euler" => curve_euler(a),
         "random_2d_path" => {
             let mut rng = PyRandom::seed(a[0].as_u64().expect("seed") as u128);
             match random_2d_path(&mut rng, int(&a[1]), num(&a[2]), num(&a[3]), int(&a[4])) {
@@ -277,4 +298,184 @@ pub fn dispatch(fn_: &str, a: &[Value]) -> Option<Value> {
         }
         _ => return None,
     })
+}
+
+fn jverts(v: Vec<Vec3>) -> Value {
+    json!(v.into_iter().map(j3).collect::<Vec<_>>())
+}
+
+fn opt_v3(v: &Value) -> Option<Vec3> {
+    if v.is_null() {
+        None
+    } else {
+        Some(v3(v))
+    }
+}
+
+fn curve_bezier(a: &[Value]) -> Value {
+    use crate::render_small::curves::BezierCurve;
+    rep((|| {
+        let mut b = BezierCurve::default();
+        for op in a[0].as_array().expect("ops") {
+            let op = op.as_array().expect("op");
+            match op[0].as_str().expect("name") {
+                "start" => b.start(v3(&op[1]), v3(&op[2])),
+                _ => b.append(v3(&op[1]), v3(&op[2]), opt_v3(&op[3]), int(&op[4])),
+            }
+        }
+        let (v, is3d) = b.render(a[1].as_bool().expect("force3d"))?;
+        Ok(json!({ "is3d": is3d, "vertices": jverts(v) }))
+    })())
+}
+
+fn curve_spline(a: &[Value]) -> Value {
+    use crate::render_small::curves::{render_spline, SplineKind};
+    rep((|| {
+        let kind = match a[0].as_str().expect("kind") {
+            "fit" => SplineKind::FitPoints,
+            "open" => SplineKind::Open,
+            "uniform" => SplineKind::Uniform,
+            "closed" => SplineKind::Closed,
+            "open_r" => SplineKind::OpenRational,
+            "uniform_r" => SplineKind::UniformRational,
+            _ => SplineKind::ClosedRational,
+        };
+        let pts: Vec<Vec3> = a[1].as_array().expect("pts").iter().map(v3).collect();
+        let weights = a[5].as_array().map(|w| w.iter().map(num).collect::<Vec<f64>>());
+        let (v, is3d) = render_spline(kind, pts, int(&a[2]), int(&a[3]), a[4].as_str().expect("method"), weights)?;
+        Ok(json!({ "is3d": is3d, "vertices": jverts(v) }))
+    })())
+}
+
+fn curve_euler(a: &[Value]) -> Value {
+    use dxf_math::euler::{euler_bspline, EulerSpiral};
+    use dxf_math::Matrix44;
+    rep((|| {
+        let m = match a.get(5).and_then(|m| m.as_array()) {
+            Some(vals) => {
+                let vals: Vec<f64> = vals.iter().map(num).collect();
+                Some(Matrix44::from_slice(&vals).map_err(|_| GeoError::Value)?)
+            }
+            None => None,
+        };
+        let tf = |p: Vec3| match &m {
+            Some(m) => {
+                let r = m.transform(p.x, p.y, p.z);
+                Vec3::from_xyz(r[0], r[1], r[2])
+            }
+            None => p,
+        };
+        let curvature = num(&a[0]);
+        let length = num(&a[2]);
+        if a[1].as_str() == Some("polyline") {
+            let pts = EulerSpiral::new(curvature).approximate(length, int(&a[3]))?;
+            return Ok(json!({ "vertices": jverts(pts.into_iter().map(tf).collect()) }));
+        }
+        let s = euler_bspline(curvature, length, int(&a[3]), int(&a[4]), "uniform")?;
+        Ok(json!({
+            "degree": s.degree(),
+            "knots": s.knot_list(),
+            "cps": jverts(s.control_points().into_iter().map(tf).collect()),
+        }))
+    })())
+}
+
+/// Cython `Matrix44` row/column/origin/array helpers (test_903) on top of
+/// the dxf-math `Matrix44` get/set/transform primitives.
+fn mat44_ops(a: &[Value]) -> Value {
+    use dxf_math::Matrix44;
+    let vals: Vec<f64> = a[0].as_array().expect("m").iter().map(num).collect();
+    let mut m = match Matrix44::from_slice(&vals) {
+        Ok(m) => m,
+        Err(_) => return err("ValueError"),
+    };
+    let row_or_col_err = || err("IndexError");
+    let mut results = vec![];
+    for op in a[1].as_array().expect("ops") {
+        let op = op.as_array().expect("op");
+        let r = match op[0].as_str().expect("name") {
+            "set_row" | "set_col" => {
+                let idx = int(&op[1]);
+                if !(0..4).contains(&idx) {
+                    results.push(row_or_col_err());
+                    continue;
+                }
+                let is_row = op[0].as_str() == Some("set_row");
+                for (i, v) in op[2].as_array().expect("vals").iter().take(4).enumerate() {
+                    let (r, c) = if is_row { (idx, i as i64) } else { (i as i64, idx) };
+                    m.set(r, c, num(v)).expect("in range");
+                }
+                Value::Null
+            }
+            "get_row" => match m.get_row(int(&op[1])) {
+                Ok(r) => json!(r),
+                Err(_) => row_or_col_err(),
+            },
+            "get_col" => {
+                let c = int(&op[1]);
+                if !(0..4).contains(&c) {
+                    row_or_col_err()
+                } else {
+                    json!((0..4).map(|r| m.get(r, c).expect("in range")).collect::<Vec<_>>())
+                }
+            }
+            "copy" => {
+                // value semantics: the snapshot is independent of later edits
+                json!(m.as_array())
+            }
+            "origin" => {
+                let v = m.as_array();
+                json!([v[12], v[13], v[14]])
+            }
+            "all" => json!(m.as_array()),
+            "fast_2d_transform" => {
+                let v = m.as_array();
+                json!(op[1]
+                    .as_array()
+                    .expect("pts")
+                    .iter()
+                    .map(|p| {
+                        let (x, y) = pt2(p);
+                        [x * v[0] + y * v[4] + v[12], x * v[1] + y * v[5] + v[13]]
+                    })
+                    .collect::<Vec<_>>())
+            }
+            "transform_array_inplace" => {
+                let ndim = int(&op[2]);
+                let rows: Vec<Vec<f64>> = op[1]
+                    .as_array()
+                    .expect("array")
+                    .iter()
+                    .map(|r| r.as_array().expect("row").iter().map(num).collect())
+                    .collect();
+                let width = rows.first().map_or(0, |r| r.len());
+                if ndim != 2 && ndim != 3 {
+                    err("ValueError")
+                } else if width < ndim as usize {
+                    err("AssertionError")
+                } else {
+                    json!(rows
+                        .into_iter()
+                        .map(|mut r| {
+                            let n = if ndim == 2 {
+                                let v = m.as_array();
+                                [r[0] * v[0] + r[1] * v[4] + v[12], r[0] * v[1] + r[1] * v[5] + v[13], 0.0]
+                            } else {
+                                m.transform(r[0], r[1], r[2])
+                            };
+                            r[0] = n[0];
+                            r[1] = n[1];
+                            if ndim == 3 {
+                                r[2] = n[2];
+                            }
+                            r
+                        })
+                        .collect::<Vec<_>>())
+                }
+            }
+            other => panic!("mat44 op {other}"),
+        };
+        results.push(r);
+    }
+    Value::Array(results)
 }

@@ -313,7 +313,7 @@ pub fn add(db: &mut EntityDb, version: &str, layout: Id, op: &str, args: &Args, 
 }
 
 /// Only INSERT has the attrib methods; a destroyed entity has no `dxf`.
-fn require_insert(db: &EntityDb, insert: Id) -> Res<()> {
+pub(crate) fn require_insert(db: &EntityDb, insert: Id) -> Res<()> {
     if db.records[insert].entity.dxftype != "INSERT" {
         return Err(PyErr::AttributeError);
     }
@@ -349,7 +349,12 @@ pub fn add_attrib(db: &mut EntityDb, insert: Id, tag: &PyVal, text: &PyVal, loca
     put(&mut attribs, "tag", tag.clone());
     put(&mut attribs, "text", text.clone());
     put(&mut attribs, "insert", location.cloned().unwrap_or_else(|| PyVal::Tuple(vec![PyVal::Int(0), PyVal::Int(0)])));
-    let attrib = new_compound_entity(db, insert, "ATTRIB", to_values(&attribs)?)?;
+    attach_attrib(db, insert, to_values(&attribs)?)
+}
+
+/// The creation half of `Insert.add_attrib`: the attribs are final.
+pub(crate) fn attach_attrib(db: &mut EntityDb, insert: Id, attribs: Vec<(String, Value)>) -> Res<Id> {
+    let attrib = new_compound_entity(db, insert, "ATTRIB", attribs)?;
     db.records[insert].extra.subs.push(attrib);
     let missing = db.records[insert].extra.seqend.is_none();
     if missing {

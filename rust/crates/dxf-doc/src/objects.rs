@@ -640,6 +640,8 @@ pub(crate) fn new_object(db: &mut EntityDb, section: &mut ObjectsSection, dxftyp
     let entity = Entity { dxftype: dxftype.to_string(), ns, appdata: Vec::new(), xdata: Vec::new(), reactors: HashSet::new(), alive: true };
     let obj = match def.kind {
         ObjKind::Dictionary => Some(Obj::Dict { entries: Vec::new(), value_code: DICT_VALUE_CODE }),
+        ObjKind::Sortents => Some(Obj::Sort(Vec::new())),
+        ObjKind::Xrecord => Some(Obj::Xrecord(Vec::new())),
         ObjKind::Mlinestyle => Some(Obj::MLine(Vec::new())),
         ObjKind::Material => Some(Obj::Material(vec![None; 7])),
         _ => None,
@@ -729,6 +731,11 @@ impl ObjectsSection {
             }
         }
         Ok(())
+    }
+
+    /// `ObjectsSection.add_object`.
+    pub fn add_object(&mut self, id: Id) {
+        self.ids.push(id);
     }
 
     pub fn ids(&self) -> &[Id] {

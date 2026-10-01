@@ -18,6 +18,14 @@ const DATABASE_EXCLUDE: [&str; 8] = [
     "SECTION", "ENDSEC", "EOF", "TABLE", "ENDTAB", "CLASS", "ACDSRECORD", "ACDSSCHEMA",
 ];
 
+fn hard_owned(entity: &Entity) -> bool {
+    match entity.ns.attr("hard_owned") {
+        Ok(Value::Bool(b)) => b,
+        Ok(Value::Number(n)) => n.as_i64().is_some_and(|n| n != 0),
+        _ => false,
+    }
+}
+
 pub fn ns_err(e: NsError) -> PyErr {
     match e {
         NsError::Attribute => PyErr::DxfAttributeError,
@@ -234,6 +242,12 @@ pub struct Extra {
     pub hatch: Option<crate::hatch::Hatch>,
     /// OBJECTS section: state of dictionaries, XRECORDs and tag storage.
     pub obj: Option<Obj>,
+    /// Resolved extension dictionary (`ExtensionDict._xdict` as `Dictionary`).
+    /// `Record.xdict` mirrors its handle, `None` while the dictionary is a
+    /// virtual copy.
+    pub xdict: Option<Id>,
+    /// DICTIONARY copy: the not yet bound copies of the hard owned entries.
+    pub children: Vec<(String, Id)>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -329,11 +343,14 @@ pub struct EntityDb {
     pub has_doc: bool,
     /// `TagWriter.write_handles`; only DXF R12 can switch handles off.
     pub write_handles: bool,
+    /// Objects bound by `factory.bind` that `doc.objects.add_object` has to
+    /// append to the OBJECTS section (drained by the owner of the section).
+    pub pending_objects: Vec<Id>,
 }
 
 impl EntityDb {
     pub fn new(seed: &str) -> Res<Self> {
-        Ok(Self { records: Vec::new(), handles: HandleGenerator::from_seed(seed)?, map: OrdMap::default(), layer_handles: HashMap::new(), xdicts_resolved: false, groups_resolved: false, has_doc: false, write_handles: true })
+        Ok(Self { records: Vec::new(), handles: HandleGenerator::from_seed(seed)?, map: OrdMap::default(), layer_handles: HashMap::new(), xdicts_resolved: false, groups_resolved: false, has_doc: false, write_handles: true, pending_objects: Vec::new() })
     }
 
     pub fn push(&mut self, record: Record) -> Id {
@@ -423,8 +440,10 @@ impl EntityDb {
             None => {
                 let h = self.next_handle();
                 self.set_ns(id, "handle", Value::String(h.clone()))?;
-                // update_handle touches the unresolved extension dict.
-                if self.records[id].xdict.is_some() {
+                // update_handle touches the extension dict.
+                if let Some(dict) = self.records[id].extra.xdict {
+                    self.set_ns(dict, "owner", Value::String(h.clone()))?;
+                } else if self.records[id].xdict.is_some() {
                     return Err(PyErr::AssertionError);
                 }
                 h
@@ -448,6 +467,14 @@ impl EntityDb {
     /// `has_extension_dict` plus `ExtensionDict.export_dxf`. Before the second
     /// loading stage the handle is unresolved and the export asserts.
     pub fn write_xdict(&self, id: Id, out: &mut String) -> Res<()> {
+        if let Some(dict) = self.records[id].extra.xdict {
+            if !self.records[dict].entity.alive {
+                return Ok(());
+            }
+            let handle = self.handle_of(dict)?.ok_or(PyErr::Unsupported)?;
+            out.push_str(&format!("102\n{{ACAD_XDICTIONARY\n360\n{handle}\n102\n}}\n"));
+            return Ok(());
+        }
         let Some(handle) = &self.records[id].xdict else { return Ok(()) };
         if !self.xdicts_resolved {
             return Err(PyErr::AssertionError);
@@ -491,6 +518,9 @@ impl EntityDb {
             return;
         }
         let extra = std::mem::take(&mut self.records[id].extra);
+        if let Some(dict) = extra.xdict {
+            self.destroy_xdict(dict);
+        }
         let record = &mut self.records[id];
         record.entity.destroy();
         record.pattern = None;
@@ -506,6 +536,25 @@ impl EntityDb {
         for child in children.collect::<Vec<_>>() {
             self.destroy_tree(child);
         }
+    }
+
+    /// `ExtensionDict.destroy`: a hard owner deletes its entries from the
+    /// database, the dictionary itself stays in the database.
+    fn destroy_xdict(&mut self, dict: Id) {
+        if !self.records[dict].entity.alive {
+            return;
+        }
+        if hard_owned(&self.records[dict].entity) {
+            if let Some(Obj::Dict { entries, .. }) = self.records[dict].extra.obj.clone() {
+                for (_, handle) in entries {
+                    if let Some(entry) = self.get(&handle) {
+                        self.map.remove(&handle);
+                        self.destroy_tree(entry);
+                    }
+                }
+            }
+        }
+        self.destroy_tree(dict);
     }
 
     /// `DXFGraphic.set_owner`: owner, paperspace when truthy, else discarded;
@@ -541,16 +590,67 @@ impl EntityDb {
     }
 
     /// `DXFEntity.copy`: no handle, owner or reactors, not stored.
-    pub fn copy_record(&self, id: Id) -> Res<Record> {
+    pub fn copy_record(&mut self, id: Id) -> Res<Record> {
         let record = self.alive(id)?;
+        // an unresolved extension dictionary handle cannot be copied
         if record.xdict.is_some() {
             return Err(PyErr::AssertionError);
         }
+        let xdict = record.extra.xdict.filter(|&d| self.records[d].entity.alive);
+        let mut copy = self.clone_record(id)?;
+        if let Some(dict) = xdict {
+            let copied = self.copy_record(dict)?;
+            copy.extra.xdict = Some(self.push(copied));
+        }
+        if self.is_hard_dict(&copy) {
+            let entries = match &mut copy.extra.obj {
+                Some(Obj::Dict { entries, .. }) => std::mem::take(entries),
+                _ => Vec::new(),
+            };
+            for (key, handle) in entries {
+                let Some(entry) = self.get(&handle).filter(|&e| self.records[e].entity.alive) else { continue };
+                if matches!(self.records[entry].extra.obj, Some(Obj::Storage { .. })) {
+                    continue; // CopyNotSupported is ignored
+                }
+                let record = self.copy_record(entry)?;
+                copy.extra.children.push((key, self.push(record)));
+            }
+        }
+        Ok(copy)
+    }
+
+    fn is_hard_dict(&self, record: &Record) -> bool {
+        matches!(record.extra.obj, Some(Obj::Dict { .. })) && hard_owned(&record.entity)
+    }
+
+    fn clone_record(&self, id: Id) -> Res<Record> {
+        let record = self.alive(id)?;
         let mut copy = record.clone();
+        copy.xdict = None;
+        copy.extra.xdict = None;
+        copy.extra.children.clear();
         copy.entity.ns.unprotected_set("handle", Value::Null);
         copy.entity.ns.unprotected_set("owner", Value::Null);
         copy.entity.reactors.clear();
         Ok(copy)
+    }
+
+    /// `EntityDB.discard`: drops the entity and its sub-entities from the
+    /// database without destroying them. The handle is reset only if the
+    /// database held an entry for it.
+    pub fn discard(&mut self, id: Id) {
+        if !self.records[id].entity.alive {
+            return;
+        }
+        let extra = &self.records[id].extra;
+        let subs: Vec<Id> = extra.subs.iter().copied().chain(extra.seqend).collect();
+        for sub in subs {
+            self.discard(sub);
+        }
+        let Ok(Some(handle)) = self.handle_of(id) else { return };
+        if self.map.remove(&handle).is_some() {
+            self.records[id].entity.ns.unprotected_set("handle", Value::Null);
+        }
     }
 
     /// `EntityDB.duplicate_entity`.

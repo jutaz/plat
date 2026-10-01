@@ -5,6 +5,7 @@ pub mod classes;
 pub mod drawing;
 pub mod entitydb;
 pub mod blocks;
+pub mod blockref;
 pub mod entities;
 pub mod entity_section;
 pub mod hatch;

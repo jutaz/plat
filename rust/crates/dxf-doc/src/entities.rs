@@ -1342,6 +1342,43 @@ pub fn new_gfx(dxftype: &str, attribs: Vec<(String, Value)>) -> Res<Record> {
     Ok(Record { kind: Kind::Gfx, entity, pattern: None, xdict: None, base: Vec::new(), extra: Extra::default() })
 }
 
+/// `DXFTagStorage.from_text(text)` of any entity text, or `DXFTagStorage()`
+/// for `None`: the type comes from the structure tag, the tags stay as they
+/// are and only `paperspace` is loaded.
+pub fn new_tag_storage(tags: Option<&XTags>) -> Res<Record> {
+    let mut record = new_gfx("ACAD_TABLE", Vec::new())?;
+    record.entity.ns.discard("layer");
+    let Some(tags) = tags else {
+        record.entity.dxftype = "DXFENTITY".to_string();
+        record.extra.obj = Some(Obj::Storage { subclasses: Vec::new(), embedded: None });
+        return Ok(record);
+    };
+    record.entity.dxftype = first_tag_type(tags)?;
+    let mut loaded = Entity::load(&record.entity.dxftype, record.entity.ns.schema_clone(), &HashMap::new(), tags);
+    finish_appdata(&mut loaded);
+    record.entity.reactors = loaded.reactors;
+    record.entity.appdata = loaded.appdata;
+    record.entity.xdata = loaded.xdata;
+    let paperspace = match find_subclass(&tags.subclasses, "AcDbEntity") {
+        Some(sub) => match sub.iter().find(|i| code_of(i) == 67) {
+            Some(CompiledItem::Tag(t)) => t.value.to_json(),
+            _ => json!(0),
+        },
+        None => json!(0),
+    };
+    record.entity.ns.unprotected_set("paperspace", paperspace);
+    for item in tags.subclasses.first().into_iter().flatten() {
+        let CompiledItem::Tag(t) = item else { continue };
+        match t.code {
+            5 => record.entity.ns.unprotected_set("handle", t.value.to_json()),
+            330 => record.entity.ns.unprotected_set("owner", t.value.to_json()),
+            _ => {}
+        }
+    }
+    record.extra.obj = Some(Obj::Storage { subclasses: tags.subclasses.iter().skip(1).cloned().collect(), embedded: tags.embedded.clone() });
+    Ok(record)
+}
+
 /// `factory.create_db_entry` (no document stand-in needed).
 pub fn create_db_entry(db: &mut EntityDb, dxftype: &str, attribs: Vec<(String, Value)>) -> Res<Id> {
     let record = new_gfx(dxftype, attribs)?;
@@ -1360,6 +1397,42 @@ fn is_linked_type(dxftype: &str) -> bool {
 /// `add_sub_entities_to_entitydb`.
 pub fn bind(db: &mut EntityDb, id: Id) -> Res<()> {
     db.add(id)?;
+    bind_linked(db, id)?;
+    bind_xdict(db, id)?;
+    bind_children(db, id)
+}
+
+/// `factory.bind`: update the owner of the extension dictionary and bind it.
+fn bind_xdict(db: &mut EntityDb, id: Id) -> Res<()> {
+    let Some(dict) = db.records[id].extra.xdict.filter(|&d| db.records[d].entity.alive) else { return Ok(()) };
+    let handle = db.handle_of(id)?.map_or(Value::Null, Value::String);
+    db.set_ns(dict, "owner", handle)?;
+    let bound = db.handle_of(dict)?.is_some_and(|h| db.get(&h) == Some(dict));
+    if !bound {
+        bind(db, dict)?;
+        db.pending_objects.push(dict);
+    }
+    Ok(())
+}
+
+/// `Dictionary.post_bind_hook`: bind the copies of the hard owned entries.
+fn bind_children(db: &mut EntityDb, id: Id) -> Res<()> {
+    let children = std::mem::take(&mut db.records[id].extra.children);
+    let owner = db.handle_of(id)?;
+    for (key, child) in children {
+        db.set_ns(child, "owner", owner.clone().map_or(Value::Null, Value::String))?;
+        bind(db, child)?;
+        db.pending_objects.push(child);
+        let handle = db.handle_of(child)?.ok_or(PyErr::Unsupported)?;
+        match &mut db.records[id].extra.obj {
+            Some(Obj::Dict { entries, .. }) => entries.push((key, handle)),
+            _ => return Err(PyErr::Unsupported),
+        }
+    }
+    Ok(())
+}
+
+fn bind_linked(db: &mut EntityDb, id: Id) -> Res<()> {
     if !is_linked_type(&db.records[id].entity.dxftype) {
         return Ok(());
     }

@@ -1,6 +1,6 @@
 //! JSON views of entity records shared by the section runners.
 
-use crate::entitydb::{ns_err, EntityDb, Id, Res};
+use crate::entitydb::{ns_err, EntityDb, Id, Record, Res};
 use crate::pyval::PyVal;
 use crate::tables::sorted_reactors;
 use dxf_codec::text::CompiledItem;
@@ -87,7 +87,7 @@ pub fn view(db: &EntityDb, id: Id) -> Res<Value> {
         "owner": typed_opt_str(&owner),
         "attribs": attribs,
         "reactors": reactors,
-        "xdict": record.xdict.as_ref().map(|s| PyVal::Str(s.clone())).unwrap_or(PyVal::None).to_typed_json(),
+        "xdict": xdict_handle(db, record).map(PyVal::Str).unwrap_or(PyVal::None).to_typed_json(),
         "appdata": frozen(&entity.appdata),
         "xdata": frozen(&entity.xdata),
         "pattern": if entity.dxftype == "LTYPE" {
@@ -98,3 +98,11 @@ pub fn view(db: &EntityDb, id: Id) -> Res<Value> {
     }))
 }
 
+
+/// The unresolved handle, or the handle of the resolved extension dictionary.
+fn xdict_handle(db: &EntityDb, record: &Record) -> Option<String> {
+    match record.extra.xdict {
+        Some(dict) => db.handle_of(dict).ok().flatten(),
+        None => record.xdict.clone(),
+    }
+}
