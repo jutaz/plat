@@ -195,6 +195,9 @@ Not shown to be non-portable; it is queued behind the API.
   errors; seeds are pinned non-negative ints replicated through a
   CPython MT19937/`sample`/float+tuple-hash port unit-probed against
   the live oracle);
+  `test_earcut_parity` covers 657 (exact triangle sequences for the
+  2D driver incl. holes/Steiner/degenerate rings/all POLYGON_DATA0
+  edge cases/seeded random shapes, plus the OCS-backed 3D wrapper);
   `test_greiner_hormann_parity` covers 619 (line_intersection unit cases,
   union/intersection/difference incl. the DATA_1094 regression, set-wise
   polygon compare);

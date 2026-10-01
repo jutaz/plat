@@ -1431,6 +1431,33 @@ fn run(case: &Value) -> Value {
             }),
         ),
         "arc" => run_arc(a),
+        "earcut" => checked((|| {
+            // Args: [exterior, holes, op]. 2D returns coordinate
+            // triples in output order; 3D goes through the OCS.
+            let ext2: Vec<(f64, f64)> =
+                a[0].as_array().expect("ext").iter().map(|v| (num(&v[0]), num(&v[1]))).collect();
+            let holes2: Vec<Vec<(f64, f64)>> = a[1]
+                .as_array()
+                .expect("holes")
+                .iter()
+                .map(|h| h.as_array().expect("hole").iter().map(|v| (num(&v[0]), num(&v[1]))).collect())
+                .collect();
+            Ok(match a[2].as_str().expect("op") {
+                "triangles" => Value::Array(
+                    dxf_math::earcut::earcut_2d(&ext2, &holes2)
+                        .into_iter()
+                        .map(|t| json!([[t[0].0, t[0].1], [t[1].0, t[1].1], [t[2].0, t[2].1]]))
+                        .collect(),
+                ),
+                "triangles3d" => Value::Array(
+                    dxf_math::earcut::earcut_3d(&vecs(&a[0]), &a[1].as_array().expect("holes").iter().map(|h| vecs(h)).collect::<Vec<_>>())?
+                        .into_iter()
+                        .map(|t| json!([v3j(t[0]), v3j(t[1]), v3j(t[2])]))
+                        .collect(),
+                ),
+                q => panic!("earcut op {q}"),
+            })
+        })()),
         "dbscan" => geo((|| {
             // Args: [points, radius, min_points, max_node_size].
             let clusters = dxf_math::clustering::dbscan(
