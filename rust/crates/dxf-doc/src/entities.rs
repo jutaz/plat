@@ -1680,6 +1680,9 @@ fn export_entity_body(db: &mut EntityDb, id: Id, version: &str, out: &mut String
     }
     if def.modeler {
         let extra = &db.records[id].extra;
+        if extra.acis_skip {
+            return Ok(());
+        }
         if version >= DXF2013 {
             // `Body.sab` reads `doc.acdsdata`, which the stand-in document lacks
             if !db.has_doc {

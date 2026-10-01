@@ -126,6 +126,9 @@ fn table_op(doc: &mut Drawing, table: &mut Option<TablePainter>, op: &Value) -> 
             let attribs = op["attribs"].as_object().map_or_else(Vec::new, |o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string())).collect());
             t.block_cell(row, col, text(op, "block"), span, attribs, style_name)?
         }
+        "mock_cell" => t.mock_cell(row, col, span, style_name)?,
+        "mock_counter" => return Ok(json!(t.mock_counter.get())),
+        "mock_reset" => t.mock_counter.set(0),
         "frame" => t.frame(row, col, op["width"].as_i64().unwrap_or(1), op["height"].as_i64().unwrap_or(1), style_name),
         "new_cell_style" => t.new_cell_style(text(op, "name"), &op["kwargs"])?,
         "get_cell" => return Ok(t.get_cell(row, col)?.to_json()),
@@ -213,6 +216,10 @@ fn dump_entities(doc: &Drawing, record: usize) -> Value {
             if ty == "INSERT" {
                 v["name"] = get(id, "name");
             }
+            if ty == "DIMENSION" {
+                v["geometry"] = get(id, "geometry");
+                v["has_insert"] = json!(db.records[id].entity.ns.hasattr("insert"));
+            }
             if matches!(ty.as_str(), "INSERT" | "POLYLINE") {
                 v["subs"] = json!(db.records[id].extra.subs.len());
                 v["seqend_layer"] = db.records[id].extra.seqend.map_or(Value::Null, |s| get(s, "layer"));
@@ -255,7 +262,26 @@ fn doc_state(doc: &Drawing) -> Res<Value> {
         blocks.insert(display, dump_entities(doc, record));
     }
     let model = record_named(doc, "*Model_Space")?;
+    let mut dimstyles: Vec<Value> = tables.iter_entries(DIMSTYLE).into_iter().map(name_of).collect();
+    dimstyles.sort_by_key(|v| v.as_str().unwrap_or_default().to_string());
+    let mut layouts = Vec::new();
+    for name in doc.names_in_taborder()? {
+        let layout = doc.layouts_get(&name)?;
+        let ns = &db.records[layout.object].entity.ns;
+        let attr = |key: &str| ns.attr(key).unwrap_or(Value::Null);
+        layouts.push(json!({
+            "name": name,
+            "taborder": attr("taborder"),
+            "plot_layout_flags": attr("plot_layout_flags"),
+            "paper_width": attr("paper_width"),
+            "paper_height": attr("paper_height"),
+            "plot_rotation": attr("plot_rotation"),
+            "entities": dump_entities(doc, layout.block_record),
+        }));
+    }
     Ok(json!({
+        "dimstyles": dimstyles,
+        "layouts": layouts,
         "modelspace": dump_entities(doc, model),
         "layers": layers,
         "linetypes": linetypes,
@@ -300,6 +326,9 @@ fn import_op(imp: &mut Importer, op: &Value) -> Res<Value> {
                 .collect();
             imp.import_entities(&ids, None)?
         }
+        "import_paperspace_layout" => return Ok(json!(imp.import_paperspace_layout(text(op, "name"))?)),
+        "import_paperspace_layouts" => imp.import_paperspace_layouts()?,
+        "recreate_source_layout" => return Ok(json!(imp.recreate_source_layout(text(op, "name"))?)),
         "finalize" => imp.finalize()?,
         "state" => return doc_state(imp.target),
         _ => return Err(PyErr::Unsupported),

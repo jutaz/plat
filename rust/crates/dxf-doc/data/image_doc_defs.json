@@ -1,0 +1,231 @@
+{
+ "IMAGEDEF": {
+  "handle": {
+   "code": 5,
+   "default": null,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "owner": {
+   "code": 330,
+   "default": null,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "class_version": {
+   "code": 90,
+   "default": 0,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "filename": {
+   "code": 1,
+   "default": null,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "image_size": {
+   "code": 10,
+   "default": null,
+   "optional": false,
+   "xtype": "point2d",
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "pixel_size": {
+   "code": 11,
+   "default": [
+    0.01,
+    0.01
+   ],
+   "optional": false,
+   "xtype": "point2d",
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "loaded": {
+   "code": 280,
+   "default": 1,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "resolution_units": {
+   "code": 281,
+   "default": 0,
+   "optional": false,
+   "xtype": null,
+   "validator": "resunits:0:2:5",
+   "fixer": "default",
+   "dxfversion": "AC1009"
+  }
+ },
+ "IMAGEDEF_REACTOR": {
+  "handle": {
+   "code": 5,
+   "default": null,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "owner": {
+   "code": 330,
+   "default": null,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "class_version": {
+   "code": 90,
+   "default": 2,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "image_handle": {
+   "code": 330,
+   "default": null,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  }
+ },
+ "PDFDEFINITION": {
+  "handle": {
+   "code": 5,
+   "default": null,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "owner": {
+   "code": 330,
+   "default": null,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "filename": {
+   "code": 1,
+   "default": null,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "name": {
+   "code": 2,
+   "default": null,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  }
+ },
+ "DWFDEFINITION": {
+  "handle": {
+   "code": 5,
+   "default": null,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "owner": {
+   "code": 330,
+   "default": null,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "filename": {
+   "code": 1,
+   "default": null,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "name": {
+   "code": 2,
+   "default": null,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  }
+ },
+ "DGNDEFINITION": {
+  "handle": {
+   "code": 5,
+   "default": null,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "owner": {
+   "code": 330,
+   "default": null,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "filename": {
+   "code": 1,
+   "default": null,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  },
+  "name": {
+   "code": 2,
+   "default": null,
+   "optional": false,
+   "xtype": null,
+   "validator": null,
+   "fixer": null,
+   "dxfversion": "AC1009"
+  }
+ }
+}

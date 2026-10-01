@@ -1083,10 +1083,11 @@ fn run_mpolygon_case(case: &Value) -> Value {
         }
         entity
     };
+    let mut pattern: Vec<dxf_tools::pattern::PatLine> = Vec::new();
     let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
     let results: Vec<Value> = steps
         .iter()
-        .map(|s| run_mpolygon_step(&mut entity, &mut data, &def, s))
+        .map(|s| run_mpolygon_step(&mut entity, &mut data, &mut pattern, &def, s))
         .collect();
     json!(results)
 }
@@ -1095,6 +1096,7 @@ fn run_mpolygon_case(case: &Value) -> Value {
 /// pattern length, fill color (> R2000), offset vector, degenerated loops, gradient (>= R2004).
 fn mpolygon_full_tail(
     entity: &dxf_entity::entity::Entity,
+    pattern: &[dxf_tools::pattern::PatLine],
     tags: Vec<Value>,
     writer_version: &str,
 ) -> Vec<Value> {
@@ -1117,7 +1119,19 @@ fn mpolygon_full_tail(
         out.push(tag(47, float(attr("pixel_size"))));
     }
     if solid == 0 {
-        out.push(tag(78, json!(0)));
+        // `Pattern.export_dxf(force=True)`: count tag, then the definition lines.
+        out.push(tag(78, json!(pattern.len() as i64)));
+        for line in pattern {
+            out.push(tag(53, float(json!(line.angle))));
+            out.push(tag(43, float(json!(line.base.0))));
+            out.push(tag(44, float(json!(line.base.1))));
+            out.push(tag(45, float(json!(line.offset.0))));
+            out.push(tag(46, float(json!(line.offset.1))));
+            out.push(tag(79, json!(line.dashes.len() as i64)));
+            for dash in &line.dashes {
+                out.push(tag(49, float(json!(*dash))));
+            }
+        }
     }
     if writer_version > "AC1015" && entity.ns.hasattr("fill_color") {
         out.push(tag(63, attr("fill_color")));
@@ -1143,6 +1157,7 @@ fn mpolygon_full_tail(
 fn run_mpolygon_step(
     entity: &mut dxf_entity::entity::Entity,
     data: &mut graphic::HatchData,
+    pattern: &mut Vec<dxf_tools::pattern::PatLine>,
     def: &dxf_entity::entity::EntityDef,
     step: &Value,
 ) -> Value {
@@ -1194,7 +1209,7 @@ fn run_mpolygon_step(
                     }
                 }
                 if full_tail {
-                    out = mpolygon_full_tail(entity, out, writer_version);
+                    out = mpolygon_full_tail(entity, pattern, out, writer_version);
                 }
                 Ok(Value::Array(out))
             }
@@ -1218,6 +1233,47 @@ fn run_mpolygon_step(
                     "elevation": entity.ns.attr("elevation").unwrap_or(Value::Null),
                     "extrusion": [out.extrusion.x, out.extrusion.y, out.extrusion.z],
                 }))
+            }
+            "set_pattern_fill" => {
+                // `DXFPolygon.set_pattern_fill` without a document: $MEASUREMENT 1 (ISO).
+                let name = step.get("name").and_then(|v| v.as_str()).ok_or("name")?;
+                let num = |key: &str, default: f64| step.get(key).and_then(|v| v.as_f64()).unwrap_or(default);
+                let int = |key: &str, default: i64| step.get(key).and_then(|v| v.as_i64()).unwrap_or(default);
+                let (color, scale, angle) = (int("color", 7), num("scale", 1.0), num("angle", 0.0));
+                let set = |entity: &mut dxf_entity::entity::Entity, key: &str, value: Value| {
+                    entity.ns.set(key, value).map_err(|e| e.to_string())
+                };
+                set(entity, "solid_fill", json!(0))?;
+                set(entity, "pattern_name", json!(name))?;
+                set(entity, "color", json!(color))?;
+                set(entity, "pattern_scale", json!(scale))?;
+                set(entity, "pattern_angle", json!(angle))?;
+                set(entity, "pattern_double", json!(int("double", 0)))?;
+                set(entity, "hatch_style", json!(int("style", 1)))?;
+                set(entity, "pattern_type", json!(int("pattern_type", 1)))?;
+                let table = dxf_tools::pattern::load(1, None);
+                let definition = table.get(name).or_else(|| table.get("ANSI31")).ok_or("ANSI31")?;
+                *pattern = if scale != 1.0 || angle != 0.0 {
+                    dxf_tools::pattern::scale_pattern(definition, scale, angle)
+                } else {
+                    definition.clone()
+                };
+                Ok(json!(null))
+            }
+            "add_edge_path" => {
+                let flags = step.get("flags").and_then(|v| v.as_i64()).unwrap_or(1);
+                data.paths.push(graphic::HatchPath::Edge { flags, edges: Vec::new(), handles: Vec::new() });
+                Ok(json!(null))
+            }
+            "has_tag" => {
+                let writer_version = step.get("writer_version").and_then(|v| v.as_str()).unwrap_or(pipeline::DXF12);
+                let code = step.get("code").and_then(|v| v.as_i64()).ok_or("code")?;
+                let tags = entity.export_without(&def.subclasses, &[], writer_version, true)?;
+                Ok(json!(tags.iter().any(|t| t.as_array().is_some_and(|a| a.first() == Some(&json!("tag")) && a.get(1).and_then(|v| v.as_i64()) == Some(code)))))
+            }
+            "preprocess_export" => {
+                // `MPolygon.preprocess_export`: edge paths are not exported.
+                Ok(json!(!data.paths.iter().any(|p| matches!(p, graphic::HatchPath::Edge { .. }))))
             }
             _ => Err(format!("unknown mpolygon op: {op}")),
         }

@@ -6,7 +6,7 @@
 //!
 //! Usage: mleader_build_runner <input.json> <output.json>
 
-use dxf_mleader::builder::{make_mtext, set_connection_types, Builder, Color, Res, Style};
+use dxf_mleader::builder::{make_mtext, set_connection_types, BlockDef, Builder, Color, Res, Style, StyleFont};
 use serde_json::{json, Value};
 use std::fs;
 
@@ -66,6 +66,34 @@ fn run_case(case: &Value) -> Res<Value> {
         .iter()
         .map(|p| Ok((s(&p[0])?, s(&p[1])?)))
         .collect::<Res<_>>()?;
+    b.style_fonts = case["style_fonts"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|p| {
+                    Ok(StyleFont { handle: s(&p[0])?, name: s(&p[1])?, font: s(&p[2])?, height: f(&p[3])?, width: f(&p[4])? })
+                })
+                .collect::<Res<Vec<_>>>()
+        })
+        .transpose()?
+        .unwrap_or_default();
+    b.blocks = case["blocks"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .map(|d| {
+                    let bp = d["base_point"].as_array().ok_or("TypeError")?;
+                    Ok(BlockDef {
+                        name: s(&d["name"])?,
+                        handle: s(&d["handle"])?,
+                        base_point: [f(&bp[0])?, f(&bp[1])?, f(&bp[2])?],
+                        entities: d["entities"].as_array().cloned().unwrap_or_default(),
+                    })
+                })
+                .collect::<Res<Vec<_>>>()
+        })
+        .transpose()?
+        .unwrap_or_default();
     let mut entity = Value::Null;
     for op in case["ops"].as_array().cloned().unwrap_or_default() {
         match op["op"].as_str().ok_or("TypeError")? {
@@ -87,6 +115,10 @@ fn run_case(case: &Value) -> Res<Value> {
                     op["alignment"].as_i64().unwrap_or(1),
                     style_handle,
                 )?
+            }
+            "set_block_content" => {
+                let name = s(&op["name"])?;
+                b.set_block_content(&name, color_of(&op["color"])?, op["scale"].as_f64().unwrap_or(1.0), op["alignment"].as_i64().unwrap_or(0))?
             }
             "scaling" => b.set_overall_scaling(f(&op["value"])?)?,
             "connection_types" => set_connection_types(

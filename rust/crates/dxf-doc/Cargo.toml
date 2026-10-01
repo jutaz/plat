@@ -7,6 +7,7 @@ edition = "2021"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+dxf-acis = { path = "../dxf-acis" }
 dxf-codec = { path = "../dxf-codec" }
 dxf-entity = { path = "../dxf-entity" }
 dxf-math = { path = "../dxf-math" }

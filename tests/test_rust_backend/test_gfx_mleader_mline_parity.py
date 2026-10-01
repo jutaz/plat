@@ -8,10 +8,9 @@ reflections), set_scale, BlockData matrix44 get/set (transposed storage) and
 apply_conversion_factor. Python is the oracle; the Rust runner is
 `dxf-mleader/mleader_runner`.
 
-Not ported (oracle evidence: they need a live Drawing / Auditor / entity
-factory, not the context tree): `test_new_multileader`,
-`test_synonym_mleader` (VirtualLayout.new_entity) and the three
-`TestMLeaderStyle` audit tests (`doc.mleader_styles`, `Auditor`). The
+The live-Drawing tests (`test_new_multileader`, `test_synonym_mleader`, the
+three `TestMLeaderStyle` audit tests) are ported at the bottom of this file
+as op-scripts for `dxf-mleader/mline_doc_runner` (dxf-doc `Drawing`). The
 MULTILEADER entity-level load/export is covered by
 test_multileader_parity.py.
 """
@@ -424,12 +423,9 @@ def test_mleader_context_tree_parity(tmp_path):
 # test_237_mline: MLINE geometry (extend, generate_geometry, justification,
 # scale factor, close, transform) and MLineVertex.new/export_dxf.
 #
-# Not ported (oracle evidence): TestMLineStyle / TestMLineAudit /
-# test_unbounded_mline / test_support_virtual_entities_protocol /
-# test_virtual_sub_entities_source_tracking / test_set_style need a live
-# Drawing (mline_styles collection, entitydb, Auditor, virtual_entities
-# render path) which the dxf-mleader runner does not model. Vertex load and
-# MLINE load/export/attrs are covered by test_mline_parity.py.
+# TestMLineStyle / TestMLineAudit / test_unbounded_mline / test_set_style /
+# virtual_entities are ported as Drawing op-scripts (see DOC_CASES below).
+# Vertex load and MLINE load/export/attrs are covered by test_mline_parity.py.
 # The MagicMock-based tests (justification, scale factor, close) assert that
 # update_geometry is called; they are ported as end-state geometry checks.
 # ---------------------------------------------------------------------------
@@ -604,3 +600,374 @@ MLINE_CASES = [
 
 def test_mline_geometry_parity(tmp_path):
     assert_parity(MLINE_CASES, expected_mline, tmp_path, pkg=PKG, bin=MLINE_BIN)
+
+
+# ---------------------------------------------------------------------------
+# Live-Drawing parts of test_236 / test_237: replayed as op-scripts on a Python
+# `ezdxf.new()` document (oracle) and on `dxf_doc::Drawing::new` in the Rust
+# runner `mline_doc_runner`. After every step the result, the auditor
+# fixes/errors and a state dump of all named entities are compared.
+# ---------------------------------------------------------------------------
+
+from ezdxf.audit import Auditor  # noqa: E402
+from ezdxf.entities.mline import MLine, MLineStyle  # noqa: E402
+from ezdxf.layouts import VirtualLayout  # noqa: E402
+
+DOC_BIN = "mline_doc_runner"
+
+
+def _dump_entity(e) -> dict:
+    if not e.is_alive:
+        return {"alive": False}
+    out = {"alive": True, "type": e.dxftype()}
+    dxf = e.dxf
+    if e.dxftype() == "MLINE":
+        for key in (
+            "style_name",
+            "style_handle",
+            "style_element_count",
+            "scale_factor",
+            "justification",
+            "flags",
+        ):
+            out[key] = dxf.get(key, dxf.get_default(key))
+        out["extrusion"] = list(dxf.get("extrusion", Vec3(0, 0, 1)))
+        out["count"] = len(e.vertices)
+        out["start_location"] = list(e.start_location())
+        out["vertices"] = [
+            {
+                "location": list(v.location),
+                "line_direction": list(v.line_direction),
+                "miter_direction": list(v.miter_direction),
+                "line_params": [list(p) for p in v.line_params],
+                "fill_params": [list(p) for p in v.fill_params],
+            }
+            for v in e.vertices
+        ]
+    elif e.dxftype() == "MLINESTYLE":
+        for key in ("name", "flags", "start_angle", "end_angle"):
+            out[key] = dxf.get(key, dxf.get_default(key))
+        out["elements"] = [list(el) for el in e.elements]
+    elif e.dxftype() == "MLEADERSTYLE":
+        for key in ("text_style_handle", "arrow_head_handle", "block_record_handle"):
+            out[key] = dxf.get(key, None)
+    else:
+        out["style_handle"] = dxf.get("style_handle", None)
+    return out
+
+
+def _dump_virtual(e, source) -> dict:
+    t = e.dxftype()
+    dxf = e.dxf
+    if t == "LINE":
+        out = {
+            "type": t,
+            "start": list(dxf.start),
+            "end": list(dxf.end),
+            "color": dxf.color,
+            "linetype": dxf.linetype,
+        }
+    elif t == "ARC":
+        out = {
+            "type": t,
+            "center": list(dxf.center),
+            "radius": dxf.radius,
+            "color": dxf.color,
+            "start_angle": dxf.start_angle,
+            "end_angle": dxf.end_angle,
+        }
+    else:
+        out = {
+            "type": t,
+            "color": dxf.color,
+            "elevation": list(dxf.elevation),
+            "extrusion": list(dxf.extrusion),
+            "vertices": [list(v) for v in e.paths.paths[0].vertices],
+        }
+    out["source"] = e.source_of_copy.dxf.handle
+    return out
+
+
+def _doc_step(st: dict, step: dict):
+    doc = st["doc"]
+    names = st["names"]
+    op = step["op"]
+    if op == "mline_style":
+        style = doc.mline_styles.new(step["name"])
+        for offset in step.get("offsets", []):
+            style.elements.append(offset)
+        names[step["as"]] = style
+    elif op == "get_mline_style":
+        names[step["as"]] = doc.mline_styles.get(step["name"])
+    elif op == "mleader_style":
+        names[step["as"]] = doc.mleader_styles.new(step["name"])
+    elif op == "add_mline":
+        names[step["as"]] = doc.modelspace().add_mline(
+            step.get("vertices"),
+            close=step.get("close", False),
+            dxfattribs=step.get("attribs"),
+        )
+    elif op == "new_virtual":
+        names[step["as"]] = VirtualLayout().new_entity(
+            step["type"], step.get("attribs", {})
+        )
+    elif op == "set_style":
+        names[step["ref"]].set_style(step["name"])
+    elif op == "set_attr":
+        names[step["ref"]].dxf.set(step["key"], step["value"])
+    elif op == "set_vertex":
+        vertex = names[step["ref"]].vertices[step["index"]]
+        value = step["value"]
+        if step["field"] == "line_params":
+            vertex.line_params = value
+        else:
+            setattr(vertex, step["field"], Vec3(value))
+    elif op == "new_auditor":
+        st["auditor"] = Auditor(doc)
+    elif op == "audit":
+        names[step["ref"]].audit(st["auditor"])
+    elif op == "style_is_none":
+        return names[step["ref"]].style is None
+    elif op == "ordered_indices":
+        style = MLineStyle()
+        for offset in step["offsets"]:
+            style.elements.append(offset)
+        return style.ordered_indices()
+    elif op == "virtual_entities":
+        mline = names[step["ref"]]
+        return [_dump_virtual(e, mline) for e in mline.virtual_entities()]
+    else:
+        raise AssertionError(op)
+    return None
+
+
+def expected_doc(case: dict):
+    st = {
+        "doc": ezdxf.new(case["version"]),
+        "names": {},
+    }
+    st["auditor"] = Auditor(st["doc"])
+    out = []
+    for step in case["steps"]:
+        try:
+            result = {"ok": _doc_step(st, step)}
+        except Exception as e:  # noqa: BLE001
+            result = {"error": type(e).__name__}
+        a = st["auditor"]
+        out.append(
+            {
+                "result": result,
+                "fixes": [[f.code, f.message] for f in a.fixes],
+                "errors": [[f.code, f.message] for f in a.errors],
+                "state": {k: _dump_entity(v) for k, v in sorted(st["names"].items())},
+            }
+        )
+    return out
+
+
+def _dcase(id_, *steps, version="R2000") -> dict:
+    return {"id": id_, "version": version, "steps": list(steps)}
+
+
+STD = {"op": "get_mline_style", "name": "Standard", "as": "std"}
+V2 = [[0, 0], [1, 1]]
+
+DOC_CASES = [
+    # test_236
+    _dcase(
+        "mleader_new",
+        {"op": "new_virtual", "type": "MULTILEADER", "as": "m"},
+        {"op": "new_virtual", "type": "MLEADER", "as": "s"},
+    ),
+    _dcase(
+        "mleader_style_audit",
+        {"op": "mleader_style", "name": "TEST1", "as": "st"},
+        {"op": "new_auditor"},
+        {"op": "set_attr", "ref": "st", "key": "text_style_handle", "value": "ABBA"},
+        {"op": "audit", "ref": "st"},
+        {"op": "new_auditor"},
+        {"op": "set_attr", "ref": "st", "key": "arrow_head_handle", "value": "ABBA"},
+        {"op": "audit", "ref": "st"},
+        {"op": "new_auditor"},
+        {"op": "set_attr", "ref": "st", "key": "block_record_handle", "value": "ABBA"},
+        {"op": "audit", "ref": "st"},
+        {"op": "new_auditor"},
+        {"op": "set_attr", "ref": "st", "key": "block_record_handle", "value": "0"},
+        {"op": "audit", "ref": "st"},
+        version="R2007",
+    ),
+    # test_237 TestMLine
+    _dcase(
+        "unbounded_mline",
+        {"op": "new_virtual", "type": "MLINE", "as": "m"},
+        {"op": "style_is_none", "ref": "m"},
+        {"op": "set_style", "ref": "m", "name": "Standard"},
+    ),
+    _dcase("generic_mline", {"op": "add_mline", "as": "m"}),
+    _dcase(
+        "add_two_vertices",
+        {"op": "add_mline", "vertices": [[0, 0], [10, 0]], "as": "m"},
+        {"op": "style_is_none", "ref": "m"},
+    ),
+    _dcase(
+        "add_closed_mline",
+        {"op": "add_mline", "vertices": [[0, 0], [10, 0], [10, 5]], "close": True, "as": "m"},
+    ),
+    _dcase(
+        "add_mline_attribs",
+        {"op": "mline_style", "name": "Wide", "offsets": [1.5, 0.5, -0.5, -1.5], "as": "w"},
+        {
+            "op": "add_mline",
+            "vertices": [[0, 0, 0], [3, 1, 0], [5, 5, 0]],
+            "attribs": {"style_name": "Wide", "justification": 2, "scale_factor": 2.5},
+            "as": "m",
+        },
+    ),
+    # TestMLineStyle
+    _dcase("standard_style", STD),
+    _dcase(
+        "set_defined_style",
+        {"op": "mline_style", "name": "DefinedStyle", "as": "s"},
+        {"op": "add_mline", "as": "m"},
+        {"op": "set_style", "ref": "m", "name": "DefinedStyle"},
+    ),
+    _dcase(
+        "set_undefined_style",
+        {"op": "add_mline", "as": "m"},
+        {"op": "set_style", "ref": "m", "name": "UndefinedStyle"},
+    ),
+    _dcase(
+        "set_style_resets_geometry",
+        {"op": "mline_style", "name": "Four", "offsets": [1, 0.5, -0.5, -1], "as": "f"},
+        {"op": "add_mline", "vertices": [[0, 0], [4, 0], [4, 4]], "as": "m"},
+        {"op": "set_style", "ref": "m", "name": "Four"},
+        {"op": "set_style", "ref": "m", "name": "Standard"},
+    ),
+    _dcase("ordered_indices", {"op": "ordered_indices", "offsets": [5, -5, 0, 1]}),
+    _dcase(
+        "invalid_element_count",
+        {"op": "mline_style", "name": "InvalidMLineStyle", "as": "s"},
+        {"op": "new_auditor"},
+        {"op": "audit", "ref": "s"},
+    ),
+    # TestMLineAudit
+    _dcase(
+        "audit_valid",
+        {"op": "mline_style", "name": "NewStyle1", "offsets": [0.5, 0], "as": "n"},
+        {"op": "add_mline", "vertices": V2, "as": "m"},
+        {"op": "new_auditor"},
+        {"op": "audit", "ref": "m"},
+    ),
+    _dcase(
+        "audit_style_name",
+        {"op": "add_mline", "vertices": V2, "as": "m"},
+        {"op": "new_auditor"},
+        {"op": "set_attr", "ref": "m", "key": "style_name", "value": "test"},
+        {"op": "audit", "ref": "m"},
+    ),
+    _dcase(
+        "audit_style_handle",
+        {"op": "add_mline", "vertices": V2, "as": "m"},
+        {"op": "new_auditor"},
+        {"op": "set_attr", "ref": "m", "key": "style_name", "value": "test"},
+        {"op": "set_attr", "ref": "m", "key": "style_handle", "value": "0"},
+        {"op": "audit", "ref": "m"},
+    ),
+    _dcase(
+        "audit_style_handle_by_name",
+        {"op": "mline_style", "name": "NewStyle1", "offsets": [0.5, 0], "as": "n"},
+        {"op": "add_mline", "vertices": V2, "as": "m"},
+        {"op": "new_auditor"},
+        {"op": "set_attr", "ref": "m", "key": "style_name", "value": "NewStyle1"},
+        {"op": "set_attr", "ref": "m", "key": "style_handle", "value": "0"},
+        {"op": "audit", "ref": "m"},
+    ),
+    _dcase(
+        "audit_line_direction",
+        {"op": "add_mline", "vertices": V2, "as": "m"},
+        {"op": "new_auditor"},
+        {"op": "set_vertex", "ref": "m", "index": 0, "field": "line_direction", "value": [0, 0, 0]},
+        {"op": "audit", "ref": "m"},
+    ),
+    _dcase(
+        "audit_miter_direction",
+        {"op": "add_mline", "vertices": V2, "as": "m"},
+        {"op": "new_auditor"},
+        {"op": "set_vertex", "ref": "m", "index": 0, "field": "miter_direction", "value": [0, 0, 0]},
+        {"op": "audit", "ref": "m"},
+    ),
+    _dcase(
+        "audit_line_params",
+        {"op": "add_mline", "vertices": V2, "as": "m"},
+        {"op": "new_auditor"},
+        {"op": "set_vertex", "ref": "m", "index": 0, "field": "line_params", "value": []},
+        {"op": "audit", "ref": "m"},
+    ),
+    _dcase(
+        "audit_element_count_silent",
+        {"op": "add_mline", "vertices": V2, "as": "m"},
+        {"op": "new_auditor"},
+        {"op": "set_attr", "ref": "m", "key": "style_element_count", "value": 7},
+        {"op": "audit", "ref": "m"},
+    ),
+    # virtual_entities (render/mline.py)
+    _dcase(
+        "virtual_entities_protocol",
+        {"op": "add_mline", "vertices": [[1, 2, 3], [3, 4, 3]], "as": "m"},
+        {"op": "virtual_entities", "ref": "m"},
+    ),
+]
+
+
+def _virtual_case(id_, flags, vertices, offsets, colors=None, close=False, justification=1):
+    return _dcase(
+        id_,
+        {"op": "mline_style", "name": "V", "offsets": offsets, "as": "s"},
+        {"op": "set_attr", "ref": "s", "key": "flags", "value": flags},
+        {
+            "op": "add_mline",
+            "vertices": vertices,
+            "close": close,
+            "attribs": {"style_name": "V", "justification": justification},
+            "as": "m",
+        },
+        {"op": "virtual_entities", "ref": "m"},
+    )
+
+
+_FILL, _MITER = 1, 2
+_SS, _SI, _SR, _ES, _EI, _ER = 16, 32, 64, 256, 512, 1024
+_PATH = [[0, 0], [4, 0], [4, 3], [0, 3]]
+for _name, _flags, _offs, _close in [
+    ("plain", 0, [0.5, -0.5], False),
+    ("fill_miter", _FILL | _MITER, [0.5, -0.5], False),
+    ("fill_closed", _FILL | _MITER, [0.5, -0.5], True),
+    ("square_caps", _SS | _ES, [0.5, -0.5], False),
+    ("round_caps", _SR | _ER | _FILL, [0.5, -0.5], False),
+    ("inner_arcs", _SI | _EI, [1, 0.5, -0.5, -1], False),
+    ("all_caps", _SS | _SR | _SI | _ES | _ER | _EI | _FILL | _MITER, [1, 0.25, -0.25, -1], False),
+    ("unordered", _SS | _SR | _ES | _ER, [-1, 1, 0.3], False),
+]:
+    DOC_CASES.append(_virtual_case("virtual_" + _name, _flags, _PATH, _offs, close=_close))
+DOC_CASES.append(
+    _virtual_case("virtual_3d", _FILL | _SR, [[0, 0, 1], [3, 0, 1], [3, 0, 4]], [0.5, -0.5])
+)
+DOC_CASES.append(
+    _dcase(
+        "virtual_single_vertex",
+        {"op": "add_mline", "vertices": [[1, 1]], "as": "m"},
+        {"op": "virtual_entities", "ref": "m"},
+    )
+)
+DOC_CASES.append(
+    _dcase(
+        "virtual_bad_params",
+        {"op": "add_mline", "vertices": V2, "as": "m"},
+        {"op": "set_vertex", "ref": "m", "index": 0, "field": "line_params", "value": []},
+        {"op": "virtual_entities", "ref": "m"},
+    )
+)
+
+
+def test_mline_doc_parity(tmp_path):
+    assert_parity(DOC_CASES, expected_doc, tmp_path, pkg=PKG, bin=DOC_BIN)

@@ -340,11 +340,11 @@ fn load_pattern(tags: &[CompiledItem]) -> Res<Vec<PatternLine>> {
     Ok(lines)
 }
 
-fn int2rgb(value: i64) -> [i64; 3] {
+pub(crate) fn int2rgb(value: i64) -> [i64; 3] {
     [(value >> 16) & 0xFF, (value >> 8) & 0xFF, value & 0xFF]
 }
 
-fn rgb2int(rgb: [i64; 3]) -> i64 {
+pub(crate) fn rgb2int(rgb: [i64; 3]) -> i64 {
     ((rgb[0] & 0xFF) << 16) | ((rgb[1] & 0xFF) << 8) | (rgb[2] & 0xFF)
 }
 
@@ -703,4 +703,194 @@ impl Hatch {
         }
         line(out, 470, &g.name);
     }
+}
+
+// -- editing (`BoundaryPaths.add_*`, `EdgePath.add_*`, `DXFPolygon.set_*`) -----------
+
+const DEFAULT_FLAGS: i64 = 1;
+const DEFAULT_SPLINE_DEGREE: i64 = 3;
+
+pub struct SplineArgs {
+    pub fit_points: Option<Vec<[f64; 2]>>,
+    pub control_points: Option<Vec<[f64; 2]>>,
+    pub knots: Option<Vec<f64>>,
+    pub weights: Option<Vec<f64>>,
+    pub degree: i64,
+    pub periodic: i64,
+    pub start_tangent: Option<[f64; 2]>,
+    pub end_tangent: Option<[f64; 2]>,
+}
+
+impl Default for SplineArgs {
+    fn default() -> Self {
+        Self {
+            fit_points: None,
+            control_points: None,
+            knots: None,
+            weights: None,
+            degree: DEFAULT_SPLINE_DEGREE,
+            periodic: 0,
+            start_tangent: None,
+            end_tangent: None,
+        }
+    }
+}
+
+impl Hatch {
+    /// `BoundaryPaths.add_polyline_path`: a vertex is `(x, y)` or `(x, y, bulge)`.
+    pub fn add_polyline_path(&mut self, vertices: &[Vec<f64>], is_closed: bool, flags: Option<i64>) -> Res<()> {
+        let mut out = Vec::new();
+        for v in vertices {
+            match v.len() {
+                2 => out.push([v[0], v[1], 0.0]),
+                3 => out.push([v[0], v[1], v[2]]),
+                _ => return Err(PyErr::DxfValueError),
+            }
+        }
+        let flags = flags.unwrap_or(DEFAULT_FLAGS) | BOUNDARY_PATH_POLYLINE;
+        self.paths.push(Path::Polyline { flags, is_closed: i64::from(is_closed), vertices: out, source: Vec::new() });
+        Ok(())
+    }
+
+    /// `BoundaryPaths.add_edge_path`.
+    pub fn add_edge_path(&mut self, flags: Option<i64>) {
+        self.paths.push(Path::Edges { flags: flags.unwrap_or(DEFAULT_FLAGS), edges: Vec::new(), source: Vec::new() });
+    }
+
+    fn edges_mut(&mut self, path: usize) -> Res<&mut Vec<Edge>> {
+        match self.paths.get_mut(path).ok_or(PyErr::IndexError)? {
+            Path::Edges { edges, .. } => Ok(edges),
+            Path::Polyline { .. } => Err(PyErr::AttributeError),
+        }
+    }
+
+    pub fn add_line(&mut self, path: usize, start: [f64; 2], end: [f64; 2]) -> Res<()> {
+        self.edges_mut(path)?.push(Edge::Line { start, end });
+        Ok(())
+    }
+
+    pub fn add_arc(&mut self, path: usize, center: [f64; 2], radius: f64, start_angle: f64, end_angle: f64, ccw: bool) -> Res<()> {
+        self.edges_mut(path)?.push(Edge::Arc { center, radius, start_angle, end_angle, ccw });
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_ellipse(&mut self, path: usize, center: [f64; 2], major_axis: [f64; 2], ratio: f64, start_angle: f64, end_angle: f64, ccw: bool) -> Res<()> {
+        let edges = self.edges_mut(path)?;
+        if ratio > 1.0 {
+            return Err(PyErr::DxfValueError);
+        }
+        edges.push(Edge::Ellipse { center, major_axis, ratio, start_angle, end_angle, ccw });
+        Ok(())
+    }
+
+    /// `EdgePath.add_spline`.
+    pub fn add_spline(&mut self, path: usize, args: SplineArgs) -> Res<()> {
+        let edges = self.edges_mut(path)?;
+        let control_points = args.control_points.unwrap_or_default();
+        let knots = match args.knots {
+            Some(k) => k,
+            None => dxf_math::bspline::open_uniform_knot_vector(control_points.len() as i64, args.degree + 1, false)
+                .map_err(crate::replace::geo_err)?,
+        };
+        let weights = args.weights.unwrap_or_default();
+        edges.push(Edge::Spline(Spline {
+            degree: args.degree,
+            rational: i64::from(!weights.is_empty()),
+            periodic: args.periodic,
+            knots,
+            control_points,
+            fit_points: args.fit_points.unwrap_or_default(),
+            weights,
+            start_tangent: args.start_tangent,
+            end_tangent: args.end_tangent,
+        }));
+        Ok(())
+    }
+
+    /// `EdgePath.add_spline_control_frame` (degree 3, method "distance").
+    pub fn add_spline_control_frame(&mut self, path: usize, fit_points: &[[f64; 2]]) -> Res<()> {
+        self.edges_mut(path)?;
+        let fit: Vec<dxf_math::vec3::Vec3> = fit_points.iter().map(|p| dxf_math::vec3::Vec3::from_xyz(p[0], p[1], 0.0)).collect();
+        let bspline = dxf_math::interpolate::global(&fit, DEFAULT_SPLINE_DEGREE, None, "distance").map_err(crate::replace::geo_err)?;
+        self.add_spline(
+            path,
+            SplineArgs {
+                fit_points: Some(fit_points.to_vec()),
+                control_points: Some(bspline.control_points().iter().map(|p| [p.x, p.y]).collect()),
+                knots: Some(bspline.knot_list()),
+                ..SplineArgs::default()
+            },
+        )
+    }
+
+    /// The spline edge `edge` (negative indices count from the end) of path `path`.
+    pub fn spline_mut(&mut self, path: usize, edge: i64) -> Res<&mut Spline> {
+        let edges = self.edges_mut(path)?;
+        let len = edges.len() as i64;
+        let index = if edge < 0 { edge + len } else { edge };
+        if index < 0 || index >= len {
+            return Err(PyErr::IndexError);
+        }
+        match &mut edges[index as usize] {
+            Edge::Spline(s) => Ok(s),
+            _ => Err(PyErr::AttributeError),
+        }
+    }
+
+    /// `edge.export_dxf(tagwriter)` for edge `edge` of edge path `path`.
+    pub fn export_edge(&mut self, path: usize, edge: i64, version: &str, out: &mut String) -> Res<()> {
+        let edges = self.edges_mut(path)?;
+        let len = edges.len() as i64;
+        let index = if edge < 0 { edge + len } else { edge };
+        if index < 0 || index >= len {
+            return Err(PyErr::IndexError);
+        }
+        write_edge(&mut edges[index as usize], version, out)
+    }
+
+    /// `Pattern.scale`.
+    pub fn scale_pattern(&mut self, factor: f64, angle: f64) -> Res<()> {
+        let lines = self.pattern.as_ref().ok_or(PyErr::AttributeError)?;
+        self.pattern = Some(scale_lines(lines, factor, angle));
+        Ok(())
+    }
+
+    /// `DXFPolygon.set_pattern_definition`.
+    pub fn set_pattern_definition(&mut self, lines: Vec<PatternLine>, factor: f64, angle: f64) {
+        let lines = if factor != 1.0 || angle != 0.0 { scale_lines(&lines, factor, angle) } else { lines };
+        self.pattern = Some(lines);
+    }
+
+    /// `Hatch.set_seed_points` (without the `n_seed_points` attribute).
+    pub fn set_seeds(&mut self, points: Vec<[f64; 2]>) -> Res<()> {
+        if points.is_empty() {
+            return Err(PyErr::DxfValueError);
+        }
+        self.seeds = points;
+        Ok(())
+    }
+}
+
+fn scale_lines(lines: &[PatternLine], factor: f64, angle: f64) -> Vec<PatternLine> {
+    let input: Vec<dxf_tools::pattern::PatLine> = lines
+        .iter()
+        .map(|l| dxf_tools::pattern::PatLine {
+            angle: l.angle,
+            base: (l.base_point[0], l.base_point[1]),
+            offset: (l.offset[0], l.offset[1]),
+            dashes: l.dashes.clone(),
+        })
+        .collect();
+    dxf_tools::pattern::scale_pattern(&input, factor, angle)
+        .into_iter()
+        .map(|l| PatternLine { angle: l.angle, base_point: [l.base.0, l.base.1], offset: [l.offset.0, l.offset.1], dashes: l.dashes })
+        .collect()
+}
+
+pub fn pattern_lines_from(lines: &[dxf_tools::pattern::PatLine]) -> Vec<PatternLine> {
+    lines
+        .iter()
+        .map(|l| PatternLine { angle: l.angle, base_point: [l.base.0, l.base.1], offset: [l.offset.0, l.offset.1], dashes: l.dashes.clone() })
+        .collect()
 }

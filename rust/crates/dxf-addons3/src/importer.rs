@@ -1,8 +1,9 @@
 //! `ezdxf.addons.importer.Importer`: import entities, blocks and table entries
 //! from one document into another.
 //!
-//! Not ported: DIMENSION (virtual block content), DIMSTYLE table entries
-//! (arrow blocks) and the paperspace layout import. Those return `Unsupported`.
+//! DIMENSION import follows the oracle: the copy loses its geometry block
+//! reference and `insert`; the resources of the source geometry block content
+//! (and its arrow blocks) are registered instead.
 
 use dxf_codec::tag::TagValue;
 use dxf_codec::text::CompiledItem;
@@ -122,6 +123,7 @@ pub struct Importer<'a> {
     pub used_styles: BTreeSet<String>,
     pub used_shape_files: BTreeSet<String>,
     pub used_dimstyles: BTreeSet<String>,
+    pub used_arrows: BTreeSet<String>,
     pub handle_mapping: HashMap<String, String>,
     pub imported_blocks: BTreeMap<String, String>,
     imported_inserts: Vec<Id>,
@@ -137,6 +139,7 @@ impl<'a> Importer<'a> {
             used_styles: BTreeSet::new(),
             used_shape_files: BTreeSet::new(),
             used_dimstyles: BTreeSet::new(),
+            used_arrows: BTreeSet::new(),
             handle_mapping: HashMap::new(),
             imported_blocks: BTreeMap::new(),
             imported_inserts: Vec::new(),
@@ -153,6 +156,18 @@ impl<'a> Importer<'a> {
         }
         if ns.is_supported("dimstyle") {
             self.used_dimstyles.insert(get_str(db, entity, "dimstyle", "Standard")?);
+        }
+        Ok(())
+    }
+
+    fn add_dimstyle_resources(&mut self, dimstyle: Id) -> Res<()> {
+        let db = &self.source.tables.db;
+        self.used_styles.insert(get_str(db, dimstyle, "dimtxsty", "Standard")?);
+        for key in ["dimltype", "dimltex1", "dimltex2"] {
+            self.used_linetypes.insert(get_str(db, dimstyle, key, "BYLAYER")?);
+        }
+        for key in ["dimblk", "dimblk1", "dimblk2", "dimldrblk"] {
+            self.used_arrows.insert(get_str(db, dimstyle, key, "")?);
         }
         Ok(())
     }
@@ -212,7 +227,7 @@ impl<'a> Importer<'a> {
                     let linetype = get_str(&self.source.tables.db, entry, "linetype", "Continuous")?;
                     self.used_linetypes.insert(linetype);
                 }
-                DIMSTYLE => return Err(PyErr::Unsupported),
+                DIMSTYLE => self.add_dimstyle_resources(entry)?,
                 _ if idx == LTYPE => self.add_linetype_resources(entry)?,
                 _ => {}
             }
@@ -287,9 +302,6 @@ impl<'a> Importer<'a> {
         if !IMPORT_ENTITIES.contains(&dxftype.as_str()) {
             return Ok(());
         }
-        if dxftype == "DIMENSION" {
-            return Err(PyErr::Unsupported);
-        }
         self.add_used_resources(entity)?;
         let new = copy_clean(&self.source.tables.db, &mut self.target.tables.db, entity)?;
         let tdb = &mut self.target.tables.db;
@@ -302,8 +314,80 @@ impl<'a> Importer<'a> {
         match dxftype.as_str() {
             "INSERT" => self.imported_inserts.push(new),
             "HATCH" => ns.discard("associative"),
+            "DIMENSION" => {
+                ns.discard("geometry");
+                ns.discard("insert");
+                return self.import_dimension_content(entity);
+            }
             "VIEWPORT" => VIEWPORT_DEPENDENCIES.iter().for_each(|key| ns.discard(key)),
             _ => {}
+        }
+        Ok(())
+    }
+
+    /// `_import_dimension` on the content of the source geometry block.
+    fn import_dimension_content(&mut self, dimension: Id) -> Res<()> {
+        let name = get_str(&self.source.tables.db, dimension, "geometry", "*")?;
+        let Some(record) = self.source.blocks.getitem(&self.source.tables, &pystr(&name))? else { return Ok(()) };
+        for entity in layout_core::entities(&self.source.tables.db, record) {
+            if self.source.tables.db.alive(entity)?.entity.dxftype == "INSERT" {
+                let block = get_str(&self.source.tables.db, entity, "name", "")?;
+                self.import_block(&block, false)?;
+            }
+            self.add_used_resources(entity)?;
+        }
+        Ok(())
+    }
+
+    /// `recreate_source_layout`: returns the target layout name.
+    pub fn recreate_source_layout(&mut self, name: &str) -> Res<String> {
+        if name.to_lowercase() == "model" {
+            return Ok("Model".to_string());
+        }
+        let source = self.source.layouts_get(name)?;
+        let mut target_name = name.to_string();
+        let mut count = 1;
+        while self.target.layouts_contains(&target_name) {
+            target_name = format!("{name}{count}");
+            count += 1;
+        }
+        const SKIP: [&str; 8] =
+            ["handle", "owner", "taborder", "shade_plot_handle", "block_record_handle", "viewport_handle", "ucs_handle", "base_ucs_handle"];
+        let attribs = self.source.tables.db.alive(source.object)?.entity.dxfattribs(&SKIP.iter().map(|s| s.to_string()).collect())
+            .map_err(|_| PyErr::Unsupported)?;
+        let layout = self.target.layouts_new_with_attribs(&target_name, attribs.into_iter().collect())?;
+        Ok(layout.name)
+    }
+
+    pub fn import_paperspace_layout(&mut self, name: &str) -> Res<String> {
+        if name.to_lowercase() == "model" {
+            return Err(dxf_doc::tables::dxf_type_error());
+        }
+        let source = self.source.layouts_get(name)?;
+        let target_name = self.recreate_source_layout(name)?;
+        let target = self.target.layouts_get(&target_name)?;
+        let entities = layout_core::entities(&self.source.tables.db, source.block_record);
+        self.import_entities(&entities, Some(target.block_record))?;
+        Ok(target_name)
+    }
+
+    pub fn import_paperspace_layouts(&mut self) -> Res<()> {
+        for name in self.source.names_in_taborder()? {
+            if name.to_lowercase() != "model" {
+                self.import_paperspace_layout(&name)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn create_missing_arrows(&mut self) -> Res<()> {
+        self.used_arrows.remove("");
+        for name in self.used_arrows.clone() {
+            if dxf_tools::render_small::arrows::is_acad_arrow(&name) {
+                self.target.arrow_create_block(&name)?;
+            } else {
+                self.import_block(&name, false)?;
+            }
         }
         Ok(())
     }
@@ -426,6 +510,7 @@ impl<'a> Importer<'a> {
     pub fn finalize(&mut self) -> Res<()> {
         self.resolve_inserts()?;
         self.add_required_complex_linetype_resources()?;
-        self.import_required_table_entries()
+        self.import_required_table_entries()?;
+        self.create_missing_arrows()
     }
 }

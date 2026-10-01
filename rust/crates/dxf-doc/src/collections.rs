@@ -295,6 +295,11 @@ impl Drawing {
 
     /// `Layouts.new`.
     pub fn layouts_new(&mut self, name: &str) -> Res<Layout> {
+        self.layouts_new_with_attribs(name, Vec::new())
+    }
+
+    /// `Layouts.new(name, dxfattribs=...)`.
+    pub fn layouts_new_with_attribs(&mut self, name: &str, extra: Vec<(String, Value)>) -> Res<Layout> {
         if !matches!(dxf_codec::validate::is_valid_table_name(&json!(name)), Ok(true)) {
             return Err(PyErr::DxfValueError);
         }
@@ -308,12 +313,14 @@ impl Drawing {
         let origin = PyVal::Tuple(vec![PyVal::Int(0), PyVal::Int(0)]);
         let record = self.blocks.new_block(&mut self.tables, &PyVal::Str(block_name), &origin, Vec::new())?;
         let record_handle = self.tables.db.handle_of(record)?.ok_or(PyErr::Unsupported)?;
-        let object = new_object(
-            &mut self.tables.db,
-            &mut self.objects,
-            "LAYOUT",
-            &[("owner", json!(owner)), ("taborder", json!(taborder)), ("name", json!(name)), ("block_record_handle", json!(record_handle))],
-        )?;
+        let mut attribs: Vec<(&str, Value)> = extra.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        if !extra.iter().any(|(k, _)| k == "taborder") {
+            attribs.push(("taborder", json!(taborder)));
+        }
+        attribs.push(("owner", json!(owner)));
+        attribs.push(("name", json!(name)));
+        attribs.push(("block_record_handle", json!(record_handle)));
+        let object = new_object(&mut self.tables.db, &mut self.objects, "LAYOUT", &attribs)?;
         let layout = self.layout_of(object)?;
         let ns = &self.tables.db.alive(object)?.entity.ns;
         let (width, height) = (ns.attr("paper_width").map_err(ns_err)?, ns.attr("paper_height").map_err(ns_err)?);

@@ -209,6 +209,8 @@ impl Default for CellStyle {
 #[derive(Clone, Debug)]
 pub enum CellKind {
     Empty,
+    /// Test double of the upstream `MockCell(CustomCell)`: render only counts calls.
+    Mock,
     Text(String),
     Block { name: String, attribs: Vec<(String, String)> },
 }
@@ -228,7 +230,7 @@ impl Cell {
     pub fn to_json(&self) -> Value {
         let mut v = json!({"span": [self.span.0, self.span.1], "style": self.stylename});
         match &self.kind {
-            CellKind::Empty => v["kind"] = json!("cell"),
+            CellKind::Empty | CellKind::Mock => v["kind"] = json!("cell"),
             CellKind::Text(t) => {
                 v["kind"] = json!("text");
                 v["text"] = json!(t);
@@ -260,6 +262,7 @@ pub struct TablePainter {
     pub cells: BTreeMap<(i64, i64), Cell>,
     pub frames: Vec<Frame>,
     empty_cell: Cell,
+    pub mock_counter: std::cell::Cell<i64>,
 }
 
 impl TablePainter {
@@ -280,6 +283,7 @@ impl TablePainter {
             cells: BTreeMap::new(),
             frames: Vec::new(),
             empty_cell: Cell::new(CellKind::Empty, "default", (1, 1)),
+            mock_counter: std::cell::Cell::new(0),
         }
     }
 
@@ -314,6 +318,10 @@ impl TablePainter {
         let key = self.validate_index(row, col)?;
         self.cells.insert(key, cell);
         Ok(())
+    }
+
+    pub fn mock_cell(&mut self, row: i64, col: i64, span: (i64, i64), style: &str) -> Res<()> {
+        self.set_cell(row, col, Cell::new(CellKind::Mock, style, span))
     }
 
     pub fn text_cell(&mut self, row: i64, col: i64, text: &str, span: (i64, i64), style: &str) -> Res<()> {
@@ -622,6 +630,10 @@ fn anchor(style: &CellStyle, coords: (f64, f64, f64, f64)) -> (f64, f64, (f64, f
 fn render_cell(table: &TablePainter, cell: &Cell, doc: &mut Drawing, layout: Id, coords: (f64, f64, f64, f64), layer: &str) -> Res<()> {
     match &cell.kind {
         CellKind::Empty => Ok(()),
+        CellKind::Mock => {
+            table.mock_counter.set(table.mock_counter.get() + 1);
+            Ok(())
+        }
         CellKind::Text(text) => {
             if text.is_empty() {
                 return Ok(());

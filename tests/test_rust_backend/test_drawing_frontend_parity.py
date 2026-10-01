@@ -11,9 +11,9 @@ NOT ported:
 - the TAG_STORAGE proxy-graphic case of test_812 (virtual entities decoded from
   proxy graphic data): needs `ezdxf.proxygraphic.ProxyGraphic`, which has no
   Rust implementation anywhere in the workspace (grep of rust/crates finds none).
-- Frontend (811a) and RenderContext (810) are not covered by this file; they
-  need entity-to-path rendering, layer tables and the render pipeline in Rust,
-  which do not exist yet.
+- Frontend (811a) is covered by test_drawing_frontend_draw_parity.py, which
+  lists its own not-ported entity types. RenderContext (810) is not covered
+  by this file.
 Python is the oracle.
 """
 

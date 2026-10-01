@@ -215,6 +215,8 @@ pub struct Extra {
     pub sat: Vec<String>,
     /// The document version is R2013+: the ACIS data lives in ACDSDATA.
     pub binary_doc: bool,
+    /// BODY family: `preprocess_export` found no ACIS data, skip the export.
+    pub acis_skip: bool,
     /// LEADER vertices as loaded (2 or 3 components).
     pub vertices: Vec<Vec<f64>>,
     /// OLE2FRAME, ACAD_PROXY_ENTITY: the tags of subclass 2 as they are.

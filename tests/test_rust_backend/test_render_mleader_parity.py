@@ -14,13 +14,17 @@ Ported: builder construction (MTEXT and BLOCK content), `set_content`
 connected, left aligned MTEXT (insert, rotation), and the MTEXT entity made
 by `RenderEngine.add_mtext_content` (attribs, ACI / RGB color, scaling).
 
-Not ported, evidence: `build()` for BLOCK content calls
-`BoundingBox` over `bbox.extents(block_layout)` and `build()` for MTEXT with
-non-left alignment or connection types other than 0, 1, 6, 7, 8 needs
-`text_size.estimate_mtext_extents`, i.e. the font metrics of the style's
-TTF (`mtext.dxf.style` -> `style.make_font`). Rust has no bbox of a block
-layout and no MTEXT width estimation, so the runner answers those cases
-with `Unsupported` and they are not part of the parity cases.
+Ported: block extents (`bbox.extents` of the block layout, ATTDEF ignored,
+`center_extents` / `insertion_point` alignment, scaling, rotation) through the
+dxf-entity extents port, and `estimate_mtext_extents` for all alignments and
+connection types with the `*monospace` text style (`ezdxf.fonts.MonospaceFont`).
+
+Not ported, evidence: the default text style "Standard" uses the font "txt",
+which `fonts.make_font` resolves via the filesystem font manager to a TrueType
+font (`DejaVuSans.ttf` here); its glyph advance widths are not available to
+Rust, so the runner answers `Unsupported` for any measured MTEXT build with a
+non-monospace style. MTEXT with inline formatting codes uses the layout engine
+(`text_size.mtext_size`: the full `text_layout` engine, ~1700 lines, not yet ported) and is also `Unsupported`.
 `add_leader_line` / leader geometry (`_build_leader`) is not exercised by
 either upstream test and is not ported.
 """
@@ -41,7 +45,30 @@ BIN = "mleader_build_runner"
 
 _DOC = ezdxf.new()
 _STYLE = _DOC.mleader_styles.get("Standard")
+_DOC.styles.new("Mono", dxfattribs={"font": "*monospace"})
+_DOC.styles.new("MonoWide", dxfattribs={"font": "*monospace", "width": 0.5})
 _TEXT_STYLES = [[s.dxf.handle, s.dxf.name] for s in _DOC.styles]
+_STYLE_FONTS = [[s.dxf.handle, s.dxf.name, s.dxf.font, s.dxf.height, s.dxf.width] for s in _DOC.styles]
+
+_BLOCK_SPECS = {
+    "Box": ([0, 0, 0], [("LINE", {"start": (0, 0), "end": (4, 0)}), ("LINE", {"start": (4, 0), "end": (4, 2)})]),
+    "Based": ([1, 1, 0], [("CIRCLE", {"center": (3, 2), "radius": 1.5})]),
+    "Empty": ([0, 0, 0], []),
+    "WithAttdef": ([0, 0, 0], [("LINE", {"start": (-1, -1), "end": (1, 3)}), ("ATTDEF", {})]),
+}
+_BLOCKS = []
+for _name, (_bp, _ents) in _BLOCK_SPECS.items():
+    _blk = _DOC.blocks.new(_name, base_point=_bp)
+    _specs = []
+    for _t, _a in _ents:
+        if _t == "LINE":
+            _blk.add_line(_a["start"], _a["end"])
+        elif _t == "CIRCLE":
+            _blk.add_circle(_a["center"], _a["radius"])
+        else:
+            _blk.add_attdef("TAG", (10, 10))
+        _specs.append({"type": _t, "attribs": {k: list(v) if isinstance(v, tuple) else v for k, v in _a.items()}})
+    _BLOCKS.append({"name": _name, "handle": _blk.block_record_handle, "base_point": _bp, "entities": _specs})
 
 _STYLE_KEYS = (
     "char_height", "landing_gap_size", "default_text_content", "text_style_handle",
@@ -144,6 +171,11 @@ def py_case(case: dict):
                 if op.get("style_name"):
                     kwargs["style"] = op["style_name"]
                 builder.set_content(op["content"], **kwargs)
+            elif kind == "set_block_content":
+                kwargs = dict(scale=op.get("scale", 1.0), alignment=mleader.BlockAlignment(op.get("alignment", 0)))
+                if op.get("color") is not None:
+                    kwargs["color"] = _rgb(op["color"])
+                builder.set_content(op["name"], **kwargs)
             elif kind == "scaling":
                 builder.set_overall_scaling(op["value"])
             elif kind == "connection_types":
@@ -165,7 +197,10 @@ def py_case(case: dict):
 
 
 def _case(cid, ops, kind="mtext") -> dict:
-    return {"id": cid, "kind": kind, "style": _style_dict(), "text_styles": _TEXT_STYLES, "ops": ops}
+    return {
+        "id": cid, "kind": kind, "style": _style_dict(), "text_styles": _TEXT_STYLES,
+        "style_fonts": _STYLE_FONTS, "blocks": _BLOCKS, "ops": ops,
+    }
 
 
 def _content(content="line1", **kw) -> dict:
@@ -224,6 +259,43 @@ CASES = [
     _case("render_mtext_center_alignment", [_content("x", alignment=3), _RENDER]),
     _case("render_mtext_char_height", [_content("x", char_height=1.5), _BUILD0, _RENDER]),
     _case("render_block_content_no_mtext", [_RENDER], kind="block"),
+]
+
+_CONN_ALL = (-1, 0, 1, 2, 3, 4, 5, 6, 7, 8)
+_MONO_TEXTS = ("line1", "a longer line\\Pshort", "", "x\\P\\Pyy", "   ", "w" * 30)
+CASES += [
+    _case(
+        f"mono_{ti}_al{al}_conn{cn}",
+        [
+            _content(text, alignment=al, style_name="Mono"),
+            {"op": "connection_types", "left": cn, "right": -1, "top": 0, "bottom": 0},
+            {"op": "build", "insert": [1.0, 2.0], "rotation": 30.0},
+        ],
+    )
+    for ti, text in enumerate(_MONO_TEXTS)
+    for al in (1, 2, 3)
+    for cn in _CONN_ALL
+]
+CASES += [
+    _case("mono_wide_style", [_content("hello\\Pworld!", alignment=3, style_name="MonoWide"), {"op": "connection_types", "left": 2, "right": -1, "top": 0, "bottom": 0}, _BUILD0]),
+    _case("mono_scaled", [_content("hello", alignment=2, style_name="Mono", char_height=2.0), {"op": "scaling", "value": 2.5}, {"op": "connection_types", "left": 3, "right": -1, "top": 0, "bottom": 0}, _BUILD0]),
+    _case("mono_bad_connection", [_content("a", style_name="Mono"), {"op": "connection_types", "left": 9, "right": -1, "top": 0, "bottom": 0}, _BUILD0]),
+]
+for _bn in ("Box", "Based", "Empty", "WithAttdef"):
+    for _al in (0, 1):
+        for _sc in (1.0, 2.0):
+            CASES.append(
+                _case(
+                    f"block_{_bn}_al{_al}_sc{_sc}",
+                    [{"op": "set_block_content", "name": _bn, "scale": _sc, "alignment": _al}, {"op": "build", "insert": [3.0, -1.0], "rotation": 40.0}],
+                    kind="block",
+                )
+            )
+CASES += [
+    _case("block_scaling", [{"op": "set_block_content", "name": "Box", "alignment": 0}, {"op": "scaling", "value": 2.0}, _BUILD0], kind="block"),
+    _case("block_color_rgb", [{"op": "set_block_content", "name": "Box", "color": [1, 2, 3]}, _BUILD0], kind="block"),
+    _case("block_unknown", [{"op": "set_block_content", "name": "Nope"}], kind="block"),
+    _case("block_build_without_content", [_BUILD0], kind="block"),
 ]
 
 

@@ -53,7 +53,9 @@ const PLAIN_GRAPHICS: [&str; 13] = [
     "LINE", "POINT", "CIRCLE", "ARC", "ELLIPSE", "SOLID", "TRACE", "3DFACE", "SHAPE", "LWPOLYLINE", "VERTEX", "SEQEND",
     "POLYLINE",
 ];
-const TEXT_LIKE: [&str; 3] = ["TEXT", "ATTRIB", "ATTDEF"];
+const TEXT_LIKE: [&str; 4] = ["TEXT", "ATTRIB", "ATTDEF", "MTEXT"];
+/// Graphic entities with a DIMSTYLE reference.
+const DIM_STYLED: [&str; 2] = ["LEADER", "TOLERANCE"];
 
 enum Command {
     Resources(Vec<Id>),
@@ -317,14 +319,23 @@ impl Registry {
         let dxftype = record.entity.dxftype.clone();
         if layout_core::is_graphic_entity(db, id) {
             let text_like = TEXT_LIKE.contains(&dxftype.as_str());
-            if !(text_like || dxftype == "INSERT" || PLAIN_GRAPHICS.contains(&dxftype.as_str())) {
+            let dim_styled = DIM_STYLED.contains(&dxftype.as_str());
+            if !(text_like || dim_styled || dxftype == "HATCH" || dxftype == "INSERT" || PLAIN_GRAPHICS.contains(&dxftype.as_str())) {
                 return unsupported();
+            }
+            if dim_styled {
+                self.add_table_entry(sdoc, DIMSTYLE, &attr_str(db, id, "dimstyle")?)?;
             }
             self.add_layer(sdoc, &attr_str(db, id, "layer")?)?;
             self.add_linetype(sdoc, &attr_str(db, id, "linetype")?)?;
             self.add_handle(sdoc, opt_str(db, id, "material_handle")?)?;
             if text_like && db.alive(id)?.entity.ns.hasattr("style") {
                 self.add_table_entry(sdoc, STYLE, &attr_str(db, id, "style")?)?;
+            }
+            if let Some(embedded) = &record.extra.embedded {
+                if let Ok(Value::String(style)) = embedded.ns.attr("style") {
+                    self.add_table_entry(sdoc, STYLE, &style)?;
+                }
             }
             if matches!(dxftype.as_str(), "INSERT" | "POLYLINE") {
                 let extra = &record.extra;
@@ -884,11 +895,45 @@ impl Transfer {
                 let name = lookup(&self.block_name_mapping, &attr_str(&sdoc.tables.db, src, "name")?);
                 tdoc.tables.db.set_ns(clone, "name", json!(name))?;
             }
-            "TEXT" | "ATTRIB" | "ATTDEF" => {
+            "TEXT" | "ATTRIB" | "ATTDEF" | "MTEXT" => {
                 if tdoc.tables.db.records[clone].entity.ns.hasattr("style") {
                     let style = lookup(&self.text_style_mapping, &attr_str(&tdoc.tables.db, clone, "style")?);
                     tdoc.tables.db.set_ns(clone, "style", json!(style))?;
                 }
+                if let Some(embedded) = &mut tdoc.tables.db.records[clone].extra.embedded {
+                    if let Ok(Value::String(style)) = embedded.ns.attr("style") {
+                        let _ = embedded.ns.set("style", json!(lookup(&self.text_style_mapping, &style)));
+                    }
+                }
+            }
+            "LEADER" | "TOLERANCE" => {
+                if dxftype == "LEADER" {
+                    let has = sdoc.tables.db.records[src].entity.ns.hasattr("annotation_handle");
+                    if has {
+                        let handle = self.get_handle(&attr_str(&sdoc.tables.db, src, "annotation_handle")?);
+                        tdoc.tables.db.set_ns(clone, "annotation_handle", json!(handle))?;
+                    }
+                }
+                // upstream Leader keeps its dimstyle name (only registers it)
+                if dxftype == "TOLERANCE" {
+                    let name = lookup(&self.dim_style_mapping, &attr_str(&sdoc.tables.db, src, "dimstyle")?);
+                    tdoc.tables.db.set_ns(clone, "dimstyle", json!(name))?;
+                }
+            }
+            "HATCH" => {
+                let mut hatch = tdoc.tables.db.records[clone].extra.hatch.take();
+                if let Some(hatch) = &mut hatch {
+                    for path in &mut hatch.paths {
+                        let (crate::hatch::Path::Polyline { source, .. } | crate::hatch::Path::Edges { source, .. }) = path;
+                        let mapped: Vec<String> = source
+                            .iter()
+                            .map(|h| self.get_handle(h))
+                            .filter(|h| tdoc.tables.db.get(h).is_some())
+                            .collect();
+                        *source = mapped;
+                    }
+                }
+                tdoc.tables.db.records[clone].extra.hatch = hatch;
             }
             "LAYER" => {
                 // upstream assigns the mapped linetype to the SOURCE layer

@@ -9,6 +9,7 @@ use dxf_codec::text::CompiledItem;
 use dxf_doc::drawing::Drawing;
 use dxf_doc::entitydb::{Id, Res};
 use dxf_doc::factories::{self, Args, Attribs};
+use dxf_doc::factories_more as fm;
 use dxf_doc::pyval::{PyErr, PyVal};
 use dxf_doc::tables::{DIMSTYLE, LTYPE, STYLE};
 use dxf_doc::xref::{self, ConflictPolicy, Loader};
@@ -198,6 +199,55 @@ fn build(doc: &mut Drawing, ops: &[Value]) -> Res<()> {
                 let reactors = &mut doc.tables.db.alive_mut(p0)?.entity.reactors;
                 reactors.insert(handle);
                 reactors.insert("FEFE".to_string());
+            }
+            "mtext" => {
+                let record = model(doc);
+                fm::add_mtext(doc, record, &s(a(0)), &s(a(1)))?;
+            }
+            "attdef_embedded" => {
+                let record = model(doc);
+                let attdef = fm::add_attdef(doc, record, "TEST")?;
+                let mtext = fm::add_mtext(doc, record, "TEST", &s(a(0)))?;
+                fm::embed_mtext(doc, attdef, mtext)?;
+                set(doc, attdef, "style", json!("Standard"))?;
+            }
+            "polyface" => {
+                let record = model(doc);
+                fm::add_polyface(doc, record, &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]])?;
+            }
+            "tolerance" => {
+                let record = model(doc);
+                fm::add_tolerance(doc, record, &s(a(0)))?;
+            }
+            "leader" => {
+                let record = model(doc);
+                let text = fm::add_placed_text(doc, record, "LEADER")?;
+                fm::add_leader_with_annotation(doc, record, &s(a(0)), text)?;
+            }
+            "hatch_assoc" => {
+                let mut lines = Vec::new();
+                for (p, q) in [((0, 0), (2, 1)), ((2, 1), (1, 2)), ((1, 2), (0, 0))] {
+                    let pos = vec![
+                        PyVal::List(vec![PyVal::Int(p.0), PyVal::Int(p.1)]),
+                        PyVal::List(vec![PyVal::Int(q.0), PyVal::Int(q.1)]),
+                    ];
+                    let version = doc.version.clone();
+                    let record = model(doc);
+                    lines.push(factories::add(&mut doc.tables.db, &version, record, "add_line", &Args { positional: pos, ..Args::default() }, &Vec::new())?);
+                }
+                let record = model(doc);
+                fm::add_associative_hatch(doc, record, &lines)?;
+            }
+            "empty_polyline" => {
+                let record = doc.blocks.new_block(&mut doc.tables, &pv("TEST"), &PyVal::List(vec![PyVal::Int(0), PyVal::Int(0)]), Vec::new())?;
+                fm::add_empty_polyline(doc, record)?;
+                add_blockref(doc, "TEST", None)?;
+            }
+            "layer_material" => {
+                let mat = xref::collection_get(doc, xref::ACAD_MATERIAL, &s(a(1)))?.ok_or(PyErr::KeyError)?;
+                let handle = doc.tables.db.handle_of(mat)?.expect("handle");
+                let attribs = vec![("material_handle".to_string(), PyVal::Str(handle))];
+                doc.tables.add_layer(&pv(&s(a(0))), None, None, None, None, None, attribs)?;
             }
             _ => panic!("unknown op {name}"),
         }

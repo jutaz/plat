@@ -2,6 +2,8 @@
 
 use dxf_dimrender::base::{apply_dimpost, format_text, parse_doc, parse_style, parse_ucs, Dim};
 use dxf_dimrender::curved::CurvedDimension;
+use dxf_dimrender::dim_ordinate::OrdinateDimension;
+use dxf_dimrender::dim_radius::RadiusDimension;
 use dxf_dimrender::linear::LinearDimension;
 use serde_json::{json, Value};
 use std::fs;
@@ -36,11 +38,47 @@ fn curved(a: &[Value]) -> R {
     Ok(d.result())
 }
 
+fn radial(a: &[Value]) -> R {
+    let doc = parse_doc(&a[0]);
+    let style = parse_style(&a[1], &a[2]);
+    let dim = Dim::from_json(&a[3]);
+    let ucs = parse_ucs(&a[4])?;
+    let diameter = dim.dimtype == 3;
+    if dim.dimtype != 3 && dim.dimtype != 4 {
+        return Err("DXFValueError");
+    }
+    let mut d = RadiusDimension::new(doc, dim, ucs, style, diameter)?;
+    if a.get(5).map(|v| v.as_bool().unwrap_or(true)).unwrap_or(true) {
+        d.render()?;
+        d.finalize()?;
+        d.b.commit_check()?;
+    }
+    Ok(d.result())
+}
+
+fn ordinate(a: &[Value]) -> R {
+    let doc = parse_doc(&a[0]);
+    let style = parse_style(&a[1], &a[2]);
+    let dim = Dim::from_json(&a[3]);
+    let ucs = parse_ucs(&a[4])?;
+    let present = [0, 1, 2].map(|i| a[3]["present"][i].as_bool().unwrap_or(false));
+    let hd = a[3]["horizontal_direction"].as_f64().unwrap_or(0.0);
+    let mut d = OrdinateDimension::new(doc, dim, ucs, style, present, hd)?;
+    if a.get(5).map(|v| v.as_bool().unwrap_or(true)).unwrap_or(true) {
+        d.render()?;
+        d.finalize()?;
+        d.b.commit_check()?;
+    }
+    Ok(d.result())
+}
+
 fn run(c: &Value) -> R {
     let a = c["args"].as_array().expect("args");
     match c["fn"].as_str().expect("fn") {
         "linear" => linear(a),
         "curved" => curved(a),
+        "radial" => radial(a),
+        "ordinate" => ordinate(a),
         "format_text" => {
             let rnd = a[1].as_f64();
             let dec = a[2].as_i64();

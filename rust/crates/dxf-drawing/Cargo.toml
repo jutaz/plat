@@ -10,3 +10,10 @@ dxf-math = { path = "../dxf-math" }
 dxf-shapes = { path = "../dxf-shapes" }
 dxf-backends = { path = "../dxf-backends" }
 dxf-addons = { path = "../dxf-addons" }
+dxf-entity = { path = "../dxf-entity" }
+dxf-path = { path = "../dxf-path" }
+dxf-tools = { path = "../dxf-tools" }
+dxf-doc = { path = "../dxf-doc" }
+dxf-addons2 = { path = "../dxf-addons2" }
+dxf-fonts = { path = "../dxf-fonts" }
+dxf-codec = { path = "../dxf-codec" }

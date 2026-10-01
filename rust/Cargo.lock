@@ -166,6 +166,7 @@ dependencies = [
 name = "dxf-doc"
 version = "0.1.0"
 dependencies = [
+ "dxf-acis",
  "dxf-codec",
  "dxf-entity",
  "dxf-math",
@@ -180,9 +181,16 @@ name = "dxf-drawing"
 version = "0.1.0"
 dependencies = [
  "dxf-addons",
+ "dxf-addons2",
  "dxf-backends",
+ "dxf-codec",
+ "dxf-doc",
+ "dxf-entity",
+ "dxf-fonts",
  "dxf-math",
+ "dxf-path",
  "dxf-shapes",
+ "dxf-tools",
  "serde",
  "serde_json",
 ]
@@ -204,6 +212,7 @@ dependencies = [
  "dxf-codec",
  "dxf-math",
  "dxf-path",
+ "dxf-tools",
  "serde",
  "serde_json",
 ]
@@ -246,6 +255,7 @@ dependencies = [
  "dxf-codec",
  "dxf-doc",
  "dxf-entity",
+ "dxf-fonts",
  "dxf-math",
  "dxf-tools",
  "serde_json",

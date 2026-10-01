@@ -105,6 +105,7 @@ fn main() {
                 Some("embedded") => run_embedded(case),
                 Some("xdata") => run_xdata(case),
                 Some("linked") => run_linked(case),
+                Some("doc") => dxf_mleader::mtext_doc::run_case(case),
                 other => Err(format!("unknown kind {other:?}")),
             };
             json!({"id": case["id"], "value": outcome.unwrap_or_else(|e| json!({"error": e}))})

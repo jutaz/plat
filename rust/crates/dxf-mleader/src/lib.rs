@@ -3,6 +3,8 @@
 //! `matrix44` property of `src/ezdxf/entities/mleader.py`.
 
 pub mod builder;
+pub mod doc;
+pub mod mtext_doc;
 pub mod mline;
 pub mod mtext_columns;
 

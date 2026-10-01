@@ -8,10 +8,9 @@ MTEXT columns (Python `MText` / `MTextColumns` is the oracle, Rust runner is
 ACAD XDATA load + `set_column_xdata`, `setup_columns` (static / linked),
 translate / scale, `sync_common_attribs_of_linked_columns`,
 `preprocess_export`, `all_columns_raw_content` / `all_columns_plain_text`.
-Not ported, evidence: entitydb add / delete / discard / destroy, msp add,
-`remove_dependencies(doc)` and `copy()` identity checks need a live Drawing /
-EntityDB (`ezdxf.new("R2013")` fixture; the Rust side has no MText entity
-owned by an entitydb); `destroy()` is covered as the `destroy_col` op.
+The Drawing-backed parts (entitydb add / delete / discard / purge, msp
+add_entity, `destroy`, `copy`, `remove_dependencies(doc)`) are ported as
+`DOC_CASES` (Rust: `dxf-mleader/mtext_doc.rs` on a `dxf-doc` Drawing).
 
 MPOLYGON:
 
@@ -19,15 +18,15 @@ Ported (Python `MPolygon` is the oracle, Rust `entity_runner` mpolygon case):
 default_new, load_from_text, write_dxf (no fill / solid fill, R2000 / R2004
 gradient tags), polyline path tag order.
 
-Not ported, evidence: the shared `entity_runner` mpolygon case implements only
-the ops attrs/paths/export/transform (rust/crates/dxf-entity/src/bin/
-entity_runner.rs `run_mpolygon_step`). It has no `set_pattern_fill`,
-`paths.add_edge_path` or `preprocess_export` op, so
-`test_write_dxf_with_pattern_fill` and `test_do_not_export_mpolygon_with_edge_paths`
-cannot be driven through it, and edge paths do not exist in Rust's
-`HatchData` for MPOLYGON. `test_if_registered` / `test_default_init` need the
-Python `ENTITY_CLASSES` registry. `has_solid_fill` / `has_pattern_fill` are
-Python properties; they are checked here through `dxf.solid_fill`.
+`set_pattern_fill` (ISO pattern table, scaled / rotated definition lines),
+`paths.add_edge_path` and `preprocess_export` are ported as the
+`MPOLYGON_OP_CASES` ops of the shared `entity_runner` mpolygon case, which
+covers `test_write_dxf_with_pattern_fill` and
+`test_do_not_export_mpolygon_with_edge_paths`.
+
+Not ported: `test_if_registered` / `test_default_init` need the Python
+`ENTITY_CLASSES` registry. `has_solid_fill` / `has_pattern_fill` are Python
+properties; they are checked here through `dxf.solid_fill`.
 """
 
 from __future__ import annotations
@@ -378,3 +377,190 @@ COLUMN_CASES = [
 @pytest.mark.parametrize("case", COLUMN_CASES, ids=[c["id"] for c in COLUMN_CASES])
 def test_mtext_columns_parity(case, tmp_path):
     assert_parity([case], lambda c: _PY[c["kind"]](c), tmp_path, COL_PKG, COL_BIN)
+
+
+def _py_doc(case):
+    def run():
+        import ezdxf
+
+        doc = ezdxf.new(case["version"])
+        db = doc.entitydb
+        msp = doc.modelspace()
+        columns = MTextColumns()
+        columns.count = case["count"]
+        columns.width = 10
+        columns.gutter_width = 0.5
+        columns.defined_height = 50
+        mtext = MText.new()
+        mtext.setup_columns(columns, linked=True)
+        items = [mtext] + list(mtext.columns.linked_columns)
+        db_start, msp_start = len(db), len(msp)
+        log = []
+        for op in case["ops"]:
+            if op == "add_db":
+                db.add(mtext)
+            elif op == "add_msp":
+                msp.add_entity(mtext)
+            elif op == "delete":
+                db.delete_entity(mtext)
+            elif op == "discard":
+                db.discard(mtext)
+            elif op == "destroy":
+                mtext.destroy()
+            elif op == "purge":
+                db.purge()
+            elif op == "style_sync":
+                mtext.dxf.style = "NewStyle"
+                mtext.sync_common_attribs_of_linked_columns()
+            elif op == "style_missing":
+                mtext.dxf.style = "StyleNotExist"
+                mtext.sync_common_attribs_of_linked_columns()
+            elif op == "remove_deps":
+                mtext.remove_dependencies(doc)
+            elif op == "copy":
+                copy = mtext.copy()
+                cols1, cols2 = mtext.columns, copy.columns
+                distinct = [cols1 is not cols2] + [
+                    a is not b for a, b in zip(cols1.linked_columns, cols2.linked_columns)
+                ]
+                log.append({"n_linked": len(cols2.linked_columns), "distinct": distinct})
+        state = []
+        for e in items:
+            if not e.is_alive:
+                state.append({"alive": False})
+                continue
+            handle = e.dxf.handle
+            state.append(
+                {
+                    "alive": True,
+                    "handle_none": handle is None,
+                    "in_db": handle is not None and db.get(handle) is e,
+                    "owner_none": e.dxf.owner is None,
+                    "style": e.dxf.get("style", "Standard"),
+                }
+            )
+        return {
+            "items": state,
+            "db_delta": len(db) - db_start,
+            "msp_delta": len(msp) - msp_start,
+            "log": log,
+        }
+
+    return _guard(run)
+
+
+_PY["doc"] = _py_doc
+
+
+def _dcase(cid, ops, count=3, version="R2013"):
+    return {"id": cid, "kind": "doc", "version": version, "count": count, "ops": ops}
+
+
+DOC_CASES = [
+    _dcase("doc_untouched", []),
+    _dcase("doc_add_entitydb", ["add_db"]),
+    _dcase("doc_add_entitydb_twice", ["add_db", "add_db"]),
+    _dcase("doc_add_entitydb_five", ["add_db"], count=5),
+    _dcase("doc_add_msp", ["add_msp"]),
+    _dcase("doc_delete", ["add_db", "delete", "purge"]),
+    _dcase("doc_delete_no_purge", ["add_db", "delete"]),
+    _dcase("doc_discard", ["add_db", "discard"]),
+    _dcase("doc_destroy", ["add_db", "destroy", "purge"]),
+    _dcase("doc_destroy_no_purge", ["add_msp", "destroy"]),
+    _dcase("doc_copy", ["copy"]),
+    _dcase("doc_style_sync", ["style_sync"]),
+    _dcase("doc_remove_deps", ["style_missing", "remove_deps"]),
+    _dcase("doc_remove_deps_known", ["style_sync", "remove_deps"]),
+    _dcase("doc_remove_deps_added", ["add_db", "style_missing", "remove_deps"]),
+    _dcase("doc_r2000", ["add_db"], version="R2000"),
+]
+
+
+@pytest.mark.parametrize("case", DOC_CASES, ids=[c["id"] for c in DOC_CASES])
+def test_mtext_columns_doc_parity(case, tmp_path):
+    assert_parity([case], lambda c: _PY["doc"](c), tmp_path, COL_PKG, COL_BIN)
+
+
+# --------------------------------------------------------------------------
+# MPOLYGON ops: set_pattern_fill, paths.add_edge_path, preprocess_export
+# --------------------------------------------------------------------------
+
+
+def _py_mpolygon_ops(case):
+    from ezdxf.entities.mpolygon import MPolygon
+    from ezdxf.lldxf.tagwriter import TagCollector
+
+    from ._tags import freeze_tags
+    from .test_mpolygon_parity import freeze, path_json
+
+    entity = MPolygon.from_text(case["text"])
+    results = []
+    for step in case["steps"]:
+        op = step["op"]
+        if op == "set_pattern_fill":
+            kwargs = {k: step[k] for k in ("color", "scale", "angle", "double", "style", "pattern_type") if k in step}
+            entity.set_pattern_fill(step["name"], **kwargs)
+            results.append({"ok": None})
+        elif op == "add_edge_path":
+            entity.paths.add_edge_path(step.get("flags", 1))
+            results.append({"ok": None})
+        elif op == "preprocess_export":
+            results.append({"ok": entity.preprocess_export(TagCollector())})
+        elif op == "attrs":
+            results.append({"ok": {
+                "version": freeze(entity.dxf.version),
+                "pattern_name": freeze(entity.dxf.pattern_name),
+                "solid_fill": freeze(entity.dxf.solid_fill),
+                "n_paths": len(entity.paths),
+            }})
+        elif op == "export":
+            collector = TagCollector(dxfversion=step["writer_version"], optional=True)
+            entity.export_dxf(collector)
+            results.append({"ok": freeze_tags(collector.tags)})
+        elif op == "has_tag":
+            tags = TagCollector.dxftags(entity, dxfversion=step["writer_version"])
+            results.append({"ok": tags.has_tag(step["code"])})
+    return results
+
+
+def _pcase(cid, steps):
+    payload = mpolygon_payload({"id": cid, "text": MPOLYGON_NO_FILL, "dxfattribs": None, "paths": None, "steps": steps})
+    # set_pattern_fill writes attributes the shared payload does not declare;
+    # they stay out of the subclass attr list (the full tail exports them).
+    from ezdxf.entities.mpolygon import MPolygon as _MPolygon
+
+    for name in ("pattern_angle", "pattern_scale", "pattern_double", "hatch_style", "fill_color"):
+        a = _MPolygon.DXFATTRIBS.get(name)
+        validator = None if a.validator is None else getattr(a.validator, "__name__", None)
+        payload["schema"][name] = {
+            "code": a.code, "default": a.default, "optional": bool(a.optional),
+            "xtype": None if a.xtype is None else a.xtype.name,
+            "validator": {"_validator": None}.get(validator, validator),
+            "fixer": None, "dxfversion": a.dxfversion,
+        }
+    return payload
+
+
+PATTERN_STEPS = [
+    {"op": "set_pattern_fill", "name": "ANSI33", "color": 7, "scale": 0.01},
+    {"op": "attrs"},
+    {"op": "export", "writer_version": DXF2000, "full_tail": True},
+    {"op": "export", "writer_version": DXF2004, "full_tail": True},
+]
+
+MPOLYGON_OP_CASES = [
+    ("pattern_fill_ansi33_scaled", PATTERN_STEPS),
+    ("pattern_fill_defaults", [{"op": "set_pattern_fill", "name": "ANSI31"}, {"op": "export", "writer_version": DXF2000, "full_tail": True}]),
+    ("pattern_fill_angle", [{"op": "set_pattern_fill", "name": "ANSI33", "angle": 45.0, "scale": 2.0, "double": 1}, {"op": "export", "writer_version": DXF2000, "full_tail": True}]),
+    ("pattern_fill_unknown_name", [{"op": "set_pattern_fill", "name": "NO_SUCH", "scale": 0.5}, {"op": "export", "writer_version": DXF2000, "full_tail": True}]),
+    ("pattern_fill_no_hatch_style_tag", [{"op": "set_pattern_fill", "name": "ANSI33", "color": 7, "scale": 0.01}, {"op": "has_tag", "writer_version": DXF2000, "code": 75}]),
+    ("edge_path_not_exported", [{"op": "add_edge_path"}, {"op": "preprocess_export"}]),
+    ("edge_path_flags", [{"op": "add_edge_path", "flags": 4}, {"op": "attrs"}, {"op": "preprocess_export"}]),
+    ("no_edge_path_exported", [{"op": "preprocess_export"}]),
+]
+
+
+@pytest.mark.parametrize("cid,steps", MPOLYGON_OP_CASES, ids=[c[0] for c in MPOLYGON_OP_CASES])
+def test_mpolygon_ops_parity(cid, steps, tmp_path):
+    case = {"id": cid, "text": MPOLYGON_NO_FILL, "steps": steps}
+    assert_parity([_pcase(cid, steps)], lambda c: _py_mpolygon_ops(case), tmp_path, ENTITY_PKG, ENTITY_BIN)

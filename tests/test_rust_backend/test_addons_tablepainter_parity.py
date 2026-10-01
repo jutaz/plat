@@ -7,9 +7,10 @@ definitions of a fresh document. Results of queries (cell state, style state,
 visibility map, grid coordinates) and the dxfattribs of every entity rendered
 into a block layout are compared; errors compare by exception type name.
 
-Not ported: `MockCell` based tests (`test_rendering`, `test_dxf_creation_span`)
-subclass `Cell` in Python, which has no Rust equivalent; the same visibility
-and span logic is covered by the `visible` and `render` ops.
+`MockCell` based tests (`test_rendering`, `test_dxf_creation_span`) map to the
+`mock_cell` op: Rust has `CellKind::Mock`, a render-counting `CustomCell`
+whose `render` only increments a counter; the oracle uses a real `CustomCell`
+subclass with the same counter.
 Cell identity (`got[2] == should[2]`) has no JSON form; the cell state dump is
 compared instead.
 """
@@ -18,6 +19,7 @@ from __future__ import annotations
 
 import ezdxf
 from ezdxf.addons.tablepainter import (
+    CustomCell,
     BorderStyle,
     CellStyle,
     Grid,
@@ -180,6 +182,32 @@ CASES = [
 ]
 
 
+class MockCell(CustomCell):
+    counter = 0
+
+    def render(self, layout, coords, layer):
+        MockCell.counter += 1
+
+
+def _mock_cases():
+    full = [{"op": "mock_cell", "row": r, "col": c} for r in range(3) for c in range(3)]
+    return [
+        _case("mock_rendering", _new(), {"op": "mock_reset"}, *full, {"op": "render", "layout": "L1"}, {"op": "mock_counter"}),
+        _case(
+            "mock_span",
+            _new(),
+            {"op": "mock_reset"},
+            *full,
+            {"op": "mock_cell", "row": 0, "col": 0, "span": [2, 2]},
+            {"op": "render", "layout": "L1"},
+            {"op": "mock_counter"},
+        ),
+    ]
+
+
+CASES += _mock_cases()
+
+
 def _plain(v):
     if isinstance(v, (list, tuple)):
         return [_plain(x) for x in v]
@@ -262,6 +290,12 @@ def _op(doc, t, op):
     elif name == "block_cell":
         block = doc.blocks.get(op["block"]) if op["block"] in doc.blocks else type("B", (), {"name": op["block"]})
         t.block_cell(row, col, block, span=span, attribs=op.get("attribs"), style=style)
+    elif name == "mock_cell":
+        t.set_cell(row, col, MockCell(t, style, span))
+    elif name == "mock_reset":
+        MockCell.counter = 0
+    elif name == "mock_counter":
+        return t, MockCell.counter
     elif name == "frame":
         t.frame(row, col, width=op.get("width", 1), height=op.get("height", 1), style=style)
     elif name == "new_cell_style":

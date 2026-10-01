@@ -10,12 +10,14 @@ dictionaries (DICTIONARYVAR, hard-owned XRECORD) and hard-owned XRECORD in an
 APP data section. Python is the oracle; the written text of the target
 document, a summary and the audit verdict are compared.
 
-NOT ported yet (the Rust factory has no builder for these entity types, so the
-source documents cannot be constructed; xref.rs returns `Unsupported` for them):
-MTEXT / ATTDEF with embedded MTEXT, polyface, XREF definition blocks,
-DIMENSION / LEADER / TOLERANCE, associative HATCH, IMAGE / WIPEOUT / UNDERLAY,
-MLINE / MULTILEADER entities, paperspace layouts and viewports, and the module
-functions `define`, `attach`, `embed`, `detach`, `write_block`.
+MTEXT, ATTDEF with embedded MTEXT, polyface, TOLERANCE, LEADER, associative
+HATCH, empty POLYLINE and layer materials live in test_xref_entities_parity.py.
+
+NOT ported (xref.rs returns `Unsupported`): MTEXT columns, DIMENSION (+ arrow
+blocks, geometry from `dim.render()`), IMAGE / UNDERLAY (no IMAGEDEF /
+PDFDEFINITION object defs), WIPEOUT, MLINE / MULTILEADER entities, paperspace
+layouts and viewports, XREF definition blocks, and the module functions
+`define`, `attach`, `embed`, `detach`, `write_block`.
 """
 
 from __future__ import annotations

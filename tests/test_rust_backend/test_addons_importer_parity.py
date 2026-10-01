@@ -9,10 +9,11 @@ Both sides reload the text, run the operations and dump the target document
 handle target, text styles, shape file entries); errors compare by exception
 type name.
 
-Not ported (the Rust importer returns `Unsupported`, these are not compared):
-DIMENSION import (virtual block content), DIMSTYLE table entries (arrow
-blocks) and `import_paperspace_layout(s)` / `recreate_source_layout`
-(layout manager). The upstream tests do not exercise them either.
+DIMENSION import follows the oracle: the copy keeps no geometry block, the
+resources of the source geometry block content (arrow blocks, layers, styles)
+are registered; DIMSTYLE import registers its style, linetype and arrow
+resources and `finalize` creates the missing arrow blocks. Paperspace layouts
+are recreated with the source LAYOUT attributes.
 """
 
 from __future__ import annotations
@@ -111,6 +112,38 @@ def misc_source():
     return _text(dwg)
 
 
+def dimension_source():
+    dwg = ezdxf.new("R2000", setup=True)
+    dwg.layers.new("DIML", dxfattribs={"color": 3})
+    dwg.dimstyles.new(
+        "ARCH",
+        dxfattribs={"dimblk": "ARCHTICK", "dimblk1": "OPEN", "dimldrblk": "MyArrow", "dimltype": "DASHED"},
+    )
+    dwg.blocks.new("MyArrow").add_circle((0, 0), 1)
+    msp = dwg.modelspace()
+    msp.add_linear_dim(base=(0, 3), p1=(0, 0), p2=(5, 0), dimstyle="EZDXF", dxfattribs={"layer": "DIML"}).render()
+    msp.add_linear_dim(base=(0, 3), p1=(0, 0), p2=(5, 0), dimstyle="ARCH").render()
+    msp.add_leader([(0, 0), (1, 1)], dimstyle="ARCH")
+    return _text(dwg)
+
+
+def layout_source():
+    dwg = ezdxf.new("R2000")
+    ps = dwg.layout("Layout1")
+    ps.add_line((0, 0), (1, 1))
+    other = dwg.layouts.new("Second", dxfattribs={"plot_rotation": 1})
+    other.add_circle((0, 0), 2, dxfattribs={"layer": "PS"})
+    dwg.layers.new("PS")
+    dwg.layouts.new("Third").add_text("t")
+    return _text(dwg)
+
+
+def layout_target():
+    dwg = ezdxf.new("R2000")
+    dwg.layouts.new("Second")
+    return _text(dwg)
+
+
 def _ops(*ops):
     return list(ops)
 
@@ -161,6 +194,22 @@ CASES += [
         FIN,
         STATE,
     ),
+    _case("dimension_modelspace", dimension_source(), target_text("R2000"), {"op": "import_modelspace"}, FIN, STATE),
+    _case("dimstyle_table", dimension_source(), target_text("R2000"), {"op": "import_table", "name": "dimstyles"}, FIN, STATE),
+    _case(
+        "dimstyle_entry",
+        dimension_source(),
+        target_text("R2000"),
+        {"op": "import_table", "name": "dimstyles", "entries": ["ARCH"]},
+        FIN,
+        STATE,
+    ),
+    _case("paperspace_one", layout_source(), layout_target(), {"op": "import_paperspace_layout", "name": "Second"}, FIN, STATE),
+    _case("paperspace_all", layout_source(), layout_target(), {"op": "import_paperspace_layouts"}, FIN, STATE),
+    _case("paperspace_model", layout_source(), layout_target(), {"op": "import_paperspace_layout", "name": "Model"}, STATE),
+    _case("paperspace_missing", layout_source(), layout_target(), {"op": "import_paperspace_layout", "name": "Nope"}, STATE),
+    _case("recreate_model", layout_source(), layout_target(), {"op": "recreate_source_layout", "name": "model"}, STATE),
+    _case("recreate_twice", layout_source(), layout_target(), {"op": "recreate_source_layout", "name": "Second"}, {"op": "recreate_source_layout", "name": "Second"}, STATE),
     _case("misc_unsupported_type_filter", misc_source(), target_text("R2000"), {"op": "import_entities", "type": "NOPE"}, FIN, STATE),
 ]
 
@@ -171,6 +220,9 @@ def _entities(layout):
         d = {"type": e.dxftype(), "layer": e.dxf.get("layer"), "linetype": e.dxf.get("linetype")}
         if e.dxftype() == "INSERT":
             d["name"] = e.dxf.name
+        if e.dxftype() == "DIMENSION":
+            d["geometry"] = e.dxf.get("geometry")
+            d["has_insert"] = e.dxf.hasattr("insert")
         if e.dxftype() in ("INSERT", "POLYLINE"):
             subs = e.attribs if e.dxftype() == "INSERT" else e.vertices
             d["subs"] = len(subs)
@@ -191,7 +243,24 @@ def _state(doc):
                 "known": found is not None,
             }
         linetypes[lt.dxf.name] = style
+    layouts = []
+    for name in doc.layouts.names_in_taborder():
+        layout = doc.layouts.get(name)
+        dxf = layout.dxf_layout.dxf
+        layouts.append(
+            {
+                "name": name,
+                "taborder": dxf.taborder,
+                "plot_layout_flags": dxf.plot_layout_flags,
+                "paper_width": dxf.paper_width,
+                "paper_height": dxf.paper_height,
+                "plot_rotation": dxf.plot_rotation,
+                "entities": _entities(layout),
+            }
+        )
     return {
+        "dimstyles": sorted(d.dxf.name for d in doc.dimstyles),
+        "layouts": layouts,
         "modelspace": _entities(doc.modelspace()),
         "layers": {layer.dxf.name: layer.dxf.color for layer in doc.layers},
         "linetypes": linetypes,
@@ -219,6 +288,12 @@ def _op(imp, op):
         if "linetype" in op:
             entities = [e for e in entities if e.dxf.get("linetype", "BYLAYER") == op["linetype"]]
         imp.import_entities(entities)
+    elif name == "import_paperspace_layout":
+        return imp.import_paperspace_layout(op["name"]).name
+    elif name == "import_paperspace_layouts":
+        imp.import_paperspace_layouts()
+    elif name == "recreate_source_layout":
+        return imp.recreate_source_layout(op["name"]).name
     elif name == "finalize":
         imp.finalize()
     elif name == "state":

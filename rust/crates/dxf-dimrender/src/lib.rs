@@ -7,6 +7,9 @@
 
 pub mod base;
 pub mod curved;
+pub mod dim_diameter;
+pub mod dim_ordinate;
+pub mod dim_radius;
 pub mod linear;
 
 pub type E = &'static str;
