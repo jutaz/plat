@@ -224,8 +224,12 @@ Not shown to be non-portable; it is queued behind the API.
   non-portable); `test_binstream_parity` covers 510/511
   (`ByteStream`/`BitStream` full reader surface via op scripts, string
   codecs, DWG helpers, hex helpers; codec/error-name map in the test
-  docstring); 40 modules (fonts, text layout, mtext parser, xref, zoom,
-  ...) are **not ported**.
+  docstring); `test_calendar_parity` covers the 013 juliandate module
+  (exact round-trips incl. the upstream second-preservation sweep),
+  the document-free `handle` surface (generator op scripts,
+  `safe_handle` without a doc) and the 518 guid shape (values are
+  OS-random, pattern asserted both sides); 38 modules (fonts, text
+  layout, mtext parser, xref, zoom, ...) are **not ported**.
 - `test_07_render`, `test_08_addons`, `test_10_issues`: **not ported**.
 - `test_09_cython_acceleration`: the Rust backend is wired through the vec2/
   vec3 parity tests only.

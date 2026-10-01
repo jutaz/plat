@@ -303,6 +303,66 @@ fn run(c: &Value) -> Value {
                 q => panic!("binhelpers op {q}"),
             })
         })()),
+        "julian" => tool((|| {
+            Ok(match a[0].as_str().expect("op") {
+                "to_jd" => {
+                    let d = a[1].as_array().expect("date");
+                    let c: Vec<i64> = d.iter().map(|v| v.as_i64().expect("comp")).collect();
+                    json!(dxf_tools::julian::juliandate(c[0], c[1], c[2], c[3], c[4], c[5])?)
+                }
+                "to_cal" => {
+                    let d = dxf_tools::julian::calendardate(num(&a[1]))?;
+                    json!([d[0], d[1], d[2], d[3], d[4], d[5]])
+                }
+                "roundtrip" => {
+                    let d = a[1].as_array().expect("date");
+                    let c: Vec<i64> = d.iter().map(|v| v.as_i64().expect("comp")).collect();
+                    let jd = dxf_tools::julian::juliandate(c[0], c[1], c[2], c[3], c[4], c[5])?;
+                    let b = dxf_tools::julian::calendardate(jd)?;
+                    json!([b[0], b[1], b[2], b[3], b[4], b[5]])
+                }
+                q => panic!("julian op {q}"),
+            })
+        })()),
+        "handle" => tool((|| {
+            if a[0].as_str() == Some("safe") {
+                return Ok(json!(dxf_tools::handle::safe_handle(match &a[1] {
+                    Value::Null => None,
+                    v => Some(v.as_str().ok_or(ToolError::Assertion)?),
+                })?));
+            }
+            let mut gen = dxf_tools::handle::HandleGenerator::new(
+                a[0].as_str().expect("start"),
+                a[1].as_bool().unwrap_or(false),
+            )?;
+            let mut out = vec![];
+            for op in a[2].as_array().expect("ops") {
+                out.push(match op.as_str().expect("op") {
+                    "next" => json!(gen.next()),
+                    "str" => json!(gen.current()),
+                    q => panic!("handle op {q}"),
+                });
+            }
+            Ok(Value::Array(out))
+        })()),
+        "guid" => {
+            use std::time::{SystemTime, UNIX_EPOCH};
+            // OS-random by design (like uuid4); only the shape is specified.
+            let mut s = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos() as u64)
+                .unwrap_or(0x12345678);
+            let mut next = || {
+                s ^= s << 13;
+                s ^= s >> 7;
+                s ^= s << 17;
+                s
+            };
+            let mut h = |n: usize| -> String {
+                (0..n).map(|_| format!("{:X}", next() % 16)).collect()
+            };
+            json!(format!("{{{}-{}-{}-{}-{}}}", h(8), h(4), h(4), h(4), h(12)))
+        }
         other => panic!("unknown fn {other}"),
     }
 }

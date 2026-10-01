@@ -3,6 +3,8 @@ pub mod iters;
 pub mod strtools;
 pub mod units;
 pub mod binstream;
+pub mod julian;
+pub mod handle;
 
 /// Bridge error names matching Python exception type names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,6 +13,7 @@ pub enum ToolError {
     Type,
     Index,
     Key,
+    Assertion,
 }
 
 impl ToolError {
@@ -20,6 +23,7 @@ impl ToolError {
             ToolError::Type => "TypeError",
             ToolError::Index => "IndexError",
             ToolError::Key => "KeyError",
+            ToolError::Assertion => "AssertionError",
         }
     }
 }
