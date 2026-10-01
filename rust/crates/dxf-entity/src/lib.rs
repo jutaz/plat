@@ -12,3 +12,4 @@ pub mod explode;
 pub mod copy;
 pub mod factory;
 pub mod proxygraphic;
+pub mod gfx_api;

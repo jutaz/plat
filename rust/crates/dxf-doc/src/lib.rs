@@ -46,3 +46,7 @@ pub mod image_doc;
 pub mod acis_doc;
 pub mod hatch_doc;
 pub mod layout_api;
+pub mod dict_api;
+pub mod entity_doc;
+pub mod xref_more;
+pub mod hatch_geom;

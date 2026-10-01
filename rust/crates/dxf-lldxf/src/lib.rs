@@ -36,3 +36,5 @@ fn dispatch(name: &str, a: &[Value]) -> Option<util::R> {
         .or_else(|| encoding::dispatch(name, a))
         .or_else(|| acds::dispatch(name, a))
 }
+pub mod recover;
+pub mod smallmods;
