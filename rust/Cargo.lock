@@ -129,6 +129,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dxf-fonts"
+version = "0.1.0"
+dependencies = [
+ "dxf-codec",
+ "dxf-math",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dxf-lldxf"
 version = "0.1.0"
 dependencies = [

@@ -7,3 +7,5 @@ pub mod pipeline;
 
 pub use attr::Schema;
 pub use ns::Namespace;
+pub mod extents;
+pub mod explode;
