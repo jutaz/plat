@@ -124,10 +124,6 @@ fn parse_float(s: &str) -> Result<f64, ToolError> {
 }
 
 pub fn parse(content: &str) -> Result<Pattern, ToolError> {
-    enum Row {
-        Header(String),
-        Data(Vec<f64>),
-    }
     let mut token_lines: Vec<Vec<String>> = vec![];
     for raw in content.split('\n') {
         let line = raw.trim();
@@ -164,7 +160,6 @@ pub fn parse(content: &str) -> Result<Pattern, ToolError> {
     if let Some(g) = current.take() {
         groups.push(g);
     }
-    let _ = Row::Header(String::new());
     let mut out = Pattern::new();
     for (name, rows) in groups {
         let mut pat = vec![];

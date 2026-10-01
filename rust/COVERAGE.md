@@ -235,6 +235,8 @@ Not shown to be non-portable; it is queued behind the API.
   int/float number kinds, paragraph `:g` formatting, bullet lists;
   full parser token streams with per-token context snapshots; caret
   decoding; custom initial parser contexts out of scope);
+  `test_scanner_parity` covers 522 (the already-ported scanner's
+  public surface incl. error paths);
   506 (`version`) is behavior-free consts with no parity surface and
   `comments` needs the tag layer — both queued; 35 modules (fonts,
   text layout, xref, zoom, ...) are **not ported**.

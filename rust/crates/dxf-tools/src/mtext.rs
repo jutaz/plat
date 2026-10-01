@@ -9,15 +9,6 @@
 
 use crate::ToolError;
 
-/// Python `round()` half-to-even returning an integer value.
-fn round_half_even(v: f64) -> f64 {
-    let r = v.round();
-    if (v - v.trunc()).abs() == 0.5 && r % 2.0 != 0.0 {
-        return r - v.signum();
-    }
-    r
-}
-
 /// CPython `round(v, ndigits)` via format/parse (probed identical).
 fn round_dec(v: f64, nd: usize) -> f64 {
     format!("{:.*}", nd, v).parse().unwrap_or(v)
@@ -461,12 +452,23 @@ impl Scanner {
         self.index < self.chars.len()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.index >= self.chars.len()
+    }
+
     pub fn index(&self) -> usize {
         self.index
     }
 
     pub fn peek(&self, offset: usize) -> Option<char> {
         self.chars.get(self.index + offset).copied()
+    }
+
+    pub fn peek_checked(&self, offset: i64) -> Result<Option<char>, ToolError> {
+        if offset < 0 {
+            return Err(ToolError::Value);
+        }
+        Ok(self.peek(offset as usize))
     }
 
     pub fn get(&mut self) -> Option<char> {
@@ -477,7 +479,15 @@ impl Scanner {
         c
     }
 
-    pub fn consume(&mut self, count: usize) {
+    pub fn consume(&mut self, count: i64) -> Result<(), ToolError> {
+        if count < 1 {
+            return Err(ToolError::Value);
+        }
+        self.index += count as usize;
+        Ok(())
+    }
+
+    pub fn consume_unchecked(&mut self, count: usize) {
         self.index += count;
     }
 
@@ -499,6 +509,14 @@ impl Scanner {
             i += 1;
         }
         -1
+    }
+
+    pub fn substr(&self, stop: i64) -> Result<String, ToolError> {
+        if stop < self.index as i64 {
+            return Err(ToolError::Index);
+        }
+        let end = (stop as usize).min(self.chars.len());
+        Ok(self.chars[self.index..end].iter().collect())
     }
 
     pub fn substr2(&self, start: usize, stop: usize) -> String {
@@ -636,7 +654,7 @@ impl Parser {
         token: i64,
         followup: &mut Option<i64>,
     ) -> (i64, Option<TokData>) {
-        self.scanner.consume(1);
+        self.scanner.consume_unchecked(1);
         if !word.is_empty() {
             *followup = Some(token);
             (T_WORD, Some(TokData::Str(word)))
@@ -657,13 +675,13 @@ impl Parser {
                 let p1 = self.scanner.peek(1);
                 if p1 == Some('\\') || p1 == Some('{') || p1 == Some('}') || p1.is_none() {
                     escape = true;
-                    self.scanner.consume(1);
+                    self.scanner.consume_unchecked(1);
                     letter = self.scanner.peek(0);
                 } else {
                     if !word.is_empty() {
                         return Ok(Some((T_WORD, Some(TokData::Str(word)))));
                     }
-                    self.scanner.consume(1);
+                    self.scanner.consume_unchecked(1);
                     // get() is Some: peek(1) was a real char above
                     let cmd = self.scanner.get().unwrap_or('\0');
                     if cmd == '~' {
@@ -727,7 +745,7 @@ impl Parser {
                         _ => None,
                     };
                     if let Some(sp) = special {
-                        self.scanner.consume(2);
+                        self.scanner.consume_unchecked(2);
                         ch = sp;
                     }
                 }
@@ -741,7 +759,7 @@ impl Parser {
                     if !word.is_empty() {
                         return Ok(Some((T_WORD, Some(TokData::Str(word)))));
                     } else {
-                        self.scanner.consume(1);
+                        self.scanner.consume_unchecked(1);
                         self.stack.push(self.ctx.clone());
                         continue;
                     }
@@ -749,7 +767,7 @@ impl Parser {
                     if !word.is_empty() {
                         return Ok(Some((T_WORD, Some(TokData::Str(word)))));
                     } else {
-                        self.scanner.consume(1);
+                        self.scanner.consume_unchecked(1);
                         if let Some(c) = self.stack.pop() {
                             self.ctx = c;
                         }
@@ -757,7 +775,7 @@ impl Parser {
                     }
                 }
             }
-            self.scanner.consume(1);
+            self.scanner.consume_unchecked(1);
             if ch >= ' ' {
                 word.push(ch);
             }
@@ -792,7 +810,7 @@ impl Parser {
         } else {
             self.scanner.substr2(self.scanner.index(), stop as usize)
         };
-        self.scanner.consume(expr.chars().count() + 1);
+        self.scanner.consume_unchecked(expr.chars().count() + 1);
         expr
     }
 
@@ -808,15 +826,15 @@ impl Parser {
                 None => Err(ToolError::Type),
             }
         };
-        let mut get_next = |s: &mut Scanner| -> Result<(char, bool), ToolError> {
+        let get_next = |s: &mut Scanner| -> Result<(char, bool), ToolError> {
             let mut esc = false;
             let mut c = peek_char(s)?;
             if c == '\\' {
                 esc = true;
-                s.consume(1);
+                s.consume_unchecked(1);
                 c = peek_char(s)?;
             }
-            s.consume(1);
+            s.consume_unchecked(1);
             Ok((c, esc))
         };
         // numerator
@@ -906,7 +924,7 @@ impl Parser {
             return value;
         }
         let expr: String = tail[..n].iter().collect();
-        self.scanner.consume(n);
+        self.scanner.consume_unchecked(n);
         let mut expr = expr;
         if expr.starts_with('.') {
             expr = format!("0{expr}");
@@ -940,7 +958,7 @@ impl Parser {
         let n = match_float_prefix(&tail, false);
         if n > 0 {
             let expr: String = tail[..n].iter().collect();
-            self.scanner.consume(n);
+            self.scanner.consume_unchecked(n);
             let expr = if expr.starts_with('.') { format!("0{expr}") } else { expr };
             if let Ok(v) = expr.parse::<f64>() {
                 ctx.oblique = v;
@@ -954,7 +972,7 @@ impl Parser {
         let n = match_int_prefix(&tail);
         if n > 0 {
             let expr: String = tail[..n].iter().collect();
-            self.scanner.consume(n);
+            self.scanner.consume_unchecked(n);
             if let Ok(aci) = expr.parse::<i64>() {
                 if aci < 257 {
                     let _ = ctx.set_aci(aci);
@@ -969,7 +987,7 @@ impl Parser {
         let n = match_int_prefix(&tail);
         if n > 0 {
             let expr: String = tail[..n].iter().collect();
-            self.scanner.consume(n);
+            self.scanner.consume_unchecked(n);
             if let Ok(v) = expr.parse::<u128>() {
                 // stored order is (r, g, b) from an (r, g, b) int:
                 // oracle unpacks `b, g, r = int2rgb(...)`, i.e. swapped
@@ -991,7 +1009,7 @@ impl Parser {
         let mut tabs: Vec<TabStop> = ctx.paragraph.tabs.clone();
         let skip_commas = |sc: &mut Scanner| {
             while sc.peek(0) == Some(',') {
-                sc.consume(1);
+                sc.consume_unchecked(1);
             }
         };
         let float_expr = |sc: &mut Scanner| -> String {
@@ -1001,10 +1019,10 @@ impl Parser {
                 return String::new();
             }
             let expr: String = tail[..n].iter().collect();
-            sc.consume(n);
+            sc.consume_unchecked(n);
             // skip commas like the oracle
             while sc.peek(0) == Some(',') {
-                sc.consume(1);
+                sc.consume_unchecked(1);
             }
             expr
         };
@@ -1047,7 +1065,7 @@ impl Parser {
                     while sc.has_data() {
                         let t = sc.peek(0).unwrap_or('\0');
                         if t == 'r' || t == 'c' {
-                            sc.consume(1);
+                            sc.consume_unchecked(1);
                             let e = float_expr(&mut sc);
                             tabs.push(TabStop::Str(format!("{t}{e}")));
                         } else {
@@ -1055,7 +1073,7 @@ impl Parser {
                             if !e.is_empty() {
                                 tabs.push(TabStop::Float(e.parse().unwrap_or(0.0)));
                             } else {
-                                sc.consume(1);
+                                sc.consume_unchecked(1);
                             }
                         }
                     }
@@ -1091,7 +1109,7 @@ impl Parser {
 
     fn consume_optional_terminator(&mut self) {
         if self.scanner.peek(0) == Some(';') {
-            self.scanner.consume(1);
+            self.scanner.consume_unchecked(1);
         }
     }
 }

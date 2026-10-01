@@ -435,25 +435,6 @@ fn run(c: &Value) -> Value {
                 q => panic!("index op {q}"),
             })
         })()),
-        "index" => tool((|| {
-            fn opt(v: &Value) -> Option<i64> {
-                if v.is_null() { None } else { Some(v.as_i64().expect("int")) }
-            }
-            Ok(match a[0].as_str().expect("op") {
-                "index" => json!(dxf_tools::index::index(
-                    a[1].as_i64().expect("len"),
-                    a[2].as_i64().expect("i"),
-                    a[3].as_str().is_some(),
-                )?),
-                "slicing" => Value::Array(
-                    dxf_tools::index::slicing(
-                        a[1].as_i64().expect("len"),
-                        opt(&a[2]), opt(&a[3]), opt(&a[4]),
-                    )?.into_iter().map(|v| json!(v)).collect(),
-                ),
-                q => panic!("index op {q}"),
-            })
-        })()),
         "mtext" => tool((|| {
             use dxf_tools::mtext::{EditorOp, MTextContext, MTextEditor, Num, Paragraph, Parser, TabStop};
             fn num(v: &Value) -> Num {
@@ -571,6 +552,36 @@ fn run(c: &Value) -> Value {
                 "caret" => json!(dxf_tools::mtext::caret_decode(a[1].as_str().expect("t"))),
                 q => panic!("mtext op {q}"),
             })
+        })()),
+        "scanner" => tool((|| {
+            use dxf_tools::mtext::Scanner;
+            let mut s = Scanner::new(a[0].as_str().expect("text"));
+            let mut out = vec![];
+            for op in a[1].as_array().expect("ops") {
+                let name = op[0].as_str().expect("op");
+                out.push(match name {
+                    "props" => json!([s.is_empty(), s.has_data(), s.index()]),
+                    "peek" => json!(s.peek_checked(op.get(1).map(|v| v.as_i64().expect("n")).unwrap_or(0))?.map(|c| c.to_string()).unwrap_or_default()),
+                    "get" => json!(s.get().map(|c| c.to_string()).unwrap_or_default()),
+                    "consume" => {
+                        s.consume(op.get(1).map(|v| v.as_i64().expect("n")).unwrap_or(1))?;
+                        Value::Null
+                    }
+                    "find" => json!(s.find(
+                        op[1].as_str().expect("c").chars().next().expect("char"),
+                        op[2].as_bool().unwrap_or(false),
+                    )),
+                    "substr" => json!(s.substr(op[1].as_i64().expect("stop"))?),
+                    "substr2" => json!(s.substr2(
+                        op[1].as_u64().expect("start") as usize,
+                        op[2].as_u64().expect("stop") as usize,
+                    )),
+                    "tail" => json!(s.tail()),
+                    "index" => json!(s.index()),
+                    q => panic!("scanner op {q}"),
+                });
+            }
+            Ok(Value::Array(out))
         })()),
         other => panic!("unknown fn {other}"),
     }
