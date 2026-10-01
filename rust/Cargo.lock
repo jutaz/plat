@@ -102,6 +102,7 @@ dependencies = [
  "dxf-codec",
  "dxf-entity",
  "dxf-math",
+ "dxf-tools",
  "serde",
  "serde_json",
  "sha2",
@@ -119,6 +120,16 @@ dependencies = [
 
 [[package]]
 name = "dxf-entity"
+version = "0.1.0"
+dependencies = [
+ "dxf-codec",
+ "dxf-math",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dxf-lldxf"
 version = "0.1.0"
 dependencies = [
  "dxf-codec",

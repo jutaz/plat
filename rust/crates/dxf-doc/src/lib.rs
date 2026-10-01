@@ -3,6 +3,7 @@
 
 pub mod classes;
 pub mod drawing;
+pub mod drawing_new;
 pub mod entitydb;
 pub mod blocks;
 pub mod blockref;
@@ -19,7 +20,9 @@ pub mod view;
 pub mod table;
 pub mod factories;
 pub mod layout_core;
+pub mod query;
 pub mod world;
 
 pub use header::{CustomVars, HeaderSection, HeaderVar};
 pub use pyval::{PyErr, PyVal};
+pub mod audit;

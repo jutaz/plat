@@ -58,9 +58,9 @@ const MANAGED_SECTIONS: [&str; 7] = ["HEADER", "CLASSES", "TABLES", "BLOCKS", "E
 const CODEPAGES: [&str; 14] = ["874", "932", "936", "949", "950", "1250", "1251", "1252", "1253", "1254", "1255", "1256", "1257", "1258"];
 const FIXED_JULIAN_DATE: f64 = 2451545.0;
 const CONST_GUID: &str = "{00000000-0000-0000-0000-000000000000}";
-const CONST_MARKER_STRING: &str = "0.0 @ 2000-01-01T00:00:00.000000+00:00";
-const EZDXF_META: &str = "EZDXF_META";
-const WRITTEN_BY_EZDXF: &str = "WRITTEN_BY_EZDXF";
+pub(crate) const CONST_MARKER_STRING: &str = "0.0 @ 2000-01-01T00:00:00.000000+00:00";
+pub(crate) const EZDXF_META: &str = "EZDXF_META";
+pub(crate) const WRITTEN_BY_EZDXF: &str = "WRITTEN_BY_EZDXF";
 
 fn acad_maint_ver(version: &str) -> i64 {
     match version {
@@ -153,7 +153,7 @@ fn entry_of(db: &mut EntityDb, dict: Id, name: &str) -> Res<Option<String>> {
 }
 
 /// `ObjectCollection`: the DICTIONARY behind a management table.
-fn required_dict(db: &mut EntityDb, rootdict: Id, name: &str) -> Res<Id> {
+pub(crate) fn required_dict(db: &mut EntityDb, rootdict: Id, name: &str) -> Res<Id> {
     let Some(handle) = entry_of(db, rootdict, name)? else {
         return Err(PyErr::Unsupported);
     };
@@ -274,7 +274,7 @@ impl Drawing {
         Ok(drawing)
     }
 
-    fn db(&mut self) -> &mut EntityDb {
+    pub(crate) fn db(&mut self) -> &mut EntityDb {
         &mut self.tables.db
     }
 
@@ -297,7 +297,7 @@ impl Drawing {
     }
 
     /// `Layout.__init__`: finds and links the BLOCK_RECORD.
-    fn layout_of(&mut self, object: Id) -> Res<Layout> {
+    pub(crate) fn layout_of(&mut self, object: Id) -> Res<Layout> {
         let layout_handle = self.db().handle_of(object)?.ok_or(PyErr::Unsupported)?;
         let name = string_of(self.db().alive(object)?.entity.ns.get("name", json!(null)).map_err(ns_err)?).unwrap_or_default();
         let handle = string_of(self.db().alive(object)?.entity.ns.get("block_record_handle", json!("0")).map_err(ns_err)?)
@@ -351,7 +351,7 @@ impl Drawing {
     }
 
     /// `Layouts.restore`.
-    fn restore(&mut self, name: &str, block_record_name: &str, taborder: i64) -> Res<()> {
+    pub(crate) fn restore(&mut self, name: &str, block_record_name: &str, taborder: i64) -> Res<()> {
         if self.layouts.iter().any(|(k, _)| *k == key(name)) {
             return Ok(());
         }
@@ -398,7 +398,7 @@ impl Drawing {
 
     /// `DXFGroup.post_load_hook` post init command: only entities of a single
     /// valid layout stay in a group.
-    fn groups_post_load(&mut self) -> Res<()> {
+    pub(crate) fn groups_post_load(&mut self) -> Res<()> {
         let mut layout_keys = Vec::new();
         for (_, layout) in &self.layouts {
             layout_keys.push(self.tables.db.handle_of(layout.block_record)?.ok_or(PyErr::Unsupported)?);
@@ -440,7 +440,7 @@ impl Drawing {
     }
 
     /// `Drawing._finalize_setup`.
-    fn finalize_setup(&mut self) -> Res<()> {
+    pub(crate) fn finalize_setup(&mut self) -> Res<()> {
         let root = self.rootdict;
         required_dict(self.db(), root, "ACAD_GROUP")?;
 
@@ -548,7 +548,7 @@ impl Drawing {
     }
 
     /// `R12MetaData.__setitem__`: all pairs live as XDATA of the modelspace BLOCK.
-    fn update_r12_metadata(&mut self) -> Res<()> {
+    fn update_r12_metadata(&mut self, meta_key: &str, marker: &str) -> Res<()> {
         use dxf_codec::tag::{DxfTag, TagValue};
         let model = self.layout_object(|l| l.name.to_uppercase() == "MODEL").ok_or(PyErr::Unsupported)?;
         let record = self.layouts.iter().map(|(_, l)| l).find(|l| l.object == model).ok_or(PyErr::Unsupported)?.block_record;
@@ -565,9 +565,9 @@ impl Drawing {
                 index += 2;
             }
         }
-        match pairs.iter_mut().find(|(k, _)| k == WRITTEN_BY_EZDXF) {
-            Some(slot) => slot.1 = CONST_MARKER_STRING.to_string(),
-            None => pairs.push((WRITTEN_BY_EZDXF.to_string(), CONST_MARKER_STRING.to_string())),
+        match pairs.iter_mut().find(|(k, _)| k == meta_key) {
+            Some(slot) => slot.1 = marker.to_string(),
+            None => pairs.push((meta_key.to_string(), marker.to_string())),
         }
         let mut group = vec![CompiledItem::Tag(DxfTag::new(1001, TagValue::Str("EZDXF".into())))];
         for (k, v) in &pairs {
@@ -583,9 +583,9 @@ impl Drawing {
     }
 
     /// `R2000MetaData.__setitem__` for the WRITTEN_BY_EZDXF marker.
-    fn update_ezdxf_metadata(&mut self) -> Res<()> {
+    pub(crate) fn set_ezdxf_metadata(&mut self, meta_key: &str, marker: &str) -> Res<()> {
         if self.version.as_str() <= DXF12 {
-            return self.update_r12_metadata();
+            return self.update_r12_metadata(meta_key, marker);
         }
         let root = self.rootdict;
         let existing = entry_of(self.db(), root, EZDXF_META)?.and_then(|h| self.tables.db.get(&h)).filter(|&id| self.tables.db.records[id].entity.alive);
@@ -599,14 +599,14 @@ impl Drawing {
                 id
             }
         };
-        let var = entry_of(self.db(), meta, WRITTEN_BY_EZDXF)?;
+        let var = entry_of(self.db(), meta, meta_key)?;
         if let Some(var) = var {
             let id = self.db().get(&var).ok_or(PyErr::Unsupported)?;
-            return self.db().set_ns(id, "value", json!(CONST_MARKER_STRING));
+            return self.db().set_ns(id, "value", json!(marker));
         }
         let owner = self.db().handle_of(meta)?.ok_or(PyErr::Unsupported)?;
-        let id = new_object(&mut self.tables.db, &mut self.objects, "DICTIONARYVAR", &[("owner", json!(owner)), ("value", json!(CONST_MARKER_STRING))])?;
-        dict_add(&mut self.tables.db, meta, WRITTEN_BY_EZDXF, id)
+        let id = new_object(&mut self.tables.db, &mut self.objects, "DICTIONARYVAR", &[("owner", json!(owner)), ("value", json!(marker))])?;
+        dict_add(&mut self.tables.db, meta, meta_key, id)
     }
 
     /// `Drawing.update_all` with `options.write_fixed_meta_data_for_testing`.
@@ -666,7 +666,7 @@ impl Drawing {
             self.header.set_item(name, &value)?;
         }
 
-        self.update_ezdxf_metadata()?;
+        self.set_ezdxf_metadata(WRITTEN_BY_EZDXF, CONST_MARKER_STRING)?;
         self.update_header_metadata()
     }
 

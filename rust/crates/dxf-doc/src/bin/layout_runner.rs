@@ -16,6 +16,7 @@ use dxf_doc::tables::to_json;
 use dxf_doc::entitydb::{Id, Res};
 use dxf_doc::factories::{self, Args, Attribs};
 use dxf_doc::layout_core;
+use dxf_doc::query::{self, Cmp, GroupKey, Query, SetOp};
 use dxf_doc::pyval::{PyErr, PyVal};
 use dxf_doc::tables::BLOCK_RECORD;
 use dxf_doc::world::{entity_view, layout_view, new_world, state, World};
@@ -108,9 +109,15 @@ struct Docs {
     /// Names of B entities that were moved into A (`copy=False`): the same
     /// Python object now belongs to document A.
     moved: Vec<String>,
+    queries: HashMap<String, Query>,
+    /// Entity spaces of the `VirtualLayout`s (entities of world A, never bound).
+    virtuals: HashMap<String, Vec<Id>>,
 }
 
 fn do_docs_step(docs: &mut Docs, s: &Value) -> Res<Value> {
+    if let Some(result) = query_step(docs, s) {
+        return result;
+    }
     match str_of(s, "op") {
         "new_world_b" => {
             docs.b = Some(new_world(str_of(s, "version"), str_of(s, "seed"))?);
@@ -443,7 +450,7 @@ fn run_case(case: &Value) -> Value {
     let value = match new_world(str_of(init, "version"), str_of(init, "seed")) {
         Err(e) => json!({"error": e.to_string()}),
         Ok(world) => {
-            let mut docs = Docs { a: world, names_a: Names::new(), b: None, names_b: Names::new(), moved: Vec::new() };
+            let mut docs = Docs { a: world, names_a: Names::new(), b: None, names_b: Names::new(), moved: Vec::new(), queries: HashMap::new(), virtuals: HashMap::new() };
             let steps: Vec<Value> = case["steps"]
                 .as_array()
                 .expect("steps")
@@ -479,4 +486,265 @@ fn main() {
     let results: Vec<Value> = cases.iter().map(run_case).collect();
     fs::write(&args[2], serde_json::to_string(&json!({"results": results})).expect("serialize"))
         .expect("write output");
+}
+
+// -- EntityQuery / groupby / VirtualLayout ------------------------------------
+
+/// Name of an entity for reports: the smallest `$name` bound to it.
+fn name_of(names: &Names, id: Id) -> Value {
+    names.iter().filter(|(_, &v)| v == id).map(|(k, _)| k).min().map_or(Value::Null, |n| json!(n))
+}
+
+fn describe(docs: &Docs, id: Id) -> Value {
+    let db = &docs.a.tables.db;
+    let record = &db.records[id];
+    let handle = if record.entity.alive { json!(db.handle_of(id).ok().flatten()) } else { json!("<dead>") };
+    json!([record.entity.dxftype, handle, name_of(&docs.names_a, id)])
+}
+
+fn describe_all(docs: &Docs, ids: &[Id], sorted: bool) -> Value {
+    let mut items: Vec<Value> = ids.iter().map(|&id| describe(docs, id)).collect();
+    if sorted {
+        items.sort_by_key(|v| v.to_string());
+    }
+    Value::Array(items)
+}
+
+fn query_named<'a>(docs: &'a Docs, s: &Value, key: &str) -> Res<&'a Query> {
+    docs.queries.get(str_of(s, key)).ok_or(PyErr::KeyError)
+}
+
+fn store(docs: &mut Docs, s: &Value, query: Query) -> Res<Value> {
+    let out = describe_all(docs, &query.entities, false);
+    if let Some(name) = s.get("as").and_then(Value::as_str) {
+        docs.queries.insert(name.to_string(), query);
+    }
+    Ok(out)
+}
+
+/// The entities of `src`: `{"layout": name}`, `{"vl": name}`, `{"refs": [..]}` or `{"q": name}`.
+fn source(docs: &Docs, s: &Value) -> Res<Vec<Id>> {
+    let src = s.get("src").ok_or(PyErr::Unsupported)?;
+    if let Some(name) = src.get("layout") {
+        let record = docs.a.tables.get(BLOCK_RECORD, &pyval(name)?)?[0];
+        return Ok(layout_core::entities(&docs.a.tables.db, record));
+    }
+    if let Some(name) = src.get("vl").and_then(Value::as_str) {
+        let space = docs.virtuals.get(name).ok_or(PyErr::KeyError)?;
+        return Ok(space.iter().copied().filter(|&id| docs.a.tables.db.records[id].entity.alive).collect());
+    }
+    if let Some(name) = src.get("q").and_then(Value::as_str) {
+        return Ok(docs.queries.get(name).ok_or(PyErr::KeyError)?.entities.clone());
+    }
+    let mut out = Vec::new();
+    for r in src.get("refs").and_then(Value::as_array).ok_or(PyErr::Unsupported)? {
+        out.push(resolve(&docs.a, &docs.names_a, r.as_str().unwrap_or_default())?);
+    }
+    Ok(out)
+}
+
+fn json_value(s: &Value, key: &str) -> Res<Value> {
+    to_json(&req(s, key)?)
+}
+
+fn query_step(docs: &mut Docs, s: &Value) -> Option<Res<Value>> {
+    let op = str_of(s, "op");
+    if !(op.starts_with("q_") || op.starts_with("v_") || op == "q" || op == "destroy") {
+        return None;
+    }
+    Some(query_op(docs, s, op))
+}
+
+fn query_op(docs: &mut Docs, s: &Value, op: &str) -> Res<Value> {
+    match op {
+        "destroy" => {
+            let id = resolve(&docs.a, &docs.names_a, str_of(s, "handle"))?;
+            docs.a.tables.db.destroy_tree(id);
+            Ok(Value::Null)
+        }
+        "q" => {
+            let entities = source(docs, s)?;
+            let query_text = s.get("query").and_then(Value::as_str).unwrap_or("*");
+            let found = query::build(&docs.a.tables.db, &entities, query_text)?;
+            store(docs, s, Query::plain(found))
+        }
+        "q_get" => {
+            let q = query_named(docs, s, "q")?;
+            let out = query::supported(&docs.a.tables.db, q, str_of(s, "attr"))?;
+            store(docs, s, out)
+        }
+        "q_cmp" => {
+            let q = query_named(docs, s, "q")?;
+            let cmp = Cmp::from_name(str_of(s, "cmp")).ok_or(PyErr::Unsupported)?;
+            let value = json_value(s, "value")?;
+            let out = query::select_by_operator(&docs.a.tables.db, q, &value, cmp, matches!(cmp, Cmp::Eq | Cmp::Ne))?;
+            store(docs, s, out)
+        }
+        "q_ignore_case" => {
+            let flag = s.get("value").and_then(Value::as_bool).unwrap_or(true);
+            docs.queries.get_mut(str_of(s, "q")).ok_or(PyErr::KeyError)?.ignore_case = flag;
+            Ok(Value::Null)
+        }
+        "q_setitem" | "q_delitem" => {
+            let q = query_named(docs, s, "q")?.clone();
+            let db = &mut docs.a.tables.db;
+            if op == "q_delitem" {
+                query::discard_attribute(db, &q, str_of(s, "key"))?;
+            } else {
+                query::set_attribute(db, &q, str_of(s, "key"), &json_value(s, "value")?)?;
+            }
+            Ok(Value::Null)
+        }
+        "q_set_op" => {
+            let a = query_named(docs, s, "q")?;
+            let b = query_named(docs, s, "other")?;
+            let kind = SetOp::from_name(str_of(s, "kind")).ok_or(PyErr::Unsupported)?;
+            let out = query::set_operation(a, b, kind);
+            let described = describe_all(docs, &out.entities, true);
+            if let Some(name) = s.get("as").and_then(Value::as_str) {
+                docs.queries.insert(name.to_string(), out);
+            }
+            Ok(described)
+        }
+        "q_query" => {
+            let q = query_named(docs, s, "q")?;
+            let found = query::build(&docs.a.tables.db, &q.entities, str_of(s, "query"))?;
+            store(docs, s, Query::plain(found))
+        }
+        "q_extend" | "q_remove" => {
+            let q = query_named(docs, s, "q")?.clone();
+            let query_text = s.get("query").and_then(Value::as_str).unwrap_or("*");
+            let db = &docs.a.tables.db;
+            let other = if op == "q_extend" {
+                query::build(db, &source(docs, s)?, query_text)?
+            } else {
+                query::build(db, &q.entities, query_text)?
+            };
+            let kind = if op == "q_extend" { SetOp::Union } else { SetOp::Difference };
+            let mut out = query::set_operation(&q, &Query::plain(other), kind);
+            out.selected = q.selected.clone();
+            out.ignore_case = q.ignore_case;
+            docs.queries.insert(str_of(s, "q").to_string(), out.clone());
+            Ok(describe_all(docs, &out.entities, true))
+        }
+        "q_purge" => {
+            let mut q = query_named(docs, s, "q")?.clone();
+            query::purge(&docs.a.tables.db, &mut q);
+            docs.queries.insert(str_of(s, "q").to_string(), q);
+            Ok(Value::Null)
+        }
+        "q_list" => {
+            let q = query_named(docs, s, "q")?;
+            let sorted = s.get("sorted").and_then(Value::as_bool).unwrap_or(false);
+            Ok(describe_all(docs, &q.entities, sorted))
+        }
+        "q_len" => Ok(json!(query_named(docs, s, "q")?.entities.len())),
+        "q_first" | "q_last" => {
+            let q = query_named(docs, s, "q")?;
+            let id = if op == "q_first" { q.entities.first() } else { q.entities.last() };
+            Ok(id.map_or(Value::Null, |&id| describe(docs, id)))
+        }
+        "q_selected" => Ok(json!(query_named(docs, s, "q")?.selected)),
+        "q_filter" => {
+            let q = query_named(docs, s, "q")?;
+            let dxftype = str_of(s, "dxftype");
+            let db = &docs.a.tables.db;
+            let found = q.entities.iter().copied().filter(|&id| db.records[id].entity.dxftype == dxftype).collect();
+            store(docs, s, Query::plain(found))
+        }
+        "q_groupby" => {
+            let entities = source(docs, s)?;
+            let attrib = s.get("dxfattrib").and_then(Value::as_str).unwrap_or("");
+            let names: Vec<String> = s
+                .get("key")
+                .and_then(Value::as_array)
+                .map(|a| a.iter().map(|v| v.as_str().unwrap_or_default().to_string()).collect())
+                .unwrap_or_default();
+            let key = s.get("key").map(|_| GroupKey::Tuple(&names));
+            let groups = query::groupby(&docs.a.tables.db, &entities, attrib, key)?;
+            Ok(Value::Array(
+                groups.iter().map(|(k, ids)| json!([k.to_typed_json(), describe_all(docs, ids, false)])).collect(),
+            ))
+        }
+        "v_new" => {
+            docs.virtuals.insert(str_of(s, "name").to_string(), Vec::new());
+            Ok(Value::Null)
+        }
+        _ => virtual_op(docs, s, op),
+    }
+}
+
+fn virtual_op(docs: &mut Docs, s: &Value, op: &str) -> Res<Value> {
+    let vl = str_of(s, "vl").to_string();
+    if !docs.virtuals.contains_key(&vl) {
+        return Err(PyErr::KeyError);
+    }
+    let db_alive = |docs: &Docs, id: Id| docs.a.tables.db.records[id].entity.alive;
+    let bind_name = |docs: &mut Docs, id: Id| {
+        if let Some(name) = s.get("as").and_then(Value::as_str) {
+            docs.names_a.insert(name.to_string(), id);
+        }
+    };
+    match op {
+        "v_len" => Ok(json!(docs.virtuals[&vl].len())),
+        "v_list" => {
+            let ids: Vec<Id> = docs.virtuals[&vl].iter().copied().filter(|&id| db_alive(docs, id)).collect();
+            Ok(describe_all(docs, &ids, false))
+        }
+        "v_new_entity" => {
+            let id = query::new_virtual(&mut docs.a.tables.db, str_of(s, "type"), &attribs_of(s)?)?;
+            docs.virtuals.get_mut(&vl).ok_or(PyErr::KeyError)?.push(id);
+            bind_name(docs, id);
+            entity_view(&docs.a.tables, id)
+        }
+        "v_add_entity" => {
+            let id = resolve(&docs.a, &docs.names_a, str_of(s, "handle"))?;
+            if !db_alive(docs, id) {
+                return Err(PyErr::AssertionError);
+            }
+            docs.virtuals.get_mut(&vl).ok_or(PyErr::KeyError)?.push(id);
+            Ok(Value::Null)
+        }
+        "v_delete" => {
+            let id = resolve(&docs.a, &docs.names_a, str_of(s, "handle"))?;
+            let space = docs.virtuals.get_mut(&vl).ok_or(PyErr::KeyError)?;
+            let pos = space.iter().position(|&e| e == id).ok_or(PyErr::ValueError)?;
+            space.remove(pos);
+            Ok(Value::Null)
+        }
+        "v_delete_all" => {
+            docs.virtuals.get_mut(&vl).ok_or(PyErr::KeyError)?.clear();
+            Ok(Value::Null)
+        }
+        "v_purge" => {
+            let alive: Vec<Id> = docs.virtuals[&vl].iter().copied().filter(|&id| db_alive(docs, id)).collect();
+            docs.virtuals.insert(vl, alive);
+            Ok(Value::Null)
+        }
+        "v_copy_all" | "v_move_all" => {
+            let target = layout(&docs.a, s, "target")?;
+            let mut space = docs.virtuals.remove(&vl).ok_or(PyErr::KeyError)?;
+            let result = query::virtual_to_layout(&mut docs.a.tables.db, &mut space, target, op == "v_copy_all");
+            docs.virtuals.insert(vl, space);
+            result?;
+            Ok(Value::Null)
+        }
+        _ if op.starts_with("v_add_") => {
+            let mut args = Args::default();
+            for key in ["a", "b", "c", "d", "e"] {
+                if let Some(v) = opt(s, key)? {
+                    args.positional.push(v);
+                }
+            }
+            args.height = opt(s, "height")?;
+            args.rotation = opt(s, "rotation")?;
+            args.close = opt(s, "close")?;
+            let factory_op = &op[2..];
+            let id = factories::add_virtual(&mut docs.a.tables.db, "AC1032", factory_op, &args, &attribs_of(s)?)?;
+            docs.virtuals.get_mut(&vl).ok_or(PyErr::KeyError)?.push(id);
+            bind_name(docs, id);
+            entity_view(&docs.a.tables, id)
+        }
+        _ => Err(PyErr::Unsupported),
+    }
 }

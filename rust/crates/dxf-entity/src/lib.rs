@@ -2,6 +2,7 @@ pub mod attr;
 pub mod entity;
 pub mod graphic;
 pub mod ns;
+pub mod ops;
 pub mod pipeline;
 
 pub use attr::Schema;

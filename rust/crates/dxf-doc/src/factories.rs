@@ -93,6 +93,26 @@ fn int_attr(db: &EntityDb, id: Id, key: &str) -> Res<i64> {
 
 /// `new_entity`: create in the database, then add to the layout.
 pub fn new_entity(db: &mut EntityDb, layout: Id, dxftype: &str, attribs: &Attribs) -> Res<Id> {
+    new_in(db, Some(layout), dxftype, attribs)
+}
+
+pub fn new_virtual(db: &mut EntityDb, dxftype: &str, attribs: &Attribs) -> Res<Id> {
+    new_in(db, None, dxftype, attribs)
+}
+
+/// `VirtualLayout.new_entity` (`layout` is `None`): `factory.new`, the entity
+/// is not bound to the database; the caller keeps it in its entity space.
+fn new_in(db: &mut EntityDb, layout: Option<Id>, dxftype: &str, attribs: &Attribs) -> Res<Id> {
+    let Some(layout) = layout else {
+        if def_of(dxftype).is_none() {
+            let mut record = new_gfx("POINT", Vec::new())?;
+            record.entity.dxftype = "DXFENTITY".to_string();
+            record.entity.ns.discard("layer");
+            record.kind = Kind::Object;
+            return Ok(db.push(record));
+        }
+        return Ok(db.push(new_gfx(dxftype, to_values(attribs)?)?));
+    };
     if def_of(dxftype).is_none() {
         // the default class is created and bound, but is no graphic entity
         let mut record = new_gfx("POINT", Vec::new())?;
@@ -107,8 +127,8 @@ pub fn new_entity(db: &mut EntityDb, layout: Id, dxftype: &str, attribs: &Attrib
     Ok(entity)
 }
 
-fn add_quadrilateral(db: &mut EntityDb, layout: Id, dxftype: &str, points: &PyVal, attribs: &Attribs) -> Res<Id> {
-    let entity = new_entity(db, layout, dxftype, attribs)?;
+fn add_quadrilateral(db: &mut EntityDb, layout: Option<Id>, dxftype: &str, points: &PyVal, attribs: &Attribs) -> Res<Id> {
+    let entity = new_in(db, layout, dxftype, attribs)?;
     let (PyVal::List(items) | PyVal::Tuple(items)) = points else {
         return Err(PyErr::TypeError);
     };
@@ -153,7 +173,11 @@ fn new_compound_entity(db: &mut EntityDb, parent: Id, dxftype: &str, mut attribs
     if !attribs.iter().any(|(k, _)| k == "layer") {
         attribs.push(("layer".to_string(), layer));
     }
-    let entity = create_db_entry(db, dxftype, attribs)?;
+    let entity = if db.handle_of(parent)?.is_none() {
+        db.push(new_gfx(dxftype, attribs)?)
+    } else {
+        create_db_entry(db, dxftype, attribs)?
+    };
     db.set_ns(entity, "owner", owner)?;
     db.set_ns(entity, "paperspace", paperspace)?;
     Ok(entity)
@@ -183,20 +207,20 @@ fn append_vertices(db: &mut EntityDb, polyline: Id, points: &PyVal) -> Res<()> {
     Ok(())
 }
 
-fn add_polyline2d(db: &mut EntityDb, layout: Id, points: &PyVal, close: bool, attribs: &Attribs) -> Res<Id> {
+fn add_polyline2d(db: &mut EntityDb, layout: Option<Id>, points: &PyVal, close: bool, attribs: &Attribs) -> Res<Id> {
     let mut attribs = base_attribs(attribs);
     let close = match attribs.iter().position(|(k, _)| k == "closed") {
         Some(pos) => truthy(&attribs.remove(pos).1),
         None => close,
     };
-    let polyline = new_entity(db, layout, "POLYLINE", &attribs)?;
+    let polyline = new_in(db, layout, "POLYLINE", &attribs)?;
     flag_state(db, polyline, MESH_CLOSED_M, close)?;
     flag_state(db, polyline, MESH_CLOSED_N, false)?;
     append_vertices(db, polyline, points)?;
     Ok(polyline)
 }
 
-fn add_ellipse(db: &mut EntityDb, layout: Id, version: &str, args: &Args, attribs: &Attribs) -> Res<Id> {
+fn add_ellipse(db: &mut EntityDb, layout: Option<Id>, version: &str, args: &Args, attribs: &Attribs) -> Res<Id> {
     if version < DXF2000 {
         return Err(PyErr::Named("DXFVersionError"));
     }
@@ -214,7 +238,7 @@ fn add_ellipse(db: &mut EntityDb, layout: Id, version: &str, args: &Args, attrib
     put(&mut attribs, "ratio", PyVal::Float(ratio));
     put(&mut attribs, "start_param", PyVal::Float(args.opt(3).map_or(Ok(0.0), py_float)?));
     put(&mut attribs, "end_param", PyVal::Float(args.opt(4).map_or(Ok(std::f64::consts::TAU), py_float)?));
-    new_entity(db, layout, "ELLIPSE", &attribs)
+    new_in(db, layout, "ELLIPSE", &attribs)
 }
 
 fn floats(point: [f64; 3]) -> PyVal {
@@ -223,21 +247,30 @@ fn floats(point: [f64; 3]) -> PyVal {
 
 /// One `layout.add_*` call.
 pub fn add(db: &mut EntityDb, version: &str, layout: Id, op: &str, args: &Args, attribs: &Attribs) -> Res<Id> {
+    add_in(db, version, Some(layout), op, args, attribs)
+}
+
+/// `VirtualLayout.add_*`: the new entities are not bound to the database.
+pub fn add_virtual(db: &mut EntityDb, version: &str, op: &str, args: &Args, attribs: &Attribs) -> Res<Id> {
+    add_in(db, version, None, op, args, attribs)
+}
+
+fn add_in(db: &mut EntityDb, version: &str, layout: Option<Id>, op: &str, args: &Args, attribs: &Attribs) -> Res<Id> {
     let mut attribs = base_attribs(attribs);
     match op {
         "add_point" => {
             put(&mut attribs, "location", floats(vec3(args.get(0)?)?));
-            new_entity(db, layout, "POINT", &attribs)
+            new_in(db, layout, "POINT", &attribs)
         }
         "add_line" => {
             put(&mut attribs, "start", floats(vec3(args.get(0)?)?));
             put(&mut attribs, "end", floats(vec3(args.get(1)?)?));
-            new_entity(db, layout, "LINE", &attribs)
+            new_in(db, layout, "LINE", &attribs)
         }
         "add_circle" => {
             put(&mut attribs, "center", floats(vec3(args.get(0)?)?));
             put(&mut attribs, "radius", PyVal::Float(py_float(args.get(1)?)?));
-            new_entity(db, layout, "CIRCLE", &attribs)
+            new_in(db, layout, "CIRCLE", &attribs)
         }
         "add_arc" => {
             put(&mut attribs, "center", floats(vec3(args.get(0)?)?));
@@ -247,7 +280,7 @@ pub fn add(db: &mut EntityDb, version: &str, layout: Id, op: &str, args: &Args, 
             let (start, end) = if counter_clockwise { (start, end) } else { (end, start) };
             put(&mut attribs, "start_angle", PyVal::Float(start));
             put(&mut attribs, "end_angle", PyVal::Float(end));
-            new_entity(db, layout, "ARC", &attribs)
+            new_in(db, layout, "ARC", &attribs)
         }
         "add_attdef" => {
             put(&mut attribs, "tag", PyVal::Str(args.get(0)?.py_str()));
@@ -259,7 +292,7 @@ pub fn add(db: &mut EntityDb, version: &str, layout: Id, op: &str, args: &Args, 
             if let Some(rotation) = &args.rotation {
                 put(&mut attribs, "rotation", PyVal::Float(py_float(rotation)?));
             }
-            new_entity(db, layout, "ATTDEF", &attribs)
+            new_in(db, layout, "ATTDEF", &attribs)
         }
         "add_ellipse" => add_ellipse(db, layout, version, args, &attribs),
         "add_solid" => add_quadrilateral(db, layout, "SOLID", args.get(0)?, &attribs),
@@ -276,13 +309,13 @@ pub fn add(db: &mut EntityDb, version: &str, layout: Id, op: &str, args: &Args, 
             if !attribs.iter().any(|(k, _)| k == "insert") {
                 attribs.push(("insert".to_string(), floats([0.0; 3])));
             }
-            new_entity(db, layout, "TEXT", &attribs)
+            new_in(db, layout, "TEXT", &attribs)
         }
         "add_shape" => {
             put(&mut attribs, "name", PyVal::Str(args.get(0)?.py_str()));
             put(&mut attribs, "insert", floats(args.opt(1).map_or(Ok([0.0; 3]), vec3)?));
             put(&mut attribs, "size", PyVal::Float(args.opt(2).map_or(Ok(1.0), py_float)?));
-            new_entity(db, layout, "SHAPE", &attribs)
+            new_in(db, layout, "SHAPE", &attribs)
         }
         "add_blockref" => {
             let name = args.get(0)?;
@@ -291,7 +324,7 @@ pub fn add(db: &mut EntityDb, version: &str, layout: Id, op: &str, args: &Args, 
             }
             put(&mut attribs, "name", name.clone());
             put(&mut attribs, "insert", floats(vec3(args.get(1)?)?));
-            new_entity(db, layout, "INSERT", &attribs)
+            new_in(db, layout, "INSERT", &attribs)
         }
         "add_polyline2d" => {
             let close = args.close.as_ref().is_some_and(truthy);

@@ -10,3 +10,4 @@ sha2 = "0.10"
 dxf-codec = { path = "../dxf-codec" }
 dxf-entity = { path = "../dxf-entity" }
 dxf-math = { path = "../dxf-math" }
+dxf-tools = { path = "../dxf-tools" }
