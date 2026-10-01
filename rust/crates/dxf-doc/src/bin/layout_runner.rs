@@ -123,6 +123,26 @@ fn do_docs_step(docs: &mut Docs, s: &Value) -> Res<Value> {
             docs.b = Some(new_world(str_of(s, "version"), str_of(s, "seed"))?);
             return Ok(Value::Null);
         }
+        "new_layer" => {
+            let world = if s.get("world").and_then(Value::as_str) == Some("b") { docs.b.as_mut() } else { Some(&mut docs.a) };
+            let tables = &mut world.ok_or(PyErr::Unsupported)?.tables;
+            let id = tables.new_op(dxf_doc::tables::LAYER, &req(s, "name")?, attribs_of(s)?)?;
+            return Ok(tables.db.records[id].entity.ns.attr("handle").map_err(dxf_doc::entitydb::ns_err)?);
+        }
+        "rename_layer" => {
+            let tables = &mut docs.a.tables;
+            let ids = tables.get(dxf_doc::tables::LAYER, &req(s, "name")?)?;
+            tables.rename_layer(ids[0], &req(s, "new")?)?;
+            return Ok(Value::Null);
+        }
+        "layer_names" => {
+            let tables = &docs.a.tables;
+            let mut out = Vec::new();
+            for id in tables.iter_entries(dxf_doc::tables::LAYER) {
+                out.push(tables.db.records[id].entity.ns.attr("name").map_err(dxf_doc::entitydb::ns_err)?);
+            }
+            return Ok(Value::Array(out));
+        }
         "add_foreign_entity" => return add_foreign(docs, s),
         "new_linetype" => {
             let world = if s.get("world").and_then(Value::as_str) == Some("b") { docs.b.as_mut() } else { Some(&mut docs.a) };

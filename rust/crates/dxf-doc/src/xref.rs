@@ -1,0 +1,870 @@
+//! `ezdxf.xref` (Loader, registry, resource mapping, conflict policies) for
+//! the entity types the upstream tests exercise: LAYER, LTYPE, STYLE (incl.
+//! shape files), DIMSTYLE without arrow blocks, MATERIAL, MLINESTYLE,
+//! MLEADERSTYLE and the graphic entities TEXT and LINE.
+//!
+//! Not ported: block layouts / BLOCK_RECORD / UCS entries, paperspace
+//! layouts, user defined dimension arrow blocks, entities carrying an
+//! extension dictionary or APP data, VISUALSTYLE / LAYOUT / GROUP objects,
+//! classes, raster / wipeout variables, and sub-entity entities (INSERT,
+//! POLYLINE, ...). Those cases return `Unsupported` instead of guessing.
+
+use crate::drawing::{required_dict_pub, Drawing};
+use crate::entities;
+use crate::entitydb::{ns_err, EntityDb, Id, Kind, Obj, Record, Res};
+use crate::layout_core;
+use crate::objects::{dict_add, dict_entries, new_object};
+use crate::pyval::{PyErr, PyVal};
+use crate::tables::{DIMSTYLE, LAYER, LTYPE, STYLE};
+use dxf_codec::tag::TagValue;
+use dxf_codec::text::CompiledItem;
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+
+const APPID: usize = 2;
+const NO_BLOCK: &str = "0";
+const MODEL: &str = "MODEL";
+const STYLE_HANDLE_CODE: i32 = 340;
+const XDATA_HANDLE_CODE: i32 = 1005;
+const XDATA_LAYER_CODE: i32 = 1003;
+const DEFAULT_LINETYPES: [&str; 3] = ["CONTINUOUS", "BYLAYER", "BYBLOCK"];
+const MATERIAL_SYSTEM: [&str; 3] = ["GLOBAL", "BYLAYER", "BYBLOCK"];
+const STANDARD: &str = "STANDARD";
+const DIM_LINETYPE_ATTRIBS: [&str; 3] = ["dimltype", "dimltex1", "dimltex2"];
+const MLEADER_STYLE_HANDLE_ATTRIBS: [&str; 4] =
+    ["leader_linetype_handle", "arrow_head_handle", "text_style_handle", "block_record_handle"];
+
+pub const ACAD_MATERIAL: &str = "ACAD_MATERIAL";
+pub const ACAD_MLINESTYLE: &str = "ACAD_MLINESTYLE";
+pub const ACAD_MLEADERSTYLE: &str = "ACAD_MLEADERSTYLE";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictPolicy {
+    Keep,
+    XrefPrefix,
+    NumPrefix,
+}
+
+enum Command {
+    Resources(Vec<Id>),
+    Entities(Vec<Id>, Id),
+}
+
+pub struct Loader {
+    policy: ConflictPolicy,
+    sdoc_filename: Option<String>,
+    commands: Vec<Command>,
+}
+
+fn unsupported<T>() -> Res<T> {
+    Err(PyErr::Unsupported)
+}
+
+fn entity_error() -> PyErr {
+    PyErr::Named("EntityError")
+}
+
+fn table_entry_error() -> PyErr {
+    PyErr::Named("DXFTableEntryError")
+}
+
+fn str_of(value: Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s),
+        _ => None,
+    }
+}
+
+/// `entity.dxf.get(key)`: `None` if the attribute is not set.
+fn opt_str(db: &EntityDb, id: Id, key: &str) -> Res<Option<String>> {
+    Ok(str_of(db.alive(id)?.entity.ns.get(key, Value::Null).map_err(ns_err)?))
+}
+
+/// `entity.dxf.<key>`: falls back to the DXF default.
+fn attr_str(db: &EntityDb, id: Id, key: &str) -> Res<String> {
+    Ok(str_of(db.alive(id)?.entity.ns.attr(key).map_err(ns_err)?).unwrap_or_default())
+}
+
+fn handle_str(db: &EntityDb, id: Id) -> Res<String> {
+    db.handle_of(id)?.ok_or(PyErr::AssertionError)
+}
+
+fn upper(name: &str) -> String {
+    name.to_uppercase()
+}
+
+fn pystr(name: &str) -> PyVal {
+    PyVal::Str(name.to_string())
+}
+
+/// Style handle (tag 340) of a complex linetype pattern, "0" if absent.
+fn pattern_style_handle(record: &Record) -> String {
+    for item in record.pattern.iter().flatten() {
+        if let CompiledItem::Tag(tag) = item {
+            if let (STYLE_HANDLE_CODE, TagValue::Str(s)) = (tag.code, &tag.value) {
+                return s.clone();
+            }
+        }
+    }
+    "0".to_string()
+}
+
+fn set_pattern_style_handle(record: &mut Record, handle: &str) {
+    for item in record.pattern.iter_mut().flatten() {
+        if let CompiledItem::Tag(tag) = item {
+            if tag.code == STYLE_HANDLE_CODE {
+                tag.value = TagValue::Str(handle.to_string());
+                return;
+            }
+        }
+    }
+}
+
+// -- collections (ObjectCollection) -------------------------------------------------
+
+fn collection_dict(doc: &mut Drawing, dict_name: &str) -> Res<Id> {
+    required_dict_pub(&mut doc.tables.db, doc.rootdict, dict_name)
+}
+
+/// `ObjectCollection.get`: case-insensitive name lookup, the entry handle.
+pub fn collection_get(doc: &mut Drawing, dict_name: &str, name: &str) -> Res<Option<Id>> {
+    let dict = collection_dict(doc, dict_name)?;
+    let lower = name.to_lowercase();
+    let handle =
+        dict_entries(&mut doc.tables.db, dict)?.iter().find(|(k, _)| k.to_lowercase() == lower).map(|(_, h)| h.clone());
+    Ok(handle.and_then(|h| doc.tables.db.get(&h)))
+}
+
+pub fn collection_len(doc: &mut Drawing, dict_name: &str) -> Res<usize> {
+    let dict = collection_dict(doc, dict_name)?;
+    Ok(dict_entries(&mut doc.tables.db, dict)?.len())
+}
+
+/// `ObjectCollection.new` for MATERIAL, MLINESTYLE and MLEADERSTYLE.
+pub fn collection_new(doc: &mut Drawing, dict_name: &str, dxftype: &str, name: &str) -> Res<Id> {
+    if collection_get(doc, dict_name, name)?.is_some() {
+        return Err(PyErr::DxfValueError);
+    }
+    let dict = collection_dict(doc, dict_name)?;
+    let owner = doc.tables.db.handle_of(dict)?.ok_or(PyErr::Unsupported)?;
+    let id = new_object(
+        &mut doc.tables.db,
+        &mut doc.objects,
+        dxftype,
+        &[("name", json!(name)), ("owner", json!(owner.clone()))],
+    )?;
+    doc.tables.db.alive_mut(id)?.entity.reactors.insert(owner);
+    dict_add(&mut doc.tables.db, dict, name, id)?;
+    Ok(id)
+}
+
+/// `MLineStyle.elements.append(offset)`: color 0, linetype BYLAYER.
+pub fn mline_append_element(doc: &mut Drawing, id: Id, offset: f64) -> Res<()> {
+    match &mut doc.tables.db.alive_mut(id)?.extra.obj {
+        Some(Obj::MLine(elements)) => {
+            elements.push([TagValue::Float(offset), TagValue::Int(0), TagValue::Str("BYLAYER".to_string())]);
+            Ok(())
+        }
+        _ => unsupported(),
+    }
+}
+
+// -- registry -------------------------------------------------------------------------
+
+#[derive(Default)]
+struct Registry {
+    /// Layout key -> (source handle, source entity) in registration order.
+    blocks: Vec<(String, Vec<(String, Id)>)>,
+    appids: Vec<String>,
+}
+
+impl Registry {
+    fn new() -> Self {
+        Self { blocks: vec![(NO_BLOCK.to_string(), Vec::new())], appids: Vec::new() }
+    }
+
+    fn add_entity(&mut self, sdoc: &Drawing, id: Id, key: &str) -> Res<()> {
+        let handle = handle_str(&sdoc.tables.db, id)?;
+        let pos = match self.blocks.iter().position(|(k, _)| k == key) {
+            Some(pos) => pos,
+            None => {
+                self.blocks.push((key.to_string(), Vec::new()));
+                self.blocks.len() - 1
+            }
+        };
+        if self.blocks[pos].1.iter().any(|(h, _)| *h == handle) {
+            return Ok(());
+        }
+        self.blocks[pos].1.push((handle, id));
+        self.register(sdoc, id)
+    }
+
+    fn add_handle(&mut self, sdoc: &Drawing, handle: Option<String>) -> Res<()> {
+        let Some(handle) = handle.filter(|h| h != "0") else { return Ok(()) };
+        let Some(id) = sdoc.tables.db.get(&handle) else { return Ok(()) };
+        if layout_core::is_graphic_entity(&sdoc.tables.db, id) {
+            return Err(entity_error());
+        }
+        self.add_entity(sdoc, id, NO_BLOCK)
+    }
+
+    fn add_table_entry(&mut self, sdoc: &Drawing, idx: usize, name: &str) -> Res<()> {
+        if let Ok(ids) = sdoc.tables.get(idx, &pystr(name)) {
+            self.add_entity(sdoc, ids[0], NO_BLOCK)?;
+        }
+        Ok(())
+    }
+
+    fn add_layer(&mut self, sdoc: &Drawing, name: &str) -> Res<()> {
+        if name == "0" {
+            return Ok(());
+        }
+        self.add_table_entry(sdoc, LAYER, name)
+    }
+
+    fn add_linetype(&mut self, sdoc: &Drawing, name: &str) -> Res<()> {
+        if DEFAULT_LINETYPES.contains(&upper(name).as_str()) {
+            return Ok(());
+        }
+        self.add_table_entry(sdoc, LTYPE, name)
+    }
+
+    fn register(&mut self, sdoc: &Drawing, id: Id) -> Res<()> {
+        let db = &sdoc.tables.db;
+        let record = db.alive(id)?;
+        if record.xdict.is_some() || record.extra.xdict.is_some() || !record.entity.appdata.is_empty() {
+            return unsupported();
+        }
+        for (appid, _) in &record.entity.xdata {
+            let appid = upper(appid);
+            if !self.appids.contains(&appid) {
+                self.appids.push(appid);
+            }
+        }
+        let dxftype = record.entity.dxftype.clone();
+        if layout_core::is_graphic_entity(db, id) {
+            if !matches!(dxftype.as_str(), "LINE" | "TEXT") {
+                return unsupported();
+            }
+            self.add_layer(sdoc, &attr_str(db, id, "layer")?)?;
+            self.add_linetype(sdoc, &attr_str(db, id, "linetype")?)?;
+            self.add_handle(sdoc, opt_str(db, id, "material_handle")?)?;
+            if dxftype == "TEXT" && db.alive(id)?.entity.ns.hasattr("style") {
+                self.add_table_entry(sdoc, STYLE, &attr_str(db, id, "style")?)?;
+            }
+            return Ok(());
+        }
+        match dxftype.as_str() {
+            "LAYER" => {
+                self.add_linetype(sdoc, &attr_str(db, id, "linetype")?)?;
+                self.add_handle(sdoc, opt_str(db, id, "material_handle")?)
+            }
+            "LTYPE" => {
+                let handle = pattern_style_handle(record);
+                if let Some(style) = sdoc.tables.by_handle(STYLE, &PyVal::Str(handle))? {
+                    self.add_entity(sdoc, style, NO_BLOCK)?;
+                }
+                Ok(())
+            }
+            "STYLE" | "MATERIAL" => Ok(()),
+            "DIMSTYLE" => {
+                if let Some(name) = opt_str(db, id, "dimtxsty")?.filter(|n| !n.is_empty()) {
+                    self.add_table_entry(sdoc, STYLE, &name)?;
+                }
+                for key in DIM_LINETYPE_ATTRIBS {
+                    if let Some(name) = opt_str(db, id, key)? {
+                        self.add_table_entry(sdoc, LTYPE, &name)?;
+                    }
+                }
+                Ok(())
+            }
+            "MLINESTYLE" => {
+                let names: Vec<String> = match &record.extra.obj {
+                    Some(Obj::MLine(elements)) => elements
+                        .iter()
+                        .filter_map(|e| match &e[2] {
+                            TagValue::Str(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                for name in names {
+                    self.add_linetype(sdoc, &name)?;
+                }
+                Ok(())
+            }
+            "MLEADERSTYLE" => {
+                for key in MLEADER_STYLE_HANDLE_ATTRIBS {
+                    self.add_handle(sdoc, opt_str(db, id, key)?)?;
+                }
+                Ok(())
+            }
+            _ => unsupported(),
+        }
+    }
+}
+
+// -- transfer -------------------------------------------------------------------------
+
+struct Transfer {
+    policy: ConflictPolicy,
+    xref_prefix: String,
+    layer_mapping: HashMap<String, String>,
+    linetype_mapping: HashMap<String, String>,
+    text_style_mapping: HashMap<String, String>,
+    dim_style_mapping: HashMap<String, String>,
+    handle_mapping: HashMap<String, String>,
+    replace_handles: HashMap<String, String>,
+    /// Copies of tables entries and graphic entities by layout key.
+    copied_blocks: Vec<(String, Vec<(String, Id)>)>,
+    copied_objects: Vec<(String, Id)>,
+}
+
+fn lookup(map: &HashMap<String, String>, name: &str) -> String {
+    map.get(name).cloned().unwrap_or_else(|| name.to_string())
+}
+
+/// `DXFEntity.copy` into the target database (bound afterwards).
+fn copy_into(sdb: &EntityDb, tdb: &mut EntityDb, id: Id) -> Res<Id> {
+    let record = sdb.alive(id)?;
+    let extra = &record.extra;
+    if record.xdict.is_some()
+        || extra.xdict.is_some()
+        || !extra.subs.is_empty()
+        || extra.seqend.is_some()
+        || extra.block.is_some()
+        || !extra.space.is_empty()
+        || !extra.children.is_empty()
+    {
+        return unsupported();
+    }
+    let mut copy = record.clone();
+    copy.entity.ns.unprotected_set("handle", Value::Null);
+    copy.entity.ns.unprotected_set("owner", Value::Null);
+    copy.entity.reactors.clear();
+    let new_id = tdb.push(copy);
+    entities::bind(tdb, new_id)?;
+    Ok(new_id)
+}
+
+impl Transfer {
+    fn get_handle(&self, handle: &str) -> String {
+        self.handle_mapping.get(handle).cloned().unwrap_or_else(|| "0".to_string())
+    }
+
+    fn get_entity_copy(&self, owner: &str, handle: &str) -> Option<Id> {
+        let block = self.copied_blocks.iter().find(|(k, _)| k == owner)?;
+        block.1.iter().find(|(h, _)| h == handle).map(|(_, id)| *id)
+    }
+
+    fn copy_blocks(&mut self, reg: &Registry, sdoc: &Drawing, tdoc: &mut Drawing) -> Res<()> {
+        for (key, entries) in &reg.blocks {
+            let mut copies = Vec::new();
+            for (handle, id) in entries {
+                let clone = copy_into(&sdoc.tables.db, &mut tdoc.tables.db, *id)?;
+                self.handle_mapping.insert(handle.clone(), handle_str(&tdoc.tables.db, clone)?);
+                if tdoc.tables.db.records[clone].kind == Kind::Object {
+                    self.copied_objects.push((handle.clone(), clone));
+                } else {
+                    copies.push((handle.clone(), clone));
+                }
+            }
+            self.copied_blocks.push((key.clone(), copies));
+        }
+        Ok(())
+    }
+
+    fn replace_handle_mapping(&mut self, old: String, new: String) {
+        self.replace_handles.insert(old, new);
+    }
+
+    fn redirect_handle_mapping(&mut self) {
+        let redirected: Vec<(String, String)> = self
+            .handle_mapping
+            .iter()
+            .filter_map(|(source, target)| self.replace_handles.get(target).map(|new| (source.clone(), new.clone())))
+            .collect();
+        self.handle_mapping.extend(redirected);
+    }
+
+    fn register_table_resources(&mut self, reg: &Registry, tdoc: &mut Drawing) -> Res<()> {
+        for appid in &reg.appids {
+            let _ = tdoc.tables.new_op(APPID, &pystr(appid), Vec::new());
+        }
+        let entries: Vec<Id> = self
+            .copied_blocks
+            .iter()
+            .filter(|(k, _)| k == NO_BLOCK)
+            .flat_map(|(_, v)| v.iter().map(|(_, id)| *id))
+            .collect();
+        for clone in entries {
+            let record = tdoc.tables.db.alive(clone)?;
+            if record.kind != Kind::Entry {
+                continue;
+            }
+            if !matches!(record.entity.ns.attr("owner").map_err(ns_err)?, Value::Null) {
+                continue;
+            }
+            match record.entity.dxftype.as_str() {
+                "LAYER" => self.add_layer_entry(tdoc, clone)?,
+                "LTYPE" => self.add_linetype_entry(tdoc, clone)?,
+                "STYLE" => {
+                    let shape_file = attr_str(&tdoc.tables.db, clone, "name")?.is_empty()
+                        && tdoc.tables.db.alive(clone)?.entity.ns.attr("flags").map_err(ns_err)?.as_i64().unwrap_or(0)
+                            & 1
+                            != 0;
+                    if shape_file {
+                        self.add_shape_file_entry(tdoc, clone)?;
+                    } else {
+                        let old = attr_str(&tdoc.tables.db, clone, "name")?;
+                        self.add_table_entry(tdoc, STYLE, clone)?;
+                        if tdoc.tables.db.records[clone].entity.alive {
+                            let new = attr_str(&tdoc.tables.db, clone, "name")?;
+                            self.text_style_mapping.insert(old, new);
+                        }
+                    }
+                }
+                "DIMSTYLE" => {
+                    let old = attr_str(&tdoc.tables.db, clone, "name")?;
+                    self.add_table_entry(tdoc, DIMSTYLE, clone)?;
+                    if tdoc.tables.db.records[clone].entity.alive {
+                        let new = attr_str(&tdoc.tables.db, clone, "name")?;
+                        self.dim_style_mapping.insert(old, new);
+                    }
+                }
+                _ => return unsupported(),
+            }
+        }
+        Ok(())
+    }
+
+    fn destroy_replaced(&mut self, tdoc: &mut Drawing, clone: Id, existing: Id) -> Res<()> {
+        let old = handle_str(&tdoc.tables.db, clone)?;
+        let new = handle_str(&tdoc.tables.db, existing)?;
+        self.replace_handle_mapping(old, new);
+        tdoc.tables.db.destroy_tree(clone);
+        Ok(())
+    }
+
+    fn add_layer_entry(&mut self, tdoc: &mut Drawing, layer: Id) -> Res<()> {
+        let name = attr_str(&tdoc.tables.db, layer, "name")?;
+        let name_up = upper(&name);
+        let special = name_up == "0" || name_up == "DEFPOINTS" || (name_up.starts_with('*') && name_up.len() > 1);
+        if special {
+            if let Ok(ids) = tdoc.tables.get(LAYER, &pystr(&name_up)) {
+                return self.destroy_replaced(tdoc, layer, ids[0]);
+            }
+        }
+        self.add_table_entry(tdoc, LAYER, layer)?;
+        if tdoc.tables.db.records[layer].entity.alive {
+            let new = attr_str(&tdoc.tables.db, layer, "name")?;
+            self.layer_mapping.insert(name, new);
+        }
+        Ok(())
+    }
+
+    fn add_linetype_entry(&mut self, tdoc: &mut Drawing, linetype: Id) -> Res<()> {
+        let name = attr_str(&tdoc.tables.db, linetype, "name")?;
+        if DEFAULT_LINETYPES.contains(&upper(&name).as_str()) {
+            let standard = tdoc.tables.get(LTYPE, &pystr(&name))?[0];
+            return self.destroy_replaced(tdoc, linetype, standard);
+        }
+        self.add_table_entry(tdoc, LTYPE, linetype)?;
+        if tdoc.tables.db.records[linetype].entity.alive {
+            let new = attr_str(&tdoc.tables.db, linetype, "name")?;
+            self.linetype_mapping.insert(name, new);
+        }
+        Ok(())
+    }
+
+    fn add_shape_file_entry(&mut self, tdoc: &mut Drawing, style: Id) -> Res<()> {
+        let font = attr_str(&tdoc.tables.db, style, "font")?;
+        if font.is_empty() {
+            return Ok(());
+        }
+        let shape_file = match tdoc.tables.find_shx(&pystr(&font))? {
+            Some(id) => id,
+            None => tdoc.tables.add_shx(&pystr(&font), Vec::new())?,
+        };
+        let old = handle_str(&tdoc.tables.db, style)?;
+        let new = handle_str(&tdoc.tables.db, shape_file)?;
+        self.replace_handle_mapping(old, new);
+        Ok(())
+    }
+
+    fn unique_name(&self, name: &str, xref: &str, has: &dyn Fn(&str) -> Res<bool>) -> Res<String> {
+        let mut index = 0;
+        loop {
+            let candidate = format!("{xref}${index}${name}");
+            if !has(&candidate)? {
+                return Ok(candidate);
+            }
+            index += 1;
+        }
+    }
+
+    fn add_table_entry(&mut self, tdoc: &mut Drawing, idx: usize, entity: Id) -> Res<()> {
+        let name = attr_str(&tdoc.tables.db, entity, "name")?;
+        let exists = tdoc.tables.has(idx, &pystr(&name))?;
+        match self.policy {
+            ConflictPolicy::Keep if exists => {
+                let existing = tdoc.tables.get(idx, &pystr(&name))?[0];
+                return self.destroy_replaced(tdoc, entity, existing);
+            }
+            ConflictPolicy::Keep => {}
+            ConflictPolicy::XrefPrefix => {
+                let tables = &tdoc.tables;
+                let new = self.unique_name(&name, &self.xref_prefix, &|n| tables.has(idx, &pystr(n)))?;
+                tdoc.tables.db.set_ns(entity, "name", json!(new))?;
+            }
+            ConflictPolicy::NumPrefix if exists => {
+                let tables = &tdoc.tables;
+                let new = self.unique_name(&name, "", &|n| tables.has(idx, &pystr(n)))?;
+                tdoc.tables.db.set_ns(entity, "name", json!(new))?;
+            }
+            ConflictPolicy::NumPrefix => {}
+        }
+        let name = attr_str(&tdoc.tables.db, entity, "name")?;
+        if tdoc.tables.has(idx, &pystr(&name))? {
+            return Err(table_entry_error());
+        }
+        let head = tdoc.tables.tables[idx].head.ok_or(PyErr::Unsupported)?;
+        let head_handle = handle_str(&tdoc.tables.db, head)?;
+        tdoc.tables.db.set_ns(entity, "owner", json!(head_handle))?;
+        tdoc.tables.append(idx, entity)
+    }
+
+    fn register_object_resources(&mut self, tdoc: &mut Drawing) -> Res<()> {
+        let objects: Vec<Id> = self.copied_objects.iter().map(|(_, id)| *id).collect();
+        for entry in objects {
+            match tdoc.tables.db.alive(entry)?.entity.dxftype.as_str() {
+                "MATERIAL" => self.add_collection_entry(tdoc, ACAD_MATERIAL, entry, &MATERIAL_SYSTEM)?,
+                "MLINESTYLE" => self.add_collection_entry(tdoc, ACAD_MLINESTYLE, entry, &[STANDARD])?,
+                "MLEADERSTYLE" => self.add_collection_entry(tdoc, ACAD_MLEADERSTYLE, entry, &[STANDARD])?,
+                _ => return unsupported(),
+            }
+        }
+        Ok(())
+    }
+
+    fn add_collection_entry(&mut self, tdoc: &mut Drawing, dict_name: &str, entry: Id, system: &[&str]) -> Res<()> {
+        let name = attr_str(&tdoc.tables.db, entry, "name")?;
+        let dict = collection_dict(tdoc, dict_name)?;
+        if system.contains(&upper(&name).as_str()) {
+            let handle = dict_entries(&mut tdoc.tables.db, dict)?.iter().find(|(k, _)| *k == name).map(|(_, h)| h.clone());
+            if let Some(special) = handle.and_then(|h| tdoc.tables.db.get(&h)) {
+                return self.destroy_replaced(tdoc, entry, special);
+            }
+        }
+        let has = |doc: &mut Drawing, n: &str| -> Res<bool> { Ok(collection_get(doc, dict_name, n)?.is_some()) };
+        match self.policy {
+            ConflictPolicy::Keep => {
+                if let Some(existing) = collection_get(tdoc, dict_name, &name)? {
+                    return self.destroy_replaced(tdoc, entry, existing);
+                }
+            }
+            ConflictPolicy::XrefPrefix => {
+                let new = self.unique_collection_name(tdoc, &name, &self.xref_prefix.clone(), &has)?;
+                tdoc.tables.db.set_ns(entry, "name", json!(new))?;
+            }
+            ConflictPolicy::NumPrefix => {
+                if has(tdoc, &name)? {
+                    let new = self.unique_collection_name(tdoc, &name, "", &has)?;
+                    tdoc.tables.db.set_ns(entry, "name", json!(new))?;
+                }
+            }
+        }
+        let key = attr_str(&tdoc.tables.db, entry, "name")?;
+        dict_add(&mut tdoc.tables.db, dict, &key, entry)?;
+        let owner = handle_str(&tdoc.tables.db, dict)?;
+        tdoc.tables.db.set_ns(entry, "owner", json!(owner))
+    }
+
+    fn unique_collection_name(
+        &self,
+        tdoc: &mut Drawing,
+        name: &str,
+        xref: &str,
+        has: &dyn Fn(&mut Drawing, &str) -> Res<bool>,
+    ) -> Res<String> {
+        let mut index = 0;
+        loop {
+            let candidate = format!("{xref}${index}${name}");
+            if !has(tdoc, &candidate)? {
+                return Ok(candidate);
+            }
+            index += 1;
+        }
+    }
+
+    // -- resource mapping ----------------------------------------------------------
+
+    fn map_existing_handle(&self, sdoc: &Drawing, tdoc: &mut Drawing, src: Id, clone: Id, key: &str) -> Res<()> {
+        let Some(handle) = opt_str(&sdoc.tables.db, src, key)?.filter(|h| !h.is_empty()) else { return Ok(()) };
+        let new = self.get_handle(&handle);
+        if !new.is_empty() && new != "0" {
+            return tdoc.tables.db.set_ns(clone, key, json!(new));
+        }
+        tdoc.tables.db.records[clone].entity.ns.discard(key);
+        Ok(())
+    }
+
+    fn map_base(&self, sdoc: &Drawing, tdoc: &mut Drawing, src: Id, clone: Id) -> Res<()> {
+        let record = &mut tdoc.tables.db.records[clone];
+        if !record.entity.appdata.is_empty() {
+            return unsupported();
+        }
+        for (_, tags) in record.entity.xdata.iter_mut() {
+            for item in tags.iter_mut() {
+                let CompiledItem::Tag(tag) = item else { continue };
+                let TagValue::Str(value) = &tag.value else { continue };
+                match tag.code {
+                    XDATA_HANDLE_CODE => tag.value = TagValue::Str(self.get_handle(value)),
+                    XDATA_LAYER_CODE => tag.value = TagValue::Str(lookup(&self.layer_mapping, value)),
+                    _ => {}
+                }
+            }
+        }
+        let mapped: HashSet<String> = sdoc.tables.db.alive(src)?
+            .entity
+            .reactors
+            .iter()
+            .map(|h| self.get_handle(h))
+            .filter(|h| h != "0")
+            .collect();
+        if !mapped.is_empty() {
+            record.entity.reactors = mapped;
+        }
+        Ok(())
+    }
+
+    fn map_resources(&self, sdoc: &mut Drawing, tdoc: &mut Drawing, src: Id, clone: Id) -> Res<()> {
+        self.map_base(sdoc, tdoc, src, clone)?;
+        let dxftype = sdoc.tables.db.alive(src)?.entity.dxftype.clone();
+        if layout_core::is_graphic_entity(&sdoc.tables.db, src) {
+            let layer = lookup(&self.layer_mapping, &attr_str(&sdoc.tables.db, src, "layer")?);
+            tdoc.tables.db.set_ns(clone, "layer", json!(layer))?;
+            let has = |key: &str| sdoc.tables.db.records[src].entity.ns.hasattr(key);
+            if has("linetype") {
+                let name = lookup(&self.linetype_mapping, &attr_str(&sdoc.tables.db, src, "linetype")?);
+                tdoc.tables.db.set_ns(clone, "linetype", json!(name))?;
+            }
+            if has("material_handle") {
+                let handle = self.get_handle(&attr_str(&sdoc.tables.db, src, "material_handle")?);
+                tdoc.tables.db.set_ns(clone, "material_handle", json!(handle))?;
+            }
+            let ns = &mut tdoc.tables.db.records[clone].entity.ns;
+            ns.discard("visualstyle_handle");
+            ns.discard("plotstyle_handle");
+        }
+        match dxftype.as_str() {
+            "TEXT" => {
+                if tdoc.tables.db.records[clone].entity.ns.hasattr("style") {
+                    let style = lookup(&self.text_style_mapping, &attr_str(&tdoc.tables.db, clone, "style")?);
+                    tdoc.tables.db.set_ns(clone, "style", json!(style))?;
+                }
+            }
+            "LAYER" => {
+                // upstream assigns the mapped linetype to the SOURCE layer
+                let linetype = lookup(&self.linetype_mapping, &attr_str(&sdoc.tables.db, src, "linetype")?);
+                sdoc.tables.db.set_ns(src, "linetype", json!(linetype))?;
+                self.map_existing_handle(sdoc, tdoc, src, clone, "material_handle")?;
+                let ns = &mut tdoc.tables.db.records[clone].entity.ns;
+                ns.discard("plotstyle_handle");
+                ns.discard("unknown1");
+                tdoc.tables.set_required_layer_attributes(clone)?;
+            }
+            "LTYPE" => {
+                let handle = pattern_style_handle(&sdoc.tables.db.records[src]);
+                if handle != "0" {
+                    let new = self.get_handle(&handle);
+                    set_pattern_style_handle(&mut tdoc.tables.db.records[clone], &new);
+                }
+            }
+            "DIMSTYLE" => {
+                if let Some(name) = opt_str(&sdoc.tables.db, src, "dimtxsty")?.filter(|n| !n.is_empty()) {
+                    tdoc.tables.db.set_ns(clone, "dimtxsty", json!(lookup(&self.text_style_mapping, &name)))?;
+                }
+                for key in DIM_LINETYPE_ATTRIBS {
+                    if let Some(name) = opt_str(&sdoc.tables.db, src, key)?.filter(|n| !n.is_empty()) {
+                        tdoc.tables.db.set_ns(clone, key, json!(lookup(&self.linetype_mapping, &name)))?;
+                    }
+                }
+            }
+            "MLINESTYLE" => {
+                // upstream remaps the elements of the SOURCE style
+                if let Some(Obj::MLine(elements)) = &mut sdoc.tables.db.records[src].extra.obj {
+                    for element in elements.iter_mut() {
+                        if let TagValue::Str(name) = &element[2] {
+                            element[2] = TagValue::Str(lookup(&self.linetype_mapping, name));
+                        }
+                    }
+                }
+            }
+            "MLEADERSTYLE" => {
+                for key in MLEADER_STYLE_HANDLE_ATTRIBS {
+                    if sdoc.tables.db.records[src].entity.ns.hasattr(key) {
+                        let handle = self.get_handle(&attr_str(&sdoc.tables.db, src, key)?);
+                        tdoc.tables.db.set_ns(clone, key, json!(handle))?;
+                    } else {
+                        tdoc.tables.db.records[clone].entity.ns.discard(key);
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn map_all(&self, sdoc: &mut Drawing, tdoc: &mut Drawing) -> Res<()> {
+        let objects: Vec<(String, Id)> = self.copied_objects.clone();
+        let blocks: Vec<(String, Id)> =
+            self.copied_blocks.iter().flat_map(|(_, v)| v.iter().cloned()).collect();
+        for (handle, clone) in objects.into_iter().chain(blocks) {
+            let src = sdoc.tables.db.get(&handle).ok_or(PyErr::AssertionError)?;
+            if tdoc.tables.db.records[clone].entity.alive {
+                self.map_resources(sdoc, tdoc, src, clone)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+// -- loader ---------------------------------------------------------------------------
+
+/// `get_xref_name`: the stem of the source filename or "".
+fn xref_name(filename: Option<&str>) -> String {
+    filename
+        .filter(|f| !f.is_empty())
+        .and_then(|f| Path::new(f).file_stem())
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+impl Loader {
+    /// `sdoc_filename` stands for `sdoc.filename` (documents carry no filename).
+    pub fn new(policy: ConflictPolicy, sdoc_filename: Option<String>) -> Self {
+        Self { policy, sdoc_filename, commands: Vec::new() }
+    }
+
+    fn model_record(doc: &Drawing) -> Res<Id> {
+        doc.layouts.iter().find(|(k, _)| k == MODEL).map(|(_, l)| l.block_record).ok_or(PyErr::KeyError)
+    }
+
+    /// `Loader.load_modelspace()` into the modelspace of `tdoc`.
+    pub fn load_modelspace(&mut self, sdoc: &Drawing, tdoc: &Drawing) -> Res<()> {
+        let entities = layout_core::entities(&sdoc.tables.db, Self::model_record(sdoc)?);
+        self.commands.push(Command::Entities(entities, Self::model_record(tdoc)?));
+        Ok(())
+    }
+
+    fn load_table(&mut self, sdoc: &Drawing, idx: usize, names: &[String]) {
+        let ids = names.iter().filter_map(|n| sdoc.tables.get(idx, &pystr(n)).ok().map(|ids| ids[0])).collect();
+        self.commands.push(Command::Resources(ids));
+    }
+
+    fn load_collection(&mut self, sdoc: &mut Drawing, dict_name: &str, names: &[String]) -> Res<()> {
+        let mut ids = Vec::new();
+        for name in names {
+            ids.extend(collection_get(sdoc, dict_name, name)?);
+        }
+        self.commands.push(Command::Resources(ids));
+        Ok(())
+    }
+
+    pub fn load_layers(&mut self, sdoc: &Drawing, names: &[String]) {
+        self.load_table(sdoc, LAYER, names);
+    }
+
+    pub fn load_linetypes(&mut self, sdoc: &Drawing, names: &[String]) {
+        self.load_table(sdoc, LTYPE, names);
+    }
+
+    pub fn load_text_styles(&mut self, sdoc: &Drawing, names: &[String]) {
+        self.load_table(sdoc, STYLE, names);
+    }
+
+    pub fn load_dim_styles(&mut self, sdoc: &Drawing, names: &[String]) {
+        self.load_table(sdoc, DIMSTYLE, names);
+    }
+
+    pub fn load_materials(&mut self, sdoc: &mut Drawing, names: &[String]) -> Res<()> {
+        self.load_collection(sdoc, ACAD_MATERIAL, names)
+    }
+
+    pub fn load_mline_styles(&mut self, sdoc: &mut Drawing, names: &[String]) -> Res<()> {
+        self.load_collection(sdoc, ACAD_MLINESTYLE, names)
+    }
+
+    pub fn load_mleader_styles(&mut self, sdoc: &mut Drawing, names: &[String]) -> Res<()> {
+        self.load_collection(sdoc, ACAD_MLEADERSTYLE, names)
+    }
+
+    /// `Loader.execute(xref_prefix)`; an empty prefix keeps the filename stem.
+    pub fn execute(&mut self, sdoc: &mut Drawing, tdoc: &mut Drawing, xref_prefix: &str) -> Res<()> {
+        let mut registry = Registry::new();
+        for command in &self.commands {
+            match command {
+                Command::Resources(ids) => {
+                    for &id in ids {
+                        registry.add_entity(sdoc, id, NO_BLOCK)?;
+                    }
+                }
+                Command::Entities(ids, _) => {
+                    for &id in ids {
+                        let owner = attr_str(&sdoc.tables.db, id, "owner")?;
+                        registry.add_entity(sdoc, id, &owner)?;
+                    }
+                }
+            }
+        }
+        let prefix = if xref_prefix.is_empty() { xref_name(self.sdoc_filename.as_deref()) } else { xref_prefix.to_string() };
+        let mut transfer = Transfer {
+            policy: self.policy,
+            xref_prefix: prefix,
+            layer_mapping: HashMap::new(),
+            linetype_mapping: HashMap::new(),
+            text_style_mapping: HashMap::new(),
+            dim_style_mapping: HashMap::new(),
+            handle_mapping: HashMap::new(),
+            replace_handles: HashMap::new(),
+            copied_blocks: Vec::new(),
+            copied_objects: Vec::new(),
+        };
+        transfer.copy_blocks(&registry, sdoc, tdoc)?;
+        for (_, id) in &transfer.copied_objects {
+            tdoc.objects.add_object(*id);
+        }
+        transfer.register_table_resources(&registry, tdoc)?;
+        transfer.register_object_resources(tdoc)?;
+        transfer.redirect_handle_mapping();
+        transfer.map_all(sdoc, tdoc)?;
+        for command in &self.commands {
+            let Command::Entities(ids, layout) = command else { continue };
+            for &id in ids {
+                let owner = attr_str(&sdoc.tables.db, id, "owner")?;
+                let handle = handle_str(&sdoc.tables.db, id)?;
+                let Some(clone) = transfer.get_entity_copy(&owner, &handle) else { continue };
+                if layout_core::is_graphic_entity(&tdoc.tables.db, clone) {
+                    layout_core::add_entity(&mut tdoc.tables.db, *layout, clone)?;
+                }
+            }
+        }
+        tdoc.tables.db.purge();
+        Ok(())
+    }
+}
+
+/// `xref.load_modelspace(sdoc, tdoc, conflict_policy=...)`.
+pub fn load_modelspace(
+    sdoc: &mut Drawing,
+    tdoc: &mut Drawing,
+    policy: ConflictPolicy,
+    sdoc_filename: Option<String>,
+) -> Res<()> {
+    let mut loader = Loader::new(policy, sdoc_filename);
+    loader.load_modelspace(sdoc, tdoc)?;
+    loader.execute(sdoc, tdoc, "")
+}

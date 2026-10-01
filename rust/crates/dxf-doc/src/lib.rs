@@ -26,3 +26,6 @@ pub mod world;
 pub use header::{CustomVars, HeaderSection, HeaderVar};
 pub use pyval::{PyErr, PyVal};
 pub mod audit;
+pub mod blkrefs;
+pub mod docops;
+pub mod xref;

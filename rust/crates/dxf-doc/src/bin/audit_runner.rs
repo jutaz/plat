@@ -151,6 +151,16 @@ fn run_step(st: &mut State, step: &Value) -> Res<Value> {
                 st.doc.tables.db.destroy_tree(record);
             }
         }
+        "root_owner" => {
+            let root = st.doc.rootdict;
+            st.doc.tables.db.set_ns(root, "owner", json!(s(step, "value")))?;
+        }
+        "dup_head_handle" => {
+            let idx = dxf_doc::tabledefs::index_of(s(step, "table")).expect("table");
+            let head = st.doc.tables.tables[idx].head.expect("head");
+            let root = st.doc.tables.db.handle_of(st.doc.rootdict)?;
+            st.doc.tables.db.set_ns(head, "handle", json!(root))?;
+        }
         "get" => {}
         _ => return Err(PyErr::Unsupported),
     }

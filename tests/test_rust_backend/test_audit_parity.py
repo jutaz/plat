@@ -10,8 +10,7 @@ attributes are compared.
 Not ported: test_fix_invalid_leader (no LEADER creator in Rust) and
 test_remove_invalid_entities_from_blocks (needs a handle-less `DXFTagStorage`
 injected into an entity space). For the destroyed-layout cases only `errors`
-are compared (Python's full audit also reports unrelated layout repairs that
-the Rust subset does not implement).
+and fixes are compared (a destroyed layout yields errors, no fixes).
 """
 
 from __future__ import annotations
@@ -105,6 +104,8 @@ ERRORS_ONLY = {
     "destroyed_paperspace": [{"op": "destroy_layout", "which": "paper"}, {"op": "doc_audit"}],
 }
 
+ERRORS_ONLY["root_owner"] = [{"op": "root_owner", "value": "FFFF"}, {"op": "doc_audit"}]
+
 DETECTOR = {
     "a": ["b", "c", "d"], "b": [], "c": ["x"], "d": ["x", "y"], "e": ["e"],
     "f": ["g"], "g": ["h"], "h": ["i"], "i": ["f"], "j": ["k"], "k": ["j"], "x": [], "y": [],
@@ -155,6 +156,11 @@ class Oracle:
             self.auditor = doc.audit()
         elif op == "cycles":
             self.auditor.check_block_reference_cycles()
+        elif op == "root_owner":
+            doc.rootdict.dxf.owner = s["value"]
+        elif op == "dup_head_handle":
+            table = {"LAYER": doc.layers, "LTYPE": doc.linetypes, "STYLE": doc.styles}[s["table"]]
+            table.head.dxf.handle = doc.rootdict.dxf.handle
         elif op == "len":
             return len(list(self.layout(s["layout"])))
         elif op == "destroy_layout":
@@ -218,7 +224,7 @@ def test_audit_scripts_match(tmp_path, version):
         compare(expected(steps, version), results[key]["ok"])
     for key, steps in ERRORS_ONLY.items():
         assert "ok" in results[key], (key, results[key])
-        compare(expected(steps, version), results[key]["ok"], errors_only=True)
+        compare(expected(steps, version), results[key]["ok"])
 
 
 @pytest.mark.parametrize("data", [DETECTOR, BROKEN])

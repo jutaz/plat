@@ -1,1 +1,1154 @@
-//! Lane module.
+//! Entity-level `transform(m)` (DXFGraphic.transform overrides) and INSERT
+//! explode (`ezdxf.explode.virtual_block_reference_entities`) on canonical
+//! entity dumps `{"type", "attribs", ...}` with vectors as `[x, y, z]`.
+//! Errors are Python exception names.
+
+use crate::graphic::transform_thickness_and_extrusion;
+use dxf_math::ellipse::{self, EllipseGeom};
+use dxf_math::ocs::{arc_angle_span_deg, transform_extrusion, InsertSystem, OcsTransform};
+use dxf_math::{Matrix44, Ocs, Vec3};
+use serde_json::{json, Map, Value};
+
+pub type Res = Result<Value, String>;
+type Attribs = Map<String, Value>;
+
+const Z_AXIS: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 1.0 };
+const X_AXIS: Vec3 = Vec3 { x: 1.0, y: 0.0, z: 0.0 };
+const DEG2RAD: f64 = std::f64::consts::PI / 180.0;
+const TAU: f64 = std::f64::consts::TAU;
+const NON_UNIFORM: &str = "NonUniformScalingError";
+const ZERO_DIV: &str = "ZeroDivisionError";
+
+fn ge(e: dxf_math::constructions::GeoError) -> String {
+    e.name().to_string()
+}
+
+fn num(v: &Value) -> Result<f64, String> {
+    v.as_f64().ok_or_else(|| "TypeError".to_string())
+}
+
+fn vec3(v: &Value) -> Result<Vec3, String> {
+    let a = v.as_array().ok_or("TypeError")?;
+    let n: Vec<f64> = a.iter().map(num).collect::<Result<_, _>>()?;
+    match n.len() {
+        2 => Ok(Vec3::from_xyz(n[0], n[1], 0.0)),
+        3 => Ok(Vec3::from_xyz(n[0], n[1], n[2])),
+        _ => Err("ValueError".into()),
+    }
+}
+
+fn vj(v: Vec3) -> Value {
+    json!([v.x, v.y, v.z])
+}
+
+fn gv(a: &Attribs, k: &str) -> Result<Option<Vec3>, String> {
+    match a.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => vec3(v).map(Some),
+    }
+}
+
+fn gvd(a: &Attribs, k: &str, d: Vec3) -> Result<Vec3, String> {
+    Ok(gv(a, k)?.unwrap_or(d))
+}
+
+fn gf(a: &Attribs, k: &str) -> Result<Option<f64>, String> {
+    match a.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => num(v).map(Some),
+    }
+}
+
+fn gfd(a: &Attribs, k: &str, d: f64) -> Result<f64, String> {
+    Ok(gf(a, k)?.unwrap_or(d))
+}
+
+fn sv(a: &mut Attribs, k: &str, v: Vec3) {
+    a.insert(k.into(), vj(v));
+}
+
+fn sf(a: &mut Attribs, k: &str, v: f64) {
+    a.insert(k.into(), json!(v));
+}
+
+fn has(a: &Attribs, k: &str) -> bool {
+    matches!(a.get(k), Some(v) if !v.is_null())
+}
+
+fn mt(m: &Matrix44, v: Vec3) -> Vec3 {
+    let r = m.transform(v.x, v.y, v.z);
+    Vec3::from_xyz(r[0], r[1], r[2])
+}
+
+fn md(m: &Matrix44, v: Vec3) -> Vec3 {
+    let r = m.transform_direction(v.x, v.y, v.z);
+    Vec3::from_xyz(r[0], r[1], r[2])
+}
+
+fn finite(v: Vec3) -> bool {
+    v.x.is_finite() && v.y.is_finite() && v.z.is_finite()
+}
+
+/// `Vec3.normalize(length)`: ZeroDivisionError on a null vector.
+fn normalize(v: Vec3, length: f64) -> Result<Vec3, String> {
+    if v.magnitude() == 0.0 {
+        return Err(ZERO_DIV.into());
+    }
+    Ok(v.normalize(length))
+}
+
+fn angle_between(a: Vec3, b: Vec3) -> Result<f64, String> {
+    let c = normalize(a, 1.0)?.dot(normalize(b, 1.0)?).clamp(-1.0, 1.0);
+    Ok(c.acos())
+}
+
+fn from_deg(angle: f64) -> Vec3 {
+    Vec3::from_angle(angle * DEG2RAD, 1.0)
+}
+
+fn py_isclose(a: f64, b: f64, rel: f64, abs: f64) -> bool {
+    (a - b).abs() <= (rel * a.abs().max(b.abs())).max(abs)
+}
+
+fn isclose(a: f64, b: f64) -> bool {
+    py_isclose(a, b, 1e-9, 0.0)
+}
+
+fn py_mod(a: f64, b: f64) -> f64 {
+    let mut r = a % b;
+    if r != 0.0 {
+        if (b < 0.0) != (r < 0.0) {
+            r += b;
+        }
+    } else {
+        r = 0.0f64.copysign(b);
+    }
+    r
+}
+
+fn ocs_of(extrusion: Vec3, m: &Matrix44) -> Result<OcsTransform, String> {
+    OcsTransform::from_extrusion(extrusion, m).map_err(ge)
+}
+
+fn new_extrusion_of(extrusion: Vec3, m: &Matrix44) -> Result<Vec3, String> {
+    let (e, _) = transform_extrusion(extrusion, m);
+    if !finite(e) {
+        return Err(ZERO_DIV.into());
+    }
+    Ok(e)
+}
+
+// ---------------------------------------------------------------------
+// number formatting helpers
+// ---------------------------------------------------------------------
+
+/// Python `f"{x:.3g}"` for finite x.
+fn fmt_3g(x: f64) -> String {
+    if x == 0.0 {
+        return if x.is_sign_negative() { "-0".into() } else { "0".into() };
+    }
+    let sci = format!("{:.2e}", x);
+    let (mant, exp) = sci.split_once('e').unwrap();
+    let exp: i32 = exp.parse().unwrap();
+    if !(-4..3).contains(&exp) {
+        let mant = if mant.contains('.') {
+            mant.trim_end_matches('0').trim_end_matches('.')
+        } else {
+            mant
+        };
+        return format!("{}e{}{:02}", mant, if exp < 0 { '-' } else { '+' }, exp.abs());
+    }
+    let prec = (2 - exp).max(0) as usize;
+    let s = format!("{:.*}", prec, x);
+    if s.contains('.') {
+        s.trim_end_matches('0').trim_end_matches('.').to_string()
+    } else {
+        s
+    }
+}
+
+/// Python `round(x, 10)`.
+fn round10(x: f64) -> f64 {
+    if !x.is_finite() {
+        return x;
+    }
+    format!("{:.10}", x).parse().unwrap_or(x)
+}
+
+/// `scale_mtext_inline_commands(content, factor)`.
+fn scale_mtext_inline_commands(content: &str, factor: f64) -> String {
+    if !content.contains("\\H") {
+        return content.to_string();
+    }
+    let factor = factor.abs();
+    let mut parts = content.split("\\H");
+    let mut out = parts.next().unwrap_or("").to_string();
+    for part in parts {
+        let chars: Vec<char> = part.chars().collect();
+        let mut idx = 0;
+        while idx < chars.len() && "0123456789.".contains(chars[idx]) {
+            idx += 1;
+        }
+        if idx < chars.len() && chars[idx] == 'x' {
+            out.push_str("\\H");
+            out.push_str(part);
+            continue;
+        }
+        let head: String = chars[..idx].iter().collect();
+        let tail: String = chars[idx..].iter().collect();
+        let value = match head.parse::<f64>() {
+            Ok(v) => fmt_3g(v * factor),
+            Err(_) => String::new(),
+        };
+        out.push_str("\\H");
+        out.push_str(&value);
+        out.push_str(&tail);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------
+// per type transforms
+// ---------------------------------------------------------------------
+
+fn tx_line_point(a: &mut Attribs, m: &Matrix44, keys: &[&str]) -> Result<(), String> {
+    for k in keys {
+        let v = gvd(a, k, Vec3::new())?;
+        sv(a, k, mt(m, v));
+    }
+    let thickness = gf(a, "thickness")?;
+    let ext = gv(a, "extrusion")?;
+    let (t, e) = transform_thickness_and_extrusion(thickness, ext, m);
+    if let Some(t) = t {
+        sf(a, "thickness", t);
+    }
+    sv(a, "extrusion", e);
+    Ok(())
+}
+
+fn tx_circle(a: &mut Attribs, m: &Matrix44) -> Result<OcsTransform, String> {
+    let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
+    if !ocs.scale_uniform {
+        return Err(NON_UNIFORM.into());
+    }
+    sv(a, "extrusion", ocs.new_extrusion());
+    let c = gvd(a, "center", Vec3::new())?;
+    sv(a, "center", ocs.transform_vertex(c));
+    let r = gfd(a, "radius", 1.0)?;
+    sf(a, "radius", ocs.transform_length(Vec3::from_xyz(r, 0.0, 0.0), 1.0));
+    if let Some(t) = gf(a, "thickness")? {
+        sf(a, "thickness", ocs.transform_thickness(t));
+    }
+    Ok(ocs)
+}
+
+fn tx_arc(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
+    let ocs = tx_circle(a, m)?;
+    let s = gfd(a, "start_angle", 0.0)?;
+    let e = gfd(a, "end_angle", 360.0)?;
+    if !isclose(arc_angle_span_deg(s, e), 360.0) {
+        let (ns, ne) = ocs.transform_ccw_arc_angles_deg(s, e);
+        sf(a, "start_angle", ns);
+        sf(a, "end_angle", ne);
+    }
+    Ok(())
+}
+
+fn ell_vertex(p: f64, major: Vec3, minor: Vec3, center: Vec3, ratio: f64) -> Result<Vec3, String> {
+    let x = normalize(major, 1.0)?;
+    let y = normalize(minor, 1.0)?;
+    let rx = major.magnitude();
+    let ry = rx * ratio;
+    Ok(center.add(x.mul(p.cos() * rx)).add(y.mul(p.sin() * ry)))
+}
+
+fn ell_minor(major: Vec3, ext: Vec3, ratio: f64) -> Result<Vec3, String> {
+    ellipse::ellipse_minor_axis(major, ext, ratio).map_err(ge)
+}
+
+/// Port of `ConstructionEllipse.transform`. dxf-math's version maps the old
+/// start/end vertices as directions (no translation), which diverges from
+/// the oracle for matrices with a translation.
+fn ellipse_transform(e: &mut EllipseGeom, m: &Matrix44) -> Result<(), String> {
+    let new_center = mt(m, e.center);
+    let (old_start, old_end) = (e.start_param, e.end_param);
+    let old_minor = ell_minor(e.major_axis, e.extrusion, e.ratio)?;
+    let (mut new_major, mut new_minor) = (md(m, e.major_axis), md(m, old_minor));
+    let dot = normalize(new_major, 1.0)?.dot(normalize(new_minor, 1.0)?);
+    let (mut new_ratio, new_ext, adjust);
+    if dot.abs() > 1e-6 {
+        let (maj, min, r) = ellipse::rytz(new_major, new_minor).map_err(ge)?;
+        new_major = maj;
+        new_minor = min;
+        new_ratio = r;
+        new_ext = normalize(maj.cross(min), 1.0)?;
+        adjust = true;
+    } else {
+        new_ratio = new_minor.magnitude() / new_major.magnitude();
+        new_ext = normalize(new_major.cross(new_minor), 1.0)?;
+        new_minor = ell_minor(new_major, new_ext, new_ratio)?;
+        adjust = false;
+    }
+    let (mut sp, mut ep) = (old_start, old_end);
+    if adjust && !py_isclose(sp, ep, 1e-9, 1e-9) {
+        let x_axis = normalize(new_major, 1.0)?;
+        let y_axis = normalize(new_minor, 1.0)?;
+        let old_span = py_mod(old_end - old_start, TAU);
+        let param = |v: Vec3| py_mod((y_axis.dot(v) / new_ratio).atan2(x_axis.dot(v)), TAU);
+        let spt = mt(m, ell_vertex(sp, e.major_axis, old_minor, e.center, e.ratio)?);
+        let ept = mt(m, ell_vertex(ep, e.major_axis, old_minor, e.center, e.ratio)?);
+        sp = param(spt.sub(new_center));
+        ep = param(ept.sub(new_center));
+        if !py_isclose(old_span, std::f64::consts::PI, 1e-9, 1e-9) {
+            let new_span = py_mod(ep - sp, TAU);
+            if !py_isclose(old_span, new_span, 1e-9, 1e-9) {
+                std::mem::swap(&mut sp, &mut ep);
+            }
+        } else {
+            let old_chk = mt(
+                m,
+                ell_vertex(ellipse::mid_param(old_start, old_end), e.major_axis, old_minor, e.center, e.ratio)?,
+            );
+            let new_chk =
+                ell_vertex(ellipse::mid_param(sp, ep), new_major, new_minor, new_center, new_ratio)?;
+            if !old_chk.isclose(new_chk, 1e-9, 1e-9) {
+                std::mem::swap(&mut sp, &mut ep);
+            }
+        }
+    }
+    if new_ratio > 1.0 {
+        new_major = ell_minor(new_major, new_ext, new_ratio)?;
+        new_ratio = 1.0 / new_ratio;
+        new_minor = ell_minor(new_major, new_ext, new_ratio)?;
+        if !(isclose(sp, 0.0) && isclose(ep, TAU)) {
+            sp -= std::f64::consts::FRAC_PI_2;
+            ep -= std::f64::consts::FRAC_PI_2;
+        }
+    }
+    sp = py_mod(sp, TAU);
+    ep = py_mod(ep, TAU);
+    if isclose(sp, ep) {
+        sp = 0.0;
+        ep = TAU;
+    }
+    e.center = new_center;
+    e.major_axis = new_major;
+    e.minor_axis = new_minor;
+    e.extrusion = new_ext;
+    e.ratio = new_ratio;
+    e.start_param = sp;
+    e.end_param = ep;
+    Ok(())
+}
+
+fn tx_ellipse(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
+    let mut e = EllipseGeom::new(
+        gvd(a, "center", Vec3::new())?,
+        gvd(a, "major_axis", X_AXIS)?,
+        gvd(a, "extrusion", Z_AXIS)?,
+        gfd(a, "ratio", 1.0)?,
+        gfd(a, "start_param", 0.0)?,
+        gfd(a, "end_param", TAU)?,
+        true,
+    )
+    .map_err(ge)?;
+    ellipse_transform(&mut e, m)?;
+    let e = e.dxfattribs().map_err(ge)?;
+    write_ellipse(a, &e);
+    Ok(())
+}
+
+fn write_ellipse(a: &mut Attribs, e: &EllipseGeom) {
+    sv(a, "center", e.center);
+    sv(a, "major_axis", e.major_axis);
+    sv(a, "extrusion", e.extrusion);
+    sf(a, "ratio", e.ratio);
+    sf(a, "start_param", e.start_param);
+    sf(a, "end_param", e.end_param);
+}
+
+fn tx_text(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
+    let insert = gvd(a, "insert", Vec3::new())?;
+    let align = gv(a, "align_point")?.unwrap_or(insert);
+    let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
+    sv(a, "insert", ocs.transform_vertex(insert));
+    sv(a, "align_point", ocs.transform_vertex(align));
+    let old_rot = gfd(a, "rotation", 0.0)?;
+    let new_rot = ocs.transform_deg_angle(old_rot);
+    let x_scale = ocs.transform_length(from_deg(old_rot), 1.0);
+    let mut y_scale = ocs.transform_length(from_deg(old_rot + 90.0), 1.0);
+    if !ocs.scale_uniform {
+        let oblique = gfd(a, "oblique", 0.0)?;
+        let vec = from_deg(old_rot + 90.0 - oblique);
+        let new_oblique = new_rot + 90.0 - ocs.transform_direction(vec).angle_deg();
+        sf(a, "oblique", new_oblique);
+        y_scale *= new_oblique.to_radians().cos();
+    }
+    let width = gfd(a, "width", 1.0)?;
+    sf(a, "width", width * (x_scale / y_scale));
+    let height = gfd(a, "height", 2.5)?;
+    sf(a, "height", height * y_scale);
+    sf(a, "rotation", new_rot);
+    if let Some(t) = gf(a, "thickness")? {
+        sf(a, "thickness", ocs.transform_thickness(t));
+    }
+    sv(a, "extrusion", ocs.new_extrusion());
+    Ok(())
+}
+
+fn tx_solid(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
+    let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
+    for k in ["vtx0", "vtx1", "vtx2", "vtx3"] {
+        if let Some(v) = gv(a, k)? {
+            sv(a, k, ocs.transform_vertex(v));
+        }
+    }
+    if let Some(t) = gf(a, "thickness")? {
+        sf(a, "thickness", ocs.transform_thickness(t));
+    }
+    sv(a, "extrusion", ocs.new_extrusion());
+    Ok(())
+}
+
+fn tx_insert(e: &mut Value, m: &Matrix44) -> Result<(), String> {
+    let mut a = e["attribs"].as_object().cloned().unwrap_or_default();
+    let insert = gv(&a, "insert")?.ok_or("TypeError")?;
+    let sys = InsertSystem {
+        insert,
+        scale: [gfd(&a, "xscale", 1.0)?, gfd(&a, "yscale", 1.0)?, gfd(&a, "zscale", 1.0)?],
+        rotation: gfd(&a, "rotation", 0.0)?,
+        extrusion: gvd(&a, "extrusion", Z_AXIS)?,
+    };
+    let n = sys.transform(m, 1e-9).map_err(|x| x.name().to_string())?;
+    sv(&mut a, "insert", n.insert);
+    sf(&mut a, "rotation", n.rotation);
+    sv(&mut a, "extrusion", n.extrusion);
+    sf(&mut a, "xscale", n.scale[0]);
+    sf(&mut a, "yscale", n.scale[1]);
+    sf(&mut a, "zscale", n.scale[2]);
+    e["attribs"] = Value::Object(a);
+    if let Some(list) = e.get_mut("attrib_entities").and_then(|v| v.as_array_mut()) {
+        for at in list.iter_mut() {
+            let mut aa = at.as_object().cloned().unwrap_or_default();
+            tx_text(&mut aa, m)?;
+            *at = Value::Object(aa);
+        }
+    }
+    Ok(())
+}
+
+fn tx_lwpolyline(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
+    let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
+    let mut pts: Vec<[f64; 5]> = Vec::new();
+    for p in e["points"].as_array().ok_or("TypeError")? {
+        let v = p.as_array().ok_or("TypeError")?;
+        let n: Vec<f64> = v.iter().map(num).collect::<Result<_, _>>()?;
+        if n.len() != 5 {
+            return Err("ValueError".into());
+        }
+        pts.push([n[0], n[1], n[2], n[3], n[4]]);
+    }
+    if !ocs.scale_uniform && pts.iter().any(|p| p[4] != 0.0) {
+        return Err(NON_UNIFORM.into());
+    }
+    let elevation = gfd(a, "elevation", 0.0)?;
+    let mut out = Vec::new();
+    let mut first_z = None;
+    for p in &pts {
+        let v = ocs.transform_vertex(Vec3::from_xyz(p[0], p[1], elevation));
+        first_z.get_or_insert(v.z);
+        out.push(json!([v.x, v.y, ocs.transform_width(p[2]), ocs.transform_width(p[3]), p[4]]));
+    }
+    e["points"] = Value::Array(out);
+    if let Some(z) = first_z {
+        sf(a, "elevation", z);
+    }
+    if let Some(w) = gf(a, "const_width")? {
+        sf(a, "const_width", ocs.transform_width(w));
+    }
+    if let Some(t) = gf(a, "thickness")? {
+        sf(a, "thickness", ocs.transform_thickness(t));
+    }
+    sv(a, "extrusion", ocs.new_extrusion());
+    Ok(())
+}
+
+fn tx_polyline(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
+    let flags = gfd(a, "flags", 0.0)? as i64;
+    let verts = e["vertices"].as_array().cloned().unwrap_or_default();
+    let mut vattrs: Vec<Attribs> = verts
+        .iter()
+        .map(|v| v.get("attribs").and_then(|x| x.as_object()).cloned().unwrap_or_default())
+        .collect();
+    if flags & (8 | 16 | 64) == 0 {
+        let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
+        let mut has_arc = false;
+        for va in &vattrs {
+            if gfd(va, "bulge", 0.0)? != 0.0 {
+                has_arc = true;
+            }
+        }
+        if !ocs.scale_uniform && has_arc {
+            return Err(NON_UNIFORM.into());
+        }
+        let z = gv(a, "elevation")?.map(|v| v.z);
+        let mut locs = Vec::new();
+        for va in &vattrs {
+            let mut l = gvd(va, "location", Vec3::new())?;
+            if let Some(z) = z {
+                l.z = z;
+            }
+            locs.push(ocs.transform_vertex(l));
+        }
+        if let Some(l0) = locs.first() {
+            sv(a, "elevation", Vec3::from_xyz(0.0, 0.0, l0.z));
+        }
+        for (va, l) in vattrs.iter_mut().zip(&locs) {
+            sv(va, "location", *l);
+            for k in ["start_width", "end_width"] {
+                if let Some(w) = gf(va, k)? {
+                    sf(va, k, ocs.transform_width(w));
+                }
+            }
+        }
+        for k in ["default_start_width", "default_end_width"] {
+            if let Some(w) = gf(a, k)? {
+                sf(a, k, ocs.transform_width(w));
+            }
+        }
+        if let Some(t) = gf(a, "thickness")? {
+            sf(a, "thickness", ocs.transform_thickness(t));
+        }
+        sv(a, "extrusion", ocs.new_extrusion());
+    } else {
+        for va in vattrs.iter_mut() {
+            if gfd(va, "flags", 0.0)? as i64 & 192 == 128 {
+                continue;
+            }
+            let l = gvd(va, "location", Vec3::new())?;
+            sv(va, "location", mt(m, l));
+        }
+    }
+    e["vertices"] = Value::Array(vattrs.into_iter().map(|v| json!({"attribs": v})).collect());
+    Ok(())
+}
+
+fn tx_point_list(e: &mut Value, key: &str, m: &Matrix44) -> Result<(), String> {
+    let list = e[key].as_array().cloned().unwrap_or_default();
+    let mut out = Vec::new();
+    for p in &list {
+        out.push(vj(mt(m, vec3(p)?)));
+    }
+    e[key] = Value::Array(out);
+    Ok(())
+}
+
+fn tx_mtext(a: &mut Attribs, text: &mut String, m: &Matrix44) -> Result<(), String> {
+    let old_ext = gvd(a, "extrusion", Z_AXIS)?;
+    let new_ext = new_extrusion_of(old_ext, m)?;
+    if has(a, "rotation") {
+        if !has(a, "text_direction") {
+            let rot = gfd(a, "rotation", 0.0)?;
+            if old_ext.magnitude() == 0.0 {
+                return Err(ZERO_DIV.into());
+            }
+            sv(a, "text_direction", Ocs::new(old_ext).to_wcs(from_deg(rot)));
+        }
+        a.remove("rotation");
+    }
+    let old_td = gvd(a, "text_direction", X_AXIS)?;
+    let new_td = md(m, old_td);
+    let old_vert = old_ext.cross(old_td);
+    let old_ch = gfd(a, "char_height", 2.5)?;
+    let new_vec = md(m, normalize(old_vert, old_ch)?);
+    let oblique = angle_between(new_td, new_vec)?;
+    let new_ch = new_vec.magnitude() * oblique.sin();
+    sf(a, "char_height", new_ch);
+    if !isclose(old_ch, new_ch) && old_ch.abs() > 1e-12 {
+        *text = scale_mtext_inline_commands(text, new_ch / old_ch);
+    }
+    if let Some(w) = gf(a, "width")? {
+        sf(a, "width", md(m, normalize(old_td, w)?).magnitude());
+    }
+    let insert = gvd(a, "insert", Vec3::new())?;
+    sv(a, "insert", mt(m, insert));
+    sv(a, "text_direction", new_td);
+    sv(a, "extrusion", new_ext);
+    Ok(())
+}
+
+fn tx_dimension(a: &mut Attribs, m: &Matrix44, arc: bool) -> Result<(), String> {
+    let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
+    for k in ["text_midpoint", "defpoint5", "insert"] {
+        if let Some(v) = gv(a, k)? {
+            sv(a, k, ocs.transform_vertex(v));
+        }
+    }
+    for k in ["text_rotation", "horizontal_direction", "angle"] {
+        if let Some(v) = gf(a, k)? {
+            sf(a, k, ocs.transform_deg_angle(v));
+        }
+    }
+    for k in ["defpoint", "defpoint2", "defpoint3", "defpoint4"] {
+        if let Some(v) = gv(a, k)? {
+            sv(a, k, mt(m, v));
+        }
+    }
+    sv(a, "extrusion", ocs.new_extrusion());
+    if arc {
+        for k in ["leader_point1", "leader_point2"] {
+            if let Some(v) = gv(a, k)? {
+                sv(a, k, mt(m, v));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn tx_shape(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
+    let insert = gvd(a, "insert", Vec3::new())?;
+    sv(a, "insert", mt(m, insert));
+    let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
+    let rot = gfd(a, "rotation", 0.0)?;
+    sf(a, "rotation", ocs.transform_deg_angle(rot));
+    let size = gfd(a, "size", 1.0)?;
+    sf(a, "size", ocs.transform_length(Vec3::from_xyz(0.0, size, 0.0), 1.0));
+    let xs = gfd(a, "xscale", 1.0)?;
+    sf(a, "xscale", ocs.transform_length(Vec3::from_xyz(xs, 0.0, 0.0), xs));
+    if let Some(t) = gf(a, "thickness")? {
+        sf(a, "thickness", ocs.transform_thickness(t));
+    }
+    sv(a, "extrusion", ocs.new_extrusion());
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// HATCH
+// ---------------------------------------------------------------------
+
+fn v2(v: &Value) -> Result<(f64, f64), String> {
+    let a = v.as_array().ok_or("TypeError")?;
+    if a.len() < 2 {
+        return Err("ValueError".into());
+    }
+    Ok((num(&a[0])?, num(&a[1])?))
+}
+
+fn tx_edge(edge: &mut Value, ocs: &OcsTransform, elevation: f64) -> Result<(), String> {
+    let ty = edge["type"].as_str().unwrap_or("").to_string();
+    match ty.as_str() {
+        "line" => {
+            for k in ["start", "end"] {
+                let (x, y) = v2(&edge[k])?;
+                let v = ocs.transform_2d_vertex(Vec3::from_xyz(x, y, 0.0), elevation);
+                edge[k] = json!([v.x, v.y]);
+            }
+        }
+        "arc" => {
+            let (x, y) = v2(&edge["center"])?;
+            let c = ocs.transform_2d_vertex(Vec3::from_xyz(x, y, 0.0), elevation);
+            edge["center"] = json!([c.x, c.y]);
+            let r = num(&edge["radius"])?;
+            edge["radius"] = json!(ocs.transform_length(Vec3::from_xyz(r, 0.0, 0.0), 1.0));
+            let s = num(&edge["start_angle"])?;
+            let e = num(&edge["end_angle"])?;
+            if !isclose(arc_angle_span_deg(s, e), 360.0) {
+                edge["start_angle"] = json!(ocs.transform_deg_angle(s));
+                edge["end_angle"] = json!(ocs.transform_deg_angle(e));
+            } else {
+                let ns = ocs.transform_deg_angle(s);
+                edge["start_angle"] = json!(ns);
+                edge["end_angle"] = json!(ns + 360.0);
+            }
+        }
+        "ellipse" => {
+            let (cx, cy) = v2(&edge["center"])?;
+            let (mx, my) = v2(&edge["major_axis"])?;
+            let ratio = num(&edge["ratio"])?;
+            let sa = num(&edge["start_angle"])?;
+            let ea = num(&edge["end_angle"])?;
+            let sp = ellipse::angle_to_param(ratio, sa.to_radians()).map_err(ge)?;
+            let ep = ellipse::angle_to_param(ratio, ea.to_radians()).map_err(ge)?;
+            let c = ocs.old_ocs.to_wcs(Vec3::from_xyz(cx, cy, elevation));
+            let major = ocs.old_ocs.to_wcs(Vec3::from_xyz(mx, my, 0.0));
+            let mut e =
+                EllipseGeom::new(c, major, ocs.old_ocs.uz(), ratio, sp, ep, true).map_err(ge)?;
+            ellipse_transform(&mut e, &ocs.m)?;
+            let nc = ocs.new_ocs.from_wcs(e.center);
+            let nm = ocs.new_ocs.from_wcs(e.major_axis);
+            edge["center"] = json!([nc.x, nc.y]);
+            edge["major_axis"] = json!([nm.x, nm.y]);
+            edge["ratio"] = json!(e.ratio);
+            let deg = |p: f64| py_mod(ellipse::param_to_angle(e.ratio, p).to_degrees(), 360.0);
+            let ns = deg(e.start_param);
+            let mut ne = deg(e.end_param);
+            if isclose(ne, 0.0) {
+                ne = 360.0;
+            }
+            edge["start_angle"] = json!(ns);
+            edge["end_angle"] = json!(ne);
+        }
+        "spline" => {
+            for k in ["control_points", "fit_points"] {
+                let list = edge[k].as_array().cloned().unwrap_or_default();
+                let mut out = Vec::new();
+                for p in &list {
+                    let (x, y) = v2(p)?;
+                    let v = ocs.transform_2d_vertex(Vec3::from_xyz(x, y, 0.0), elevation);
+                    out.push(json!([v.x, v.y]));
+                }
+                edge[k] = Value::Array(out);
+            }
+            for k in ["start_tangent", "end_tangent"] {
+                if edge[k].is_null() {
+                    continue;
+                }
+                let (x, y) = v2(&edge[k])?;
+                let v = ocs.transform_direction(Vec3::from_xyz(x, y, elevation));
+                edge[k] = json!([v.x, v.y]);
+            }
+        }
+        _ => return Err("AttributeError".into()),
+    }
+    Ok(())
+}
+
+fn arc_to_ellipse(e: &mut Value) -> Result<(), String> {
+    let r = num(&e["radius"])?;
+    *e = json!({
+        "type": "ellipse", "center": e["center"], "ratio": 1.0,
+        "major_axis": [r, 0.0],
+        "start_angle": e["start_angle"], "end_angle": e["end_angle"],
+        "ccw": e["ccw"],
+    });
+    Ok(())
+}
+
+fn scale_pattern(lines: &[Value], factor: f64, angle: f64) -> Result<Vec<Value>, String> {
+    let mut out = Vec::new();
+    for line in lines {
+        let l = line.as_array().ok_or("TypeError")?;
+        if l.len() != 4 {
+            return Err("ValueError".into());
+        }
+        let mut angle0 = num(&l[0])?;
+        let mut bp = v2(&l[1])?;
+        let mut off = v2(&l[2])?;
+        if angle != 0.0 {
+            let rot = |p: (f64, f64)| {
+                let a = p.1.atan2(p.0) + angle * DEG2RAD;
+                let len = p.0.hypot(p.1);
+                (a.cos() * len, a.sin() * len)
+            };
+            bp = rot(bp);
+            off = rot(off);
+            angle0 = py_mod(angle0 + angle, 360.0);
+        }
+        let dashes: Vec<Value> = l[3]
+            .as_array()
+            .ok_or("TypeError")?
+            .iter()
+            .map(|d| num(d).map(|d| json!(round10(d * factor))))
+            .collect::<Result<_, _>>()?;
+        out.push(json!([
+            round10(angle0),
+            [round10(bp.0 * factor), round10(bp.1 * factor)],
+            [round10(off.0 * factor), round10(off.1 * factor)],
+            dashes
+        ]));
+    }
+    Ok(out)
+}
+
+fn tx_hatch(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
+    let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
+    let elevation = gvd(a, "elevation", Vec3::new())?.z;
+    let mut paths = e["paths"].as_array().cloned().unwrap_or_default();
+    if !ocs.scale_uniform {
+        for p in paths.iter_mut() {
+            if p["type"].as_str() != Some("polyline") {
+                continue;
+            }
+            let has_bulge = p["vertices"]
+                .as_array()
+                .map(|vs| vs.iter().any(|v| v.get(2).and_then(|b| b.as_f64()).unwrap_or(0.0) != 0.0))
+                .unwrap_or(false);
+            if has_bulge {
+                *p = crate::ops::polyline_to_edges(p)?;
+            }
+        }
+        for p in paths.iter_mut().filter(|p| p["type"].as_str() == Some("edge")) {
+            for edge in p["edges"].as_array_mut().ok_or("TypeError")? {
+                if let Some(o) = edge.as_object_mut() {
+                    o.remove("tuple");
+                }
+                if edge["type"].as_str() == Some("arc") {
+                    arc_to_ellipse(edge)?;
+                }
+            }
+        }
+    }
+    for p in paths.iter_mut() {
+        if p["type"].as_str() == Some("polyline") {
+            let vs = p["vertices"].as_array().cloned().unwrap_or_default();
+            let mut out = Vec::new();
+            for v in &vs {
+                let arr = v.as_array().ok_or("TypeError")?;
+                let (x, y) = v2(v)?;
+                let bulge = arr.get(2).cloned().unwrap_or(json!(0.0));
+                if bulge.as_f64().unwrap_or(0.0) != 0.0 && !ocs.scale_uniform {
+                    return Err(NON_UNIFORM.into());
+                }
+                let t = ocs.transform_vertex(Vec3::from_xyz(x, y, elevation));
+                out.push(json!([t.x, t.y, bulge]));
+            }
+            if !vs.is_empty() {
+                p["vertices"] = Value::Array(out);
+            }
+        } else {
+            for edge in p["edges"].as_array_mut().ok_or("TypeError")? {
+                tx_edge(edge, &ocs, elevation)?;
+            }
+        }
+    }
+    e["paths"] = Value::Array(paths);
+    let el = ocs.transform_vertex(Vec3::from_xyz(0.0, 0.0, elevation));
+    sv(a, "elevation", Vec3::from_xyz(0.0, 0.0, el.z));
+    sv(a, "extrusion", ocs.new_extrusion());
+    if let Some(lines) = e.get("pattern").and_then(|p| p.as_array()).cloned() {
+        let factor = ocs.transform_length(X_AXIS, 1.0);
+        let rotation = ocs.transform_deg_angle(0.0);
+        let mut scaled = scale_pattern(&lines, factor, rotation)?;
+        for (n, o) in scaled.iter_mut().zip(&lines) {
+            let (bx, by) = v2(&o[1])?;
+            let t = ocs.transform_vertex(Vec3::from_xyz(bx, by, elevation));
+            n[1] = json!([t.x, t.y]);
+        }
+        e["pattern"] = Value::Array(scaled);
+        let ps = gfd(a, "pattern_scale", 1.0)?;
+        sf(a, "pattern_scale", ps * factor);
+        let pa = gfd(a, "pattern_angle", 0.0)?;
+        sf(a, "pattern_angle", pa + rotation);
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// dispatch
+// ---------------------------------------------------------------------
+
+pub fn transform_entity(e: &mut Value, m: &Matrix44) -> Result<(), String> {
+    let ty = e["type"].as_str().unwrap_or("").to_string();
+    if ty == "INSERT" {
+        return tx_insert(e, m);
+    }
+    let mut a = e.get("attribs").and_then(|v| v.as_object()).cloned().unwrap_or_default();
+    match ty.as_str() {
+        "LINE" => tx_line_point(&mut a, m, &["start", "end"])?,
+        "POINT" => tx_line_point(&mut a, m, &["location"])?,
+        "CIRCLE" => {
+            tx_circle(&mut a, m)?;
+        }
+        "ARC" => tx_arc(&mut a, m)?,
+        "ELLIPSE" => tx_ellipse(&mut a, m)?,
+        "LWPOLYLINE" => tx_lwpolyline(e, &mut a, m)?,
+        "POLYLINE" => tx_polyline(e, &mut a, m)?,
+        "SPLINE" => {
+            tx_point_list(e, "control_points", m)?;
+            tx_point_list(e, "fit_points", m)?;
+            for k in ["start_tangent", "end_tangent", "extrusion"] {
+                if let Some(v) = gv(&a, k)? {
+                    sv(&mut a, k, md(m, v));
+                }
+            }
+        }
+        "TEXT" | "ATTRIB" | "ATTDEF" => tx_text(&mut a, m)?,
+        "MTEXT" => {
+            let mut text = e.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string();
+            tx_mtext(&mut a, &mut text, m)?;
+            e["text"] = Value::String(text);
+        }
+        "SOLID" | "TRACE" => tx_solid(&mut a, m)?,
+        "3DFACE" => {
+            for k in ["vtx0", "vtx1", "vtx2", "vtx3"] {
+                let v = gvd(&a, k, Vec3::new())?;
+                sv(&mut a, k, mt(m, v));
+            }
+        }
+        "HATCH" => tx_hatch(e, &mut a, m)?,
+        "MESH" => tx_point_list(e, "vertices", m)?,
+        "LEADER" => {
+            tx_point_list(e, "vertices", m)?;
+            let nv = gvd(&a, "normal_vector", Z_AXIS)?;
+            sv(&mut a, "normal_vector", new_extrusion_of(nv, m)?);
+            let hd = gvd(&a, "horizontal_direction", X_AXIS)?;
+            let nhd = md(m, hd);
+            // DXFAttr validator is_not_null_vector with RETURN_DEFAULT fixer.
+            sv(&mut a, "horizontal_direction", if nhd.is_null() { X_AXIS } else { nhd });
+        }
+        "DIMENSION" => tx_dimension(&mut a, m, false)?,
+        "ARC_DIMENSION" => tx_dimension(&mut a, m, true)?,
+        "XLINE" | "RAY" => {
+            let s = gvd(&a, "start", Vec3::new())?;
+            sv(&mut a, "start", mt(m, s));
+            let u = gvd(&a, "unit_vector", Z_AXIS)?;
+            sv(&mut a, "unit_vector", normalize(md(m, u), 1.0)?);
+        }
+        "SHAPE" => tx_shape(&mut a, m)?,
+        _ => return Err("NotImplementedError".into()),
+    }
+    e["attribs"] = Value::Object(a);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------
+// INSERT explode: ezdxf.explode.virtual_block_reference_entities
+// ---------------------------------------------------------------------
+
+const ABS_TOL: f64 = 1e-12;
+const IGNORE_FROM_ATTRIB: [&str; 7] =
+    ["version", "prompt", "tag", "flags", "field_length", "lock_position", "attribute_type"];
+const Y_AXIS: Vec3 = Vec3 { x: 0.0, y: 1.0, z: 0.0 };
+
+fn type_of(e: &Value) -> String {
+    e["type"].as_str().unwrap_or("").to_string()
+}
+
+/// `Insert.matrix44()`; `base_point` is None when the block is missing.
+fn insert_matrix(a: &Attribs, base_point: Option<Vec3>) -> Result<Matrix44, String> {
+    let ext = gvd(a, "extrusion", Z_AXIS)?;
+    if ext.magnitude() == 0.0 {
+        return Err(ZERO_DIV.into());
+    }
+    let ocs = Ocs::new(ext);
+    let (sx, sy, sz) = (gfd(a, "xscale", 1.0)?, gfd(a, "yscale", 1.0)?, gfd(a, "zscale", 1.0)?);
+    let uz = ocs.uz();
+    let ux = ocs.to_wcs(X_AXIS).mul(sx);
+    let uy = ocs.to_wcs(Y_AXIS).mul(sy);
+    let uzs = uz.mul(sz);
+    let mut m = Matrix44::ucs([ux.x, ux.y, ux.z], [uy.x, uy.y, uy.z], [uzs.x, uzs.y, uzs.z], [0.0; 3]);
+    let angle = gfd(a, "rotation", 0.0)?.to_radians();
+    if angle != 0.0 {
+        m = m.mul(dxf_math::ucs::axis_rotate(uz, angle).map_err(ge)?);
+    }
+    let mut insert = ocs.to_wcs(gvd(a, "insert", Vec3::new())?);
+    if let Some(bp) = base_point {
+        insert = insert.sub(md(&m, bp));
+    }
+    for (i, v) in [insert.x, insert.y, insert.z].into_iter().enumerate() {
+        m.set(3, i as i64, v).map_err(|e| e.to_string())?;
+    }
+    Ok(m)
+}
+
+fn ellipse_from_arc(ent: &Value) -> Result<Value, String> {
+    let mut a = ent["attribs"].as_object().cloned().unwrap_or_default();
+    for k in ["owner", "handle", "thickness"] {
+        a.remove(k);
+    }
+    let radius = gfd(&a, "radius", 1.0)?;
+    let start = gfd(&a, "start_angle", 0.0)?;
+    let end = gfd(&a, "end_angle", 360.0)?;
+    for k in ["radius", "start_angle", "end_angle"] {
+        a.remove(k);
+    }
+    let e = EllipseGeom::from_arc(
+        gvd(&a, "center", Vec3::new())?,
+        radius,
+        gvd(&a, "extrusion", Z_AXIS)?,
+        start,
+        end,
+        true,
+    )
+    .map_err(ge)?;
+    let e = e.dxfattribs().map_err(ge)?;
+    write_ellipse(&mut a, &e);
+    Ok(json!({"type": "ELLIPSE", "attribs": a}))
+}
+
+fn transform_into(
+    ent: Value,
+    m: &Matrix44,
+    blocks: &Value,
+    skipped: &mut Vec<Value>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let ty = type_of(&ent);
+    let mut c = ent.clone();
+    let err = match transform_entity(&mut c, m) {
+        Ok(()) => {
+            out.push(c);
+            return Ok(());
+        }
+        Err(e) => e,
+    };
+    match err.as_str() {
+        "NotImplementedError" => skipped.push(json!([ty, "non transformable"])),
+        NON_UNIFORM => match ty.as_str() {
+            "ARC" | "CIRCLE" => {
+                let radius = gfd(ent["attribs"].as_object().ok_or("TypeError")?, "radius", 1.0)?;
+                if radius.abs() > ABS_TOL {
+                    let mut e = ellipse_from_arc(&ent)?;
+                    let mut a = e["attribs"].as_object().cloned().unwrap_or_default();
+                    tx_ellipse(&mut a, m)?;
+                    e["attribs"] = Value::Object(a);
+                    out.push(e);
+                } else {
+                    skipped.push(json!([ty, format!("Invalid radius in entity {}(#None).", ty)]));
+                }
+            }
+            "LWPOLYLINE" | "POLYLINE" => {
+                let parts = if ty == "LWPOLYLINE" {
+                    crate::ops::virtual_lwpolyline(&ent)?
+                } else {
+                    crate::ops::virtual_polyline(&ent)?
+                };
+                for p in parts.as_array().cloned().unwrap_or_default() {
+                    transform_into(p, m, blocks, skipped, out)?;
+                }
+            }
+            _ => skipped.push(json!([ty, "unsupported non-uniform scaling"])),
+        },
+        "InsertTransformationError" => {
+            for p in virtual_block_ref(&ent, blocks, skipped)? {
+                transform_into(p, m, blocks, skipped, out)?;
+            }
+        }
+        _ => return Err(err),
+    }
+    Ok(())
+}
+
+fn virtual_block_ref(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>) -> Result<Vec<Value>, String> {
+    let a = ins["attribs"].as_object().cloned().unwrap_or_default();
+    let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
+    let block = blocks.get(name);
+    let base = match block {
+        Some(b) => Some(gvd(&b.as_object().cloned().unwrap_or_default(), "base_point", Vec3::new())?),
+        None => None,
+    };
+    let m = insert_matrix(&a, base)?;
+    let block = block.ok_or("DXFStructureError")?;
+    let mut out = Vec::new();
+    for ent in block["entities"].as_array().cloned().unwrap_or_default() {
+        let ty = type_of(&ent);
+        if ty == "ATTDEF" {
+            continue;
+        }
+        let mut copy = ent;
+        if ty == "HATCH" {
+            let ea = copy["attribs"].as_object().cloned().unwrap_or_default();
+            let assoc = ea.get("associative").map(|v| v.as_f64().unwrap_or(1.0) != 0.0).unwrap_or(false);
+            if assoc {
+                copy["attribs"]["associative"] = json!(0);
+            }
+        }
+        transform_into(copy, &m, blocks, skipped, &mut out)?;
+    }
+    Ok(out)
+}
+
+fn multi_insert(ins: &Value) -> Result<Vec<Value>, String> {
+    let a = ins["attribs"].as_object().cloned().unwrap_or_default();
+    let rows = gfd(&a, "row_count", 1.0)? as i64;
+    let cols = gfd(&a, "column_count", 1.0)? as i64;
+    let row_spacing = gfd(&a, "row_spacing", 0.0)?;
+    let col_spacing = gfd(&a, "column_spacing", 0.0)?;
+    let rotation = gfd(&a, "rotation", 0.0)?;
+    let mut done: Vec<Vec3> = Vec::new();
+    let mut out = Vec::new();
+    for row in 0..rows {
+        for col in 0..cols {
+            let mut offset = Vec3::from_xyz(col as f64 * col_spacing, row as f64 * row_spacing, 0.0);
+            if done.iter().any(|d| d.x == offset.x && d.y == offset.y && d.z == offset.z) {
+                continue;
+            }
+            done.push(offset);
+            if rotation != 0.0 {
+                let ang = offset.y.atan2(offset.x) + rotation * DEG2RAD;
+                let r = Vec3::from_angle(ang, offset.x.hypot(offset.y));
+                offset = Vec3::from_xyz(r.x, r.y, offset.z);
+            }
+            let mut copy = ins.clone();
+            let mut ca = a.clone();
+            let ni = gv(&ca, "insert")?.ok_or("TypeError")?.add(offset);
+            sv(&mut ca, "insert", ni);
+            for k in ["row_count", "column_count", "row_spacing", "column_spacing"] {
+                ca.remove(k);
+            }
+            copy["attribs"] = Value::Object(ca);
+            if let Some(list) = copy.get_mut("attrib_entities").and_then(|v| v.as_array_mut()) {
+                for at in list.iter_mut() {
+                    let mut aa = at.as_object().cloned().unwrap_or_default();
+                    let ai = gvd(&aa, "insert", Vec3::new())?.add(offset);
+                    sv(&mut aa, "insert", ai);
+                    *at = Value::Object(aa);
+                }
+            }
+            out.push(copy);
+        }
+    }
+    Ok(out)
+}
+
+fn attrib_to_text(at: &Value) -> Value {
+    let mut a = at.as_object().cloned().unwrap_or_default();
+    for k in IGNORE_FROM_ATTRIB.iter().chain(["handle", "owner"].iter()) {
+        a.remove(*k);
+    }
+    json!({"type": "TEXT", "attribs": a})
+}
+
+fn virtual_case(case: &Value) -> Res {
+    let mut skipped = Vec::new();
+    let entities = virtual_block_ref(&case["insert"], &case["blocks"], &mut skipped)?;
+    Ok(json!({"entities": entities, "skipped": skipped}))
+}
+
+fn explode_case(case: &Value) -> Res {
+    let ins = &case["insert"];
+    let a = ins["attribs"].as_object().cloned().unwrap_or_default();
+    let mcount = (if gfd(&a, "row_spacing", 0.0)? != 0.0 { gfd(&a, "row_count", 1.0)? } else { 1.0 })
+        * (if gfd(&a, "column_spacing", 0.0)? != 0.0 { gfd(&a, "column_count", 1.0)? } else { 1.0 });
+    let singles = if mcount > 1.0 { multi_insert(ins)? } else { vec![ins.clone()] };
+    let mut out = Vec::new();
+    for s in &singles {
+        out.extend(virtual_block_ref(s, &case["blocks"], &mut Vec::new())?);
+        for at in s.get("attrib_entities").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+            out.push(attrib_to_text(&at));
+        }
+    }
+    Ok(json!({"entities": out}))
+}
+
+fn matrix_of(case: &Value) -> Result<Matrix44, String> {
+    let vals: Vec<f64> = case["matrix"]
+        .as_array()
+        .ok_or("TypeError")?
+        .iter()
+        .map(num)
+        .collect::<Result<_, _>>()?;
+    Matrix44::from_slice(&vals).map_err(|e| e.to_string())
+}
+
+fn transform_case(case: &Value) -> Res {
+    let m = matrix_of(case)?;
+    let mut e = case["entity"].clone();
+    transform_entity(&mut e, &m)?;
+    Ok(e)
+}
+
+pub fn run(case: &Value) -> Value {
+    let id = case.get("id").cloned().unwrap_or(Value::Null);
+    let r: Res = match case.get("ty").and_then(|v| v.as_str()).unwrap_or("") {
+        "transform" => transform_case(case),
+        "virtual_block_ref" => virtual_case(case),
+        "explode_block_ref" => explode_case(case),
+        _ => Err("ValueError".into()),
+    };
+    let value = match r {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    };
+    json!({"id": id, "value": value})
+}

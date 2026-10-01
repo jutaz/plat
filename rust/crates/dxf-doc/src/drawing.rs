@@ -163,6 +163,10 @@ pub(crate) fn required_dict(db: &mut EntityDb, rootdict: Id, name: &str) -> Res<
     }
 }
 
+pub fn required_dict_pub(db: &mut EntityDb, rootdict: Id, name: &str) -> Res<Id> {
+    required_dict(db, rootdict, name)
+}
+
 /// `ObjectCollection.get` for the handle of an entry (case-insensitive).
 fn collection_handle(db: &mut EntityDb, dict: Id, name: &str) -> Res<Option<String>> {
     let lower = name.to_lowercase();

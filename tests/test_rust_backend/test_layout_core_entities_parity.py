@@ -286,6 +286,15 @@ def docs_step(docs: Docs, s: dict):
         target = docs.b if s.get("world") == "b" else docs.a
         target.doc.linetypes.new(decode(s["name"]))
         return None
+    if op == "new_layer":
+        target = docs.b if s.get("world") == "b" else docs.a
+        layer = target.doc.layers.new(decode(s["name"]), dxfattribs=dict_of(s.get("dxfattribs")))
+        return layer.dxf.handle
+    if op == "rename_layer":
+        docs.a.doc.layers.get(decode(s["name"])).rename(decode(s["new"]))
+        return None
+    if op == "layer_names":
+        return [e.dxf.name for e in docs.a.doc.layers]
     if op == "add_foreign_entity":
         layout = layout_of(docs.a.doc.block_records.get(decode(s["layout"])))
         names = docs.names_a if s.get("src") == "a" else docs.names_b

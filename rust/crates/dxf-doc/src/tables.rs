@@ -732,6 +732,49 @@ impl TablesSection {
         Ok(())
     }
 
+    /// `Layer.rename`: renames the layer and the layer references of all
+    /// entities of the database (VIEWPORT frozen layer names included).
+    pub fn rename_layer(&mut self, id: Id, name: &PyVal) -> Res<()> {
+        let PyVal::Str(new_name) = name else { return Err(PyErr::TypeError) };
+        if !dxf_codec::validate::is_valid_layer_name(&json!(new_name)).map_err(|_| PyErr::TypeError)? {
+            return Err(PyErr::ValueError);
+        }
+        let old = match self.ns_value(id, "name")? {
+            Value::String(s) => s,
+            _ => return Err(PyErr::TypeError),
+        };
+        if matches!(old.to_lowercase().as_str(), "0" | "defpoints") {
+            return Err(PyErr::ValueError);
+        }
+        if self.has(LAYER, name)? {
+            return Err(PyErr::ValueError);
+        }
+        self.db.set_ns(id, "name", json!(new_name))?;
+        self.discard(LAYER, &PyVal::Str(old.clone()))?;
+        self.append(LAYER, id)?;
+        let old_key = old.to_lowercase();
+        for rid in 0..self.db.records.len() {
+            let record = &mut self.db.records[rid];
+            if !record.entity.alive {
+                continue;
+            }
+            if record.entity.ns.hasattr("layer") {
+                let layer = record.entity.ns.attr("layer").map_err(ns_err)?;
+                if layer.as_str().is_some_and(|l| l.to_lowercase() == old_key) {
+                    record.entity.ns.set("layer", json!(new_name)).map_err(ns_err)?;
+                }
+            }
+            if record.entity.dxftype == "VIEWPORT" {
+                for frozen in record.extra.frozen.iter_mut() {
+                    if frozen.to_lowercase() == old_key {
+                        *frozen = new_name.clone();
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub fn duplicate(&mut self, idx: usize, name: &PyVal, new_name: &PyVal) -> Res<Id> {
         if idx == VPORT {
             return Err(PyErr::Named("NotImplementedError"));
@@ -763,6 +806,35 @@ impl TablesSection {
             }
         }
         Ok(())
+    }
+
+    /// `Table._fix_table_head` + `_fix_entry_handles`: returns whether the head
+    /// handle was replaced and the entries that got a new handle.
+    pub fn audit_table(&mut self, idx: usize) -> Res<(bool, Vec<Id>)> {
+        let head = self.head_id(idx);
+        self.db.set_ns(head, "owner", json!("0"))?;
+        let handle = self.db.handle_of(head)?;
+        let head_fixed = match handle {
+            None => true,
+            Some(h) => h == "0" || self.db.get(&h) != Some(head),
+        };
+        if head_fixed {
+            let new = self.db.next_handle();
+            self.db.set_ns(head, "handle", json!(new))?;
+            self.db.add(head)?;
+        }
+        self.update_owner_handles(idx)?;
+        let mut fixed = Vec::new();
+        for entry in self.iter_entries(idx) {
+            let handle = self.db.handle_of(entry)?;
+            if handle.as_deref().and_then(|h| self.db.get(h)) != Some(entry) {
+                let new = self.db.next_handle();
+                self.db.set_ns(entry, "handle", json!(new))?;
+                self.db.add(entry)?;
+                fixed.push(entry);
+            }
+        }
+        Ok((head_fixed, fixed))
     }
 
     fn set_handle(&mut self, idx: usize, handle: String) -> Res<()> {

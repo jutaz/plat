@@ -1,12 +1,399 @@
 //! Fixture runner. Cases: `{"id", "fn", "args": [...]}`; errors are `{"error": <PythonExcName>}`.
 
+use dxf_fonts::fonts as ft;
+use dxf_fonts::lff;
+use dxf_fonts::shapefile::{self as sh, GlyphCache, ShapeFile, E};
+use dxf_shapes::npshapes::{Path2d, PathCmd, P2};
 use serde_json::{json, Value};
 use std::fs;
 
+fn err(e: E) -> Value {
+    json!({ "error": e })
+}
+
+fn unhex(v: &Value) -> Vec<u8> {
+    let s = v.as_str().expect("hex");
+    (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).expect("hex")).collect()
+}
+
+fn hex(b: &[u8]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn pt(p: P2) -> Value {
+    json!([lff::fl(p.0), lff::fl(p.1)])
+}
+
+fn path_json(p: &Path2d) -> Value {
+    let (start, end) = match (p.start(), p.end()) {
+        (Ok(s), Ok(e)) => (pt(s), pt(e)),
+        _ => (Value::Null, Value::Null),
+    };
+    let cmds: Vec<Value> = p
+        .commands()
+        .iter()
+        .map(|c| match *c {
+            PathCmd::Line(e) => json!([1, pt(e)]),
+            PathCmd::Curve3 { end, ctrl } => json!([2, pt(end), pt(ctrl)]),
+            PathCmd::Curve4 { end, ctrl1, ctrl2 } => json!([3, pt(end), pt(ctrl1), pt(ctrl2)]),
+            PathCmd::Move(e) => json!([4, pt(e)]),
+        })
+        .collect();
+    json!({"start": start, "end": end, "cmds": cmds})
+}
+
+fn symbol_json(s: &sh::Symbol) -> Value {
+    json!([s.number, s.byte_count, hex(&s.name), s.data])
+}
+
+fn header(sf: &ShapeFile) -> serde_json::Map<String, Value> {
+    let mut m = serde_json::Map::new();
+    m.insert("name".into(), json!(hex(&sf.name)));
+    m.insert("above".into(), json!(sf.above));
+    m.insert("below".into(), json!(sf.below));
+    m.insert("mode".into(), json!(sf.mode));
+    m.insert("encoding".into(), json!(sf.encoding));
+    m.insert("embed".into(), json!(sf.embed));
+    m.insert("len".into(), json!(sf.shapes.len()));
+    m
+}
+
+fn summary(sf: &ShapeFile) -> Value {
+    let mut m = header(sf);
+    m.insert("is_font".into(), json!(sf.is_font()));
+    m.insert("is_shape_file".into(), json!(!sf.is_font()));
+    m.insert("cap_height".into(), json!(sf.above as f64));
+    m.insert("descender".into(), json!(sf.below as f64));
+    m.insert("shapes".into(), Value::Array(sf.shapes.values().map(symbol_json).collect()));
+    Value::Object(m)
+}
+
+fn digest(sf: &ShapeFile) -> Value {
+    const MOD: i128 = 1 << 61;
+    let mut h: i128 = 0;
+    for (k, s) in sf.shapes.iter() {
+        let vals = [*k, s.number, s.byte_count].into_iter().chain(s.name.iter().map(|&b| b as i64)).chain(s.data.iter().copied());
+        for v in vals {
+            h = (h * 1000003 + v as i128).rem_euclid(MOD);
+        }
+    }
+    let mut m = header(sf);
+    m.insert("digest".into(), json!(h as i64));
+    Value::Object(m)
+}
+
+fn load(kind: &str, data: &[u8]) -> Result<ShapeFile, E> {
+    if kind == "shp" {
+        sh::shp_load(data)
+    } else {
+        sh::shx_load(data)
+    }
+}
+
+fn res(r: Result<Value, E>) -> Value {
+    r.unwrap_or_else(err)
+}
+
+fn i64s(v: &Value) -> Vec<i64> {
+    v.as_array().expect("array").iter().map(|x| x.as_i64().expect("int")).collect()
+}
+
+fn sf_op(sf: &ShapeFile, op: &[Value]) -> Result<Value, E> {
+    let name = op[0].as_str().expect("op");
+    let path = |r: Result<Path2d, E>| r.map(|p| path_json(&p));
+    match name {
+        "summary" => Ok(summary(sf)),
+        "shape" => path(sf.render_shape(op[1].as_i64().unwrap(), op[2].as_bool().unwrap())),
+        "shapes" => path(sf.render_shapes(&i64s(&op[1]), op[2].as_bool().unwrap())),
+        "text" => path(sf.render_text_stacked(op[1].as_str().unwrap(), op[2].as_bool().unwrap())),
+        "codes" => sf.get_codes(op[1].as_i64().unwrap()).map(|c| json!(c)),
+        "find" => Ok(sf.find(&unhex(&op[1])).map_or(Value::Null, |s| json!(s.number))),
+        "item" => sf.shapes.get(&op[1].as_i64().unwrap()).map(symbol_json).ok_or("KeyError"),
+        "shape_string" => sf
+            .shape_string(op[1].as_i64().unwrap(), op[2].as_i64().unwrap())
+            .map(|v| Value::Array(v.iter().map(|b| json!(hex(b))).collect())),
+        other => panic!("unknown shape_file op {other}"),
+    }
+}
+
+fn cache_op(c: &mut GlyphCache, op: &[Value]) -> Result<Value, E> {
+    let name = op[0].as_str().expect("op");
+    let f = |i: usize| op[i].as_f64().unwrap();
+    let n = |i: usize| op[i].as_i64().unwrap();
+    match name {
+        "shape" => c.get_shape(n(1)).map(|p| path_json(&p)),
+        "advance" => c.get_advance_width(n(1)).map(|w| json!(w)),
+        "measure" => {
+            let m = c.font_measurements.unwrap();
+            Ok(json!([m.baseline, m.cap_height, m.x_height, m.descender_height]))
+        }
+        "space_width" => Ok(json!(c.space_width)),
+        "empty_box" => Ok(path_json(c.empty_box.as_ref().unwrap())),
+        "scaling" => Ok(json!(c.get_scaling_factor(f(1)))),
+        "length" => c.get_text_length(op[1].as_str().unwrap(), f(2), f(3)).map(|w| json!(w)),
+        "glyph_paths" => c
+            .get_text_glyph_paths(op[1].as_str().unwrap(), f(2), f(3))
+            .map(|v| Value::Array(v.iter().map(path_json).collect())),
+        "text_path" => c.get_text_path(op[1].as_str().unwrap(), f(2), f(3)).map(|p| path_json(&p)),
+        "same_box" => {
+            let b = c.get_shape(n(1))?;
+            let same = b.c == c.empty_box.as_ref().unwrap().c;
+            Ok(json!([false, same]))
+        }
+        other => panic!("unknown cache op {other}"),
+    }
+}
+
+fn polylines_json(g: &lff::Glyph) -> Value {
+    Value::Array(g.polylines.iter().map(|pl| Value::Array(pl.iter().map(|v| Value::Array(v.iter().map(|&x| lff::fl(x)).collect())).collect())).collect())
+}
+
+fn lff_summary(f: &lff::LcFont) -> Value {
+    json!({
+        "name": f.name,
+        "letter_spacing": lff::fl(f.letter_spacing),
+        "word_spacing": lff::fl(f.word_spacing),
+        "len": f.glyphs.len(),
+        "glyphs": f.glyphs.iter().map(|(k, g)| json!([k, g.code, polylines_json(g)])).collect::<Vec<_>>(),
+    })
+}
+
+fn lff_font_op(f: &lff::LcFont, op: &[Value]) -> Result<Value, E> {
+    match op[0].as_str().expect("op") {
+        "summary" => Ok(lff_summary(f)),
+        "get" => Ok(f.get(op[1].as_i64().unwrap()).map_or(Value::Null, |g| json!([g.code, polylines_json(g)]))),
+        "item" => f.glyphs.get(&op[1].as_i64().unwrap()).map(|g| json!([g.code, polylines_json(g)])).ok_or("KeyError"),
+        "path" => f.get(op[1].as_i64().unwrap()).ok_or("AttributeError")?.to_path().map(|p| path_json(&p)),
+        other => panic!("unknown lff op {other}"),
+    }
+}
+
+fn lff_cache_op(c: &mut lff::GlyphCache, op: &[Value]) -> Result<Value, E> {
+    let name = op[0].as_str().expect("op");
+    let f = |i: usize| op[i].as_f64().unwrap();
+    let n = |i: usize| op[i].as_i64().unwrap();
+    match name {
+        "shape" => c.get_shape(n(1)).map(|p| path_json(&p)),
+        "advance" => c.get_advance_width(n(1)).map(|w| json!(w)),
+        "measure" => {
+            let m = c.measurements();
+            Ok(json!([m.baseline, m.cap_height, m.x_height, m.descender_height]))
+        }
+        "space_width" => Ok(json!(c.space_width)),
+        "empty_box" => Ok(path_json(c.empty_box.as_ref().unwrap())),
+        "scaling" => Ok(json!(c.get_scaling_factor(f(1)))),
+        "length" => c.get_text_length(op[1].as_str().unwrap(), f(2), f(3)).map(|w| json!(w)),
+        "glyph_paths" => c
+            .get_text_glyph_paths(op[1].as_str().unwrap(), f(2), f(3))
+            .map(|v| Value::Array(v.iter().map(path_json).collect())),
+        "text_path" => c.get_text_path(op[1].as_str().unwrap(), f(2), f(3)).map(|p| path_json(&p)),
+        other => panic!("unknown lff cache op {other}"),
+    }
+}
+
+fn render_codes(a: &[Value]) -> Result<Value, E> {
+    let tbl: std::collections::HashMap<i64, Vec<i64>> = a[0]
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(k, v)| (k.parse().unwrap(), i64s(v)))
+        .collect();
+    let get = |n: i64| tbl.get(&n).map(|v| v.as_slice()).ok_or(sh::UNSUPPORTED_SHAPE_NUMBER);
+    let start = a[3].as_array().unwrap();
+    let start = (start[0].as_f64().unwrap(), start[1].as_f64().unwrap());
+    sh::render_shapes(&i64s(&a[1]), &get, a[2].as_bool().unwrap(), start, a[4].as_bool().unwrap())
+        .map(|p| path_json(&p))
+}
+
+fn strs(v: &Value) -> Vec<String> {
+    v.as_array().expect("array").iter().map(|x| x.as_str().expect("str").to_string()).collect()
+}
+
+fn f64s(v: &Value) -> Vec<f64> {
+    v.as_array().expect("array").iter().map(|x| x.as_f64().expect("num")).collect()
+}
+
+fn meas_json(m: &ft::Measurements) -> Value {
+    json!([lff::fl(m.baseline), lff::fl(m.cap_height), lff::fl(m.x_height), lff::fl(m.descender_height)])
+}
+
+fn face_of(v: &Value) -> ft::FontFace {
+    let a = v.as_array().expect("face");
+    ft::FontFace {
+        filename: a[0].as_str().unwrap().into(),
+        family: a[1].as_str().unwrap().into(),
+        style: a[2].as_str().unwrap().into(),
+        weight: a[3].as_i64().unwrap(),
+        width: a[4].as_i64().unwrap(),
+    }
+}
+
+fn pairs(t: Vec<(&str, &str)>) -> Value {
+    let mut t = t;
+    t.sort();
+    Value::Array(t.into_iter().map(|(k, v)| json!([k, v])).collect())
+}
+
+fn mono_op(f: &ft::MonospaceFont, op: &[Value]) -> Result<Value, E> {
+    let s = |i: usize| op[i].as_str().unwrap();
+    let n = |i: usize| op[i].as_f64().unwrap();
+    match op[0].as_str().expect("op") {
+        "space" => Ok(lff::fl(f.space_width())),
+        "measure" => Ok(meas_json(&f.measurements)),
+        "width" => Ok(lff::fl(f.text_width(s(1)))),
+        "width_ex" => Ok(lff::fl(f.text_width_ex(s(1), n(2), n(3)))),
+        "path" => Ok(path_json(&f.text_path(s(1)))),
+        "path_ex" => Ok(path_json(&f.text_path_ex(s(1), n(2), n(3)))),
+        "glyph_paths" => Ok(Value::Array(f.text_glyph_paths(s(1), n(2), n(3)).iter().map(path_json).collect())),
+        other => panic!("unknown mono op {other}"),
+    }
+}
+
 fn run(c: &Value) -> Value {
     let fn_ = c["fn"].as_str().expect("fn");
-    let _a = c["args"].as_array().expect("args");
+    let a = c["args"].as_array().expect("args");
     match fn_ {
+        "filter_noise" => json!(sh::filter_noise(&unhex(&a[0])).iter().map(|b| hex(b)).collect::<Vec<_>>()),
+        "merge_lines" => {
+            json!(sh::merge_lines(&sh::filter_noise(&unhex(&a[0]))).iter().map(|b| hex(b)).collect::<Vec<_>>())
+        }
+        "string_records" => res(sh::parse_string_records(&sh::merge_lines(&sh::filter_noise(&unhex(&a[0])))).map(|r| {
+            Value::Array(r.iter().map(|(k, v)| json!([hex(k), v.iter().map(|x| hex(x)).collect::<Vec<_>>()])).collect())
+        })),
+        "parse_codes" => {
+            let items: Vec<Vec<u8>> = a[0].as_array().unwrap().iter().map(unhex).collect();
+            let refs: Vec<&[u8]> = items.iter().map(|v| v.as_slice()).collect();
+            res(sh::parse_codes(&refs).map(|v| json!(v)))
+        }
+        "parse_shape_codes" => {
+            let data = unhex(&a[0]);
+            res(sh::parse_shape_codes(&mut sh::DataReader::new(&data, 0), a[1].as_bool().unwrap()).map(|v| json!(v)))
+        }
+        "load" => res(load(a[0].as_str().unwrap(), &unhex(&a[1])).map(|sf| if a[2] == "full" { summary(&sf) } else { digest(&sf) })),
+        "readfile" => res(sh::readfile(a[0].as_str().unwrap()).map(|sf| digest(&sf))),
+        "shape_file" => match load(a[0].as_str().unwrap(), &unhex(&a[1])) {
+            Ok(sf) => Value::Array(a[2].as_array().unwrap().iter().map(|op| res(sf_op(&sf, op.as_array().unwrap()))).collect()),
+            Err(e) => err(e),
+        },
+        "cache" => match load(a[0].as_str().unwrap(), &unhex(&a[1])).and_then(GlyphCache::new) {
+            Ok(mut gc) => {
+                Value::Array(a[2].as_array().unwrap().iter().map(|op| res(cache_op(&mut gc, op.as_array().unwrap()))).collect())
+            }
+            Err(e) => err(e),
+        },
+        "lff_props" => {
+            let text = a[0].as_str().unwrap();
+            let lines: Vec<&str> = text.split('\n').collect();
+            let (n, l, w) = lff::parse_properties(&lines);
+            json!([n, lff::fl(l), lff::fl(w)])
+        }
+        "lff_scan_int" => json!(lff::scan_int_ex(a[0].as_str().unwrap())),
+        "lff_loads" => res(lff::loads(a[0].as_str().unwrap()).map(|f| lff_summary(&f))),
+        "lff_font" => match lff::loads(a[0].as_str().unwrap()) {
+            Ok(f) => Value::Array(a[1].as_array().unwrap().iter().map(|op| res(lff_font_op(&f, op.as_array().unwrap()))).collect()),
+            Err(e) => err(e),
+        },
+        "lff_cache" => match lff::loads(a[0].as_str().unwrap()).and_then(lff::GlyphCache::new) {
+            Ok(mut gc) => Value::Array(
+                a[1].as_array().unwrap().iter().map(|op| res(lff_cache_op(&mut gc, op.as_array().unwrap()))).collect(),
+            ),
+            Err(e) => err(e),
+        },
+        "tables" => json!([
+            pairs(ft::shx_fonts()),
+            pairs(ft::LFF_FONTS.to_vec()),
+            pairs(ft::ttf_to_shx_table()),
+            pairs(ft::FONT_SYNONYMS.to_vec()),
+            [ft::DESCENDER_FACTOR, ft::X_HEIGHT_FACTOR]
+        ]),
+        "map_ttf" => json!(ft::map_shx_to_ttf(a[0].as_str().unwrap())),
+        "map_shx" => json!(ft::map_ttf_to_shx(a[0].as_str().unwrap())),
+        "is_shx" => json!(ft::is_shx_font_name(a[0].as_str().unwrap())),
+        "map_lff" => {
+            let h = strs(&a[1]);
+            json!(ft::map_shx_to_lff(a[0].as_str().unwrap(), &|n| h.iter().any(|x| x == n)))
+        }
+        "resolve" => {
+            let h = strs(&a[2]);
+            json!(ft::resolve_shx_font_name(a[0].as_str().unwrap(), a[1].as_str().unwrap(), &|n| h.iter().any(|x| x == n)))
+        }
+        "weight_str" => json!(ft::get_weight_str(a[0].as_i64().unwrap())),
+        "width_str" => json!(ft::get_width_str(a[0].as_i64().unwrap())),
+        "face" => {
+            let f = face_of(&a[0]);
+            Value::Array(
+                a[1].as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|op| match op[0].as_str().unwrap() {
+                        "props" => json!([f.is_italic(), f.is_oblique(), f.is_bold(), f.weight_str(), f.width_str()]),
+                        "distance" => {
+                            let d = f.distance(&face_of(&op[1]));
+                            json!([d.0, d.1])
+                        }
+                        other => panic!("unknown face op {other}"),
+                    })
+                    .collect(),
+            )
+        }
+        "measurements" => {
+            let v = f64s(&a[0]);
+            let m = ft::Measurements { baseline: v[0], cap_height: v[1], x_height: v[2], descender_height: v[3] };
+            Value::Array(
+                a[1].as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|op| {
+                        let n = || op[1].as_f64().unwrap();
+                        match op[0].as_str().unwrap() {
+                            "props" => json!([lff::fl(m.cap_top()), lff::fl(m.x_top()), lff::fl(m.bottom()), lff::fl(m.total_height())]),
+                            "scale" => meas_json(&m.scale(n())),
+                            "shift" => meas_json(&m.shift(n())),
+                            "sfb" => res(m.scale_from_baseline(n()).map(|x| meas_json(&x))),
+                            other => panic!("unknown measurements op {other}"),
+                        }
+                    })
+                    .collect(),
+            )
+        }
+        "shx_measurements" => {
+            let n = a[0].as_str().unwrap();
+            if ft::is_shx_font_name(n) {
+                meas_json(&ft::shx_default_measurements())
+            } else {
+                json!({"error": "NONPORTABLE"})
+            }
+        }
+        "mono" => {
+            let v = f64s(&a[0]);
+            let f = ft::MonospaceFont::new(
+                v[0],
+                v.get(1).copied().unwrap_or(1.0),
+                v.get(2).copied().unwrap_or(0.0),
+                v.get(3).copied().unwrap_or(ft::DESCENDER_FACTOR),
+                v.get(4).copied().unwrap_or(ft::X_HEIGHT_FACTOR),
+            );
+            Value::Array(a[1].as_array().unwrap().iter().map(|op| res(mono_op(&f, op.as_array().unwrap()))).collect())
+        }
+        "text_size" => {
+            let (w, c, t) = ft::text_size(a[0].as_f64().unwrap(), a[1].as_f64().unwrap(), a[2].as_str().unwrap());
+            json!([lff::fl(w), lff::fl(c), lff::fl(t)])
+        }
+        "render_codes" => res(render_codes(a)),
+        "export_str" => {
+            let sym = sh::Symbol {
+                number: a[0].as_i64().unwrap(),
+                byte_count: a[1].as_i64().unwrap(),
+                name: unhex(&a[2]),
+                data: i64s(&a[3]),
+            };
+            json!(sym.export_str(a[4].as_i64().unwrap()).iter().map(|b| hex(b)).collect::<Vec<_>>())
+        }
+        "format_data" => json!(sh::format_shape_data_string(&i64s(&a[0])).iter().map(|b| hex(b)).collect::<Vec<_>>()),
+        "octant" => {
+            let (s, sp, ccw) = sh::decode_octant_specs(a[0].as_i64().unwrap());
+            json!([s, sp, ccw])
+        }
         other => panic!("unknown fn {other}"),
     }
 }

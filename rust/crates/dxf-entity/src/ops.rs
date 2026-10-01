@@ -935,7 +935,7 @@ fn real_points(edge: &Value) -> Result<((f64, f64), (f64, f64)), String> {
     Ok(if ccw { (s, e) } else { (e, s) })
 }
 
-fn polyline_to_edges(path: &Value) -> Result<Value, String> {
+pub(crate) fn polyline_to_edges(path: &Value) -> Result<Value, String> {
     let mut vs: Vec<(f64, f64, f64)> = Vec::new();
     for v in path["vertices"].as_array().ok_or("TypeError")? {
         let a = v.as_array().ok_or("TypeError")?;

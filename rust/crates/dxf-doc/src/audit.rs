@@ -11,7 +11,9 @@
 use crate::drawing::Drawing;
 use crate::entitydb::{ns_err, Id, Kind, Res};
 use crate::layout_core;
+use crate::objects::dict_entries;
 use crate::pyval::PyVal;
+use crate::tabledefs::ORDER;
 use crate::tables::{TablesSection, BLOCK_RECORD, LAYER, LTYPE, STYLE};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -29,6 +31,13 @@ pub const INVALID_BLOCK_REFERENCE_CYCLE: i64 = 104;
 pub const UNDEFINED_BLOCK_NAME: i64 = 115;
 pub const BLOCK_NAME_MISMATCH: i64 = 119;
 pub const INVALID_OWNER_HANDLE: i64 = 202;
+pub const MISSING_REQUIRED_ROOT_DICT_ENTRY: i64 = 1;
+pub const ROOT_DICT_NOT_FOUND: i64 = 15;
+pub const INVALID_TABLE_HANDLE: i64 = 110;
+const REQUIRED_ROOT_DICT_ENTRIES: [&str; 2] = ["ACAD_GROUP", "ACAD_PLOTSTYLENAME"];
+const DXF12: &str = "AC1009";
+/// viewports, linetypes, layers, styles, views, ucs, appids, dimstyles, block_records
+const TABLE_AUDIT_ORDER: [usize; 9] = [7, 1, 0, 4, 6, 5, 2, 3, 8];
 pub const INVALID_LAYER_NAME: i64 = 203;
 pub const INVALID_COLOR_INDEX: i64 = 204;
 pub const INVALID_LINEWEIGHT: i64 = 205;
@@ -489,10 +498,64 @@ impl Auditor {
         }
     }
 
+    /// `Auditor.check_root_dict`: false aborts the audit.
+    fn check_root_dict(&mut self, drawing: &mut Drawing) -> Res<bool> {
+        let id = drawing.rootdict;
+        let t = &mut drawing.tables;
+        if t.db.records[id].entity.dxftype != "DICTIONARY" {
+            let message = format!(
+                "Critical error - first object in OBJECTS section is not the expected root dictionary, found {}.",
+                entity_str(t, id)
+            );
+            self.add_error(ROOT_DICT_NOT_FOUND, message, None);
+            return Ok(false);
+        }
+        let owner = text(&t.db.records[id].entity.ns.get("owner", Value::Null).map_err(ns_err)?);
+        if owner.as_deref() != Some("0") {
+            t.db.set_ns(id, "owner", json!("0"))?;
+            let message = format!("Fixed invalid owner handle in root {}.", entity_str(t, id));
+            self.fixed_error(INVALID_OWNER_HANDLE, message, None);
+        }
+        Ok(true)
+    }
+
+    fn check_root_dict_entries(&mut self, drawing: &mut Drawing) -> Res<()> {
+        let root = drawing.rootdict;
+        for name in REQUIRED_ROOT_DICT_ENTRIES {
+            let found = dict_entries(&mut drawing.tables.db, root)?.iter().any(|(k, _)| k == name);
+            if !found {
+                self.add_error(MISSING_REQUIRED_ROOT_DICT_ENTRY, format!("Missing rootdict entry: {name}"), Some(root));
+            }
+        }
+        Ok(())
+    }
+
+    /// `Auditor.check_tables` (head and entry handles only).
+    fn check_tables(&mut self, t: &mut TablesSection, version: &str) -> Res<()> {
+        for idx in TABLE_AUDIT_ORDER {
+            let (head_fixed, entries) = t.audit_table(idx)?;
+            if head_fixed && version > DXF12 {
+                let message = format!("Fixed invalid table head handle in table {}", ORDER[idx]);
+                self.fixed_error(INVALID_TABLE_HANDLE, message, None);
+            }
+            for entry in entries {
+                let message = format!("Fixed invalid table entry handle in {}", entity_str(t, entry));
+                self.fixed_error(INVALID_TABLE_HANDLE, message, None);
+            }
+        }
+        Ok(())
+    }
+
     /// `Auditor.run` for the ported checks.
     pub fn run(&mut self, drawing: &mut Drawing) -> Res<()> {
+        if !self.check_root_dict(drawing)? {
+            return Ok(());
+        }
+        self.check_root_dict_entries(drawing)?;
         self.check_modelspace_exist(drawing);
         self.check_active_layout_exist(drawing);
+        let version = drawing.version.clone();
+        self.check_tables(&mut drawing.tables, &version)?;
         let t = &mut drawing.tables;
         self.audit_blocks(t)?;
         let ids: Vec<Id> = t.db.items().map(|(_, id)| id).collect();
