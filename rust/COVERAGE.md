@@ -190,6 +190,11 @@ Not shown to be non-portable; it is queued behind the API.
   fixtures at several radii/min_points, order-insensitive compare plus
   a shuffle-stability proof that the partition is pop-order
   independent; the prebuilt-`rtree` pass-through is out of scope);
+  `test_kmeans_parity` covers 656 (`k_means` end to end at several
+  seeds/k, both `average_*` helpers at rel_tol=1e-12, k-domain
+  errors; seeds are pinned non-negative ints replicated through a
+  CPython MT19937/`sample`/float+tuple-hash port unit-probed against
+  the live oracle);
   `test_greiner_hormann_parity` covers 619 (line_intersection unit cases,
   union/intersection/difference incl. the DATA_1094 regression, set-wise
   polygon compare);

@@ -1446,6 +1446,32 @@ fn run(case: &Value) -> Value {
                     .collect(),
             ))
         })()),
+        "kmeans" => geo((|| {
+            // Args: [points, k, max_iter, seed, query]. The seed mirrors
+            // `random.seed(seed)` (non-negative int) on the oracle side.
+            let seed = a[3].as_u64().expect("seed") as u128;
+            let bits = if seed == 0 { 0 } else { 128 - seed.leading_zeros() };
+            let clusters = dxf_math::clustering::k_means(
+                vecs(&a[0]),
+                a[1].as_i64().expect("k") as usize,
+                a[2].as_i64().expect("max_iter") as usize,
+                seed,
+                bits,
+            )?;
+            Ok(match a[4].as_str().expect("query") {
+                "clusters" => Value::Array(
+                    clusters
+                        .into_iter()
+                        .map(|c| Value::Array(c.into_iter().map(v3j).collect()))
+                        .collect(),
+                ),
+                "avg_radius" => json!(dxf_math::clustering::average_cluster_radius(&clusters)),
+                "avg_intra" => {
+                    json!(dxf_math::clustering::average_intra_cluster_distance(&clusters))
+                }
+                q => panic!("kmeans query {q}"),
+            })
+        })()),
         "rtree" => geo((|| {
             // Args: [points, max_node_size, query, arg]. Coordinates cross
             // the bridge (never identity); 2D points pad z=0 like the
