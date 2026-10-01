@@ -228,8 +228,12 @@ Not shown to be non-portable; it is queued behind the API.
   (exact round-trips incl. the upstream second-preservation sweep),
   the document-free `handle` surface (generator op scripts,
   `safe_handle` without a doc) and the 518 guid shape (values are
-  OS-random, pattern asserted both sides); 38 modules (fonts, text
-  layout, mtext parser, xref, zoom, ...) are **not ported**.
+  OS-random, pattern asserted both sides); `test_pattern_index_parity`
+  covers 503 (`Index` incl. slice normalization) and 512 (ISO table
+  loads, rotated/scaled patterns, .pat parsing, analyser queries);
+  506 (`version`) is behavior-free consts with no parity surface and
+  `comments` needs the tag layer — both queued; 36 modules (fonts,
+  text layout, mtext parser, xref, zoom, ...) are **not ported**.
 - `test_07_render`, `test_08_addons`, `test_10_issues`: **not ported**.
 - `test_09_cython_acceleration`: the Rust backend is wired through the vec2/
   vec3 parity tests only.

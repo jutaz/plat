@@ -363,6 +363,78 @@ fn run(c: &Value) -> Value {
             };
             json!(format!("{{{}-{}-{}-{}-{}}}", h(8), h(4), h(4), h(4), h(12)))
         }
+        "pattern" => tool((|| {
+            use dxf_tools::pattern::{PatLine, Pattern};
+            fn line_json(l: &PatLine) -> Value {
+                json!([l.angle, [l.base.0, l.base.1], [l.offset.0, l.offset.1], l.dashes])
+            }
+            fn table_json(t: &Pattern) -> Value {
+                Value::Array(
+                    t.iter().map(|(k, v)| json!([k, Value::Array(v.iter().map(line_json).collect())])).collect(),
+                )
+            }
+            fn read_lines(v: &Value) -> Vec<PatLine> {
+                v.as_array().expect("lines").iter().map(|l| PatLine {
+                    angle: l[0].as_f64().expect("angle"),
+                    base: (l[1][0].as_f64().expect("x"), l[1][1].as_f64().expect("y")),
+                    offset: (l[2][0].as_f64().expect("x"), l[2][1].as_f64().expect("y")),
+                    dashes: l[3].as_array().expect("dashes").iter().map(|d| d.as_f64().expect("d")).collect(),
+                }).collect()
+            }
+            Ok(match a[0].as_str().expect("op") {
+                "load" => {
+                    let factor = if a[2].is_null() { None } else { Some(a[2].as_f64().expect("f")) };
+                    table_json(&dxf_tools::pattern::load(a[1].as_i64().expect("m"), factor))
+                }
+                "scale" => Value::Array(
+                    dxf_tools::pattern::scale_pattern(
+                        &read_lines(&a[1]),
+                        a[2].as_f64().expect("factor"),
+                        a[3].as_f64().expect("angle"),
+                    ).iter().map(line_json).collect(),
+                ),
+                "parse" => table_json(&dxf_tools::pattern::parse(a[1].as_str().expect("text"))?),
+                "is_solid" => json!(dxf_tools::pattern::is_solid(
+                    &a[1].as_array().expect("d").iter().map(|d| d.as_f64().expect("d")).collect::<Vec<_>>(),
+                )),
+                "round15" => json!(dxf_tools::pattern::round_angle_15_deg(a[1].as_f64().expect("a"))),
+                "analyse" => {
+                    let an = dxf_tools::pattern::PatternAnalyser::new(&read_lines(&a[1]));
+                    let q = &a[2];
+                    match q[0].as_str().expect("q") {
+                        "has_angle" => json!(an.has_angle(q[1].as_i64().expect("a"))),
+                        "all_angles" => json!(an.all_angles(q[1].as_i64().expect("a"))),
+                        "has_line" => json!(an.has_line(q[1].as_i64().expect("a"), q[2].as_bool().expect("s"))),
+                        "all_lines" => json!(an.all_lines(q[1].as_i64().expect("a"), q[2].as_bool().expect("s"))),
+                        "has_solid" => json!(an.has_solid_line()),
+                        "has_dashed" => json!(an.has_dashed_line()),
+                        "all_solid" => json!(an.all_solid_lines()),
+                        "all_dashed" => json!(an.all_dashed_lines()),
+                        qq => panic!("analyse query {qq}"),
+                    }
+                }
+                q => panic!("pattern op {q}"),
+            })
+        })()),
+        "index" => tool((|| {
+            fn opt(v: &Value) -> Option<i64> {
+                if v.is_null() { None } else { Some(v.as_i64().expect("int")) }
+            }
+            Ok(match a[0].as_str().expect("op") {
+                "index" => json!(dxf_tools::index::index(
+                    a[1].as_i64().expect("len"),
+                    a[2].as_i64().expect("i"),
+                    a[3].as_str().is_some(),
+                )?),
+                "slicing" => Value::Array(
+                    dxf_tools::index::slicing(
+                        a[1].as_i64().expect("len"),
+                        opt(&a[2]), opt(&a[3]), opt(&a[4]),
+                    )?.into_iter().map(|v| json!(v)).collect(),
+                ),
+                q => panic!("index op {q}"),
+            })
+        })()),
         other => panic!("unknown fn {other}"),
     }
 }

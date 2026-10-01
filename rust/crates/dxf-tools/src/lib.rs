@@ -5,6 +5,8 @@ pub mod units;
 pub mod binstream;
 pub mod julian;
 pub mod handle;
+pub mod pattern;
+pub mod index;
 
 /// Bridge error names matching Python exception type names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
