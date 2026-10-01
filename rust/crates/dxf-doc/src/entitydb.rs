@@ -563,6 +563,15 @@ impl EntityDb {
         Ok(new_id)
     }
 
+    /// `EntityDB.purge`: drops the destroyed entities from the database.
+    pub fn purge(&mut self) {
+        let dead: Vec<String> =
+            self.map.iter().filter(|(_, &id)| !self.records[id].entity.alive).map(|(h, _)| h.clone()).collect();
+        for handle in dead {
+            self.map.remove(&handle);
+        }
+    }
+
     /// Alive entities in insertion order.
     pub fn items(&self) -> impl Iterator<Item = (&String, Id)> + '_ {
         self.map.iter().filter(|(_, &id)| self.records[id].entity.alive).map(|(h, &id)| (h, id))

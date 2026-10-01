@@ -1,0 +1,181 @@
+//! Port of `ezdxf.path.shapes` (without the `forms` based ngon/star/gear)
+//! and `converter.from_vertices`.
+
+use crate::*;
+use dxf_math::bezier::cubic_bezier_arc_parameters;
+use dxf_math::{Matrix44, Vec3};
+use serde_json::Value;
+use std::f64::consts::{PI, TAU};
+
+pub fn from_vertices(vertices: &[Vec3], close: bool) -> Path {
+    if vertices.len() < 2 {
+        return Path::default();
+    }
+    let mut path = Path::new(vertices[0]);
+    for &v in &vertices[1..] {
+        if !path.end().isclose(v, 1e-9, 1e-12) {
+            path.line_to(v);
+        }
+    }
+    if close {
+        path.close();
+    }
+    path
+}
+
+fn finish(path: Path, transform: Option<&Matrix44>) -> Path {
+    match transform {
+        None => path,
+        Some(m) => path.transform(m),
+    }
+}
+
+pub fn unit_circle(start_angle: f64, end_angle: f64, segments: i64, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
+    let mut path = Path::default();
+    let mut start_flag = true;
+    for [start, c1, c2, end] in cubic_bezier_arc_parameters(start_angle, end_angle, segments).map_err(geo_err)? {
+        if start_flag {
+            path.set_start(start)?;
+            start_flag = false;
+        }
+        path.curve4_to(end, c1, c2);
+    }
+    Ok(finish(path, transform))
+}
+
+pub fn wedge(start_angle: f64, end_angle: f64, segments: i64, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
+    let mut path = Path::default();
+    let mut start_flag = true;
+    for [start, c1, c2, end] in cubic_bezier_arc_parameters(start_angle, end_angle, segments).map_err(geo_err)? {
+        if start_flag {
+            path.line_to(start);
+            start_flag = false;
+        }
+        path.curve4_to(end, c1, c2);
+    }
+    path.line_to(Vec3::new());
+    Ok(finish(path, transform))
+}
+
+pub fn basic_transformation(move_: Vec3, scale: Vec3, z_rotation: f64) -> Matrix44 {
+    let mut m = Matrix44::scale(scale.x, Some(scale.y), Some(scale.z));
+    if z_rotation != 0.0 {
+        m = m.mul(Matrix44::z_rotate(z_rotation));
+    }
+    if !move_.is_null() {
+        m = m.mul(Matrix44::translate(move_.x, move_.y, move_.z));
+    }
+    m
+}
+
+pub fn elliptic_transformation(center: Vec3, radius: f64, ratio: f64, rotation: f64) -> Result<Matrix44, PyErr> {
+    if radius < 1e-6 || ratio < 1e-6 {
+        return Err("ValueError");
+    }
+    Ok(basic_transformation(center, Vec3::from_xyz(radius, radius * ratio, 1.0), rotation))
+}
+
+pub fn rect(width: f64, height: f64, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
+    if width < 1e-9 || height < 1e-9 {
+        return Err("ValueError");
+    }
+    let (w2, h2) = (width / 2.0, height / 2.0);
+    let path = from_vertices(
+        &[Vec3::from_xy(w2, h2), Vec3::from_xy(-w2, h2), Vec3::from_xy(-w2, -h2), Vec3::from_xy(w2, -h2)],
+        true,
+    );
+    Ok(finish(path, transform))
+}
+
+fn vadd(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::from_xyz(a.x + b.x, a.y + b.y, a.z + b.z)
+}
+
+pub fn helix(radius: f64, pitch: f64, turns: f64, ccw: bool, segments: i64) -> Result<Path, PyErr> {
+    let rx = radius;
+    let ry = if ccw { radius } else { -radius };
+    let p = pitch / TAU;
+
+    let param_b = |alpha: f64| -> Result<f64, PyErr> {
+        let cos_a = alpha.cos();
+        let b_1 = (1.0 - cos_a) * (3.0 - cos_a) * alpha * p;
+        let b_2 = alpha.sin() * (4.0 - cos_a) * alpha.tan();
+        if b_2 == 0.0 {
+            return Err("ZeroDivisionError");
+        }
+        Ok(b_1 / b_2)
+    };
+
+    let ctrl_points = |b: f64, angle: f64, segments: i64| -> Result<Vec<[Vec3; 3]>, PyErr> {
+        let mut zz = 0.0;
+        let z_step = angle / segments as f64 * p;
+        let z_step_2 = z_step * 0.5;
+        let mut out = vec![];
+        for [_, v1, v2, v3] in cubic_bezier_arc_parameters(0.0, angle, segments).map_err(geo_err)? {
+            out.push([
+                Vec3::from_xyz(v1.x * rx, v1.y * ry, zz + z_step_2 - b),
+                Vec3::from_xyz(v2.x * rx, v2.y * ry, zz + z_step_2 + b),
+                Vec3::from_xyz(v3.x * rx, v3.y * ry, zz + z_step),
+            ]);
+            zz += z_step;
+        }
+        Ok(out)
+    };
+
+    let mut path = Path::new(Vec3::from_xyz(radius, 0.0, 0.0));
+    if segments == 0 {
+        return Err("ZeroDivisionError");
+    }
+    let b = param_b(PI / segments as f64)?;
+    let full_turns = turns.floor() as i64;
+    if full_turns > 0 {
+        let params = ctrl_points(b, TAU, segments)?;
+        for _ in 0..full_turns {
+            let z = Vec3::from_xyz(0.0, 0.0, path.end().z);
+            for [v1, v2, v3] in &params {
+                path.curve4_to(vadd(z, *v3), vadd(z, *v1), vadd(z, *v2));
+            }
+        }
+    }
+
+    let reminder = turns - full_turns as f64;
+    if reminder > 1e-6 {
+        let segs = (reminder * 4.0).ceil() as i64;
+        let b = param_b(reminder * PI / segs as f64)?;
+        let z = Vec3::from_xyz(0.0, 0.0, path.end().z);
+        for [v1, v2, v3] in ctrl_points(b, TAU * reminder, segs)? {
+            path.curve4_to(vadd(z, v3), vadd(z, v1), vadd(z, v2));
+        }
+    }
+    Ok(path)
+}
+
+fn mat_from_json(v: &Value) -> Option<Matrix44> {
+    let a = v.as_array()?;
+    let vals: Vec<f64> = a.iter().map(|x| x.as_f64().unwrap()).collect();
+    Some(Matrix44::from_slice(&vals).expect("matrix"))
+}
+
+fn mat_to_json(m: &Matrix44) -> Value {
+    Value::Array(m.as_array().iter().map(|x| serde_json::json!(x)).collect())
+}
+
+pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
+    let f = |i: usize| a[i].as_f64().expect("f64");
+    let n = |i: usize| a[i].as_i64().expect("i64");
+    Some(match fn_ {
+        "from_vertices" => {
+            let verts: Vec<Vec3> = a[0].as_array().unwrap().iter().map(vec_from_json).collect();
+            Ok(path_to_json(&from_vertices(&verts, a[1].as_bool().unwrap())))
+        }
+        "unit_circle" => unit_circle(f(0), f(1), n(2), mat_from_json(&a[3]).as_ref()).map(|p| path_to_json(&p)),
+        "wedge" => wedge(f(0), f(1), n(2), mat_from_json(&a[3]).as_ref()).map(|p| path_to_json(&p)),
+        "elliptic_transformation" => {
+            elliptic_transformation(vec_from_json(&a[0]), f(1), f(2), f(3)).map(|m| mat_to_json(&m))
+        }
+        "basic_transformation" => Ok(mat_to_json(&basic_transformation(vec_from_json(&a[0]), vec_from_json(&a[1]), f(2)))),
+        "rect" => rect(f(0), f(1), mat_from_json(&a[2]).as_ref()).map(|p| path_to_json(&p)),
+        "helix" => helix(f(0), f(1), f(2), a[3].as_bool().unwrap(), n(4)).map(|p| path_to_json(&p)),
+        _ => return None,
+    })
+}

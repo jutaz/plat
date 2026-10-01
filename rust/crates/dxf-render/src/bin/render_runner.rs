@@ -1,12 +1,318 @@
 //! Fixture runner. Cases: `{"id", "fn", "args": [...]}`; errors are `{"error": <PythonExcName>}`.
 
+use dxf_math::Vec3;
+use dxf_math::Matrix44;
+use dxf_math::ucs::Ucs;
+use dxf_render::forms;
+use dxf_render::mesh::{self, Face, Kind, MeshBuilder};
 use serde_json::{json, Value};
 use std::fs;
 
+type R = Result<Value, &'static str>;
+
+fn f(v: &Value) -> f64 {
+    v.as_f64().expect("number")
+}
+
+fn i(v: &Value) -> i64 {
+    v.as_i64().expect("int")
+}
+
+fn opt_f(v: &Value) -> Option<f64> {
+    if v.is_null() {
+        None
+    } else {
+        Some(f(v))
+    }
+}
+
+fn pv(v: &Value) -> Vec3 {
+    let a = v.as_array().expect("vec");
+    Vec3::from_xyz(f(&a[0]), f(&a[1]), f(&a[2]))
+}
+
+fn pvs(v: &Value) -> Vec<Vec3> {
+    v.as_array().expect("vecs").iter().map(pv).collect()
+}
+
+fn jv(v: &Vec3) -> Value {
+    json!([v.x, v.y, v.z])
+}
+
+fn jvs(vs: &[Vec3]) -> Value {
+    Value::Array(vs.iter().map(jv).collect())
+}
+
+fn jmesh(m: &MeshBuilder) -> Value {
+    json!({"vertices": jvs(&m.vertices), "faces": m.faces})
+}
+
+fn jprofiles(ps: &[Vec<Vec3>]) -> Value {
+    Value::Array(ps.iter().map(|p| jvs(p)).collect())
+}
+
+fn pprofiles(v: &Value) -> Vec<Vec<Vec3>> {
+    v.as_array().expect("profiles").iter().map(pvs).collect()
+}
+
+fn pframe(v: &Value) -> Ucs {
+    let a = v.as_array().expect("frame");
+    Ucs::new(pv(&a[3]), Some(pv(&a[0])), Some(pv(&a[1])), Some(pv(&a[2]))).expect("frame")
+}
+
+fn jframe(u: &Ucs) -> Value {
+    json!([jv(&u.ux()), jv(&u.uy()), jv(&u.uz()), jv(&u.origin())])
+}
+
+fn gerr(e: dxf_math::constructions::GeoError) -> &'static str {
+    e.name()
+}
+
+fn b(v: &Value) -> bool {
+    v.as_bool().expect("bool")
+}
+
+fn wrap(r: R) -> Value {
+    match r {
+        Ok(v) => v,
+        Err(e) => json!({"error": e}),
+    }
+}
+
+fn idx(v: &Value) -> Vec<usize> {
+    v.as_array().expect("idx").iter().map(|x| x.as_u64().expect("index") as usize).collect()
+}
+
+fn faces_of(v: &Value) -> Vec<Face> {
+    v.as_array().expect("faces").iter().map(idx).collect()
+}
+
+fn edge_stats_json(faces: &[Face]) -> Value {
+    let st = mesh::get_edge_stats(faces);
+    Value::Array(st.iter().map(|(k, v)| json!([k.0, k.1, v.0, v.1])).collect())
+}
+
+fn mesh_json(m: &MeshBuilder) -> Value {
+    json!({"vertices": jvs(&m.vertices), "faces": m.faces})
+}
+
+fn matrix(v: &Value) -> Matrix44 {
+    let vals: Vec<f64> = v.as_array().expect("m").iter().map(f).collect();
+    Matrix44::from_slice(&vals).expect("16 values")
+}
+
+fn kind_of(s: &str) -> Kind {
+    match s {
+        "merger" => Kind::Merger,
+        "average" => Kind::Average,
+        _ => Kind::Plain,
+    }
+}
+
+fn fod_json(m: &MeshBuilder, reference: usize, want_out: bool) -> R {
+    let fod = mesh::FaceOrientationDetector::new(m, reference)?;
+    let mut d = json!({
+        "count": [fod.count().0, fod.count().1],
+        "manifold": fod.is_manifold,
+        "uniform": fod.has_uniform_face_normals(),
+        "reachable": fod.all_reachable(),
+        "closed": fod.is_closed_surface(),
+        "forward": fod.forward,
+        "backward": fod.backward,
+    });
+    if want_out {
+        d["outwards"] = json!(fod.is_reference_face_pointing_outwards(m)?);
+    }
+    Ok(d)
+}
+
+fn diag_json(m: &MeshBuilder) -> R {
+    let stats = mesh::get_edge_stats(&m.faces);
+    Ok(json!({
+        "n_vertices": m.vertices.len(),
+        "n_faces": m.faces.len(),
+        "n_edges": stats.len(),
+        "euler": m.vertices.len() as i64 - stats.len() as i64 + m.faces.len() as i64,
+        "balance_broken": mesh::edge_balance_broken(&stats),
+        "manifold": mesh::is_manifold(&stats),
+        "closed": mesh::is_closed_surface(&stats),
+        "total_edges": stats.values().map(|e| e.0).sum::<i64>(),
+        "edges": stats.keys().map(|e| json!([e.0, e.1])).collect::<Vec<_>>(),
+        "stats": edge_stats_json(&m.faces),
+        "estimate": mesh::estimate_face_normals_direction(&m.vertices, &m.faces),
+        "nonplanar": mesh::has_non_planar_faces(m)?,
+        "volume": mesh::volume(m)?,
+        "area": mesh::surface_area(m)?,
+        "centroid": jv(&mesh::centroid(m)),
+        "normals": jvs(&m.face_normals()?),
+    }))
+}
+
+fn tess_json(fs: Vec<Vec<Vec3>>) -> Value {
+    Value::Array(fs.iter().map(|f| jvs(f)).collect())
+}
+
+fn script(ops: &[Value]) -> R {
+    let mut m: Option<MeshBuilder> = None;
+    let mut out: Vec<Value> = vec![];
+    for op in ops {
+        let op = op.as_array().expect("op");
+        let name = op[0].as_str().expect("op name");
+        let a = &op[1..];
+        macro_rules! cur {
+            () => {
+                m.as_mut().expect("mesh")
+            };
+        }
+        match name {
+            "new" => m = Some(MeshBuilder::new(kind_of(a[0].as_str().unwrap()), i(&a[1]) as usize)),
+            "cube" => m = Some(mesh::cube(a[0].as_bool().unwrap())),
+            "set" => m = Some(MeshBuilder::from_parts(pvs(&a[0]), faces_of(&a[1]))),
+            "add_face" => cur!().add_face(&pvs(&a[0])),
+            "add_vertices" => out.push(json!(cur!().add_vertices(&pvs(&a[0])))),
+            "add_mesh" => {
+                let vs = if a[0].is_null() { None } else { Some(pvs(&a[0])) };
+                cur!().add_mesh(vs.as_deref(), &faces_of(&a[1]))?;
+            }
+            "add_other" => {
+                let mut other = mesh::cube(a[0].as_bool().unwrap());
+                if !a[1].is_null() {
+                    other.translate(pv(&a[1]));
+                }
+                cur!().add_mesh(Some(&other.vertices), &other.faces)?;
+            }
+            "from_builder" => {
+                let k = kind_of(a[0].as_str().unwrap());
+                let src = cur!().clone();
+                m = Some(if k == Kind::Plain { src.copy_plain() } else { MeshBuilder::rebuilt(k, i(&a[1]) as usize, &src)? });
+            }
+            "transform" => cur!().transform(&matrix(&a[0])),
+            "translate" => cur!().translate(pv(&a[0])),
+            "scale" => {
+                let s = pv(&a[0]);
+                cur!().scale(s.x, s.y, s.z)
+            }
+            "scale_uniform" => cur!().scale_uniform(f(&a[0])),
+            "rotate_x" => cur!().rotate_x(f(&a[0])),
+            "rotate_y" => cur!().rotate_y(f(&a[0])),
+            "rotate_z" => cur!().rotate_z(f(&a[0])),
+            "rotate_axis" => cur!().rotate_axis(pv(&a[0]), f(&a[1]))?,
+            "flip" => cur!().flip_normals(),
+            "normalize_faces" => cur!().normalize_faces(),
+            "optimize" => m = Some(cur!().optimize_vertices(i(&a[0]) as usize)?),
+            "subdivide" => m = Some(cur!().subdivide(i(&a[0]), a[1].as_bool().unwrap())?),
+            "merge_coplanar" => m = Some(cur!().merge_coplanar_faces(i(&a[0]))?),
+            "mesh_tessellation" => m = Some(cur!().mesh_tessellation(i(&a[0]) as usize)?),
+            "unify_ref" => m = Some(mesh::unify_face_normals_by_reference(cur!(), i(&a[0]) as usize, a[1].as_bool().unwrap())?),
+            "unify_majority" => m = Some(mesh::unify_face_normals_by_majority(cur!())?),
+            "normalize_mesh" => m = Some(mesh::normalize_mesh(cur!())?),
+            "emit" => out.push(mesh_json(cur!())),
+            "separate" => out.push(Value::Array(mesh::separate_meshes(cur!())?.iter().map(mesh_json).collect())),
+            "separate_pick" => {
+                let mut parts = mesh::separate_meshes(cur!())?;
+                m = Some(parts.swap_remove(i(&a[0]) as usize));
+            }
+            "bbox" => out.push(match cur!().bbox() {
+                Some((lo, hi)) => json!([jv(&lo), jv(&hi)]),
+                None => Value::Null,
+            }),
+            "face_vertices" => out.push(jvs(&cur!().get_face_vertices(i(&a[0]) as usize)?)),
+            "face_normal" => out.push(jv(&cur!().get_face_normal(i(&a[0]) as usize)?)),
+            "face_normals" => out.push(jvs(&cur!().face_normals()?)),
+            "tessellation" => out.push(tess_json(cur!().tessellation(i(&a[0]) as usize)?)),
+            "subdivide_ngons" => out.push(tess_json(cur!().subdivide_ngons(i(&a[0]) as usize)?)),
+            "index" => out.push(json!(cur!().index(pv(&a[0]))?)),
+            "ledger_len" => out.push(json!(cur!().ledger_len())),
+            "diag" => out.push(diag_json(cur!())?),
+            "fod" => out.push(fod_json(cur!(), i(&a[0]) as usize, a[1].as_bool().unwrap())?),
+            "has_nonplanar" => out.push(json!(mesh::has_non_planar_faces(cur!())?)),
+            "after_transform" => out.push(json!(mesh::face_normals_after_transformation(&matrix(&a[0]))?)),
+            other => panic!("unknown op {other}"),
+        }
+    }
+    Ok(Value::Array(out))
+}
+
 fn run(c: &Value) -> Value {
     let fn_ = c["fn"].as_str().expect("fn");
-    let _a = c["args"].as_array().expect("args");
+    let a = c["args"].as_array().expect("args");
+    wrap(run_inner(fn_, a))
+}
+
+fn run_inner(fn_: &str, a: &[Value]) -> R {
     match fn_ {
+        "circle" => forms::circle(i(&a[0]), f(&a[1]), f(&a[2]), a[3].as_bool().unwrap()).map(|v| jvs(&v)),
+        "ellipse" => forms::ellipse(i(&a[0]), f(&a[1]), f(&a[2]), f(&a[3]), f(&a[4]), f(&a[5])).map(|v| jvs(&v)),
+        "euler_spiral" => forms::euler_spiral(i(&a[0]), f(&a[1]), f(&a[2]), f(&a[3])).map(|v| jvs(&v)),
+        "square" => Ok(jvs(&forms::square(f(&a[0]), a[1].as_bool().unwrap()))),
+        "box" => Ok(jvs(&forms::boxf(f(&a[0]), f(&a[1]), a[2].as_bool().unwrap()))),
+        "open_arrow" => Ok(jvs(&forms::open_arrow(f(&a[0]), f(&a[1])))),
+        "arrow2" => Ok(jvs(&forms::arrow2(f(&a[0]), f(&a[1]), f(&a[2])))),
+        "ngon" => forms::ngon(i(&a[0]), opt_f(&a[1]), opt_f(&a[2]), f(&a[3]), f(&a[4]), a[5].as_bool().unwrap())
+            .map(|v| jvs(&v)),
+        "star" => forms::star(i(&a[0]), f(&a[1]), f(&a[2]), f(&a[3]), f(&a[4]), a[5].as_bool().unwrap())
+            .map(|v| jvs(&v)),
+        "gear" => forms::gear(i(&a[0]), f(&a[1]), f(&a[2]), f(&a[3]), f(&a[4]), f(&a[5]), a[6].as_bool().unwrap())
+            .map(|v| jvs(&v)),
+        "turtle" => {
+            let st = a[1].as_array().unwrap();
+            forms::turtle(a[0].as_str().unwrap(), (f(&st[0]), f(&st[1])), f(&a[2]))
+                .map(|v| Value::Array(v.iter().map(|p| json!([p.0, p.1])).collect()))
+        }
+        "translate" => Ok(jvs(&forms::translate(&pvs(&a[0]), pv(&a[1])))),
+        "rotate" => Ok(jvs(&forms::rotate(&pvs(&a[0]), f(&a[1]), a[2].as_bool().unwrap()))),
+        "scale" => Ok(jvs(&forms::scale(&pvs(&a[0]), pv(&a[1])))),
+        "close_polygon" => forms::close_polygon(&pvs(&a[0]), f(&a[1]), f(&a[2])).map(|v| jvs(&v)),
+        "helix" => Ok(jvs(&forms::helix(f(&a[0]), f(&a[1]), f(&a[2]), i(&a[3]), a[4].as_bool().unwrap()))),
+        "script" => script(a[0].as_array().expect("ops")),
+        "merge_connected_paths" => mesh::merge_connected_paths(&idx(&a[0]), &idx(&a[1])).map(|v| json!(v)),
+        "merge_full_patch" => Ok(json!(mesh::merge_full_patch(&idx(&a[0]), &idx(&a[1])))),
+        "remove_colinear" => mesh::remove_colinear_face_vertices(&pvs(&a[0])).map(|v| jvs(&v)),
+        "edge_stats" => Ok(edge_stats_json(&faces_of(&a[0]))),
+        "all_edges" => Ok(json!(mesh::all_edges(&faces_of(&a[0])).iter().map(|e| [e.0, e.1]).collect::<Vec<_>>())),
+        "open_faces" => Ok(json!(mesh::open_faces(&faces_of(&a[0])))),
+        "normalize_faces" => Ok(json!(mesh::normalize_faces(&faces_of(&a[0]), a[1].as_bool().unwrap()))),
+        "volume6" => Ok(json!(mesh::volume6(pv(&a[0]), pv(&a[1]), pv(&a[2])))),
+        "area_3d" => mesh::area_3d(&pvs(&a[0])).map(|v| json!(v)),
+        "estimate" => Ok(json!(mesh::estimate_face_normals_direction(&pvs(&a[0]), &faces_of(&a[1])))),
+        "away" => mesh::have_away_pointing_normals(&pvs(&a[0]), &pvs(&a[1])).map(|v| json!(v)),
+        "cube" => Ok(jmesh(&forms::cube(b(&a[0])))),
+        "extrude" => forms::extrude(&pvs(&a[0]), &pvs(&a[1]), b(&a[2]), b(&a[3])).map(|m| jmesh(&m)),
+        "partial_path_factors" => forms::partial_path_factors(&pvs(&a[0])).map(|v| json!(v)),
+        "divide_path" => forms::divide_path_into_steps(&pvs(&a[0]), f(&a[1])).map(|v| jvs(&v)),
+        "extrude_twist_scale" => forms::extrude_twist_scale(
+            &pvs(&a[0]), &pvs(&a[1]), f(&a[2]), f(&a[3]), f(&a[4]), b(&a[5]), b(&a[6]), b(&a[7]),
+        )
+        .map(|m| jmesh(&m)),
+        "cylinder" => forms::cylinder(i(&a[0]), f(&a[1]), opt_f(&a[2]), pv(&a[3]), b(&a[4])).map(|m| jmesh(&m)),
+        "cone" => forms::cone(i(&a[0]), f(&a[1]), pv(&a[2]), b(&a[3])).map(|m| jmesh(&m)),
+        "cylinder_2p" => forms::cylinder_2p(i(&a[0]), f(&a[1]), pv(&a[2]), pv(&a[3]), b(&a[4])).map(|m| jmesh(&m)),
+        "cone_2p" => forms::cone_2p(i(&a[0]), f(&a[1]), pv(&a[2]), pv(&a[3]), b(&a[4])).map(|m| jmesh(&m)),
+        "from_profiles_linear" => {
+            forms::from_profiles_linear(&pprofiles(&a[0]), b(&a[1]), b(&a[2]), b(&a[3])).map(|m| jmesh(&m))
+        }
+        "spline_interpolation" => {
+            forms::spline_interpolation(&pvs(&a[0]), i(&a[1]), a[2].as_str().unwrap(), i(&a[3])).map(|v| jvs(&v))
+        }
+        "spline_interpolated_profiles" => {
+            forms::spline_interpolated_profiles(&pprofiles(&a[0]), i(&a[1])).map(|p| jprofiles(&p))
+        }
+        "from_profiles_spline" => {
+            forms::from_profiles_spline(&pprofiles(&a[0]), i(&a[1]), b(&a[2]), b(&a[3]), b(&a[4])).map(|m| jmesh(&m))
+        }
+        "rotation_form" => forms::rotation_form(i(&a[0]), &pvs(&a[1]), f(&a[2]), pv(&a[3]), b(&a[4])).map(|m| jmesh(&m)),
+        "sphere" => forms::sphere(i(&a[0]), i(&a[1]), f(&a[2]), b(&a[3])).map(|m| jmesh(&m)),
+        "torus" => forms::torus(i(&a[0]), i(&a[1]), f(&a[2]), f(&a[3]), f(&a[4]), f(&a[5]), b(&a[6])).map(|m| jmesh(&m)),
+        "reference_frame_z" => forms::reference_frame_z(pv(&a[0]), pv(&a[1])).map(|u| jframe(&u)).map_err(gerr),
+        "reference_frame_ext" => forms::reference_frame_ext(&pframe(&a[0]), pv(&a[1])).map(|u| jframe(&u)).map_err(gerr),
+        "make_next_reference_frame" => {
+            forms::make_next_reference_frame(&pframe(&a[0]), pv(&a[1]), pv(&a[2])).map(|u| jframe(&u)).map_err(gerr)
+        }
+        "sweep_profile" => forms::sweep_profile(&pvs(&a[0]), &pvs(&a[1])).map(|p| jprofiles(&p)),
+        "debug_sweep_profiles" => forms::debug_sweep_profiles(&pvs(&a[0]), &pvs(&a[1]), b(&a[2])).map(|p| jprofiles(&p)),
+        "sweep" => forms::sweep(&pvs(&a[0]), &pvs(&a[1]), b(&a[2]), b(&a[3]), b(&a[4])).map(|m| jmesh(&m)),
+        "connection_faces" => forms::connection_faces(&pvs(&a[0]), &pvs(&a[1]), b(&a[2]))
+            .map(|fs| Value::Array(fs.iter().map(|f| jvs(f)).collect())),
         other => panic!("unknown fn {other}"),
     }
 }

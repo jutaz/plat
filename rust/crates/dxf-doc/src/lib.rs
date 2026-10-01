@@ -16,6 +16,9 @@ pub mod tabledefs;
 pub mod tables;
 pub mod view;
 pub mod table;
+pub mod factories;
+pub mod layout_core;
+pub mod world;
 
 pub use header::{CustomVars, HeaderSection, HeaderVar};
 pub use pyval::{PyErr, PyVal};

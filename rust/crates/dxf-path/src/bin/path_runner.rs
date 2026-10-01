@@ -1,14 +1,73 @@
 //! Fixture runner. Cases: `{"id", "fn", "args": [...]}`; errors are `{"error": <PythonExcName>}`.
 
+use dxf_math::{Matrix44, Ocs, Vec3};
+use dxf_path::*;
 use serde_json::{json, Value};
 use std::fs;
 
+fn vecs_json(v: &[Vec3]) -> Value {
+    Value::Array(v.iter().map(|p| vec_to_json(*p)).collect())
+}
+
+fn script(start: &Value, ops: &[Value]) -> Result<Value, PyErr> {
+    let mut path = Path::new(vec_from_json(start));
+    let mut out: Vec<Value> = vec![];
+    for op in ops {
+        let name = op[0].as_str().expect("op");
+        let v = |i: usize| vec_from_json(&op[i]);
+        let f = |i: usize| op[i].as_f64().expect("f64");
+        match name {
+            "line_to" => path.line_to(v(1)),
+            "move_to" => path.move_to(v(1)),
+            "curve3_to" => path.curve3_to(v(1), v(2)),
+            "curve4_to" => path.curve4_to(v(1), v(2), v(3)),
+            "close" => path.close(),
+            "close_sub_path" => path.close_sub_path(),
+            "start" => path.set_start(v(1))?,
+            "append_path" => path.append_path(&path_from_json(&op[1])),
+            "extend_multi_path" => path.extend_multi_path(&path_from_json(&op[1])),
+            "to_wcs" => path.to_wcs(&Ocs::new(v(1)), f(2)),
+            "transform" => {
+                let vals: Vec<f64> = op[1].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+                path = path.transform(&Matrix44::from_slice(&vals).expect("matrix"));
+            }
+            "reversed" => path = path.reversed(),
+            "clockwise" => path = path.clockwise()?,
+            "counter_clockwise" => path = path.counter_clockwise()?,
+            "is_closed" => out.push(json!(path.is_closed())),
+            "has_lines" => out.push(json!(path.has_lines())),
+            "has_curves" => out.push(json!(path.has_curves())),
+            "has_sub_paths" => out.push(json!(path.has_sub_paths())),
+            "has_cw" => out.push(json!(path.has_clockwise_orientation()?)),
+            "len" => out.push(json!(path.len())),
+            "start_q" => out.push(vec_to_json(path.start())),
+            "end_q" => out.push(vec_to_json(path.end())),
+            "control_vertices" => out.push(vecs_json(&path.control_vertices())),
+            "command_codes" => out.push(json!(path.command_codes())),
+            "bbox" => {
+                let b = path.bbox();
+                out.push(if b.has_data() { json!([b.min, b.max]) } else { Value::Null });
+            }
+            "approximate" => out.push(vecs_json(&path.approximate(op[1].as_i64().unwrap())?)),
+            "flattening" => out.push(vecs_json(&path.flattening(f(1), op[2].as_i64().unwrap())?)),
+            "sub_paths" => out.push(Value::Array(path.sub_paths().iter().map(path_to_json).collect())),
+            other => panic!("unknown op {other}"),
+        }
+    }
+    Ok(json!({"path": path_to_json(&path), "out": out}))
+}
+
 fn run(c: &Value) -> Value {
     let fn_ = c["fn"].as_str().expect("fn");
-    let _a = c["args"].as_array().expect("args");
-    match fn_ {
-        other => panic!("unknown fn {other}"),
-    }
+    let a = c["args"].as_array().expect("args");
+    let res = match fn_ {
+        "path" => script(&a[0], a[1].as_array().expect("ops")),
+        other => nesting::run(other, a)
+            .or_else(|| shapes::run(other, a))
+            .or_else(|| tools::run(other, a))
+            .unwrap_or_else(|| panic!("unknown fn {other}")),
+    };
+    res.unwrap_or_else(|e| json!({"error": e}))
 }
 
 fn main() {
