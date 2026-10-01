@@ -237,9 +237,25 @@ Not shown to be non-portable; it is queued behind the API.
   decoding; custom initial parser contexts out of scope);
   `test_scanner_parity` covers 522 (the already-ported scanner's
   public surface incl. error paths);
-  506 (`version`) is behavior-free consts with no parity surface and
-  `comments` needs the tag layer — both queued; 35 modules (fonts,
-  text layout, xref, zoom, ...) are **not ported**.
+  `test_text_helpers_parity` covers the document-free `tools/text.py`
+  helpers (plain_text/fast_plain_mtext/plain_mtext, chunking, escaping,
+  angle helpers, `scale_mtext_inline_commands`, `leading`);
+  `test_edgeminer_parity` covers 546 (deposit, loops, chains, wrapping;
+  set-order-dependent "any" results compared by canonical form; 547
+  edgesmith needs entities, **not ported**);
+  `test_acis_sat/sab/entities_parity` cover 529/530/531 (SAT/SAB codec,
+  entity model, load/export; mesh 532 needs the `ezdxf.render` mesh
+  builders, 545 needs a DXF Body entity — **not ported**);
+  `test_npshapes_parity` / `test_clipping_portal_parity` cover 539/541
+  (Cython scalar transforms are bit-exact; the pure-Python `np.matmul`
+  fallback differs in ~390/400 random cases so it is isclose-only;
+  `to_qpainter_path`/`to_matplotlib_path`/`orient_paths` out of scope);
+  `test_difftags_parity`, `test_misc_tools_parity` cover 528 (difflib
+  incl. autojunk), 534, 506, 509 (stream paths), 544 (`points()` only)
+  and 527 (GfxAttribs validation/str/items; header/entity-bound parts
+  **not ported**).
+  Still **not ported**: fonts 515a-c/533/540, text layout 517, text size
+  523, xref 535/536, zoom 516, reorder 513, 524, 526, 537, 543, 547.
 - `test_07_render`, `test_08_addons`, `test_10_issues`: **not ported**.
 - `test_09_cython_acceleration`: the Rust backend is wired through the vec2/
   vec3 parity tests only.

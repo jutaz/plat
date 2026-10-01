@@ -114,6 +114,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "dxf-path"
+version = "0.1.0"
+dependencies = [
+ "dxf-codec",
+ "dxf-math",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dxf-render"
+version = "0.1.0"
+dependencies = [
+ "dxf-codec",
+ "dxf-math",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dxf-shapes"
 version = "0.1.0"
 dependencies = [
