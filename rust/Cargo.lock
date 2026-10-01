@@ -53,6 +53,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dxf-acis"
+version = "0.1.0"
+dependencies = [
+ "dxf-codec",
+ "dxf-math",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dxf-codec"
 version = "0.1.0"
 dependencies = [
@@ -75,6 +85,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dxf-edgeminer"
+version = "0.1.0"
+dependencies = [
+ "dxf-codec",
+ "dxf-math",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dxf-entity"
 version = "0.1.0"
 dependencies = [
@@ -94,9 +114,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dxf-shapes"
+version = "0.1.0"
+dependencies = [
+ "dxf-codec",
+ "dxf-math",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dxf-tools"
 version = "0.1.0"
 dependencies = [
+ "dxf-math",
  "serde",
  "serde_json",
 ]

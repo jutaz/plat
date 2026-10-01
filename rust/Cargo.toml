@@ -1,3 +1,3 @@
 [workspace]
-members = ["crates/dxf-math", "crates/dxf-codec", "crates/dxf-entity", "crates/dxf-doc", "crates/dxf-tools"]
+members = ["crates/dxf-math", "crates/dxf-codec", "crates/dxf-entity", "crates/dxf-doc", "crates/dxf-tools", "crates/dxf-edgeminer", "crates/dxf-acis", "crates/dxf-shapes"]
 resolver = "2"
