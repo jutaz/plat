@@ -672,6 +672,11 @@ impl EntityDb {
         }
     }
 
+    /// `del db[handle]` on the raw database mapping (no destroy).
+    pub fn remove_key(&mut self, handle: &str) -> Option<Id> {
+        self.map.remove(handle)
+    }
+
     /// Alive entities in insertion order.
     pub fn items(&self) -> impl Iterator<Item = (&String, Id)> + '_ {
         self.map.iter().filter(|(_, &id)| self.records[id].entity.alive).map(|(h, &id)| (h, id))

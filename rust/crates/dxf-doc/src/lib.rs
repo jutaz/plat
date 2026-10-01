@@ -29,3 +29,4 @@ pub mod audit;
 pub mod blkrefs;
 pub mod docops;
 pub mod xref;
+pub mod audit_doc;

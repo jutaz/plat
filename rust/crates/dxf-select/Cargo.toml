@@ -1,0 +1,15 @@
+[package]
+name = "dxf-select"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+dxf-codec = { path = "../dxf-codec" }
+dxf-math = { path = "../dxf-math" }
+dxf-entity = { path = "../dxf-entity" }
+dxf-doc = { path = "../dxf-doc" }
+dxf-path = { path = "../dxf-path" }
+dxf-edgeminer = { path = "../dxf-edgeminer" }
+dxf-render = { path = "../dxf-render" }

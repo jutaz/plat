@@ -86,6 +86,14 @@ CASES = {
         {"op": "new_entity", "type": "ATTRIB", "as": "a", "nodoc": True, "dxfattribs": {"tag": "test"}},
         {"op": "add_entity", "layout": MSP, "ref": "a"}, {"op": "doc_audit"}, {"op": "len", "layout": MSP},
     ],
+    "leader_invalid": [
+        {"op": "new_entity", "type": "LEADER", "as": "l"},
+        {"op": "add_entity", "layout": MSP, "ref": "l"},
+        {"op": "audit_entity", "ref": "l", "keys": ["dimstyle"]},
+    ],
+    "dup_head_handle_layer": [{"op": "dup_head_handle", "table": "LAYER"}, {"op": "doc_audit"}],
+    "dup_head_handle_ltype": [{"op": "dup_head_handle", "table": "LTYPE"}, {"op": "doc_audit"}],
+    "dup_head_handle_style": [{"op": "dup_head_handle", "table": "STYLE"}, {"op": "doc_audit"}],
     "cycle_setup": [
         {"op": "new_block", "name": "a"}, {"op": "new_block", "name": "b"}, {"op": "new_block", "name": "c"},
         add("add_blockref", "i1", "b", [0, 0], layout="a"), add("add_blockref", "i2", "c", [0, 0], layout="a"),

@@ -15,7 +15,7 @@ use crate::entitydb::{ns_err, EntityDb, Id, Kind, Obj, Record, Res};
 use crate::layout_core;
 use crate::objects::{dict_add, dict_entries, new_object};
 use crate::pyval::{PyErr, PyVal};
-use crate::tables::{DIMSTYLE, LAYER, LTYPE, STYLE};
+use crate::tables::{BLOCK_RECORD, DIMSTYLE, LAYER, LTYPE, STYLE};
 use dxf_codec::tag::TagValue;
 use dxf_codec::text::CompiledItem;
 use serde_json::{json, Value};
@@ -46,9 +46,25 @@ pub enum ConflictPolicy {
     NumPrefix,
 }
 
+/// Graphic entities without a resource beyond layer, linetype and material.
+const PLAIN_GRAPHICS: [&str; 13] = [
+    "LINE", "POINT", "CIRCLE", "ARC", "ELLIPSE", "SOLID", "TRACE", "3DFACE", "SHAPE", "LWPOLYLINE", "VERTEX", "SEQEND",
+    "POLYLINE",
+];
+const TEXT_LIKE: [&str; 3] = ["TEXT", "ATTRIB", "ATTDEF"];
+
 enum Command {
     Resources(Vec<Id>),
     Entities(Vec<Id>, Id),
+    Block(Id),
+}
+
+fn layout_error() -> PyErr {
+    PyErr::Named("LayoutError")
+}
+
+fn internal_error() -> PyErr {
+    PyErr::Named("InternalError")
 }
 
 pub struct Loader {
@@ -230,6 +246,10 @@ impl Registry {
         self.add_table_entry(sdoc, LTYPE, name)
     }
 
+    fn add_block_name(&mut self, sdoc: &Drawing, name: &str) -> Res<()> {
+        self.add_table_entry(sdoc, BLOCK_RECORD, name)
+    }
+
     fn register(&mut self, sdoc: &Drawing, id: Id) -> Res<()> {
         let db = &sdoc.tables.db;
         let record = db.alive(id)?;
@@ -244,18 +264,42 @@ impl Registry {
         }
         let dxftype = record.entity.dxftype.clone();
         if layout_core::is_graphic_entity(db, id) {
-            if !matches!(dxftype.as_str(), "LINE" | "TEXT") {
+            let text_like = TEXT_LIKE.contains(&dxftype.as_str());
+            if !(text_like || dxftype == "INSERT" || PLAIN_GRAPHICS.contains(&dxftype.as_str())) {
                 return unsupported();
             }
             self.add_layer(sdoc, &attr_str(db, id, "layer")?)?;
             self.add_linetype(sdoc, &attr_str(db, id, "linetype")?)?;
             self.add_handle(sdoc, opt_str(db, id, "material_handle")?)?;
-            if dxftype == "TEXT" && db.alive(id)?.entity.ns.hasattr("style") {
+            if text_like && db.alive(id)?.entity.ns.hasattr("style") {
                 self.add_table_entry(sdoc, STYLE, &attr_str(db, id, "style")?)?;
+            }
+            if matches!(dxftype.as_str(), "INSERT" | "POLYLINE") {
+                let extra = &record.extra;
+                let subs: Vec<Id> = extra.subs.iter().copied().chain(extra.seqend).collect();
+                for sub in subs.into_iter().filter(|&s| db.records[s].entity.alive) {
+                    self.register(sdoc, sub)?;
+                }
+            }
+            if dxftype == "INSERT" {
+                self.add_block_name(sdoc, &attr_str(db, id, "name")?)?;
             }
             return Ok(());
         }
         match dxftype.as_str() {
+            "BLOCK" | "ENDBLK" => Ok(()),
+            "BLOCK_RECORD" => {
+                let key = handle_str(db, id)?;
+                let (Some(block), Some(endblk)) = (record.extra.block, record.extra.endblk) else {
+                    return Err(PyErr::Named("DXFInternalEzdxfError"));
+                };
+                self.add_entity(sdoc, block, &key)?;
+                self.add_entity(sdoc, endblk, &key)?;
+                for entity in layout_core::entities(db, id) {
+                    self.add_entity(sdoc, entity, &key)?;
+                }
+                Ok(())
+            }
             "LAYER" => {
                 self.add_linetype(sdoc, &attr_str(db, id, "linetype")?)?;
                 self.add_handle(sdoc, opt_str(db, id, "material_handle")?)
@@ -315,6 +359,7 @@ struct Transfer {
     linetype_mapping: HashMap<String, String>,
     text_style_mapping: HashMap<String, String>,
     dim_style_mapping: HashMap<String, String>,
+    block_name_mapping: HashMap<String, String>,
     handle_mapping: HashMap<String, String>,
     replace_handles: HashMap<String, String>,
     /// Copies of tables entries and graphic entities by layout key.
@@ -326,27 +371,37 @@ fn lookup(map: &HashMap<String, String>, name: &str) -> String {
     map.get(name).cloned().unwrap_or_else(|| name.to_string())
 }
 
-/// `DXFEntity.copy` into the target database (bound afterwards).
+/// `DXFEntity.copy` into the target database (bound afterwards). Sub-entities
+/// and SEQEND are copied, a BLOCK_RECORD copy has no BLOCK, ENDBLK and content.
 fn copy_into(sdb: &EntityDb, tdb: &mut EntityDb, id: Id) -> Res<Id> {
+    let new_id = copy_unbound(sdb, tdb, id)?;
+    entities::bind(tdb, new_id)?;
+    Ok(new_id)
+}
+
+fn copy_unbound(sdb: &EntityDb, tdb: &mut EntityDb, id: Id) -> Res<Id> {
     let record = sdb.alive(id)?;
-    let extra = &record.extra;
-    if record.xdict.is_some()
-        || extra.xdict.is_some()
-        || !extra.subs.is_empty()
-        || extra.seqend.is_some()
-        || extra.block.is_some()
-        || !extra.space.is_empty()
-        || !extra.children.is_empty()
-    {
+    if record.xdict.is_some() || record.extra.xdict.is_some() || !record.extra.children.is_empty() {
         return unsupported();
     }
     let mut copy = record.clone();
     copy.entity.ns.unprotected_set("handle", Value::Null);
     copy.entity.ns.unprotected_set("owner", Value::Null);
     copy.entity.reactors.clear();
-    let new_id = tdb.push(copy);
-    entities::bind(tdb, new_id)?;
-    Ok(new_id)
+    copy.extra.block = None;
+    copy.extra.endblk = None;
+    copy.extra.space.clear();
+    copy.extra.has_layout = false;
+    let subs = std::mem::take(&mut copy.extra.subs);
+    let seqend = copy.extra.seqend.take();
+    for sub in subs.into_iter().filter(|&s| sdb.records[s].entity.alive) {
+        let new_sub = copy_unbound(sdb, tdb, sub)?;
+        copy.extra.subs.push(new_sub);
+    }
+    if let Some(seqend) = seqend.filter(|&s| sdb.records[s].entity.alive) {
+        copy.extra.seqend = Some(copy_unbound(sdb, tdb, seqend)?);
+    }
+    Ok(tdb.push(copy))
 }
 
 impl Transfer {
@@ -434,10 +489,72 @@ impl Transfer {
                         self.dim_style_mapping.insert(old, new);
                     }
                 }
+                "BLOCK_RECORD" => self.add_block_record_entry(tdoc, clone)?,
                 _ => return unsupported(),
             }
         }
         Ok(())
+    }
+
+    fn add_block_record_entry(&mut self, tdoc: &mut Drawing, record: Id) -> Res<()> {
+        let old_name = attr_str(&tdoc.tables.db, record, "name")?;
+        let name_up = upper(&old_name);
+        let source_handle = self
+            .copied_blocks
+            .iter()
+            .find(|(k, _)| k == NO_BLOCK)
+            .and_then(|(_, v)| v.iter().find(|(_, id)| *id == record))
+            .map(|(h, _)| h.clone())
+            .ok_or(PyErr::AssertionError)?;
+        if name_up.len() > 1 && name_up.starts_with('*') {
+            let type_char = &name_up[1..2];
+            let new = tdoc.blocks.anonymous_block_name(&tdoc.tables, type_char)?;
+            tdoc.tables.db.set_ns(record, "name", json!(new))?;
+            if tdoc.tables.has(BLOCK_RECORD, &pystr(&new))? {
+                return Err(table_entry_error());
+            }
+            let head = tdoc.tables.tables[BLOCK_RECORD].head.ok_or(PyErr::Unsupported)?;
+            let head_handle = handle_str(&tdoc.tables.db, head)?;
+            tdoc.tables.db.set_ns(record, "owner", json!(head_handle))?;
+            tdoc.tables.append(BLOCK_RECORD, record)?;
+        } else {
+            self.add_table_entry(tdoc, BLOCK_RECORD, record)?;
+        }
+        if !tdoc.tables.db.records[record].entity.alive {
+            return Ok(());
+        }
+        let new_name = attr_str(&tdoc.tables.db, record, "name")?;
+        self.block_name_mapping.insert(old_name, new_name);
+        self.restore_block_content(tdoc, record, &source_handle)?;
+        tdoc.tables.db.records[record].extra.has_layout = true;
+        Ok(())
+    }
+
+    fn restore_block_content(&mut self, tdoc: &mut Drawing, record: Id, source_handle: &str) -> Res<()> {
+        let content: Vec<Id> = self
+            .copied_blocks
+            .iter()
+            .find(|(k, _)| k == source_handle)
+            .map(|(_, v)| v.iter().map(|(_, id)| *id).collect())
+            .unwrap_or_default();
+        let (mut block, mut endblk) = (None, None);
+        for id in content {
+            match tdoc.tables.db.records[id].entity.dxftype.as_str() {
+                "BLOCK" => block = Some(id),
+                "ENDBLK" => endblk = Some(id),
+                _ if layout_core::is_graphic_entity(&tdoc.tables.db, id) => {
+                    layout_core::add_entity(&mut tdoc.tables.db, record, id)?;
+                }
+                _ => {}
+            }
+        }
+        let (Some(block), Some(endblk)) = (block, endblk) else { return Err(internal_error()) };
+        let handle = tdoc.tables.db.alive(record)?.entity.ns.attr("handle").map_err(ns_err)?;
+        let extra = &mut tdoc.tables.db.records[record].extra;
+        extra.block = Some(block);
+        extra.endblk = Some(endblk);
+        tdoc.tables.db.set_ns(block, "owner", handle.clone())?;
+        tdoc.tables.db.set_ns(endblk, "owner", handle)
     }
 
     fn destroy_replaced(&mut self, tdoc: &mut Drawing, clone: Id, existing: Id) -> Res<()> {
@@ -659,8 +776,19 @@ impl Transfer {
             ns.discard("visualstyle_handle");
             ns.discard("plotstyle_handle");
         }
+        if matches!(dxftype.as_str(), "INSERT" | "POLYLINE") {
+            let sources = Self::all_subs(&sdoc.tables.db, src);
+            let clones = Self::all_subs(&tdoc.tables.db, clone);
+            for (s, c) in sources.into_iter().zip(clones) {
+                self.map_resources(sdoc, tdoc, s, c)?;
+            }
+        }
         match dxftype.as_str() {
-            "TEXT" => {
+            "BLOCK" | "INSERT" => {
+                let name = lookup(&self.block_name_mapping, &attr_str(&sdoc.tables.db, src, "name")?);
+                tdoc.tables.db.set_ns(clone, "name", json!(name))?;
+            }
+            "TEXT" | "ATTRIB" | "ATTDEF" => {
                 if tdoc.tables.db.records[clone].entity.ns.hasattr("style") {
                     let style = lookup(&self.text_style_mapping, &attr_str(&tdoc.tables.db, clone, "style")?);
                     tdoc.tables.db.set_ns(clone, "style", json!(style))?;
@@ -718,6 +846,11 @@ impl Transfer {
         Ok(())
     }
 
+    fn all_subs(db: &EntityDb, id: Id) -> Vec<Id> {
+        let extra = &db.records[id].extra;
+        extra.subs.iter().copied().chain(extra.seqend).collect()
+    }
+
     fn map_all(&self, sdoc: &mut Drawing, tdoc: &mut Drawing) -> Res<()> {
         let objects: Vec<(String, Id)> = self.copied_objects.clone();
         let blocks: Vec<(String, Id)> =
@@ -757,6 +890,36 @@ impl Loader {
     pub fn load_modelspace(&mut self, sdoc: &Drawing, tdoc: &Drawing) -> Res<()> {
         let entities = layout_core::entities(&sdoc.tables.db, Self::model_record(sdoc)?);
         self.commands.push(Command::Entities(entities, Self::model_record(tdoc)?));
+        Ok(())
+    }
+
+    fn is_block_layout(doc: &Drawing, record: Id) -> bool {
+        let db = &doc.tables.db;
+        let rec = &db.records[record];
+        rec.entity.dxftype == "BLOCK_RECORD"
+            && rec.extra.has_layout
+            && !doc.layouts.iter().any(|(_, l)| l.block_record == record)
+            && attr_str(db, record, "name").is_ok_and(|n| !n.to_lowercase().starts_with("*paper_space"))
+    }
+
+    /// `Loader.load_block_layout`: `None` stands for a non-layout argument.
+    pub fn load_block_layout(&mut self, sdoc: &Drawing, record: Option<Id>) -> Res<()> {
+        match record {
+            Some(record) if Self::is_block_layout(sdoc, record) => {
+                self.commands.push(Command::Block(record));
+                Ok(())
+            }
+            _ => Err(layout_error()),
+        }
+    }
+
+    /// `Loader.load_block_layout_into`: the content goes into `target`.
+    pub fn load_block_layout_into(&mut self, sdoc: &Drawing, tdoc: &Drawing, record: Id, target: Id) -> Res<()> {
+        if !Self::is_block_layout(sdoc, record) || !tdoc.tables.db.records[target].entity.alive {
+            return Err(layout_error());
+        }
+        let entities = layout_core::entities(&sdoc.tables.db, record);
+        self.commands.push(Command::Entities(entities, target));
         Ok(())
     }
 
@@ -818,6 +981,7 @@ impl Loader {
                         registry.add_entity(sdoc, id, &owner)?;
                     }
                 }
+                Command::Block(record) => registry.add_entity(sdoc, *record, NO_BLOCK)?,
             }
         }
         let prefix = if xref_prefix.is_empty() { xref_name(self.sdoc_filename.as_deref()) } else { xref_prefix.to_string() };
@@ -828,6 +992,7 @@ impl Loader {
             linetype_mapping: HashMap::new(),
             text_style_mapping: HashMap::new(),
             dim_style_mapping: HashMap::new(),
+            block_name_mapping: HashMap::new(),
             handle_mapping: HashMap::new(),
             replace_handles: HashMap::new(),
             copied_blocks: Vec::new(),

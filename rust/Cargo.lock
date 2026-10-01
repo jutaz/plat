@@ -58,6 +58,7 @@ version = "0.1.0"
 dependencies = [
  "dxf-codec",
  "dxf-math",
+ "dxf-render",
  "serde",
  "serde_json",
 ]
@@ -69,6 +70,18 @@ dependencies = [
  "dxf-codec",
  "dxf-math",
  "dxf-render",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dxf-addons2"
+version = "0.1.0"
+dependencies = [
+ "dxf-codec",
+ "dxf-doc",
+ "dxf-entity",
+ "dxf-math",
  "serde",
  "serde_json",
 ]
@@ -177,6 +190,21 @@ version = "0.1.0"
 dependencies = [
  "dxf-codec",
  "dxf-math",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dxf-select"
+version = "0.1.0"
+dependencies = [
+ "dxf-codec",
+ "dxf-doc",
+ "dxf-edgeminer",
+ "dxf-entity",
+ "dxf-math",
+ "dxf-path",
+ "dxf-render",
  "serde",
  "serde_json",
 ]

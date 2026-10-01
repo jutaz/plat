@@ -38,6 +38,34 @@ fn add_entity(doc: &mut Drawing, op: &str, args: Args, attribs: Attribs) -> Res<
     Ok(())
 }
 
+fn add_line_to(doc: &mut Drawing, record: Id, linetype: &Value, layer: &Value) -> Res<()> {
+    let pos = vec![
+        PyVal::List(vec![PyVal::Int(0), PyVal::Int(0)]),
+        PyVal::List(vec![PyVal::Int(1), PyVal::Int(1)]),
+    ];
+    let mut attribs = Vec::new();
+    if let Some(lt) = linetype.as_str() {
+        attribs.push(("linetype".to_string(), pv(lt)));
+    }
+    if let Some(l) = layer.as_str() {
+        attribs.push(("layer".to_string(), pv(l)));
+    }
+    let version = doc.version.clone();
+    factories::add(&mut doc.tables.db, &version, record, "add_line", &Args { positional: pos, ..Args::default() }, &attribs)?;
+    Ok(())
+}
+
+fn add_blockref(doc: &mut Drawing, name: &str, tag: Option<&str>) -> Res<()> {
+    let version = doc.version.clone();
+    let record = model(doc);
+    let args = Args { positional: vec![pv(name), PyVal::List(vec![PyVal::Int(0), PyVal::Int(0)])], ..Args::default() };
+    let insert = factories::add(&mut doc.tables.db, &version, record, "add_blockref", &args, &Vec::new())?;
+    if let Some(tag) = tag {
+        factories::add_attrib(&mut doc.tables.db, insert, &pv(tag), &pv("Content"), None, &Vec::new())?;
+    }
+    Ok(())
+}
+
 fn build(doc: &mut Drawing, ops: &[Value]) -> Res<()> {
     for op in ops {
         let name = op[0].as_str().expect("op");
@@ -92,6 +120,39 @@ fn build(doc: &mut Drawing, ops: &[Value]) -> Res<()> {
                     None => Vec::new(),
                 };
                 add_entity(doc, "add_line", Args { positional: pos, ..Args::default() }, attribs)?;
+            }
+            "block" => {
+                // ["block", name, linetype, layer]: a block with one LINE
+                let record = doc.blocks.new_block(&mut doc.tables, &pv(&s(a(0))), &PyVal::List(vec![PyVal::Int(0), PyVal::Int(0)]), Vec::new())?;
+                add_line_to(doc, record, a(1), a(2))?;
+            }
+            "anon_block" => {
+                let base = PyVal::List(vec![PyVal::Int(0), PyVal::Int(0)]);
+                let record = doc.blocks.new_anonymous_block(&mut doc.tables, &s(a(0)), &base)?;
+                let name = match doc.tables.db.alive(record)?.entity.ns.attr("name").map_err(dxf_doc::entitydb::ns_err)? {
+                    Value::String(n) => n,
+                    _ => panic!("name"),
+                };
+                add_blockref(doc, &name, None)?;
+            }
+            "bump_anon" => {
+                for _ in 0..a(1).as_i64().expect("count") {
+                    doc.blocks.anonymous_block_name(&doc.tables, &s(a(0)))?;
+                }
+            }
+            "blockref" => add_blockref(doc, &s(a(0)), a(1).as_str())?,
+            "polyline" => {
+                let pos = PyVal::List(vec![
+                    PyVal::List(vec![PyVal::Int(0), PyVal::Int(0)]),
+                    PyVal::List(vec![PyVal::Int(1), PyVal::Int(0)]),
+                    PyVal::List(vec![PyVal::Int(1), PyVal::Int(1)]),
+                ]);
+                let version = doc.version.clone();
+                let record = model(doc);
+                let args = Args { positional: vec![pos], ..Args::default() };
+                let id = factories::add(&mut doc.tables.db, &version, record, "add_polyline2d", &args, &Vec::new())?;
+                let vertex = doc.tables.db.records[id].extra.subs[0];
+                set(doc, vertex, "linetype", json!(s(a(0))))?;
             }
             "line_material" => {
                 let mat = xref::collection_get(doc, xref::ACAD_MATERIAL, &s(a(0)))?.ok_or(PyErr::KeyError)?;
@@ -156,6 +217,17 @@ fn run_step(sdoc: &mut Drawing, tdoc: &mut Drawing, policy: ConflictPolicy, file
         let name = cmd[0].as_str().expect("cmd");
         match name {
             "load_modelspace" => loader.load_modelspace(sdoc, tdoc)?,
+            "load_block_layout" => {
+                let record = sdoc.blocks.get(&sdoc.tables, &pv(&s(&cmd[1])))?;
+                loader.load_block_layout(sdoc, record)?
+            }
+            "load_block_layout_into" => {
+                let record = sdoc.blocks.get(&sdoc.tables, &pv(&s(&cmd[1])))?.expect("block");
+                let target = tdoc.blocks.get(&tdoc.tables, &pv(&s(&cmd[2])))?.expect("target block");
+                loader.load_block_layout_into(sdoc, tdoc, record, target)?
+            }
+            "load_block_layout_modelspace" => loader.load_block_layout(sdoc, Some(model(sdoc)))?,
+            "load_block_layout_none" => loader.load_block_layout(sdoc, None)?,
             "load_layers" => loader.load_layers(sdoc, &names(&cmd[1])),
             "load_linetypes" => loader.load_linetypes(sdoc, &names(&cmd[1])),
             "load_text_styles" => loader.load_text_styles(sdoc, &names(&cmd[1])),
@@ -179,9 +251,24 @@ fn summary(doc: &mut Drawing) -> Res<Value> {
     for id in dxf_doc::layout_core::entities(&doc.tables.db, model(doc)) {
         let dxftype = doc.tables.db.alive(id)?.entity.dxftype.clone();
         let style = if dxftype == "TEXT" { opt(doc, id, "style")? } else { Value::Null };
-        msp.push(json!([dxftype, opt(doc, id, "layer")?, opt(doc, id, "linetype")?, style, opt(doc, id, "material_handle")?]));
+        let name = if dxftype == "INSERT" { opt(doc, id, "name")? } else { Value::Null };
+        let subs = doc.tables.db.records[id].extra.subs.len();
+        msp.push(json!([dxftype, opt(doc, id, "layer")?, opt(doc, id, "linetype")?, style, opt(doc, id, "material_handle")?, name, subs]));
+    }
+    let mut blocks = Vec::new();
+    for record in doc.tables.iter_entries(dxf_doc::tables::BLOCK_RECORD) {
+        let name = opt(doc, record, "name")?;
+        let content: Vec<Value> = dxf_doc::layout_core::entities(&doc.tables.db, record)
+            .into_iter()
+            .map(|e| {
+                let rec = &doc.tables.db.records[e];
+                json!([rec.entity.dxftype, rec.entity.ns.get("layer", Value::Null).ok(), rec.entity.ns.get("linetype", Value::Null).ok()])
+            })
+            .collect();
+        blocks.push(json!([name, doc.tables.db.records[record].extra.has_layout, content]));
     }
     Ok(json!({
+        "blocks": blocks,
         "layers": doc.tables.len(0),
         "linetypes": doc.tables.len(LTYPE),
         "styles": doc.tables.len(STYLE),
@@ -208,8 +295,21 @@ fn run(case: &Value) -> Res<Value> {
     for step in case["steps"].as_array().expect("steps") {
         run_step(&mut sdoc, &mut tdoc, policy, &filename, step)?;
     }
-    let summary = summary(&mut tdoc)?;
-    Ok(json!({"text": tdoc.write_string()?, "summary": summary}))
+    let mut summary = summary(&mut tdoc)?;
+    if !case.get("blocks").and_then(Value::as_bool).unwrap_or(false) {
+        summary.as_object_mut().expect("summary").remove("blocks");
+        for entry in summary["msp"].as_array_mut().expect("msp") {
+            entry.as_array_mut().expect("entry").truncate(5);
+        }
+    }
+    let text = tdoc.write_string()?;
+    let mut value = json!({"text": text, "summary": summary});
+    if case.get("audit").and_then(Value::as_bool).unwrap_or(false) {
+        let mut auditor = dxf_doc::audit::Auditor::new(&tdoc)?;
+        auditor.run(&mut tdoc)?;
+        value["no_issues"] = json!(auditor.errors.is_empty() && auditor.fixes.is_empty());
+    }
+    Ok(value)
 }
 
 fn main() {

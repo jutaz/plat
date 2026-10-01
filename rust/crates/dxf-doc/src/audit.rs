@@ -34,6 +34,7 @@ pub const INVALID_OWNER_HANDLE: i64 = 202;
 pub const MISSING_REQUIRED_ROOT_DICT_ENTRY: i64 = 1;
 pub const ROOT_DICT_NOT_FOUND: i64 = 15;
 pub const INVALID_TABLE_HANDLE: i64 = 110;
+pub const INVALID_VERTEX_COUNT: i64 = 212;
 const REQUIRED_ROOT_DICT_ENTRIES: [&str; 2] = ["ACAD_GROUP", "ACAD_PLOTSTYLENAME"];
 const DXF12: &str = "AC1009";
 /// viewports, linetypes, layers, styles, views, ucs, appids, dimstyles, block_records
@@ -102,33 +103,33 @@ fn is_transparency(value: &Value) -> bool {
     }
 }
 
-fn text(value: &Value) -> Option<String> {
+pub(crate) fn text(value: &Value) -> Option<String> {
     value.as_str().map(str::to_string)
 }
 
-fn show(value: Option<&str>) -> String {
+pub(crate) fn show(value: Option<&str>) -> String {
     value.unwrap_or("None").to_string()
 }
 
-fn entity_str(t: &TablesSection, id: Id) -> String {
+pub(crate) fn entity_str(t: &TablesSection, id: Id) -> String {
     let record = &t.db.records[id];
     let handle = record.entity.ns.attr("handle").ok().and_then(|v| text(&v));
     format!("{}(#{})", record.entity.dxftype, show(handle.as_deref()))
 }
 
-fn attr(t: &TablesSection, id: Id, key: &str) -> Res<Value> {
+pub(crate) fn attr(t: &TablesSection, id: Id, key: &str) -> Res<Value> {
     t.db.records[id].entity.ns.attr(key).map_err(ns_err)
 }
 
-fn has(t: &TablesSection, id: Id, key: &str) -> bool {
+pub(crate) fn has(t: &TablesSection, id: Id, key: &str) -> bool {
     t.db.records[id].entity.ns.hasattr(key)
 }
 
-fn handle_of(t: &TablesSection, id: Id) -> Option<String> {
+pub(crate) fn handle_of(t: &TablesSection, id: Id) -> Option<String> {
     t.db.records[id].entity.ns.attr("handle").ok().and_then(|v| text(&v))
 }
 
-fn alive(t: &TablesSection, id: Id) -> bool {
+pub(crate) fn alive(t: &TablesSection, id: Id) -> bool {
     t.db.records[id].entity.alive
 }
 
@@ -144,11 +145,11 @@ impl Auditor {
         self.empty_trashcan(t);
     }
 
-    fn add_error(&mut self, code: i64, message: String, entity: Option<Id>) {
+    pub(crate) fn add_error(&mut self, code: i64, message: String, entity: Option<Id>) {
         self.errors.push(ErrorEntry { code, message, entity });
     }
 
-    fn fixed_error(&mut self, code: i64, message: String, entity: Option<Id>) {
+    pub(crate) fn fixed_error(&mut self, code: i64, message: String, entity: Option<Id>) {
         self.fixes.push(ErrorEntry { code, message, entity });
     }
 
@@ -412,6 +413,24 @@ impl Auditor {
                 }
                 Ok(())
             }
+            "LEADER" => {
+                self.audit_graphic(t, id)?;
+                let count = t.db.records[id].extra.vertices.len();
+                if count < 2 {
+                    let message = format!("Deleted entity {} with invalid vertex count = {count}.", entity_str(t, id));
+                    self.fixed_error(INVALID_VERTEX_COUNT, message, Some(id));
+                    t.db.destroy_tree(id);
+                }
+                Ok(())
+            }
+            "DICTIONARY" | "ACDBDICTIONARYWDFLT" => {
+                self.audit_dictionary(t, id);
+                Ok(())
+            }
+            "MLINESTYLE" => {
+                self.audit_mline_style(t, id);
+                Ok(())
+            }
             "BLOCK" => self.audit_block(t, id),
             "ENDBLK" => Ok(()),
             "LAYER" => self.audit_layer(t, id),
@@ -551,13 +570,18 @@ impl Auditor {
         if !self.check_root_dict(drawing)? {
             return Ok(());
         }
+        let group_dict = Self::group_dict(drawing);
+        self.audit_entitydb(&mut drawing.tables.db)?;
         self.check_root_dict_entries(drawing)?;
         self.check_modelspace_exist(drawing);
         self.check_active_layout_exist(drawing);
         let version = drawing.version.clone();
         self.check_tables(&mut drawing.tables, &version)?;
+        self.audit_objects(drawing)?;
+        self.audit_blocks(&mut drawing.tables)?;
+        self.audit_groups(drawing, group_dict)?;
+        self.audit_layouts(drawing)?;
         let t = &mut drawing.tables;
-        self.audit_blocks(t)?;
         let ids: Vec<Id> = t.db.items().map(|(_, id)| id).collect();
         for id in ids {
             self.audit_entity(t, id)?;
@@ -565,6 +589,7 @@ impl Auditor {
         self.empty_trashcan(t);
         self.check_block_reference_cycles(t)?;
         self.empty_trashcan(t);
+        drawing.objects.purge(&drawing.tables.db);
         Ok(())
     }
 }

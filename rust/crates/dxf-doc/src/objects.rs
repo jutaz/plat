@@ -738,6 +738,16 @@ impl ObjectsSection {
         self.ids.push(id);
     }
 
+    /// `ObjectsSection.delete_entity` without the database part.
+    pub fn remove(&mut self, id: Id) {
+        self.ids.retain(|&i| i != id);
+    }
+
+    /// `ObjectsSection.purge`: drops destroyed objects from the entity space.
+    pub fn purge(&mut self, db: &EntityDb) {
+        self.ids.retain(|&i| db.records[i].entity.alive);
+    }
+
     pub fn ids(&self) -> &[Id] {
         &self.ids
     }
