@@ -9,3 +9,5 @@ pub use attr::Schema;
 pub use ns::Namespace;
 pub mod extents;
 pub mod explode;
+pub mod copy;
+pub mod factory;

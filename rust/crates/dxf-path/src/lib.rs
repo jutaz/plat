@@ -12,6 +12,7 @@ pub mod nesting;
 pub mod shapes;
 pub mod spline;
 pub mod tools;
+pub mod bevel;
 
 /// Python exception class name, as compared across the bridge.
 pub type PyErr = &'static str;

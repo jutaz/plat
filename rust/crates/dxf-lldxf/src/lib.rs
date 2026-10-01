@@ -3,6 +3,8 @@
 
 pub mod attrs;
 pub mod layout;
+pub mod encoding;
+pub mod acds;
 pub mod ltype;
 pub mod packed;
 pub mod repair;
@@ -31,4 +33,6 @@ fn dispatch(name: &str, a: &[Value]) -> Option<util::R> {
         .or_else(|| ltype::dispatch(name, a))
         .or_else(|| packed::dispatch(name, a))
         .or_else(|| layout::dispatch(name, a))
+        .or_else(|| encoding::dispatch(name, a))
+        .or_else(|| acds::dispatch(name, a))
 }

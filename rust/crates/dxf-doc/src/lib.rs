@@ -30,3 +30,8 @@ pub mod blkrefs;
 pub mod docops;
 pub mod xref;
 pub mod audit_doc;
+pub mod collections;
+pub mod drawing_obj;
+pub mod issues;
+pub mod zipread;
+pub mod layer_ovr;
