@@ -214,7 +214,14 @@ Not shown to be non-portable; it is queued behind the API.
   construction) and the 664/665 line/polyline paths (polygon-polygon
   Greiner-Hormann 619 stays **not ported**);
 - `test_05_tools`: `test_acis_parity` covers the SAT text codec of
-  `529_acis_sat`; 47 modules (fonts, text layout, mtext parser, xref, zoom,
+  `529_acis_sat`; `test_tools_misc_parity` covers 500 (`DrawingUnits`,
+  `PaperSpaceUnits`, `conversion_factor` incl. TypeError/ValueError
+  paths, `unit_name`, `decode`), 501/502/525 (RGB/RGBA conversions,
+  raw-color codec, transparency, ACI table, luminance) via a new
+  `dxf-tools` crate + `tools_runner` bridge, 504
+  (`suppress_zeros`) and 542 (`take2`, `pairwise`; the
+  `close=True` identical-object skip is pinned oracle-side as
+  non-portable); 42 modules (fonts, text layout, mtext parser, xref, zoom,
   transparency, itertools, ...) are **not ported**.
 - `test_07_render`, `test_08_addons`, `test_10_issues`: **not ported**.
 - `test_09_cython_acceleration`: the Rust backend is wired through the vec2/
