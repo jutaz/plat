@@ -186,6 +186,10 @@ Not shown to be non-portable; it is queued behind the API.
   `test_rtree_parity` covers 654 (`RTree` build/queries/`box_split`/
   leaf stats exactly; the three `avg_*` statistics at rel_tol=1e-9
   since the oracle uses exact rational `statistics` arithmetic);
+  `test_dbscan_parity` covers 655 (well-separated/noise/duplicate
+  fixtures at several radii/min_points, order-insensitive compare plus
+  a shuffle-stability proof that the partition is pop-order
+  independent; the prebuilt-`rtree` pass-through is out of scope);
   `test_greiner_hormann_parity` covers 619 (line_intersection unit cases,
   union/intersection/difference incl. the DATA_1094 regression, set-wise
   polygon compare);

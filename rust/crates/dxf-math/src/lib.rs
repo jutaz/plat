@@ -16,6 +16,7 @@ pub mod interpolate;
 pub mod perlin;
 pub mod clipping;
 pub mod rtree;
+pub mod clustering;
 pub mod polyline;
 pub mod mat4;
 pub mod ocs;

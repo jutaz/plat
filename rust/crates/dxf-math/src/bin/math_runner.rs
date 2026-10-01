@@ -1431,6 +1431,21 @@ fn run(case: &Value) -> Value {
             }),
         ),
         "arc" => run_arc(a),
+        "dbscan" => geo((|| {
+            // Args: [points, radius, min_points, max_node_size].
+            let clusters = dxf_math::clustering::dbscan(
+                vecs(&a[0]),
+                num(&a[1]),
+                a[2].as_i64().expect("min_points") as usize,
+                a[3].as_i64().expect("max_node_size") as usize,
+            )?;
+            Ok(Value::Array(
+                clusters
+                    .into_iter()
+                    .map(|c| Value::Array(c.into_iter().map(v3j).collect()))
+                    .collect(),
+            ))
+        })()),
         "rtree" => geo((|| {
             // Args: [points, max_node_size, query, arg]. Coordinates cross
             // the bridge (never identity); 2D points pad z=0 like the
