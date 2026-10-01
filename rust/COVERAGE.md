@@ -27,7 +27,7 @@ layers are mostly not ported. The counts below are from
 | `test_03_dxf_layouts` | 13 | not ported as modules; layout loading covered indirectly |
 | `test_04_dxf_high_level_structs` | 30 | sections covered, Drawing API modules not ported |
 | `test_05_tools` | 48 | SAT codec only |
-| `test_06_math` | 60 | vec2, vec3, matrix44, bulge, construct*, constructions, box, arc, bbox, ucs/ocs, bezier3p/4p (see below) |
+| `test_06_math` | 60 | covered/partial per-module table below (scoped gaps: 604 numpy `Matrix`/`NumpySolver`, 629 tuple-immutability, 658 `path.tools` half, prebuilt-`rtree` pass-through, `PassTroughUCS` angle queries) |
 | `test_07_render` | 21 | not ported |
 | `test_08_addons` | 28 | not ported |
 | `test_09_cython_acceleration` | 6 | vec2/vec3 backends only |
@@ -174,20 +174,20 @@ Not shown to be non-portable; it is queued behind the API.
   `test_ocstransform_parity` covers 647 (`OCSTransform`);
   `test_wcs_insert_parity` covers the `WCSTransform`/`InsertCoordinateSystem`
   remainder of `transformtools.py` (no dedicated `test_06_math` module); `test_euler_parity`
-  covers 631 without `bspline()` (needs the unported knot solver);
+  covers 631 incl. `bspline()` (solved points at 1e-9, Gauss vs LAPACK);
   `test_linalg_parity` covers 604 (legacy gauss/LU/tridiagonal solvers,
   banded detect/compact/LU/solve, quadratic/cubic equations, binomial
   coefficient; the numpy-backed `Matrix` container and `NumpySolver` are
   **not ported**); `test_parametrize_parity` covers the pure `parametrize`
   helpers and knot generators behind 624 (t-vectors, arc distances, tangent
   estimators incl. the bezier-tridiagonal path, averaged/natural/double
-  knots; the LAPACK-grade interpolation solvers stay **not ported**); `test_bezier_parity`
+  knots; `test_interp_parity` covers the 624 interpolation solvers
+  (structure exact, solved geometry at tolerance: Gauss vs LAPACK
+  ~1e-12); `test_bezier_parity`
   the Bezier3P/Bezier4P (3D) and cubic arc parts of 630/632 (Cython classes are
   the oracle); `test_beziern_parity` covers the generic 629 `Bezier`
   (2D/3D points, `t ** n` via C `pow`; tuple-immutability is Python API
-  surface and is not ported). The rest (banded matrix, linalg, plane, clipping, bspline,
-  euler spiral (except 631 core), generic Bezier, rtree, dbscan, k-means,
-  earcut, ...) is **not ported**. `test_construction_polyline_parity`
+  surface and is not ported). `test_construction_polyline_parity`
   covers 651 (`ConstructionPolyline`), 652 (`ApproxParamT` over the ported
   Bezier/BSpline samplers, incl. the non-normalized 652 twin) and 653
   (2D/3D polyline intersections, order-insensitive compare);
