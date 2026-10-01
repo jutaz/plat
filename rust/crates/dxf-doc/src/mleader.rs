@@ -230,7 +230,7 @@ pub struct LeaderLine {
 }
 
 #[derive(Debug, Clone)]
-enum Node {
+pub enum Node {
     Item(CompiledItem),
     List(Vec<Node>),
 }
@@ -250,7 +250,7 @@ fn str_of(item: &CompiledItem) -> Res<String> {
 }
 
 /// `compile_context_tags`; `None` is the `StopIteration` of an unterminated structure.
-fn build(items: &[CompiledItem], pos: &mut usize, stop: i32) -> Option<Vec<Node>> {
+pub fn build(items: &[CompiledItem], pos: &mut usize, stop: i32) -> Option<Vec<Node>> {
     let mut collector = vec![Node::Item(items[*pos].clone())];
     *pos += 1;
     loop {
@@ -280,7 +280,7 @@ fn first_item(nodes: &[Node], code: i32, text: &str) -> Res<()> {
 
 impl MTextData {
     /// `MTextData.parse`: false ends the MTEXT section.
-    fn parse(&mut self, code: i32, item: &CompiledItem) -> Res<bool> {
+    pub fn parse(&mut self, code: i32, item: &CompiledItem) -> Res<bool> {
         match code {
             144 => self.column_sizes.push(number_of(item)?),
             304 => self.default_content = str_of(item)?,
@@ -312,7 +312,7 @@ impl MTextData {
         Ok(true)
     }
 
-    fn write(&self, out: &mut String) {
+    pub fn write(&self, out: &mut String) {
         line(out, 304, &safe_string(&self.default_content));
         write_vertex(out, 11, &self.extrusion);
         line(out, 340, &safe_handle(Some(&self.style_handle)));
@@ -345,7 +345,7 @@ impl MTextData {
 
 impl BlockData {
     /// `BlockData.parse`: false ends the BLOCK section.
-    fn parse(&mut self, code: i32, item: &CompiledItem) -> Res<bool> {
+    pub fn parse(&mut self, code: i32, item: &CompiledItem) -> Res<bool> {
         match code {
             341 => self.block_record_handle = Some(str_of(item)?),
             14 => self.extrusion = vec3_of(item)?,
@@ -359,7 +359,7 @@ impl BlockData {
         Ok(true)
     }
 
-    fn write(&self, out: &mut String) {
+    pub fn write(&self, out: &mut String) {
         match self.block_record_handle.as_deref() {
             Some(handle) if !handle.is_empty() => line(out, 341, handle),
             _ => line(out, 341, "0"),
@@ -380,7 +380,7 @@ impl BlockData {
 }
 
 impl LeaderData {
-    fn load(nodes: &[Node]) -> Res<LeaderData> {
+    pub fn load(nodes: &[Node]) -> Res<LeaderData> {
         first_item(nodes, START_LEADER, LEADER_STR)?;
         let mut leader = LeaderData::default();
         for node in nodes {
@@ -406,7 +406,7 @@ impl LeaderData {
         Ok(leader)
     }
 
-    fn write(&self, version: &str, out: &mut String) {
+    pub fn write(&self, version: &str, out: &mut String) {
         line(out, START_LEADER, LEADER_STR);
         line(out, 290, &self.has_last_leader_line.to_string());
         line(out, 291, &self.has_dogleg_vector.to_string());
@@ -430,7 +430,7 @@ impl LeaderData {
 }
 
 impl LeaderLine {
-    fn load(nodes: &[Node]) -> Res<LeaderLine> {
+    pub fn load(nodes: &[Node]) -> Res<LeaderLine> {
         first_item(nodes, START_LEADER_LINE, LEADER_LINE_STR)?;
         let mut leader_line = LeaderLine { vertices: Vec::new(), breaks: Vec::new(), index: 0, color: BY_BLOCK_RAW_VALUE };
         for node in nodes {
@@ -452,7 +452,7 @@ impl LeaderLine {
         Ok(leader_line)
     }
 
-    fn write(&self, out: &mut String) {
+    pub fn write(&self, out: &mut String) {
         line(out, START_LEADER_LINE, LEADER_LINE_STR);
         for vertex in &self.vertices {
             write_vertex(out, 10, vertex);
@@ -475,7 +475,7 @@ impl LeaderLine {
 
 impl Context {
     /// `MLeaderContext.load`.
-    fn load(nodes: &[Node]) -> Res<Context> {
+    pub fn load(nodes: &[Node]) -> Res<Context> {
         first_item(nodes, START_CONTEXT_DATA, CONTEXT_STR)?;
         #[derive(PartialEq)]
         enum Content {
@@ -536,7 +536,7 @@ impl Context {
         Ok(ctx)
     }
 
-    fn write(&self, version: &str, out: &mut String) {
+    pub fn write(&self, version: &str, out: &mut String) {
         line(out, START_CONTEXT_DATA, CONTEXT_STR);
         line(out, 40, &py_float_repr(self.scale));
         write_vertex(out, 10, &self.base_point);
@@ -596,7 +596,7 @@ fn safe_handle(handle: Option<&str>) -> String {
 }
 
 /// `MultiLeader.extract_context_data`: the range from the last 300 to the last 301.
-fn extract_context(tags: &mut Vec<CompiledItem>) -> Vec<CompiledItem> {
+pub fn extract_context(tags: &mut Vec<CompiledItem>) -> Vec<CompiledItem> {
     let (mut start, mut end) = (None, None);
     for (index, item) in tags.iter().enumerate() {
         match code_of(item) {

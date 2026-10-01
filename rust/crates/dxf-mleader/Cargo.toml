@@ -1,0 +1,12 @@
+[package]
+name = "dxf-mleader"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
+dxf-codec = { path = "../dxf-codec" }
+dxf-doc = { path = "../dxf-doc" }
+dxf-entity = { path = "../dxf-entity" }
+dxf-math = { path = "../dxf-math" }
+dxf-tools = { path = "../dxf-tools" }

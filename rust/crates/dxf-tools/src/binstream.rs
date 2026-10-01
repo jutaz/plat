@@ -101,6 +101,10 @@ fn decode_bytes(data: &[u8], encoding: &str) -> Result<String, StreamError> {
                 decode_utf16_le(data)
             }
         }
+        name @ ("cp874" | "cp932" | "gbk" | "cp949" | "cp950" | "cp1250" | "cp1251" | "cp1253"
+        | "cp1254" | "cp1255" | "cp1256" | "cp1257" | "cp1258") => {
+            Ok(dxf_codec::codepage::decode(data, name))
+        }
         _ => Err(StreamError::Lookup),
     }
 }

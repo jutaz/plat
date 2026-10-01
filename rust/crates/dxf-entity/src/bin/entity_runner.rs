@@ -1091,12 +1091,62 @@ fn run_mpolygon_case(case: &Value) -> Value {
     json!(results)
 }
 
+/// `MPolygon.export_entity` tail after the 76 tag: pattern scalars (solid_fill == 0),
+/// pattern length, fill color (> R2000), offset vector, degenerated loops, gradient (>= R2004).
+fn mpolygon_full_tail(
+    entity: &dxf_entity::entity::Entity,
+    tags: Vec<Value>,
+    writer_version: &str,
+) -> Vec<Value> {
+    let code_of = |t: &Value| t.as_array().and_then(|a| a.get(1).and_then(|v| v.as_i64()));
+    let attr = |key: &str| entity.ns.attr(key).unwrap_or(Value::Null);
+    let solid = attr("solid_fill").as_i64().unwrap_or(0);
+    let float = |v: Value| json!(v.as_f64().unwrap_or(0.0));
+    let tag = |code: i64, v: Value| json!(["tag", code, v]);
+    let cut = tags.iter().position(|t| code_of(t) == Some(76)).map_or(tags.len(), |p| p + 1);
+    let mut out: Vec<Value> = tags[..cut].to_vec();
+    if solid == 0 {
+        out.push(tag(52, float(attr("pattern_angle"))));
+        out.push(tag(41, json!(attr("pattern_scale").as_f64().unwrap_or(1.0))));
+        out.push(tag(77, json!(attr("pattern_double").as_i64().unwrap_or(0))));
+    }
+    if entity.ns.hasattr("annotated_boundary") {
+        out.push(tag(73, attr("annotated_boundary")));
+    }
+    if entity.ns.hasattr("pixel_size") {
+        out.push(tag(47, float(attr("pixel_size"))));
+    }
+    if solid == 0 {
+        out.push(tag(78, json!(0)));
+    }
+    if writer_version > "AC1015" && entity.ns.hasattr("fill_color") {
+        out.push(tag(63, attr("fill_color")));
+    }
+    for t in &tags[cut..] {
+        match code_of(t) {
+            Some(c @ (11 | 21)) => out.push(tag(c, float(t[2].clone()))),
+            Some(73 | 47) => {}
+            _ => out.push(t.clone()),
+        }
+    }
+    if writer_version >= "AC1018" {
+        for (c, v) in [
+            (450, json!(0)), (451, json!(0)), (460, json!(0.0)), (461, json!(0.0)),
+            (452, json!(0)), (462, json!(0.0)), (453, json!(0)), (470, json!("")),
+        ] {
+            out.push(tag(c, v));
+        }
+    }
+    out
+}
+
 fn run_mpolygon_step(
     entity: &mut dxf_entity::entity::Entity,
     data: &mut graphic::HatchData,
     def: &dxf_entity::entity::EntityDef,
     step: &Value,
 ) -> Value {
+    let full_tail = step.get("full_tail").and_then(|v| v.as_bool()).unwrap_or(false);
     let op = step.get("op").and_then(|v| v.as_str()).unwrap_or("?");
     let outcome: Result<Value, String> = (|| {
         match op {
@@ -1142,6 +1192,9 @@ fn run_mpolygon_step(
                         out.extend(tags);
                         out.extend(path_tags);
                     }
+                }
+                if full_tail {
+                    out = mpolygon_full_tail(entity, out, writer_version);
                 }
                 Ok(Value::Array(out))
             }

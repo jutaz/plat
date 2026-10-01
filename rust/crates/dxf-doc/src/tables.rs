@@ -209,11 +209,13 @@ pub fn load_record(version: &str, tags: &XTags) -> Res<Record> {
             let mut entity = Entity::load(&dxftype, def.schema.clone(), &empty, tags);
             let r12 = is_r12(tags.subclasses.len(), Some(version));
             let loaded = fast_load(&def.mapping, &tags.subclasses, 2, r12).map_err(|e| py_err(&e))?;
-            for (key, value) in loaded.values {
+            for key in &loaded.order {
                 if key == "handle" || key == "owner" {
                     continue;
                 }
-                entity.ns.unprotected_set(&key, value);
+                if let Some(value) = loaded.values.get(key) {
+                    entity.ns.unprotected_set(key, value.clone());
+                }
             }
             if idx == LTYPE {
                 pattern = Some(items_from_json(&Value::Array(loaded.unprocessed))?);
@@ -389,7 +391,7 @@ impl TablesSection {
         self.ns_value(self.head_id(idx), "handle")
     }
 
-    pub(crate) fn append(&mut self, idx: usize, id: Id) -> Res<()> {
+    pub fn append(&mut self, idx: usize, id: Id) -> Res<()> {
         if idx == STYLE && self.ns_value(id, "name")? == json!("") {
             let shape_file = match self.ns_value(id, "flags")? {
                 Value::Null => return Err(PyErr::TypeError),

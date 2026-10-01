@@ -1111,3 +1111,77 @@ pub fn run(case: &Value) -> Value {
     };
     json!({"id": id, "value": value})
 }
+
+/// Geometry of an entity spec as consumed by `ezdxf.addons.geo.mapping`.
+pub enum GeoSource {
+    Point(Vec3),
+    Points(Vec<Vec3>),
+    Other(String),
+}
+
+/// Vertices `geo.mapping()` derives from an entity spec (POINT, LINE, LWPOLYLINE,
+/// POLYLINE, CIRCLE, ARC, ELLIPSE, SPLINE, SOLID, TRACE, 3DFACE); other types are
+/// returned as `Other(dxftype)`.
+pub fn geo_source(spec: &Value, distance: f64) -> Result<GeoSource, String> {
+    let e = parse_ent(spec)?;
+    Ok(match &e {
+        Ent::Point { location } => GeoSource::Point(*location),
+        Ent::Line { start, end } => GeoSource::Points(vec![*start, *end]),
+        Ent::Lw { .. } | Ent::Poly { .. } => {
+            let path = make_path(&e)?;
+            GeoSource::Points(path.flattening(distance, 4).map_err(pe)?)
+        }
+        Ent::Circle { center, radius, ext } => {
+            let r = radius.abs();
+            let mut pts = vec![];
+            if r > 0.0 {
+                let count = arc_segment_count(r, TAU, distance);
+                let ocs = Ocs::new(*ext);
+                pts = linspace(0.0, 360.0, count + 1)
+                    .into_iter()
+                    .map(|a| ocs.to_wcs(Vec3::from_deg_angle(a, r) + *center))
+                    .collect();
+            }
+            GeoSource::Points(pts)
+        }
+        Ent::Arc { center, radius, start, end, ext } => {
+            let ocs = Ocs::new(*ext);
+            let arc = Arc { center: (center.x, center.y), radius: *radius, start_angle: *start, end_angle: *end };
+            GeoSource::Points(
+                arc.flattening(distance).into_iter().map(|p| ocs.to_wcs(Vec3::from_xyz(p.0, p.1, center.z))).collect(),
+            )
+        }
+        Ent::Ellipse { .. } => GeoSource::Points(ellipse_geom(&e)?.flattening(distance, 8).map_err(ge)?),
+        Ent::Spline { degree, cps, knots, weights, tol } => {
+            GeoSource::Points(bspline_of(cps, *degree, knots, weights, *tol)?.flattening(distance, 4).map_err(ge)?)
+        }
+        Ent::Solid { vtx, ext, .. } => {
+            let mut v = solid_ocs_vertices(vtx);
+            if !v[0].isclose(v[v.len() - 1], 1e-9, 1e-12) {
+                v.push(v[0]);
+            }
+            let ocs = Ocs::new(*ext);
+            GeoSource::Points(v.into_iter().map(|p| ocs.to_wcs(p)).collect())
+        }
+        Ent::Face { vtx } => {
+            let g = |i: usize| vtx[i].unwrap_or_default();
+            let mut v = vec![g(0), g(1), g(2)];
+            if let Some(v3) = vtx[3] {
+                if v3 != g(2) {
+                    v.push(v3);
+                }
+            }
+            v.push(v[0]);
+            GeoSource::Points(v)
+        }
+        Ent::Insert(_) => GeoSource::Other("INSERT".into()),
+        Ent::Other(t) => GeoSource::Other(t.clone()),
+    })
+}
+
+/// `from_hatch_polyline_path(path, OCS(extrusion), elevation)` for (x, y, bulge) vertices.
+pub fn hatch_polyline_path(vertices: &[(f64, f64, f64)], closed: bool, extrusion: Vec3, elevation: f64) -> Result<Path, String> {
+    let mut p = Path::default();
+    add_2d_polyline(&mut p, vertices, closed, &Ocs::new(extrusion), elevation)?;
+    Ok(p)
+}

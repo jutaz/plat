@@ -1,0 +1,232 @@
+# Copyright (c) 2026, ezdxf contributors
+# License: MIT License
+"""Parity: MULTILEADER builders (test_713_mleader_builder) and
+`RenderEngine.add_mtext_content` (test_714_mleader_render_engine) vs Rust.
+
+Python `MultiLeaderMTextBuilder` / `MultiLeaderBlockBuilder` / `RenderEngine`
+are the oracle, the Rust side is `dxf-mleader/mleader_build_runner`. The
+MLEADERSTYLE "Standard" values and the text style table are read from a
+real `ezdxf.new()` document and passed to the runner as plain data.
+
+Ported: builder construction (MTEXT and BLOCK content), `set_content`
+(color, char height, alignment, text style, line ending escaping),
+`set_overall_scaling`, `set_connection_types`, `build()` for left
+connected, left aligned MTEXT (insert, rotation), and the MTEXT entity made
+by `RenderEngine.add_mtext_content` (attribs, ACI / RGB color, scaling).
+
+Not ported, evidence: `build()` for BLOCK content calls
+`BoundingBox` over `bbox.extents(block_layout)` and `build()` for MTEXT with
+non-left alignment or connection types other than 0, 1, 6, 7, 8 needs
+`text_size.estimate_mtext_extents`, i.e. the font metrics of the style's
+TTF (`mtext.dxf.style` -> `style.make_font`). Rust has no bbox of a block
+layout and no MTEXT width estimation, so the runner answers those cases
+with `Unsupported` and they are not part of the parity cases.
+`add_leader_line` / leader geometry (`_build_leader`) is not exercised by
+either upstream test and is not ported.
+"""
+
+from __future__ import annotations
+
+import pytest
+
+import ezdxf
+from ezdxf.entities import MultiLeader
+from ezdxf.math import Vec2, Vec3
+from ezdxf.render import mleader
+
+from ._bridge import assert_parity
+
+PKG = "dxf-mleader"
+BIN = "mleader_build_runner"
+
+_DOC = ezdxf.new()
+_STYLE = _DOC.mleader_styles.get("Standard")
+_TEXT_STYLES = [[s.dxf.handle, s.dxf.name] for s in _DOC.styles]
+
+_STYLE_KEYS = (
+    "char_height", "landing_gap_size", "default_text_content", "text_style_handle",
+    "text_color", "text_left_attachment_type", "text_right_attachment_type",
+    "text_top_attachment_type", "text_bottom_attachment_type", "scale",
+    "dogleg_length", "block_rotation", "block_color", "block_connection_type",
+    "block_record_handle",
+)
+
+
+def _style_dict() -> dict:
+    d = {k: _STYLE.dxf.get_default(k) for k in _STYLE_KEYS}
+    for k in ("char_height", "landing_gap_size", "scale", "dogleg_length", "block_rotation"):
+        d[k] = float(d[k])
+    d["block_scale_vector"] = [
+        float(_STYLE.dxf.get_default("block_scale_x")),
+        float(_STYLE.dxf.get_default("block_scale_y")),
+        float(_STYLE.dxf.get_default("block_scale_z")),
+    ]
+    return d
+
+
+def _vec(v) -> list:
+    return list(Vec3(v).xyz)
+
+
+def _make_ml() -> MultiLeader:
+    ml = MultiLeader.new(doc=_DOC)
+    ml.dxf.style_handle = _STYLE.dxf.handle
+    return ml
+
+
+def _dump(builder, ml, entity) -> dict:
+    c = ml.context
+    m = c.mtext
+    k = c.block
+    return {
+        "content_type": ml.dxf.content_type,
+        "scale": c.scale,
+        "char_height": c.char_height,
+        "landing_gap_size": c.landing_gap_size,
+        "base_point": _vec(c.base_point),
+        "left_attachment": c.left_attachment,
+        "right_attachment": c.right_attachment,
+        "top_attachment": c.top_attachment,
+        "bottom_attachment": c.bottom_attachment,
+        "leaders": len(c.leaders),
+        "dogleg_length": ml.dxf.dogleg_length,
+        "mtext": None if m is None else {
+            "default_content": m.default_content,
+            "style_handle": m.style_handle,
+            "color": m.color,
+            "alignment": m.alignment,
+            "insert": _vec(m.insert),
+            "text_direction": _vec(m.text_direction),
+            "extrusion": _vec(m.extrusion),
+            "rotation": m.rotation,
+            "width": m.width,
+        },
+        "block": None if k is None else {
+            "block_record_handle": k.block_record_handle,
+            "scale": _vec(k.scale),
+            "rotation": k.rotation,
+            "color": k.color,
+            "insert": _vec(k.insert),
+            "extrusion": _vec(k.extrusion),
+        },
+        "entity": entity,
+    }
+
+
+def _entity_attribs(e) -> dict:
+    out = {}
+    for key, value in e.dxfattribs().items():
+        if key in ("handle", "owner"):
+            continue
+        out[key] = _vec(value) if isinstance(value, Vec3) else value
+    out["text"] = e.text
+    return out
+
+
+def _rgb(c):
+    return tuple(c) if isinstance(c, list) else c
+
+
+def py_case(case: dict):
+    try:
+        ml = _make_ml()
+        cls = mleader.MultiLeaderMTextBuilder if case["kind"] == "mtext" else mleader.MultiLeaderBlockBuilder
+        builder = cls(ml)
+        entity = None
+        for op in case["ops"]:
+            kind = op["op"]
+            if kind == "set_content":
+                kwargs = dict(alignment=mleader.TextAlignment(op.get("alignment", 1)))
+                if op.get("color") is not None:
+                    kwargs["color"] = _rgb(op["color"])
+                if op.get("char_height"):
+                    kwargs["char_height"] = op["char_height"]
+                if op.get("style_name"):
+                    kwargs["style"] = op["style_name"]
+                builder.set_content(op["content"], **kwargs)
+            elif kind == "scaling":
+                builder.set_overall_scaling(op["value"])
+            elif kind == "connection_types":
+                builder.set_connection_types(
+                    left=mleader.HorizontalConnection(op["left"]),
+                    right=mleader.HorizontalConnection(op["right"]),
+                    top=mleader.VerticalConnection(op["top"]),
+                    bottom=mleader.VerticalConnection(op["bottom"]),
+                )
+            elif kind == "build":
+                builder.build(insert=Vec2(*op["insert"]), rotation=op.get("rotation", 0.0))
+            elif kind == "add_mtext_content":
+                engine = mleader.RenderEngine(ml, _DOC)
+                engine.add_mtext_content()
+                entity = _entity_attribs(engine.entities[0])
+        return _dump(builder, ml, entity)
+    except Exception as e:
+        return {"error": type(e).__name__}
+
+
+def _case(cid, ops, kind="mtext") -> dict:
+    return {"id": cid, "kind": kind, "style": _style_dict(), "text_styles": _TEXT_STYLES, "ops": ops}
+
+
+def _content(content="line1", **kw) -> dict:
+    return {"op": "set_content", "content": content, **kw}
+
+
+_BUILD0 = {"op": "build", "insert": [0.0, 0.0]}
+_RENDER = {"op": "add_mtext_content"}
+
+CASES = [
+    # test_713 TestMultiLeaderMTextBuilder.test_set_content
+    _case("mtext_set_content", [_content(), _BUILD0]),
+    # test_713 TestMultiLeaderBlockBuilder.test_set_content (construction only)
+    _case("block_builder_new", [], kind="block"),
+    _case("mtext_builder_new", []),
+    _case("mtext_default_build", [_BUILD0]),
+    _case("mtext_content_line_endings", [_content("a\nb\r\nc"), _BUILD0]),
+    _case("mtext_aci_color", [_content(color=1), _BUILD0]),
+    _case("mtext_bylayer_color", [_content(color=256), _BUILD0]),
+    _case("mtext_byblock_color", [_content(color=0), _BUILD0]),
+    _case("mtext_rgb_color", [_content(color=[10, 20, 30]), _BUILD0]),
+    _case("mtext_invalid_color", [_content(color=257)]),
+    _case("mtext_char_height", [_content(char_height=2.5), _BUILD0]),
+    _case("mtext_center_alignment_no_build", [_content(alignment=2)]),
+    _case("mtext_text_style", [_content(style_name="Standard"), _BUILD0]),
+    _case("mtext_unknown_text_style", [_content(style_name="NoSuchStyle")]),
+    _case("mtext_scaling_2", [_content(), {"op": "scaling", "value": 2.0}, _BUILD0]),
+    _case("mtext_scaling_half", [_content(), {"op": "scaling", "value": 0.5}, _BUILD0]),
+    _case("mtext_scaling_zero", [{"op": "scaling", "value": 0.0}]),
+    _case("mtext_scaling_negative", [{"op": "scaling", "value": -1.0}]),
+    _case("mtext_scaling_then_content", [{"op": "scaling", "value": 2.0}, _content(char_height=3.0), _BUILD0]),
+    _case("mtext_build_insert", [_content(), {"op": "build", "insert": [5.0, -3.0]}]),
+    _case("mtext_build_rotation_90", [_content(), {"op": "build", "insert": [5.0, 3.0], "rotation": 90.0}]),
+    _case("mtext_build_rotation_45", [_content(), {"op": "build", "insert": [1.0, 2.0], "rotation": 45.0}]),
+    *[
+        _case(
+            f"mtext_connection_{n}",
+            [
+                _content(),
+                {"op": "connection_types", "left": n, "right": -1, "top": 0, "bottom": 0},
+                _BUILD0,
+            ],
+        )
+        for n in (-1, 0, 1, 6, 7, 8)
+    ],
+    _case(
+        "mtext_connection_top_bottom",
+        [_content(), {"op": "connection_types", "left": -1, "right": 3, "top": 10, "bottom": 9}, _BUILD0],
+    ),
+    # test_714 TestRenderEngine.test_add_mtext_content
+    _case("render_add_mtext_content", [_content("line"), _BUILD0, _RENDER]),
+    _case("render_mtext_aci_color", [_content("x", color=3), _BUILD0, _RENDER]),
+    _case("render_mtext_rgb_color", [_content("x", color=[1, 2, 3]), _BUILD0, _RENDER]),
+    _case("render_mtext_scaled", [_content("x"), {"op": "scaling", "value": 2.0}, _BUILD0, _RENDER]),
+    _case("render_mtext_rotated", [_content("x"), {"op": "build", "insert": [2.0, 1.0], "rotation": 30.0}, _RENDER]),
+    _case("render_mtext_center_alignment", [_content("x", alignment=3), _RENDER]),
+    _case("render_mtext_char_height", [_content("x", char_height=1.5), _BUILD0, _RENDER]),
+    _case("render_block_content_no_mtext", [_RENDER], kind="block"),
+]
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c["id"] for c in CASES])
+def test_render_mleader_parity(case, tmp_path):
+    assert_parity([case], py_case, tmp_path, PKG, BIN)

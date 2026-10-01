@@ -4,8 +4,18 @@
 
 Covered: INSERT with ATTRIB, block layouts (`load_block_layout`,
 `load_block_layout_into`, LayoutError checks), anonymous blocks, POLYLINE
-with VERTEX sub-entities. Python is the oracle; the written text of the target
+with VERTEX sub-entities, a layer without table entry, XDATA (1005 handle
+mapping, unmappable -> "0", appid registration), reactors, extension
+dictionaries (DICTIONARYVAR, hard-owned XRECORD) and hard-owned XRECORD in an
+APP data section. Python is the oracle; the written text of the target
 document, a summary and the audit verdict are compared.
+
+NOT ported yet (the Rust factory has no builder for these entity types, so the
+source documents cannot be constructed; xref.rs returns `Unsupported` for them):
+MTEXT / ATTDEF with embedded MTEXT, polyface, XREF definition blocks,
+DIMENSION / LEADER / TOLERANCE, associative HATCH, IMAGE / WIPEOUT / UNDERLAY,
+MLINE / MULTILEADER entities, paperspace layouts and viewports, and the module
+functions `define`, `attach`, `embed`, `detach`, `write_block`.
 """
 
 from __future__ import annotations
@@ -52,6 +62,26 @@ def build(doc, ops):
         elif name == "polyline":
             pl = msp.add_polyline2d([(0, 0), (1, 0), (1, 1)])
             pl.vertices[0].dxf.linetype = args[0]
+        elif name == "point":
+            msp.add_point((0, 0), dxfattribs={"layer": args[0]})
+        elif name == "xdata_points":
+            p0 = msp.add_point((0, 0), dxfattribs={"layer": "Layer0"})
+            p1 = msp.add_point((0, 0), dxfattribs={"layer": "Layer0"})
+            p0.set_xdata("TEST_ID", [(1000, "some text"), (1005, p1.dxf.handle), (1005, "FEFE")])
+        elif name == "xdict_var":
+            p = msp.add_point((0, 0), dxfattribs={"layer": "Layer0"})
+            p.new_extension_dict().add_dictionary_var("Test0", "Content0")
+        elif name == "xrec_appdata":
+            line = msp.add_line((0, 0), (1, 0))
+            xrec = doc.objects.add_xrecord(line.dxf.handle)
+            line.set_app_data("EZDXF", [(360, xrec.dxf.handle)])
+        elif name == "xrec_xdict":
+            line = msp.add_line((0, 0), (1, 0))
+            line.new_extension_dict().add_xrecord("EZDXF").extend([(3, "Content")])
+        elif name == "reactor_points":
+            p0 = msp.add_point((0, 0), dxfattribs={"layer": "Layer0"})
+            p1 = msp.add_point((0, 0), dxfattribs={"layer": "Layer0"})
+            p0.set_reactors([p1.dxf.handle, "FEFE"])
         else:
             build_base(doc, [op])
 
@@ -165,6 +195,12 @@ def cases():
         out.append(make("polyline", [["layer", "Layer0", 1], ["ltype", "LType0", "x"], ["polyline", "LType0"]], [], policy, [["load_modelspace"]], audit=False))
         out.append(make("layout-error-msp", SOURCE_BLOCK, [], policy, [["load_block_layout_modelspace"]]))
         out.append(make("layout-error-none", SOURCE_BLOCK, [], policy, [["load_block_layout_none"]]))
+        out.append(make("layer-no-entry", [["point", "POINT"]], [], policy, [["load_modelspace"]]))
+        out.append(make("xdata", [["xdata_points"]], [], policy, [["load_modelspace"]]))
+        out.append(make("xdict-var", [["xdict_var"]], [], policy, [["load_modelspace"]]))
+        out.append(make("xrecord-appdata", [["xrec_appdata"]], [], policy, [["load_modelspace"]]))
+        out.append(make("xrecord-xdict", [["xrec_xdict"]], [], policy, [["load_modelspace"]]))
+        out.append(make("reactors", [["reactor_points"]], [], policy, [["load_modelspace"]]))
     return out
 
 

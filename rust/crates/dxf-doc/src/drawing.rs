@@ -529,11 +529,11 @@ impl Drawing {
         Ok(())
     }
 
-    fn layout_object(&self, pick: impl Fn(&Layout) -> bool) -> Option<Id> {
+    pub(crate) fn layout_object(&self, pick: impl Fn(&Layout) -> bool) -> Option<Id> {
         self.layouts.iter().map(|(_, l)| l).find(|l| pick(l)).map(|l| l.object)
     }
 
-    fn layout_point(&mut self, object: Id, key: &str) -> Res<PyVal> {
+    pub(crate) fn layout_point(&mut self, object: Id, key: &str) -> Res<PyVal> {
         let Value::Array(coords) = self.db().alive(object)?.entity.ns.attr(key).map_err(ns_err)? else {
             return Err(PyErr::Unsupported);
         };
@@ -541,7 +541,7 @@ impl Drawing {
         Ok(PyVal::Tuple(floats))
     }
 
-    fn active_layout_object(&mut self) -> Res<Id> {
+    pub(crate) fn active_layout_object(&mut self) -> Res<Id> {
         for (_, layout) in self.layouts.clone() {
             let name = self.db().alive(layout.block_record)?.entity.ns.attr("name").map_err(ns_err)?;
             if name.as_str().is_some_and(|n| n.to_lowercase() == "*paper_space") {

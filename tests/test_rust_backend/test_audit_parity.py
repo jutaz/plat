@@ -7,9 +7,8 @@ oracle) and the Rust `Auditor`. After every step the auditor's fixes and errors
 (`[code, message]`, messages contain entity handles) and the requested entity
 attributes are compared.
 
-Not ported: test_fix_invalid_leader (no LEADER creator in Rust) and
-test_remove_invalid_entities_from_blocks (needs a handle-less `DXFTagStorage`
-injected into an entity space). For the destroyed-layout cases only `errors`
+Everything in test_424 is ported (the handle-less `DXFTagStorage` is injected
+into the entity space via the `inject_tag_storage` op). For the destroyed-layout cases only `errors`
 and fixes are compared (a destroyed layout yields errors, no fixes).
 """
 
@@ -19,7 +18,7 @@ import pytest
 
 import ezdxf
 from ezdxf.audit import Auditor, BlockCycleDetector
-from ezdxf.entities import factory, Attrib
+from ezdxf.entities import factory, Attrib, DXFTagStorage
 
 from ._bridge import run_rust_runner
 
@@ -86,6 +85,9 @@ CASES = {
         {"op": "new_entity", "type": "ATTRIB", "as": "a", "nodoc": True, "dxfattribs": {"tag": "test"}},
         {"op": "add_entity", "layout": MSP, "ref": "a"}, {"op": "doc_audit"}, {"op": "len", "layout": MSP},
     ],
+    "tag_storage_in_block": [
+        {"op": "inject_tag_storage", "layout": MSP}, {"op": "doc_audit"}, {"op": "len", "layout": MSP},
+    ],
     "leader_invalid": [
         {"op": "new_entity", "type": "LEADER", "as": "l"},
         {"op": "add_entity", "layout": MSP, "ref": "l"},
@@ -142,6 +144,8 @@ class Oracle:
                 self.names[s["as"]] = Attrib.new(dxfattribs=s.get("dxfattribs"))
             else:
                 self.names[s["as"]] = factory.new(s["type"], dxfattribs=s.get("dxfattribs"), doc=doc)
+        elif op == "inject_tag_storage":
+            self.layout(s["layout"]).entity_space.add(DXFTagStorage())
         elif op == "add_entity":
             self.layout(s["layout"]).add_entity(self.names[s["ref"]])
         elif op == "bypass":
@@ -247,3 +251,92 @@ def test_block_cycle_detector_matches(tmp_path, data):
     want = {n: detector.has_cycle(n) for n in names}
     assert results["d"]["ok"][0]["result"] == {"ok": want}
     assert any(want.values()) == (data is DETECTOR)
+
+
+def _loaded_docs():
+    """Documents with broken groups / layouts / OBJECTS content, as DXF text."""
+    import io
+
+    def dump(doc):
+        out = io.StringIO()
+        doc.write(out)
+        return out.getvalue()
+
+    docs = {}
+    doc = ezdxf.new("R2000")
+    msp = doc.modelspace()
+    a, b = msp.add_line((0, 0), (1, 0)), msp.add_line((0, 1), (1, 1))
+    doc.groups.new("good").extend([a, b])
+    doc.groups.new("empty")
+    docs["groups_empty"] = dump(doc)
+
+    doc = ezdxf.new("R2000")
+    msp = doc.modelspace()
+    a = msp.add_line((0, 0), (1, 0))
+    paper = doc.layout("Layout1")
+    b = paper.add_line((0, 1), (1, 1))
+    c = msp.add_line((0, 2), (1, 2))
+    doc.groups.new("mixed").extend([a, c])
+    text = dump(doc)
+    docs["groups_mixed_layouts"] = text.replace(f"340\n{c.dxf.handle}\n", f"340\n{b.dxf.handle}\n")
+
+    doc = ezdxf.new("R2000")
+    msp = doc.modelspace()
+    a = msp.add_line((0, 0), (1, 0))
+    g = doc.groups.new("noreactor")
+    g.extend([a])
+    b = msp.add_line((0, 1), (1, 1))
+    g.extend([b])
+    text = dump(doc)
+    docs["groups_invalid_handle"] = text.replace(f"340\n{b.dxf.handle}\n", "340\nFFFF\n")
+
+    doc = ezdxf.new("R2000")
+    doc.layouts.new("Orphan")
+    doc.rootdict["ACAD_LAYOUT"].discard("Orphan")
+    docs["layout_orphan_entity"] = dump(doc)
+
+    doc = ezdxf.new("R2000")
+    d = doc.rootdict.dxf.handle
+    doc.rootdict["BROKEN"] = doc.objects.add_dictionary()
+    doc.rootdict.get("BROKEN").dxf.owner = "FFFF"
+    doc.rootdict["GHOST"] = doc.objects.new_entity("DICTIONARY", {})
+    doc.objects.new_entity("DICTIONARY", {"owner": d})
+    docs["objects_dictionaries"] = dump(doc)
+
+    doc = ezdxf.new("R2000")
+    doc.rootdict["ACAD_GROUP"]["bad"] = doc.objects.new_entity("DICTIONARY", {})
+    docs["objects_known_dict_type"] = dump(doc)
+
+    doc = ezdxf.new("R2000")
+    doc.rootdict["ACAD_GROUP"]["ghost"] = "FFFFF"
+    docs["dict_invalid_handle"] = dump(doc)
+    return docs
+
+
+@pytest.mark.parametrize("key", list(_loaded_docs()))
+def test_audit_loaded_documents_match(tmp_path, key):
+    import io
+
+    text = _loaded_docs()[key]
+    step = [{"op": "doc_audit"}]
+    case = {"id": key, "version": "R2000", "dxf": text, "steps": step}
+    results = run_rust_runner([case], tmp_path, "dxf-doc", "audit_runner")
+    assert "ok" in results[key], results[key]
+    oracle = Oracle("R2000")
+    oracle.doc = ezdxf.read(io.StringIO(text))
+    oracle.auditor = Auditor(oracle.doc)
+    want = expected_from(oracle, step)
+    compare(want, results[key]["ok"])
+
+
+def expected_from(oracle, steps):
+    out = []
+    for s in steps:
+        result = oracle.step(s)
+        out.append({
+            "result": {"ok": result},
+            "fixes": [[e.code, e.message] for e in oracle.auditor.fixes],
+            "errors": [[e.code, e.message] for e in oracle.auditor.errors],
+            "values": oracle.values(s),
+        })
+    return out

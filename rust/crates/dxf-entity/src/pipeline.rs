@@ -78,6 +78,8 @@ fn cast_loaded(item: &CompiledItem) -> Result<Value, String> {
 pub struct LoadResult {
     pub values: Map<String, Value>,
     pub unprocessed: Vec<Value>,
+    /// Python dict insertion order of `values`.
+    pub order: Vec<String>,
 }
 
 /// Mirrors `SubclassProcessor.fast_load_dxfattribs`: loads one subclass by
@@ -99,6 +101,7 @@ pub fn fast_load(
         return Ok(LoadResult {
             values: Map::new(),
             unprocessed: Vec::new(),
+            order: Vec::new(),
         });
     };
     let mut values = Map::new();
@@ -106,6 +109,7 @@ pub fn fast_load(
     // both handles (reset_handles) before any tag is processed.
     values.insert("handle".to_string(), Value::Null);
     values.insert("owner".to_string(), Value::Null);
+    let mut order = vec!["handle".to_string(), "owner".to_string()];
     let mut unprocessed = Vec::new();
     let mut processed: HashSet<String> = HashSet::new();
     // Ignore a leading (0, ...) or (100, ...) tag like the oracle.
@@ -133,13 +137,15 @@ pub fn fast_load(
         match name {
             Some(name) if !name.starts_with('*') => {
                 // Callback ("*...") names are skipped without storing.
-                values.insert(name, cast_loaded(item)?);
+                if values.insert(name.clone(), cast_loaded(item)?).is_none() {
+                    order.push(name);
+                }
             }
             Some(_) => {}
             None => unprocessed.push(item.to_json()),
         }
     }
-    Ok(LoadResult { values, unprocessed })
+    Ok(LoadResult { values, unprocessed, order })
 }
 
 /// Mirrors the `SubclassProcessor` R12 detection rule.

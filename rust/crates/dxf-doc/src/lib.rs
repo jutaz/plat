@@ -35,3 +35,7 @@ pub mod drawing_obj;
 pub mod issues;
 pub mod zipread;
 pub mod layer_ovr;
+pub mod copy_strategy;
+pub mod limits;
+pub mod replace;
+pub mod xclip;

@@ -4,6 +4,8 @@
 //!
 //! Usage: xref_runner <input.json> <output.json>
 
+use dxf_codec::tag::{DxfTag, TagValue};
+use dxf_codec::text::CompiledItem;
 use dxf_doc::drawing::Drawing;
 use dxf_doc::entitydb::{Id, Res};
 use dxf_doc::factories::{self, Args, Attribs};
@@ -164,10 +166,61 @@ fn build(doc: &mut Drawing, ops: &[Value]) -> Res<()> {
                 let attribs = vec![("material_handle".to_string(), PyVal::Str(handle))];
                 add_entity(doc, "add_line", Args { positional: pos, ..Args::default() }, attribs)?;
             }
+            "point" => {
+                add_point(doc, a(0).as_str())?;
+            }
+            "xdata_points" => {
+                let p0 = add_point(doc, Some("Layer0"))?;
+                let p1 = add_point(doc, Some("Layer0"))?;
+                let handle = doc.tables.db.handle_of(p1)?.expect("handle");
+                let tags = json!([["tag", 1000, "some text"], ["tag", 1005, handle], ["tag", 1005, "FEFE"]]);
+                dxf_doc::docops::set_xdata(doc, p0, "TEST_ID", &tags)?;
+            }
+            "xdict_var" => {
+                let p = add_point(doc, Some("Layer0"))?;
+                xref::add_xdict_entry(doc, p, "Test0", None, Some("Content0"))?;
+            }
+            "xrec_appdata" => {
+                let line = add_line_model(doc)?;
+                let xrec = xref::add_owned_xrecord(doc, line, Vec::new())?;
+                let handle = doc.tables.db.handle_of(xrec)?.expect("handle");
+                dxf_doc::docops::set_app_data(doc, line, "EZDXF", &json!([["tag", 360, handle]]))?;
+            }
+            "xrec_xdict" => {
+                let line = add_line_model(doc)?;
+                let tags = vec![CompiledItem::Tag(DxfTag::new(3, TagValue::Str("Content".to_string())))];
+                xref::add_xdict_entry(doc, line, "EZDXF", Some(tags), None)?;
+            }
+            "reactor_points" => {
+                let p0 = add_point(doc, Some("Layer0"))?;
+                let p1 = add_point(doc, Some("Layer0"))?;
+                let handle = doc.tables.db.handle_of(p1)?.expect("handle");
+                let reactors = &mut doc.tables.db.alive_mut(p0)?.entity.reactors;
+                reactors.insert(handle);
+                reactors.insert("FEFE".to_string());
+            }
             _ => panic!("unknown op {name}"),
         }
     }
     Ok(())
+}
+
+fn add_line_model(doc: &mut Drawing) -> Res<Id> {
+    let version = doc.version.clone();
+    let record = model(doc);
+    let pos = vec![PyVal::List(vec![PyVal::Int(0), PyVal::Int(0)]), PyVal::List(vec![PyVal::Int(1), PyVal::Int(0)])];
+    factories::add(&mut doc.tables.db, &version, record, "add_line", &Args { positional: pos, ..Args::default() }, &Vec::new())
+}
+
+fn add_point(doc: &mut Drawing, layer: Option<&str>) -> Res<Id> {
+    let version = doc.version.clone();
+    let record = model(doc);
+    let args = Args { positional: vec![PyVal::List(vec![PyVal::Int(0), PyVal::Int(0)])], ..Args::default() };
+    let attribs = match layer {
+        Some(l) => vec![("layer".to_string(), pv(l))],
+        None => Vec::new(),
+    };
+    factories::add(&mut doc.tables.db, &version, record, "add_point", &args, &attribs)
 }
 
 /// `linetypes.add("SQUARE", pattern="A,.25,-.1,[132,ltypeshp.shx,x=-.1,s=.1],-.1,1", ...)`.

@@ -87,6 +87,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "dxf-addons3"
+version = "0.1.0"
+dependencies = [
+ "dxf-codec",
+ "dxf-doc",
+ "dxf-entity",
+ "dxf-math",
+ "dxf-render",
+ "dxf-tools",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dxf-addons4"
+version = "0.1.0"
+dependencies = [
+ "dxf-backends",
+ "dxf-entity",
+ "dxf-math",
+ "dxf-path",
+ "dxf-render",
+ "dxf-tools",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dxf-addons5"
+version = "0.1.0"
+dependencies = [
+ "dxf-backends",
+ "dxf-codec",
+ "dxf-doc",
+ "dxf-fonts",
+ "dxf-math",
+ "dxf-path",
+ "dxf-shapes",
+ "dxf-tools",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dxf-backends"
 version = "0.1.0"
 dependencies = [
@@ -109,6 +153,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dxf-dimrender"
+version = "0.1.0"
+dependencies = [
+ "dxf-math",
+ "dxf-tools",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dxf-doc"
 version = "0.1.0"
 dependencies = [
@@ -119,6 +173,18 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "dxf-drawing"
+version = "0.1.0"
+dependencies = [
+ "dxf-addons",
+ "dxf-backends",
+ "dxf-math",
+ "dxf-shapes",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -170,6 +236,18 @@ version = "0.1.0"
 dependencies = [
  "dxf-codec",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dxf-mleader"
+version = "0.1.0"
+dependencies = [
+ "dxf-codec",
+ "dxf-doc",
+ "dxf-entity",
+ "dxf-math",
+ "dxf-tools",
  "serde_json",
 ]
 

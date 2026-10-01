@@ -83,6 +83,11 @@ fn run_step(st: &mut State, step: &Value) -> Res<Value> {
             let id = st.doc.tables.db.push(new_gfx(s(step, "type"), attribs)?);
             st.names.insert(s(step, "as").to_string(), id);
         }
+        "inject_tag_storage" => {
+            let record = record_of(st, s(step, "layout"))?;
+            let id = st.doc.tables.db.push(dxf_doc::entities::new_tag_storage(None)?);
+            st.doc.tables.db.records[record].extra.space.push(id);
+        }
         "add_entity" => {
             let record = record_of(st, s(step, "layout"))?;
             let id = entity(st, step)?;
@@ -168,7 +173,10 @@ fn run_step(st: &mut State, step: &Value) -> Res<Value> {
 }
 
 fn run_case(case: &Value) -> Res<Value> {
-    let doc = Drawing::new(s(case, "version"))?;
+    let doc = match case.get("dxf").and_then(Value::as_str) {
+        Some(text) => Drawing::load(text.as_bytes())?,
+        None => Drawing::new(s(case, "version"))?,
+    };
     let auditor = Auditor::new(&doc)?;
     let mut st = State { doc, auditor, names: HashMap::new() };
     let mut out = Vec::new();

@@ -1013,3 +1013,124 @@ pub fn normalize_mesh(mesh: &MeshBuilder) -> Result<MeshBuilder, Err> {
     }
     Ok(new_mesh)
 }
+
+// ---- entity-factory parts (render_mesh / render_polyface / render_3dfaces /
+// render_normals / from_polyface) as pure data; layouts cross as lists.
+
+pub const DXF_VALUE_ERROR: Err = "DXFValueError";
+pub const TYPE_ERROR: Err = "TypeError";
+
+/// Polyface/polymesh source for `MeshBuilder.from_polyface`.
+pub enum PolySource {
+    /// vertex locations, face records (signed 1-based indices, 0 = unused)
+    Polyface(Vec<Vec3>, Vec<Vec<i64>>),
+    /// m_count, n_count, vertex locations (row-major)
+    Polymesh(usize, usize, Vec<Vec3>),
+    Other,
+}
+
+impl MeshBuilder {
+    pub fn from_polyface(kind: Kind, precision: usize, src: &PolySource) -> Result<MeshBuilder, Err> {
+        let mut mesh = MeshBuilder::new(kind, precision);
+        match src {
+            PolySource::Other => return Err(TYPE_ERROR),
+            PolySource::Polyface(vertices, records) => {
+                for rec in records {
+                    let mut face = vec![];
+                    for &idx in rec.iter().filter(|&&i| i != 0) {
+                        face.push(*vertices.get((idx.unsigned_abs() - 1) as usize).ok_or(INDEX_ERROR)?);
+                    }
+                    mesh.add_face(&face);
+                }
+            }
+            PolySource::Polymesh(m_count, n_count, locs) => {
+                let at = |m: usize, n: usize| locs.get(m * n_count + n).copied().ok_or(INDEX_ERROR);
+                for m in 0..m_count.saturating_sub(1) {
+                    for n in 0..n_count.saturating_sub(1) {
+                        mesh.add_face(&[at(m, n)?, at(m, n + 1)?, at(m + 1, n + 1)?, at(m + 1, n)?]);
+                    }
+                }
+            }
+        }
+        Ok(mesh)
+    }
+
+    fn transformed(&self, matrix: Option<&Matrix44>, ucs: Option<&dxf_math::ucs::Ucs>) -> MeshBuilder {
+        let mut t = self.copy_plain();
+        if let Some(m) = matrix {
+            t.transform(m);
+        }
+        if let Some(u) = ucs {
+            t.transform(&u.matrix);
+        }
+        t
+    }
+
+    /// `render_mesh`: transformed vertices + faces of the MESH entity.
+    pub fn render_mesh(&self, matrix: Option<&Matrix44>, ucs: Option<&dxf_math::ucs::Ucs>) -> (Vec<Vec3>, Vec<Face>) {
+        let t = self.transformed(matrix, ucs);
+        (t.vertices, self.faces.clone())
+    }
+
+    /// `render_polyface` on an empty polyface: `(vertices, 1-based face records)`
+    /// after the `PolyfaceBuilder` merge (precision 6).
+    pub fn render_polyface(
+        &self,
+        matrix: Option<&Matrix44>,
+        ucs: Option<&dxf_math::ucs::Ucs>,
+    ) -> Result<(Vec<Vec3>, Vec<Vec<i64>>), Err> {
+        let t = self.transformed(matrix, ucs);
+        let mut vertices: Vec<Vec3> = vec![];
+        let mut index: HashMap<[u64; 3], usize> = HashMap::new();
+        let mut records = vec![];
+        for face in t.tessellation(4)? {
+            let mut rec = vec![];
+            for v in face.iter().take(4) {
+                let key = key_bits(round_vec(*v, 6));
+                let idx = *index.entry(key).or_insert_with(|| {
+                    vertices.push(*v);
+                    vertices.len() - 1
+                });
+                rec.push(idx as i64 + 1);
+            }
+            records.push(rec);
+        }
+        Ok((vertices, records))
+    }
+
+    /// `render_3dfaces`: 3DFACE corner points (3 points repeat the last one).
+    pub fn render_3dfaces(
+        &self,
+        matrix: Option<&Matrix44>,
+        ucs: Option<&dxf_math::ucs::Ucs>,
+    ) -> Result<Vec<Vec<Vec3>>, Err> {
+        let t = self.transformed(matrix, ucs);
+        let mut out = vec![];
+        for mut face in t.tessellation(4)? {
+            if face.len() != 3 && face.len() != 4 {
+                return Err(DXF_VALUE_ERROR);
+            }
+            if face.len() == 3 {
+                face.push(face[2]);
+            }
+            out.push(face);
+        }
+        Ok(out)
+    }
+
+    /// `render_normals`: LINE (start, end) pairs.
+    pub fn render_normals(&self, length: f64, relative: bool) -> Result<Vec<(Vec3, Vec3)>, Err> {
+        let mut out = vec![];
+        for face in self.faces_as_vertices()? {
+            let count = face.len();
+            if count < 3 {
+                continue;
+            }
+            let center = vsum(&face).div(count as f64);
+            let Ok(n) = safe_normal_vector(&face) else { continue };
+            let len = if relative { face[0].sub(center).magnitude() * length } else { length };
+            out.push((center, center.add(n.mul(len))));
+        }
+        Ok(out)
+    }
+}

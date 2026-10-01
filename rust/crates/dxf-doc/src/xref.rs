@@ -5,7 +5,7 @@
 //!
 //! Not ported: block layouts / BLOCK_RECORD / UCS entries, paperspace
 //! layouts, user defined dimension arrow blocks, entities carrying an
-//! extension dictionary or APP data, VISUALSTYLE / LAYOUT / GROUP objects,
+//! unresolved extension dictionary handles, VISUALSTYLE / LAYOUT / GROUP objects,
 //! classes, raster / wipeout variables, and sub-entity entities (INSERT,
 //! POLYLINE, ...). Those cases return `Unsupported` instead of guessing.
 
@@ -28,6 +28,8 @@ const MODEL: &str = "MODEL";
 const STYLE_HANDLE_CODE: i32 = 340;
 const XDATA_HANDLE_CODE: i32 = 1005;
 const XDATA_LAYER_CODE: i32 = 1003;
+const HARD_OWNER_CODES: std::ops::Range<i32> = 360..370;
+const TRANSLATABLE_POINTER_CODES: [std::ops::Range<i32>; 4] = [330..370, 390..400, 480..482, 1005..1006];
 const DEFAULT_LINETYPES: [&str; 3] = ["CONTINUOUS", "BYLAYER", "BYBLOCK"];
 const MATERIAL_SYSTEM: [&str; 3] = ["GLOBAL", "BYLAYER", "BYBLOCK"];
 const STANDARD: &str = "STANDARD";
@@ -106,6 +108,14 @@ fn handle_str(db: &EntityDb, id: Id) -> Res<String> {
     db.handle_of(id)?.ok_or(PyErr::AssertionError)
 }
 
+fn is_hard_owned(entity: &dxf_entity::entity::Entity) -> bool {
+    match entity.ns.attr("hard_owned") {
+        Ok(Value::Bool(b)) => b,
+        Ok(Value::Number(n)) => n.as_i64().is_some_and(|n| n != 0),
+        _ => false,
+    }
+}
+
 fn upper(name: &str) -> String {
     name.to_uppercase()
 }
@@ -173,6 +183,32 @@ pub fn collection_new(doc: &mut Drawing, dict_name: &str, dxftype: &str, name: &
     doc.tables.db.alive_mut(id)?.entity.reactors.insert(owner);
     dict_add(&mut doc.tables.db, dict, name, id)?;
     Ok(id)
+}
+
+/// `objects.add_xrecord(owner_handle)`: stored in the OBJECTS section only.
+pub fn add_owned_xrecord(doc: &mut Drawing, owner: Id, tags: Vec<CompiledItem>) -> Res<Id> {
+    let handle = handle_str(&doc.tables.db, owner)?;
+    let id = new_object(&mut doc.tables.db, &mut doc.objects, "XRECORD", &[("owner", json!(handle))])?;
+    doc.tables.db.alive_mut(id)?.extra.obj = Some(Obj::Xrecord(tags));
+    Ok(id)
+}
+
+/// `entity.new_extension_dict()` followed by `add_xrecord(name)` / `add_dictionary_var(name, value)`.
+pub fn add_xdict_entry(doc: &mut Drawing, entity: Id, name: &str, xrecord: Option<Vec<CompiledItem>>, var: Option<&str>) -> Res<()> {
+    if doc.tables.db.alive(entity)?.extra.xdict.is_none() {
+        layout_core::new_extension_dict(&mut doc.tables.db, &mut doc.objects, entity)?;
+    }
+    if let Some(tags) = xrecord {
+        let object = layout_core::xdict_add(&mut doc.tables.db, &mut doc.objects, entity, name, "xrecord")?;
+        doc.tables.db.alive_mut(object)?.extra.obj = Some(Obj::Xrecord(tags));
+    }
+    if let Some(value) = var {
+        let dict = doc.tables.db.alive(entity)?.extra.xdict.ok_or(PyErr::AttributeError)?;
+        let owner = handle_str(&doc.tables.db, dict)?;
+        let object = new_object(&mut doc.tables.db, &mut doc.objects, "DICTIONARYVAR", &[("owner", json!(owner)), ("value", json!(value))])?;
+        dict_add(&mut doc.tables.db, dict, name, object)?;
+    }
+    Ok(())
 }
 
 /// `MLineStyle.elements.append(offset)`: color 0, linetype BYLAYER.
@@ -253,7 +289,7 @@ impl Registry {
     fn register(&mut self, sdoc: &Drawing, id: Id) -> Res<()> {
         let db = &sdoc.tables.db;
         let record = db.alive(id)?;
-        if record.xdict.is_some() || record.extra.xdict.is_some() || !record.entity.appdata.is_empty() {
+        if record.xdict.is_some() {
             return unsupported();
         }
         for (appid, _) in &record.entity.xdata {
@@ -261,6 +297,22 @@ impl Registry {
             if !self.appids.contains(&appid) {
                 self.appids.push(appid);
             }
+        }
+        let owned: Vec<String> = record
+            .entity
+            .appdata
+            .iter()
+            .flat_map(|(_, tags)| tags.iter())
+            .filter_map(|item| match item {
+                CompiledItem::Tag(tag) if HARD_OWNER_CODES.contains(&tag.code) => match &tag.value {
+                    TagValue::Str(s) => Some(s.clone()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        for handle in owned {
+            self.add_handle(sdoc, Some(handle))?;
         }
         let dxftype = record.entity.dxftype.clone();
         if layout_core::is_graphic_entity(db, id) {
@@ -311,7 +363,7 @@ impl Registry {
                 }
                 Ok(())
             }
-            "STYLE" | "MATERIAL" => Ok(()),
+            "STYLE" | "MATERIAL" | "XRECORD" => Ok(()),
             "DIMSTYLE" => {
                 if let Some(name) = opt_str(db, id, "dimtxsty")?.filter(|n| !n.is_empty()) {
                     self.add_table_entry(sdoc, STYLE, &name)?;
@@ -381,10 +433,31 @@ fn copy_into(sdb: &EntityDb, tdb: &mut EntityDb, id: Id) -> Res<Id> {
 
 fn copy_unbound(sdb: &EntityDb, tdb: &mut EntityDb, id: Id) -> Res<Id> {
     let record = sdb.alive(id)?;
-    if record.xdict.is_some() || record.extra.xdict.is_some() || !record.extra.children.is_empty() {
+    if record.xdict.is_some() || !record.extra.children.is_empty() {
         return unsupported();
     }
+    let xdict = record.extra.xdict.filter(|&d| sdb.records[d].entity.alive);
+    let hard_entries: Vec<(String, String)> = match &record.extra.obj {
+        Some(Obj::Dict { entries, .. }) if is_hard_owned(&record.entity) => entries.clone(),
+        _ => Vec::new(),
+    };
     let mut copy = record.clone();
+    copy.extra.xdict = None;
+    if let Some(Obj::Dict { entries, .. }) = &mut copy.extra.obj {
+        if is_hard_owned(&record.entity) {
+            entries.clear();
+        }
+    }
+    if let Some(dict) = xdict {
+        copy.extra.xdict = Some(copy_unbound(sdb, tdb, dict)?);
+    }
+    for (key, handle) in hard_entries {
+        let Some(entry) = sdb.get(&handle).filter(|&e| sdb.records[e].entity.alive) else { continue };
+        if matches!(sdb.records[entry].extra.obj, Some(Obj::Storage { .. })) {
+            continue;
+        }
+        copy.extra.children.push((key, copy_unbound(sdb, tdb, entry)?));
+    }
     copy.entity.ns.unprotected_set("handle", Value::Null);
     copy.entity.ns.unprotected_set("owner", Value::Null);
     copy.entity.reactors.clear();
@@ -660,6 +733,7 @@ impl Transfer {
                 "MATERIAL" => self.add_collection_entry(tdoc, ACAD_MATERIAL, entry, &MATERIAL_SYSTEM)?,
                 "MLINESTYLE" => self.add_collection_entry(tdoc, ACAD_MLINESTYLE, entry, &[STANDARD])?,
                 "MLEADERSTYLE" => self.add_collection_entry(tdoc, ACAD_MLEADERSTYLE, entry, &[STANDARD])?,
+                "XRECORD" | "DICTIONARYVAR" | "DICTIONARY" | "ACDBPLACEHOLDER" => {}
                 _ => return unsupported(),
             }
         }
@@ -729,10 +803,32 @@ impl Transfer {
     }
 
     fn map_base(&self, sdoc: &Drawing, tdoc: &mut Drawing, src: Id, clone: Id) -> Res<()> {
-        let record = &mut tdoc.tables.db.records[clone];
-        if !record.entity.appdata.is_empty() {
-            return unsupported();
+        let new_owner = handle_str(&tdoc.tables.db, clone)?;
+        let mut owned: Vec<String> = Vec::new();
+        for (_, tags) in tdoc.tables.db.records[clone].entity.appdata.iter_mut() {
+            for item in tags.iter_mut() {
+                let CompiledItem::Tag(tag) = item else { continue };
+                let TagValue::Str(value) = &tag.value else { continue };
+                if !TRANSLATABLE_POINTER_CODES.iter().any(|r| r.contains(&tag.code)) {
+                    continue;
+                }
+                let handle = self.get_handle(value);
+                if HARD_OWNER_CODES.contains(&tag.code) {
+                    owned.push(handle.clone());
+                }
+                tag.value = TagValue::Str(handle);
+            }
         }
+        for handle in owned {
+            if let Some(object) = tdoc.tables.db.get(&handle) {
+                tdoc.tables.db.set_ns(object, "owner", json!(new_owner.clone()))?;
+            }
+        }
+        if let Some(dict) = tdoc.tables.db.records[clone].extra.xdict {
+            let src_dict = sdoc.tables.db.alive(src)?.extra.xdict.ok_or(PyErr::AssertionError)?;
+            self.map_base(sdoc, tdoc, src_dict, dict)?;
+        }
+        let record = &mut tdoc.tables.db.records[clone];
         for (_, tags) in record.entity.xdata.iter_mut() {
             for item in tags.iter_mut() {
                 let CompiledItem::Tag(tag) = item else { continue };
@@ -999,6 +1095,9 @@ impl Loader {
             copied_objects: Vec::new(),
         };
         transfer.copy_blocks(&registry, sdoc, tdoc)?;
+        for id in std::mem::take(&mut tdoc.tables.db.pending_objects) {
+            tdoc.objects.add_object(id);
+        }
         for (_, id) in &transfer.copied_objects {
             tdoc.objects.add_object(*id);
         }

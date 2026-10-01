@@ -411,7 +411,7 @@ impl EntityDb {
         self.map.get(handle).copied()
     }
 
-    fn set_item(&mut self, handle: String, id: Id) -> Res<()> {
+    pub fn set_item(&mut self, handle: String, id: Id) -> Res<()> {
         if !self.records[id].entity.alive {
             return Err(PyErr::AssertionError);
         }
@@ -540,7 +540,7 @@ impl EntityDb {
 
     /// `ExtensionDict.destroy`: a hard owner deletes its entries from the
     /// database, the dictionary itself stays in the database.
-    fn destroy_xdict(&mut self, dict: Id) {
+    pub(crate) fn destroy_xdict(&mut self, dict: Id) {
         if !self.records[dict].entity.alive {
             return;
         }

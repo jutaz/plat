@@ -43,6 +43,8 @@ pub fn default_excludes() -> HashSet<String> {
 pub struct Namespace {
     schema: Schema,
     values: Map<String, Value>,
+    /// Python dict insertion order of `values`.
+    order: Vec<String>,
 }
 
 impl Namespace {
@@ -51,17 +53,35 @@ impl Namespace {
         let mut values = Map::new();
         values.insert("handle".to_string(), Value::Null);
         values.insert("owner".to_string(), Value::Null);
-        Self { schema, values }
+        Self { schema, values, order: vec!["handle".to_string(), "owner".to_string()] }
+    }
+
+    /// Existing attributes in Python dict insertion order.
+    pub fn ordered_items(&self) -> Vec<(String, Value)> {
+        self.order.iter().filter_map(|k| self.values.get(k).map(|v| (k.clone(), v.clone()))).collect()
+    }
+
+    fn store(&mut self, key: &str, value: Value) {
+        if self.values.insert(key.to_string(), value).is_none() {
+            self.order.push(key.to_string());
+        }
+    }
+
+    fn drop_key(&mut self, key: &str) {
+        if self.values.remove(key).is_some() {
+            self.order.retain(|k| k != key);
+        }
     }
 
     /// Mirrors `unprotected_set`: stores without any checks (loading path).
     pub fn unprotected_set(&mut self, key: &str, value: Value) {
-        self.values.insert(key.to_string(), value);
+        self.store(key, value);
     }
 
     /// Clears all values (destroy path).
     pub fn clear(&mut self) {
         self.values.clear();
+        self.order.clear();
     }
 
     pub fn schema_clone(&self) -> Schema {
@@ -201,14 +221,14 @@ impl Namespace {
                 }
             }
         }
-        self.values.insert(key.to_string(), value);
+        self.store(key, value);
         Ok(())
     }
 
     /// Mirrors `__delattr__`.
     pub fn del(&mut self, key: &str) -> Result<(), NsError> {
         if self.hasattr(key) {
-            self.values.remove(key);
+            self.drop_key(key);
             Ok(())
         } else {
             Err(NsError::Attribute)
@@ -217,7 +237,7 @@ impl Namespace {
 
     /// Mirrors `discard`: silent removal.
     pub fn discard(&mut self, key: &str) {
-        self.values.remove(key);
+        self.drop_key(key);
     }
 
     /// Mirrors `update(values, exclude, ignore_errors)`.

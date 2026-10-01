@@ -3,7 +3,7 @@
 use dxf_math::Vec3;
 use dxf_math::Matrix44;
 use dxf_math::ucs::Ucs;
-use dxf_render::{forms, menger};
+use dxf_render::{forms, hatching, menger};
 use dxf_render::mesh::{self, Face, Kind, MeshBuilder};
 use serde_json::{json, Value};
 use std::fs;
@@ -339,6 +339,173 @@ fn run_inner(fn_: &str, a: &[Value]) -> R {
         })(),
         "connection_faces" => forms::connection_faces(&pvs(&a[0]), &pvs(&a[1]), b(&a[2]))
             .map(|fs| Value::Array(fs.iter().map(|f| jvs(f)).collect())),
+        name if name.starts_with("mesh_") => mesh_dispatch(name, a),
+        name if name.starts_with("hatch_") => hatch_dispatch(name, a),
+        other => panic!("unknown fn {other}"),
+    }
+}
+
+fn p2(v: &Value) -> dxf_math::vec2::Vec2 {
+    let a = v.as_array().expect("vec2");
+    dxf_math::vec2::Vec2::from_xy(f(&a[0]), f(&a[1]))
+}
+
+fn fs_of(v: &Value) -> Vec<f64> {
+    v.as_array().expect("floats").iter().map(f).collect()
+}
+
+fn j2(v: dxf_math::vec2::Vec2) -> Value {
+    json!([v.x, v.y])
+}
+
+fn baseline_of(v: &Value) -> Result<hatching::HatchBaseLine, &'static str> {
+    let a = v.as_array().expect("baseline");
+    hatching::HatchBaseLine::new(p2(&a[0]), p2(&a[1]), p2(&a[2]), &fs_of(&a[3]), f(&a[4])).map_err(|e| e.name())
+}
+
+fn jlines(ls: &[hatching::Line]) -> Value {
+    Value::Array(ls.iter().map(|l| json!([j2(l.start), j2(l.end), l.distance])).collect())
+}
+
+fn jsegs(ls: &[hatching::Seg]) -> Value {
+    Value::Array(ls.iter().map(|(s, e)| json!([j2(*s), j2(*e)])).collect())
+}
+
+fn jip(ip: &hatching::Intersection) -> Value {
+    json!([ip.kind as i32, if ip.kind == hatching::IntersectionType::None { Value::Null } else { j2(ip.p0) }])
+}
+
+fn hpath_of(v: &Value) -> hatching::HPath {
+    let a = v.as_array().expect("path");
+    let cmds = a[1]
+        .as_array()
+        .expect("cmds")
+        .iter()
+        .map(|c| {
+            let c = c.as_array().expect("cmd");
+            match c[0].as_str().unwrap() {
+                "move" => hatching::PathCmd::Move(pv(&c[1])),
+                "line" => hatching::PathCmd::Line(pv(&c[1])),
+                "c3" => hatching::PathCmd::Curve3 { end: pv(&c[1]), ctrl: pv(&c[2]) },
+                _ => hatching::PathCmd::Curve4 { end: pv(&c[1]), ctrl1: pv(&c[2]), ctrl2: pv(&c[3]) },
+            }
+        })
+        .collect();
+    hatching::HPath { start: pv(&a[0]), cmds }
+}
+
+fn hatch_dispatch(name: &str, a: &[Value]) -> R {
+    use hatching as h;
+    match name {
+        "hatch_baseline" => {
+            let b = baseline_of(&a[0])?;
+            Ok(json!([b.normal_distance, j2(b.direction)]))
+        }
+        "hatch_intersect_line" => {
+            let b = baseline_of(&a[0])?;
+            let hl = b.hatch_line(f(&a[1]));
+            let (pa, pb) = (p2(&a[2]), p2(&a[3]));
+            let (da, db) = match (opt_f(&a[4]), opt_f(&a[5])) {
+                (Some(x), Some(y)) => (x, y),
+                _ => (b.signed_distance(pa), b.signed_distance(pb)),
+            };
+            Ok(jip(&hl.intersect_line(pa, pb, da, db)))
+        }
+        "hatch_intersect_bezier" => {
+            let b = baseline_of(&a[0])?;
+            let cp: Vec<Vec3> = pvs(&a[2]);
+            let cp: [Vec3; 4] = [cp[0], cp[1], cp[2], cp[3]];
+            Ok(Value::Array(b.hatch_line(f(&a[1])).intersect_cubic_bezier_curve(&cp).iter().map(jip).collect()))
+        }
+        "hatch_polygons" => {
+            let b = baseline_of(&a[0])?;
+            let polys: Vec<Vec<_>> = a[1].as_array().unwrap().iter().map(|p| p.as_array().unwrap().iter().map(p2).collect()).collect();
+            Ok(jlines(&h::hatch_polygons(&b, &polys)))
+        }
+        "hatch_paths" => {
+            let b = baseline_of(&a[0])?;
+            let paths: Vec<_> = a[1].as_array().unwrap().iter().map(hpath_of).collect();
+            Ok(jlines(&h::hatch_paths(&b, &paths)))
+        }
+        "hatch_render" => {
+            let b = baseline_of(&a[0])?;
+            let r = b.pattern_renderer(f(&a[1]));
+            Ok(json!([r.pattern_length, jsegs(&r.render(p2(&a[2]), p2(&a[3])))]))
+        }
+        "hatch_render_full" => {
+            let b = baseline_of(&a[0])?;
+            let r = b.pattern_renderer(f(&a[1]));
+            let mut out = Vec::new();
+            r.render_full_pattern(f(&a[2]), &mut out);
+            Ok(jsegs(&out))
+        }
+        "hatch_render_o2o" => {
+            let b = baseline_of(&a[0])?;
+            let r = b.pattern_renderer(f(&a[1]));
+            let mut out = Vec::new();
+            r.render_offset_to_offset(f(&a[2]), f(&a[3]), f(&a[4]), &mut out);
+            Ok(jsegs(&out))
+        }
+        "hatch_entity" => {
+            // [pattern_lines, polyline vertices, elevation, extrusion]
+            let lines: Vec<h::PatternLine> = a[0]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|l| {
+                    let l = l.as_array().unwrap();
+                    h::PatternLine { angle: f(&l[0]), base_point: p2(&l[1]), offset: p2(&l[2]), dash_length_items: fs_of(&l[3]) }
+                })
+                .collect();
+            let verts: Vec<Vec3> = a[1].as_array().unwrap().iter().map(|p| { let p = p2(p); Vec3::from_xyz(p.x, p.y, 0.0) }).collect();
+            let mut cmds: Vec<h::PathCmd> = verts.iter().skip(1).map(|p| h::PathCmd::Line(*p)).collect();
+            if !verts.is_empty() && !h::isclose3_pub(verts[0], *verts.last().unwrap()) {
+                cmds.push(h::PathCmd::Line(verts[0]));
+            }
+            let path = h::HPath { start: verts[0], cmds };
+            let bl = h::pattern_baselines(&lines, h::MIN_HATCH_LINE_DISTANCE, dxf_math::vec2::Vec2::new()).map_err(|e| e.name())?;
+            let ocs = dxf_math::ocs::Ocs::new(pv(&a[3]));
+            let out = h::hatch_entity_lines(&bl, &[path], &ocs, f(&a[2]));
+            Ok(Value::Array(out.iter().map(|(s, e)| json!([jv(s), jv(e)])).collect()))
+        }
+        other => panic!("unknown fn {other}"),
+    }
+}
+
+fn mesh_dispatch(name: &str, a: &[Value]) -> R {
+    if name == "mesh_from_polyface" {
+        // [kind, precision, source]
+        let src = &a[2];
+        let source = match src[0].as_str().unwrap() {
+            "polyface" => mesh::PolySource::Polyface(
+                pvs(&src[1]),
+                src[2].as_array().unwrap().iter().map(|r| r.as_array().unwrap().iter().map(i).collect()).collect(),
+            ),
+            "polymesh" => mesh::PolySource::Polymesh(i(&src[1]) as usize, i(&src[2]) as usize, pvs(&src[3])),
+            _ => mesh::PolySource::Other,
+        };
+        return mesh::MeshBuilder::from_polyface(kind_of(a[0].as_str().unwrap()), i(&a[1]) as usize, &source)
+            .map(|m| mesh_json(&m));
+    }
+    // [vertices, faces, matrix|null, ucs|null, ...]
+    let m = MeshBuilder::from_parts(pvs(&a[0]), faces_of(&a[1]));
+    let mat = if a[2].is_null() { None } else { Some(matrix(&a[2])) };
+    let ucs = if a[3].is_null() { None } else { Some(pframe(&a[3])) };
+    match name {
+        "mesh_render_mesh" => {
+            let (v, f) = m.render_mesh(mat.as_ref(), ucs.as_ref());
+            Ok(json!({"vertices": jvs(&v), "faces": f}))
+        }
+        "mesh_render_polyface" => {
+            let (v, f) = m.render_polyface(mat.as_ref(), ucs.as_ref())?;
+            Ok(json!({"vertices": jvs(&v), "faces": f}))
+        }
+        "mesh_render_3dfaces" => m
+            .render_3dfaces(mat.as_ref(), ucs.as_ref())
+            .map(|fs| Value::Array(fs.iter().map(|f| jvs(f)).collect())),
+        "mesh_render_normals" => m
+            .render_normals(f(&a[4]), b(&a[5]))
+            .map(|ls| Value::Array(ls.iter().map(|(s, e)| json!([jv(s), jv(e)])).collect())),
         other => panic!("unknown fn {other}"),
     }
 }

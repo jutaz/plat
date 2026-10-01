@@ -97,7 +97,7 @@ fn is_const(db: &EntityDb, attdef: Id) -> Res<bool> {
     Ok(flags.as_i64().ok_or(PyErr::Unsupported)? & ATTRIB_CONST != 0)
 }
 
-fn block_name(db: &EntityDb, insert: Id) -> Res<PyVal> {
+pub(crate) fn block_name(db: &EntityDb, insert: Id) -> Res<PyVal> {
     match db.alive(insert)?.entity.ns.attr("name").map_err(ns_err)? {
         Value::String(name) => Ok(PyVal::Str(name)),
         Value::Null => Ok(PyVal::None),
@@ -201,7 +201,7 @@ pub fn add_auto_blockref(
     factories::add(db, &version, layout, "add_blockref", &args, attribs)
 }
 
-fn json_vec(value: &Value) -> Res<Vec3> {
+pub(crate) fn json_vec(value: &Value) -> Res<Vec3> {
     let items = value.as_array().ok_or(PyErr::Unsupported)?;
     let at = |i: usize| items.get(i).and_then(Value::as_f64).unwrap_or(0.0);
     Ok(Vec3::from_xyz(at(0), at(1), at(2)))
@@ -212,7 +212,7 @@ fn xyz(v: Vec3) -> Value {
 }
 
 /// `Insert.matrix44`.
-fn insert_matrix(db: &EntityDb, insert: Id, base_point: Vec3) -> Res<Matrix44> {
+pub(crate) fn insert_matrix(db: &EntityDb, insert: Id, base_point: Vec3) -> Res<Matrix44> {
     let ns = &db.alive(insert)?.entity.ns;
     let num = |key: &str, default: f64| ns.get(key, json!(default)).map_err(ns_err)?.as_f64().ok_or(PyErr::Unsupported);
     let (sx, sy, sz) = (num("xscale", 1.0)?, num("yscale", 1.0)?, num("zscale", 1.0)?);
