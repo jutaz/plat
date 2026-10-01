@@ -10,6 +10,8 @@ pub mod index;
 pub mod mtext;
 pub mod texthelp;
 pub mod bridge;
+pub mod render_small;
+pub mod pure_tools;
 
 /// Bridge error names matching Python exception type names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

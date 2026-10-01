@@ -9,6 +9,8 @@ use serde_json::Value;
 pub mod legacy;
 pub mod difftags;
 pub mod misc_tools;
+pub mod render_small;
+pub mod pure_tools;
 
 pub fn run(c: &Value) -> Value {
     let fn_ = c["fn"].as_str().expect("fn");
@@ -16,6 +18,8 @@ pub fn run(c: &Value) -> Value {
     let lanes: &[fn(&str, &[Value]) -> Option<Value>] = &[
         difftags::dispatch,
         misc_tools::dispatch,
+        render_small::dispatch,
+        pure_tools::dispatch,
     ];
     for lane in lanes {
         if let Some(v) = lane(fn_, a) {
