@@ -11,3 +11,4 @@ pub mod extents;
 pub mod explode;
 pub mod copy;
 pub mod factory;
+pub mod proxygraphic;

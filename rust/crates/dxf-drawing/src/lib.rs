@@ -5,3 +5,5 @@ pub mod gfxproxy;
 pub mod pagelayout;
 pub mod recorder;
 pub mod viewports;
+pub mod frontend;
+pub mod context;
