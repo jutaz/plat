@@ -1431,6 +1431,62 @@ fn run(case: &Value) -> Value {
             }),
         ),
         "arc" => run_arc(a),
+        "rtree" => geo((|| {
+            // Args: [points, max_node_size, query, arg]. Coordinates cross
+            // the bridge (never identity); 2D points pad z=0 like the
+            // oracle BoundingBox.
+            use dxf_math::rtree::{box_split, Node, RTree};
+            fn shape(n: &Node) -> Value {
+                match n {
+                    Node::Leaf(l) => json!(l.points.len()),
+                    Node::Inner(i) => {
+                        Value::Array(i.children.iter().map(shape).collect())
+                    }
+                }
+            }
+            let mns = a[1].as_i64().expect("max_node_size") as usize;
+            let query = a[2].as_str().expect("query");
+            if query == "box_split" {
+                // Shape of the split over the raw input order.
+                return Ok(Value::Array(
+                    box_split(vecs(&a[0]), mns).iter().map(shape).collect(),
+                ));
+            }
+            let t = RTree::new(vecs(&a[0]), mns)?;
+            Ok(match query {
+                "len" => json!(t.len()),
+                "iter" => Value::Array(t.iter_points().into_iter().map(v3j).collect()),
+                "contains" => json!(t.contains(vec3(&a[3]))),
+                "nearest" => {
+                    let (p, d) = t.nearest_neighbor(vec3(&a[3]));
+                    json!([v3j(p), d])
+                }
+                "sphere" => Value::Array(
+                    t.points_in_sphere(vec3(&a[3][0]), num(&a[3][1]))
+                        .into_iter().map(v3j).collect(),
+                ),
+                "bbox" => {
+                    let lo = vec3(&a[3][0]);
+                    let hi = vec3(&a[3][1]);
+                    let b = dxf_math::bbox::BBox::new(
+                        3, &[[lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]],
+                    );
+                    Value::Array(t.points_in_bbox(&b).into_iter().map(v3j).collect())
+                }
+                "avg_leaf_size" => json!(t.avg_leaf_size(1.0)),
+                "avg_envelope_radius" => json!(t.avg_spherical_envelope_radius(1.0)),
+                "avg_nn" => json!(t.avg_nn_distance(1.0)),
+                "collect_leafs" => {
+                    let mut leafs = vec![];
+                    t.root().collect_leafs(&mut leafs);
+                    let mut sizes: Vec<usize> =
+                        leafs.iter().map(|l| l.points.len()).collect();
+                    sizes.sort_unstable();
+                    json!(sizes)
+                }
+                q => panic!("rtree query {q}"),
+            })
+        })()),
         "offset_vertices_2d" => geo(cc::offset_vertices_2d(&points(&a[0]), num(&a[1]), flag(a.get(2), false)).map(pts)),
         other => panic!("unknown fn {other}"),
     }

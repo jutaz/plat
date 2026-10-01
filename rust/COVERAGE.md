@@ -183,6 +183,9 @@ Not shown to be non-portable; it is queued behind the API.
   covers 651 (`ConstructionPolyline`), 652 (`ApproxParamT` over the ported
   Bezier/BSpline samplers, incl. the non-normalized 652 twin) and 653
   (2D/3D polyline intersections, order-insensitive compare);
+  `test_rtree_parity` covers 654 (`RTree` build/queries/`box_split`/
+  leaf stats exactly; the three `avg_*` statistics at rel_tol=1e-9
+  since the oracle uses exact rational `statistics` arithmetic);
   `test_greiner_hormann_parity` covers 619 (line_intersection unit cases,
   union/intersection/difference incl. the DATA_1094 regression, set-wise
   polygon compare);
