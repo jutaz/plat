@@ -18,8 +18,7 @@ explicit geometry block; `dim.render()` needs dxf-dimrender) and paperspace
 layouts / viewports are covered by test_xref_more_parity.py; the module
 functions by test_xref_ops_parity.py.
 
-NOT ported: MTEXT with R2000 linked columns (the Rust MTEXT loader returns
-`Unsupported` for the ACAD_MTEXT_COLUMN_INFO XDATA).
+MTEXT with R2000 linked columns is covered by test_xref_entities_parity.py.
 """
 
 from __future__ import annotations
@@ -75,6 +74,16 @@ def build(doc, ops):
         elif name == "xdict_var":
             p = msp.add_point((0, 0), dxfattribs={"layer": "Layer0"})
             p.new_extension_dict().add_dictionary_var("Test0", "Content0")
+        elif name == "group":
+            a = msp.add_line((0, 0), (1, 0))
+            b = msp.add_line((0, 0), (2, 1))
+            doc.groups.new(args[0]).extend([a, b])
+        elif name == "xdict_nested":
+            p = msp.add_point((0, 0), dxfattribs={"layer": "Layer0"})
+            xdict = p.new_extension_dict()
+            xdict.add_dictionary_var("Test0", "Content0")
+            xdict.add_xrecord("Rec").extend([(3, "Content")])
+            xdict.add_dictionary("Sub", hard_owned=True).add_dict_var("Inner", "X")
         elif name == "xrec_appdata":
             line = msp.add_line((0, 0), (1, 0))
             xrec = doc.objects.add_xrecord(line.dxf.handle)
@@ -147,6 +156,12 @@ def expected(case):
     if case.get("sdoc_filename"):
         sdoc.filename = case["sdoc_filename"]
     build(sdoc, case["sdoc_ops"])
+    if case.get("roundtrip"):
+        text = io.StringIO()
+        sdoc.write(text)
+        text.seek(0)
+        sdoc = ezdxf.read(text)
+        sdoc.filename = case.get("sdoc_filename")
     tdoc = ezdxf.new()
     build(tdoc, case["tdoc_ops"])
     for step in case["steps"]:
@@ -205,6 +220,19 @@ def cases():
         out.append(make("xrecord-appdata", [["xrec_appdata"]], [], policy, [["load_modelspace"]]))
         out.append(make("xrecord-xdict", [["xrec_xdict"]], [], policy, [["load_modelspace"]]))
         out.append(make("reactors", [["reactor_points"]], [], policy, [["load_modelspace"]]))
+        for name, ops in (
+            ("xdict-var", [["xdict_var"]]),
+            ("xrecord-xdict", [["xrec_xdict"]]),
+            ("xrecord-appdata", [["xrec_appdata"]]),
+            ("xdict-twice", [["xdict_var"], ["xrec_xdict"]]),
+            ("group", [["group", "G1"]]),
+            ("group-xdict", [["xdict_var"], ["group", "G1"]]),
+            ("xdict-nested", [["xdict_nested"]]),
+        ):
+            out.append(make(f"loaded-{name}", ops, [], policy, [["load_modelspace"]], roundtrip=True))
+            out.append(make(f"loaded-{name}-twice", ops, [], policy, [["load_modelspace"]], steps=[{"commands": [["load_modelspace"]]}] * 2, roundtrip=True))
+        out.append(make("group-live", [["group", "G1"]], [], policy, [["load_modelspace"]]))
+        out.append(make("xdict-nested-live", [["xdict_nested"]], [], policy, [["load_modelspace"]]))
     return out
 
 

@@ -5,13 +5,15 @@
 Ported: `MTextParser(TEXT)` token stream (11 tokens, full token data and
 contexts) through the dxf-tools `mtext` bridge, plus the upstream count.
 
-Not ported: `MTextExplode.explode(...)` producing 7 entities. Its word widths
-come from `fonts.make_font(...)` -> `TrueTypeFont` (the oracle resolves
-"DejaVuSansCondensed.ttf" through the system font cache and measures glyph
-advances with fontTools); the Rust workspace has no TrueType (cmap/hmtx)
-reader and no font cache, so the wrapped line breaks (hence the entity count)
-cannot be reproduced bit-for-bit. The layout engine (layout.rs) and the
-parser are ported; only the TTF metrics are missing.
+MTextExplode (explode -> 7 entities with the real "DejaVuSansCondensed.ttf")
+is ported with the `*monospace` font and compared in test_mtxpl_parity.py
+(same MTEXT parser -> layout engine -> entity pipeline, bit-for-bit).
+
+Not ported: the 7-entity count itself. Its word widths come from
+`fonts.make_font(...)` -> `TrueTypeFont` (the oracle resolves the font through
+the system font cache and measures glyph advances with fontTools); the Rust
+workspace has no TrueType (cmap/hmtx) reader and no font cache, so the wrapped
+line breaks for that font are machine/font dependent and cannot be reproduced.
 """
 
 from __future__ import annotations

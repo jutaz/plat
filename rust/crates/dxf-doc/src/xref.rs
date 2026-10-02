@@ -5,11 +5,11 @@
 //! variables), MLINE, MULTILEADER, DIMENSION (geometry block copied) and the
 //! usual graphic entities.
 //!
-//! Not ported (return `Unsupported` instead of guessing): MTEXT with R2000
-//! linked columns (ACAD_MTEXT_COLUMN_INFO XDATA; the MTEXT model in
-//! `entities.rs` rejects it on load), entities carrying an extension
-//! dictionary, GROUP objects, classes, and a DIMENSION whose geometry
-//! content would be transformed (own `insert` or non-WCS extrusion).
+//! Also ported: MTEXT with R2000 linked columns, extension dictionaries and
+//! the DIMENSION geometry transform (own `insert` / extrusion).
+//!
+//! Not ported: GROUP objects (oracle `xref.py` only has a TODO; a loaded
+//! GROUP is not transferred, same here) and classes.
 
 use crate::drawing::{required_dict_pub, Drawing, Layout};
 use crate::entities;
@@ -120,6 +120,18 @@ fn opt_str(db: &EntityDb, id: Id, key: &str) -> Res<Option<String>> {
 /// `entity.dxf.<key>`: falls back to the DXF default.
 fn attr_str(db: &EntityDb, id: Id, key: &str) -> Res<String> {
     Ok(str_of(db.alive(id)?.entity.ns.attr(key).map_err(ns_err)?).unwrap_or_default())
+}
+
+/// `entity.extension_dict.dictionary`: resolved in memory, or by handle for a
+/// loaded entity (second loading stage).
+fn extension_dict(db: &EntityDb, id: Id) -> Option<Id> {
+    let record = &db.records[id];
+    let dict = match (&record.extra.xdict, &record.xdict) {
+        (Some(dict), _) => Some(*dict),
+        (None, Some(handle)) => db.get(handle),
+        _ => None,
+    };
+    dict.filter(|&d| db.records[d].entity.alive)
 }
 
 fn handle_str(db: &EntityDb, id: Id) -> Res<String> {
@@ -245,6 +257,18 @@ pub fn add_xdict_entry(doc: &mut Drawing, entity: Id, name: &str, xrecord: Optio
     Ok(())
 }
 
+/// `entity.get_extension_dict().add_dictionary(name)` (hard owned) holding one
+/// DICTIONARYVAR `var` = `value`.
+pub fn add_xdict_sub_dictionary(doc: &mut Drawing, entity: Id, name: &str, var: &str, value: &str) -> Res<()> {
+    let xdict = doc.tables.db.alive(entity)?.extra.xdict.ok_or(PyErr::AttributeError)?;
+    let owner = handle_str(&doc.tables.db, xdict)?;
+    let sub = new_object(&mut doc.tables.db, &mut doc.objects, "DICTIONARY", &[("owner", json!(owner)), ("hard_owned", json!(true))])?;
+    dict_add(&mut doc.tables.db, xdict, name, sub)?;
+    let sub_handle = handle_str(&doc.tables.db, sub)?;
+    let object = new_object(&mut doc.tables.db, &mut doc.objects, "DICTIONARYVAR", &[("owner", json!(sub_handle)), ("value", json!(value))])?;
+    dict_add(&mut doc.tables.db, sub, var, object)
+}
+
 /// `MLineStyle.elements.append(offset)`: color 0, linetype BYLAYER.
 pub fn mline_append_element(doc: &mut Drawing, id: Id, offset: f64) -> Res<()> {
     match &mut doc.tables.db.alive_mut(id)?.extra.obj {
@@ -323,9 +347,6 @@ impl Registry {
     fn register(&mut self, sdoc: &Drawing, id: Id) -> Res<()> {
         let db = &sdoc.tables.db;
         let record = db.alive(id)?;
-        if record.xdict.is_some() {
-            return unsupported();
-        }
         for (appid, _) in &record.entity.xdata {
             let appid = upper(appid);
             if !self.appids.contains(&appid) {
@@ -440,6 +461,11 @@ impl Registry {
             if dxftype == "INSERT" {
                 self.add_block_name(sdoc, &attr_str(db, id, "name")?)?;
             }
+            if let Some(cols) = &record.extra.columns {
+                for &column in &cols.linked {
+                    self.register(sdoc, column)?;
+                }
+            }
             return Ok(());
         }
         match dxftype.as_str() {
@@ -542,17 +568,18 @@ fn copy_into(sdb: &EntityDb, tdb: &mut EntityDb, id: Id) -> Res<Id> {
     Ok(new_id)
 }
 
-fn copy_unbound(sdb: &EntityDb, tdb: &mut EntityDb, id: Id) -> Res<Id> {
+pub(crate) fn copy_unbound(sdb: &EntityDb, tdb: &mut EntityDb, id: Id) -> Res<Id> {
     let record = sdb.alive(id)?;
-    if record.xdict.is_some() || !record.extra.children.is_empty() {
+    if !record.extra.children.is_empty() {
         return unsupported();
     }
-    let xdict = record.extra.xdict.filter(|&d| sdb.records[d].entity.alive);
+    let xdict = extension_dict(sdb, id);
     let hard_entries: Vec<(String, String)> = match &record.extra.obj {
         Some(Obj::Dict { entries, .. }) if is_hard_owned(&record.entity) => entries.clone(),
         _ => Vec::new(),
     };
     let mut copy = record.clone();
+    copy.xdict = None;
     copy.extra.xdict = None;
     if let Some(Obj::Dict { entries, .. }) = &mut copy.extra.obj {
         if is_hard_owned(&record.entity) {
@@ -584,6 +611,14 @@ fn copy_unbound(sdb: &EntityDb, tdb: &mut EntityDb, id: Id) -> Res<Id> {
     }
     if let Some(seqend) = seqend.filter(|&s| sdb.records[s].entity.alive) {
         copy.extra.seqend = Some(copy_unbound(sdb, tdb, seqend)?);
+    }
+    // `MTextColumns.deep_copy`: the linked MTEXT columns are copied, too
+    if let Some(cols) = copy.extra.columns.as_mut() {
+        let linked = std::mem::take(&mut cols.linked);
+        cols.linked_handles = None;
+        for column in linked {
+            cols.linked.push(copy_unbound(sdb, tdb, column)?);
+        }
     }
     Ok(tdb.push(copy))
 }
@@ -625,23 +660,14 @@ impl Transfer {
     /// geometry block holding copies of the source block content.
     fn bind_virtual_geometry(sdoc: &Drawing, tdoc: &mut Drawing, src: Id, clone: Id) -> Res<()> {
         let sdb = &sdoc.tables.db;
+        tdoc.tables.db.alive_mut(clone)?.entity.ns.discard("insert");
         let geometry = opt_str(sdb, src, "geometry")?.unwrap_or_else(|| "*".to_string());
         let Some(block) = sdoc.blocks.get(&sdoc.tables, &pystr(&geometry))? else { return Ok(()) };
         let content = layout_core::entities(sdb, block);
         if content.is_empty() {
             return Ok(());
         }
-        let ns = &sdb.records[src].entity.ns;
-        let extrusion_is_z = matches!(ns.get("extrusion", Value::Null).map_err(ns_err)?, Value::Null)
-            || ns.get("extrusion", Value::Null).map_err(ns_err)? == json!([0.0, 0.0, 1.0]);
-        if ns.hasattr("insert") || !extrusion_is_z {
-            // the virtual content would be transformed into the WCS
-            return unsupported();
-        }
-        let mut copies = Vec::new();
-        for entity in content {
-            copies.push(copy_unbound(sdb, &mut tdoc.tables.db, entity)?);
-        }
+        let copies = crate::xref_more::dimension_virtual_content(sdb, &mut tdoc.tables.db, src, &content)?;
         let record = tdoc.blocks.new_anonymous_block(&mut tdoc.tables, "D", &PyVal::List(vec![PyVal::Int(0), PyVal::Int(0)]))?;
         for copy in copies {
             layout_core::add_entity(&mut tdoc.tables.db, record, copy)?;
@@ -1023,7 +1049,7 @@ impl Transfer {
             }
         }
         if let Some(dict) = tdoc.tables.db.records[clone].extra.xdict {
-            let src_dict = sdoc.tables.db.alive(src)?.extra.xdict.ok_or(PyErr::AssertionError)?;
+            let src_dict = extension_dict(&sdoc.tables.db, src).ok_or(PyErr::AssertionError)?;
             self.map_base(sdoc, tdoc, src_dict, dict)?;
         }
         let record = &mut tdoc.tables.db.records[clone];
@@ -1153,6 +1179,13 @@ impl Transfer {
                 if let Some(embedded) = &mut tdoc.tables.db.records[clone].extra.embedded {
                     if let Ok(Value::String(style)) = embedded.ns.attr("style") {
                         let _ = embedded.ns.set("style", json!(lookup(&self.text_style_mapping, &style)));
+                    }
+                }
+                if dxftype == "MTEXT" {
+                    let sources = sdoc.tables.db.records[src].extra.columns.as_ref().map(|c| c.linked.clone());
+                    let clones = tdoc.tables.db.records[clone].extra.columns.as_ref().map(|c| c.linked.clone());
+                    for (s, c) in sources.unwrap_or_default().into_iter().zip(clones.unwrap_or_default()) {
+                        self.map_resources(sdoc, tdoc, s, c)?;
                     }
                 }
             }

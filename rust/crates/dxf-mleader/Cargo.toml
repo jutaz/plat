@@ -11,3 +11,4 @@ dxf-entity = { path = "../dxf-entity" }
 dxf-fonts = { path = "../dxf-fonts" }
 dxf-math = { path = "../dxf-math" }
 dxf-tools = { path = "../dxf-tools" }
+dxf-textlayout = { path = "../dxf-textlayout" }

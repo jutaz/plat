@@ -600,6 +600,11 @@ fn query_op(docs: &mut Docs, s: &Value, op: &str) -> Res<Value> {
             let out = query::select_by_operator(&docs.a.tables.db, q, &value, cmp, matches!(cmp, Cmp::Eq | Cmp::Ne))?;
             store(docs, s, out)
         }
+        "q_match" => {
+            let q = query_named(docs, s, "q")?;
+            let out = query::match_pattern(&docs.a.tables.db, q, str_of(s, "pattern"))?;
+            store(docs, s, out)
+        }
         "q_ignore_case" => {
             let flag = s.get("value").and_then(Value::as_bool).unwrap_or(true);
             docs.queries.get_mut(str_of(s, "q")).ok_or(PyErr::KeyError)?.ignore_case = flag;

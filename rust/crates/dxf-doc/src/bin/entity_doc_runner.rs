@@ -65,7 +65,7 @@ fn object_json(st: &State, id: Id) -> Res<Value> {
     let db = &st.doc.tables.db;
     let mut out = view::view(db, id)?;
     if let Value::Object(extra) = object_view(db, id) {
-        for (k, v) in extra.into_iter().filter(|(k, _)| k == "dict" || k == "table" || k == "handles") {
+        for (k, v) in extra.into_iter().filter(|(k, _)| matches!(k.as_str(), "dict" | "table" | "handles" | "data" | "csd" | "source" | "target" | "faces")) {
             out[k] = v;
         }
     }
@@ -123,6 +123,28 @@ fn run_step(st: &mut State, step: &Value) -> Res<Value> {
                 objects_new_entity(&mut st.doc, dxftype, &attribs_of(step))?
             };
             st.names.insert(s(step, "as").to_string(), id);
+        }
+        "set_units" => st.doc.set_units_enum(step["value"].as_i64().ok_or(PyErr::TypeError)?)?,
+        "obj_assign" => {
+            let id = named(st, step, "ref")?;
+            st.doc.object_assign(id, s(step, "field"), &step["value"])?;
+        }
+        "new_geodata" => {
+            let record = record_of(st, s(step, "layout"))?;
+            let id = st.doc.new_geodata(record, &attribs_of(step))?;
+            st.names.insert(s(step, "as").to_string(), id);
+        }
+        "get_geodata" => {
+            let record = record_of(st, s(step, "layout"))?;
+            return Ok(match st.doc.get_geodata(record) {
+                Some(id) => json!(st.doc.tables.db.handle_of(id)?),
+                None => Value::Null,
+            });
+        }
+        "setup_local_grid" => {
+            let id = named(st, step, "ref")?;
+            let crs = step.get("crs").and_then(Value::as_str);
+            st.doc.geodata_setup_local_grid(id, &step["design"], &step["reference"], step.get("north").unwrap_or(&json!([0.0, 1.0])), crs)?;
         }
         "sort_append" => {
             let id = named(st, step, "ref")?;

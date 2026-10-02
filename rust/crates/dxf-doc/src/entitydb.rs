@@ -294,6 +294,10 @@ pub enum Obj {
     Group(Vec<String>),
     /// `SpatialFilter` boundary and the first 12 values of both matrices.
     Spatial { vertices: Vec<[f64; 2]>, inverse: [f64; 12], transform: [f64; 12] },
+    /// `VBAProject.data`.
+    Bytes(Vec<u8>),
+    /// `GeoData` definition string, mesh vertices and faces.
+    Geo { csd: String, source: Vec<[f64; 2]>, target: Vec<[f64; 2]>, faces: Vec<Vec<i64>> },
 }
 
 /// `MTextColumns` of an MTEXT loaded from an embedded object (R2018).
@@ -309,6 +313,10 @@ pub struct MColumns {
     pub total_width: f64,
     pub total_height: f64,
     pub heights: Vec<f64>,
+    /// Handles of the linked R2000 column MTEXTs until `link_columns` ran.
+    pub linked_handles: Option<Vec<String>>,
+    /// The linked R2000 column MTEXT entities (`MTextColumns.linked_columns`).
+    pub linked: Vec<Id>,
 }
 
 /// `EmbeddedMText`: the AcDbMText attributes and the content.
@@ -529,10 +537,12 @@ impl EntityDb {
         record.entity.destroy();
         record.pattern = None;
         record.xdict = None;
+        let columns = extra.columns.iter().flat_map(|c| c.linked.iter().copied());
         let children = extra
             .subs
             .iter()
             .copied()
+            .chain(columns)
             .chain(extra.seqend)
             .chain(extra.block)
             .chain(extra.endblk)
@@ -602,6 +612,17 @@ impl EntityDb {
         }
         let xdict = record.extra.xdict.filter(|&d| self.records[d].entity.alive);
         let mut copy = self.clone_record(id)?;
+        // `MTextColumns.deep_copy` copies the linked MTEXT entities, too
+        if let Some(cols) = copy.extra.columns.as_mut() {
+            let linked = std::mem::take(&mut cols.linked);
+            let mut copies = Vec::new();
+            for column in linked {
+                let record = self.copy_record(column)?;
+                copies.push(self.push(record));
+            }
+            cols.linked_handles = None;
+            cols.linked = copies;
+        }
         if let Some(dict) = xdict {
             let copied = self.copy_record(dict)?;
             copy.extra.xdict = Some(self.push(copied));
@@ -647,7 +668,8 @@ impl EntityDb {
             return;
         }
         let extra = &self.records[id].extra;
-        let subs: Vec<Id> = extra.subs.iter().copied().chain(extra.seqend).collect();
+        let columns = extra.columns.iter().flat_map(|c| c.linked.iter().copied());
+        let subs: Vec<Id> = extra.subs.iter().copied().chain(columns).chain(extra.seqend).collect();
         for sub in subs {
             self.discard(sub);
         }

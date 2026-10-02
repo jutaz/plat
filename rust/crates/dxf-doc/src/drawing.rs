@@ -252,6 +252,7 @@ impl Drawing {
 
         tables.dimstyle_post_load()?;
         viewport_post_load(&mut tables.db)?;
+        crate::entities::mtext_post_load(&mut tables.db, &version)?;
 
         let rootdict = objects.rootdict(&mut tables.db)?;
         if tables.db.alive(rootdict)?.entity.dxftype != "DICTIONARY" {

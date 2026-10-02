@@ -17,6 +17,37 @@ const TEXT_STYLE_ATTR: &str = "dimtxsty";
 const DIMZIN_SUPPRESSES_LEADING_ZEROS: i64 = 4;
 const DIMZIN_SUPPRESSES_TRAILING_ZEROS: i64 = 8;
 /// AutoCAD draws sort handle "0" last.
+const DXF2010: &str = "AC1024";
+const GEODATA_KEY: &str = "ACAD_GEOGRAPHICDATA";
+/// `ezdxf.units.METER_FACTOR` (`None` for units without a metric factor).
+const METER_FACTOR: [Option<f64>; 25] = [
+    None,
+    Some(39.37007874),
+    Some(3.280839895),
+    Some(0.00062137119),
+    Some(1000.0),
+    Some(100.0),
+    Some(1.0),
+    Some(0.001),
+    None,
+    None,
+    Some(1.093613298),
+    Some(10000000000.0),
+    Some(1000000000.0),
+    Some(1000000.0),
+    Some(10.0),
+    Some(0.1),
+    Some(0.01),
+    Some(0.000000001),
+    Some(1.0 / 149597870700.0),
+    Some(1.0 / 9.46e15),
+    Some(1.0 / 3.09e16),
+    None,
+    None,
+    None,
+    None,
+];
+const EPSG_3395: &str = include_str!("../data/epsg_3395.xml");
 const SORT_HANDLE_ZERO: i128 = 0xFFFF_FFFF_FFFF_FFFF;
 
 fn text_attr(db: &EntityDb, id: Id, key: &str) -> Res<Option<String>> {
@@ -294,6 +325,95 @@ impl Drawing {
             }
             _ => Err(PyErr::AttributeError),
         }
+    }
+
+    /// `Modelspace.new_geodata(dxfattribs)`.
+    pub fn new_geodata(&mut self, record: Id, attribs: &[(String, Value)]) -> Res<Id> {
+        if self.version.as_str() < DXF2010 {
+            return Err(PyErr::DxfValueError);
+        }
+        let db = &mut self.tables.db;
+        if db.records[record].extra.xdict.filter(|&d| db.records[d].entity.alive).is_none() {
+            layout_core::new_extension_dict(db, &mut self.objects, record)?;
+        }
+        let xdict = db.records[record].extra.xdict.ok_or(PyErr::AssertionError)?;
+        let owner = db.handle_of(xdict)?.ok_or(PyErr::Unsupported)?;
+        let mut all: Vec<(&str, Value)> = attribs.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+        all.push(("owner", json!(owner)));
+        let id = crate::objects::new_object(db, &mut self.objects, "GEODATA", &all)?;
+        db.alive_mut(id)?.entity.reactors.insert(owner);
+        crate::objects::dict_add(db, xdict, GEODATA_KEY, id)?;
+        Ok(id)
+    }
+
+    /// `GeoData.setup_local_grid`.
+    pub fn geodata_setup_local_grid(&mut self, id: Id, design: &Value, reference: &Value, north: &Value, crs: Option<&str>) -> Res<()> {
+        let units = match self.header.get("$INSUNITS", PyVal::Int(0)) {
+            PyVal::Int(n) => n,
+            _ => 0,
+        };
+        let factor = usize::try_from(units).ok().and_then(|n| METER_FACTOR.get(n)).copied().flatten().ok_or(PyErr::DxfValueError)?;
+        let unit_factor = 1.0 / factor;
+        let db = &mut self.tables.db;
+        let sets: [(&str, Value); 13] = [
+            ("up_direction", json!([0.0, 0.0, 1.0])),
+            ("observation_coverage_tag", json!("")),
+            ("observation_from_tag", json!("")),
+            ("observation_to_tag", json!("")),
+            ("scale_estimation_method", json!(1)),
+            ("coordinate_type", json!(1)),
+            ("sea_level_correction", json!(0)),
+            ("horizontal_units", json!(units)),
+            ("horizontal_unit_scale", json!(unit_factor)),
+            ("vertical_units", json!(units)),
+            ("vertical_unit_scale", json!(unit_factor)),
+            ("design_point", design.clone()),
+            ("reference_point", reference.clone()),
+        ];
+        for (key, value) in sets {
+            db.set_ns(id, key, value)?;
+        }
+        db.set_ns(id, "north_direction", north.clone())?;
+        let csd = crs.unwrap_or(EPSG_3395).to_string();
+        match &mut db.alive_mut(id)?.extra.obj {
+            Some(Obj::Geo { csd: slot, .. }) => *slot = csd,
+            _ => return Err(PyErr::AttributeError),
+        }
+        Ok(())
+    }
+
+    /// `Modelspace.get_geodata()` as the handle of the entity.
+    pub fn get_geodata(&self, record: Id) -> Option<Id> {
+        let db = &self.tables.db;
+        let xdict = db.records[record].extra.xdict.filter(|&d| db.records[d].entity.alive)?;
+        let Some(Obj::Dict { entries, .. }) = &db.records[xdict].extra.obj else { return None };
+        let handle = &entries.iter().find(|(k, _)| k == GEODATA_KEY)?.1;
+        db.get(handle)
+    }
+
+    /// Assigns the typed side data of an object (`GeoData` mesh / definition
+    /// string, `VBAProject.data`, `IDBuffer.handles`).
+    pub fn object_assign(&mut self, id: Id, field: &str, value: &Value) -> Res<()> {
+        let obj = &mut self.tables.db.alive_mut(id)?.extra.obj;
+        let points = |v: &Value| -> Vec<[f64; 2]> {
+            v.as_array().map(|a| a.iter().map(|p| [p[0].as_f64().unwrap_or(0.0), p[1].as_f64().unwrap_or(0.0)]).collect()).unwrap_or_default()
+        };
+        match (obj, field) {
+            (Some(Obj::Geo { csd, .. }), "csd") => *csd = value.as_str().ok_or(PyErr::TypeError)?.to_string(),
+            (Some(Obj::Geo { source, .. }), "source") => *source = points(value),
+            (Some(Obj::Geo { target, .. }), "target") => *target = points(value),
+            (Some(Obj::Geo { faces, .. }), "faces") => {
+                *faces = value.as_array().map(|a| a.iter().map(|f| f.as_array().map(|f| f.iter().filter_map(Value::as_i64).collect()).unwrap_or_default()).collect()).unwrap_or_default();
+            }
+            (Some(Obj::Bytes(data)), "data") => {
+                *data = value.as_array().map(|a| a.iter().filter_map(Value::as_u64).map(|b| b as u8).collect()).unwrap_or_default();
+            }
+            (Some(Obj::Handles(list)), "handles") => {
+                *list = value.as_array().map(|a| a.iter().filter_map(|h| h.as_str().map(String::from)).collect()).unwrap_or_default();
+            }
+            _ => return Err(PyErr::AttributeError),
+        }
+        Ok(())
     }
 
     /// `BaseLayout.entities_in_redraw_order`.

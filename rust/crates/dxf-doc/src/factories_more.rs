@@ -46,6 +46,86 @@ pub fn add_mtext(doc: &mut Drawing, layout: Id, text: &str, style: &str) -> Res<
     Ok(id)
 }
 
+const COLUMN_BREAK: &str = "\\N";
+const COLUMN_STATIC: i64 = 1;
+
+fn mtext_text(text: &str) -> String {
+    text.replace('\r', "").replace('\n', "\\P")
+}
+
+/// `layout.add_mtext_static_columns(content, width, gutter_width, height,
+/// dxfattribs={"style": style})` for DXF R2000..R2013 (linked MTEXT columns).
+pub fn add_mtext_static_columns_r2000(
+    doc: &mut Drawing,
+    layout: Id,
+    content: &[&str],
+    width: f64,
+    gutter: f64,
+    height: f64,
+    style: &str,
+) -> Res<Id> {
+    require_r2000(doc)?;
+    if doc.version.as_str() >= "AC1032" || content.is_empty() {
+        return Err(PyErr::Unsupported);
+    }
+    let count = content.len() as i64;
+    let mut texts: Vec<String> = Vec::new();
+    for (i, c) in content.iter().enumerate() {
+        let broken = i + 1 < content.len() && !c.ends_with(COLUMN_BREAK);
+        texts.push(mtext_text(&if broken { format!("{c}{COLUMN_BREAK}") } else { c.to_string() }));
+    }
+    let db = &mut doc.tables.db;
+    let attribs: Attribs = vec![("style".to_string(), PyVal::Str(style.to_string()))];
+    let main = factories::new_virtual(db, "MTEXT", &attribs)?;
+    db.set_ns(main, "width", json!(width))?;
+    db.set_ns(main, "defined_height", json!(height))?;
+    let mut cols = crate::entitydb::MColumns {
+        column_type: COLUMN_STATIC,
+        count,
+        width,
+        gutter_width: gutter,
+        defined_height: height,
+        total_height: height,
+        ..Default::default()
+    };
+    cols.total_width = if count > 0 { count as f64 * width + (count - 1) as f64 * gutter } else { 0.0 };
+
+    let ns = &db.alive(main)?.entity.ns;
+    let rotation = ns.get("rotation", json!(0.0)).map_err(ns_err)?.as_f64().unwrap_or(0.0);
+    let direction = match ns.get("text_direction", Value::Null).map_err(ns_err)? {
+        Value::Array(a) => dxf_math::vec3::Vec3::from_xyz(a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0), a[2].as_f64().unwrap_or(0.0)),
+        _ => dxf_math::vec3::Vec3::from_deg_angle(rotation, 1.0),
+    };
+    let offset = direction.normalize(width + gutter);
+    let mut insert = match ns.get("insert", Value::Null).map_err(ns_err)? {
+        Value::Array(a) => dxf_math::vec3::Vec3::from_xyz(a[0].as_f64().unwrap_or(0.0), a[1].as_f64().unwrap_or(0.0), a[2].as_f64().unwrap_or(0.0)),
+        _ => dxf_math::vec3::Vec3::from_xyz(0.0, 0.0, 0.0),
+    };
+    let common: Vec<(String, Value)> = ns
+        .ordered_items()
+        .into_iter()
+        .filter(|(k, _)| !matches!(k.as_str(), "handle" | "owner"))
+        .collect();
+    for text in texts.iter().skip(1) {
+        insert = insert.add(offset);
+        let column = factories::new_virtual(db, "MTEXT", &Vec::new())?;
+        for (key, value) in &common {
+            db.set_ns(column, key, value.clone())?;
+        }
+        db.set_ns(column, "insert", json!([insert.x, insert.y, insert.z]))?;
+        db.alive_mut(column)?.extra.text = Some(text.clone());
+        cols.linked.push(column);
+    }
+    let record = db.alive_mut(main)?;
+    record.extra.text = Some(texts[0].clone());
+    record.extra.columns = Some(cols);
+
+    // `entitydb.add(mtext)` also adds the linked columns, then `add_entity`
+    crate::entities::bind(db, main)?;
+    layout_core::add_entity(db, layout, main)?;
+    Ok(main)
+}
+
 /// `attdef.embed_mtext(mtext)` for an MTEXT with default geometry: the
 /// MTEXT is destroyed afterwards.
 pub fn embed_mtext(doc: &mut Drawing, attdef: Id, mtext: Id) -> Res<()> {

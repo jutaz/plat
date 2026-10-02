@@ -7,15 +7,9 @@ Each case is an op-script replayed on a fresh `ezdxf.new(version)` (oracle) and 
 Rust `Drawing::new`. Every step yields `{ok: value}` or `{error: Name}`.
 
 Not ported:
-- Export of an object without an owner: the oracle writes the literal `330 None`, Rust
-  `export_typed` writes `330 0`; the cases set `owner` explicitly (objects.rs is another
-  lane's file).
-- IDBUFFER (test_130), LAYER_FILTER (test_132), VBA_PROJECT (test_136) through
-  `doc.objects.new_entity`, `msp.new_geodata` / `setup_local_grid` (test_135): the Rust
-  object registry (`data/object_defs.json`, `new_object`) has no schema for these types
-  (`new_entity("IDBUFFER")` yields `Unsupported`); the registry is owned by another lane.
-  Their entity-level behaviour (attributes, handles, export) is covered by the
-  entity parity tests.
+- Export of an object without an owner, IDBUFFER (test_130), LAYER_FILTER (test_132),
+  VBA_PROJECT (test_136), `msp.new_geodata` / `setup_local_grid` (test_135): ported in
+  test_object_registry_parity.py.
 - test_143 (SPATIAL_FILTER), the image / pdf definitions of test_125/126/128: covered by
   existing entity and test_image_doc_parity tests.
 """

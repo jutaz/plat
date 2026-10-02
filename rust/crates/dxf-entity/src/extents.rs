@@ -32,6 +32,9 @@ const INSERT_TRANSFORMATION: &str = "InsertTransformationError";
 const POLY_3D: i64 = 8;
 const POLY_MESH: i64 = 16;
 const POLY_FACE: i64 = 64;
+const VTX_EXTRA_VERTEX_CREATED: i64 = 1;
+const VTX_SPLINE_FRAME_CONTROL_POINT: i64 = 16;
+const FACE_FLAGS: i64 = 192;
 
 fn ge(e: dxf_math::constructions::GeoError) -> String {
     e.name().to_string()
@@ -73,6 +76,10 @@ struct PVert {
     loc: Vec3,
     bulge: f64,
     wide: bool,
+    start_width: Option<f64>,
+    end_width: Option<f64>,
+    flags: i64,
+    face: [i64; 4],
 }
 
 #[derive(Clone, Debug)]
@@ -96,7 +103,7 @@ enum Ent {
     Arc { center: Vec3, radius: f64, start: f64, end: f64, ext: Vec3 },
     Ellipse { center: Vec3, major: Vec3, ext: Vec3, ratio: f64, sp: f64, ep: f64 },
     Lw { pts: Vec<[f64; 5]>, elevation: f64, ext: Vec3, flags: i64, const_width: f64 },
-    Poly { verts: Vec<PVert>, elevation: Option<Vec3>, ext: Vec3, flags: i64, m_count: i64, n_count: i64, wide: bool },
+    Poly { verts: Vec<PVert>, elevation: Option<Vec3>, ext: Vec3, flags: i64, m_count: i64, n_count: i64, wide: bool, default_widths: (f64, f64) },
     Spline { degree: i64, cps: Vec<Vec3>, knots: Vec<f64>, weights: Vec<f64>, tol: f64 },
     Solid { ty: String, vtx: [Option<Vec3>; 4], ext: Vec3 },
     Face { vtx: [Option<Vec3>; 4] },
@@ -176,10 +183,16 @@ fn parse_ent(spec: &Value) -> R<Ent> {
                 let f = |k: &str| va.get(k).and_then(|x| x.as_f64()).unwrap_or(0.0);
                 let vwide = f("start_width") != 0.0 || f("end_width") != 0.0;
                 wide |= vwide;
+                let opt_f = |k: &str| va.get(k).and_then(|x| x.as_f64());
+                let fi = |k: &str| va.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
                 verts.push(PVert {
                     loc: va.get("location").map(vec3).transpose()?.unwrap_or_default(),
                     bulge: f("bulge"),
                     wide: vwide,
+                    start_width: opt_f("start_width"),
+                    end_width: opt_f("end_width"),
+                    flags: fi("flags"),
+                    face: [fi("vtx0"), fi("vtx1"), fi("vtx2"), fi("vtx3")],
                 });
             }
             Ent::Poly {
@@ -190,6 +203,7 @@ fn parse_ent(spec: &Value) -> R<Ent> {
                 m_count: gi("m_count", 0),
                 n_count: gi("n_count", 0),
                 wide,
+                default_widths: (gf("default_start_width", 0.0), gf("default_end_width", 0.0)),
             }
         }
         "SPLINE" => Ent::Spline {
@@ -617,7 +631,7 @@ fn transform(e: &Ent, m: &Matrix44) -> R<Ent> {
                 const_width: ot.transform_width(*const_width),
             }
         }
-        Ent::Poly { verts, elevation, ext, flags, m_count, n_count, wide } => {
+        Ent::Poly { verts, elevation, ext, flags, m_count, n_count, wide, default_widths } => {
             if flags & (POLY_3D | POLY_MESH | POLY_FACE) == 0 {
                 let ot = OcsTransform::from_extrusion(*ext, m).map_err(ge)?;
                 if !ot.scale_uniform && verts.iter().any(|v| v.bulge != 0.0) {
@@ -629,13 +643,23 @@ fn transform(e: &Ent, m: &Matrix44) -> R<Ent> {
                     .map(|v| ot.transform_vertex(Vec3::from_xyz(v.loc.x, v.loc.y, z.unwrap_or(v.loc.z))))
                     .collect();
                 Ent::Poly {
-                    verts: verts.iter().zip(&locs).map(|(v, l)| PVert { loc: *l, ..v.clone() }).collect(),
+                    verts: verts
+                        .iter()
+                        .zip(&locs)
+                        .map(|(v, l)| PVert {
+                            loc: *l,
+                            start_width: v.start_width.map(|w| ot.transform_width(w)),
+                            end_width: v.end_width.map(|w| ot.transform_width(w)),
+                            ..v.clone()
+                        })
+                        .collect(),
                     elevation: locs.first().map(|v| Vec3::from_xyz(0.0, 0.0, v.z)).or(*elevation),
                     ext: ot.new_extrusion(),
                     flags: *flags,
                     m_count: *m_count,
                     n_count: *n_count,
                     wide: *wide,
+                    default_widths: (ot.transform_width(default_widths.0), ot.transform_width(default_widths.1)),
                 }
             } else {
                 Ent::Poly {
@@ -646,6 +670,7 @@ fn transform(e: &Ent, m: &Matrix44) -> R<Ent> {
                     m_count: *m_count,
                     n_count: *n_count,
                     wide: *wide,
+                    default_widths: *default_widths,
                 }
             }
         }
@@ -862,16 +887,68 @@ fn lw_mesh(e: &Ent) -> R<Vec<Vec3>> {
         })
         .collect();
     let tb = TraceBuilder::from_points(points, flags & 1 != 0, 64).map_err(ge)?;
+    Ok(merge_faces(tb.faces_wcs(&Ocs::new(*ext), *elevation).map_err(ge)?))
+}
+
+fn merge_faces(faces: Vec<Vec<Vec3>>) -> Vec<Vec3> {
     let mut seen = std::collections::HashSet::new();
     let mut verts = Vec::new();
-    for face in tb.faces_wcs(&Ocs::new(*ext), *elevation).map_err(ge)? {
+    for face in faces {
         for v in face {
             if seen.insert(round6_key(v)) {
                 verts.push(v);
             }
         }
     }
-    Ok(verts)
+    verts
+}
+
+/// PolylinePrimitive mesh branches: wide 2D POLYLINE (TraceBuilder) and polyface/polymesh
+/// (MeshVertexMerger.from_polyface).
+fn poly_mesh(e: &Ent) -> R<Vec<Vec3>> {
+    let Ent::Poly { verts, elevation, ext, flags, m_count, n_count, default_widths, .. } = e else {
+        return Err("TypeError".into());
+    };
+    if flags & (POLY_3D | POLY_MESH | POLY_FACE) == 0 {
+        let points: Vec<PolyPoint> = verts
+            .iter()
+            .filter(|v| v.flags & (VTX_EXTRA_VERTEX_CREATED | VTX_SPLINE_FRAME_CONTROL_POINT) == 0)
+            .map(|v| PolyPoint {
+                loc: (v.loc.x, v.loc.y),
+                start_width: v.start_width.unwrap_or(default_widths.0),
+                end_width: v.end_width.unwrap_or(default_widths.1),
+                bulge: v.bulge,
+            })
+            .collect();
+        let tb = TraceBuilder::from_points(points, flags & 1 != 0, 64).map_err(ge)?;
+        let z = elevation.map(|e| e.z).unwrap_or(0.0);
+        return Ok(merge_faces(tb.faces_wcs(&Ocs::new(*ext), z).map_err(ge)?));
+    }
+    let mut faces: Vec<Vec<Vec3>> = Vec::new();
+    if flags & POLY_FACE != 0 {
+        let (points, records): (Vec<&PVert>, Vec<&PVert>) =
+            verts.iter().partition(|v| v.flags & FACE_FLAGS == FACE_FLAGS);
+        for r in records {
+            let mut face = Vec::new();
+            for idx in r.face.iter().filter(|i| **i != 0) {
+                let p = points.get((idx.abs() - 1) as usize).ok_or("IndexError")?;
+                face.push(p.loc);
+            }
+            faces.push(face);
+        }
+    } else {
+        let (m, n) = (*m_count, *n_count);
+        if m * n > verts.len() as i64 {
+            return Err("StopIteration".into());
+        }
+        let at = |i: i64, j: i64| verts[(i * n + j) as usize].loc;
+        for i in 0..(m - 1).max(0) {
+            for j in 0..(n - 1).max(0) {
+                faces.push(vec![at(i, j), at(i, j + 1), at(i + 1, j + 1), at(i + 1, j)]);
+            }
+        }
+    }
+    Ok(merge_faces(faces))
 }
 
 fn prim_is_empty(p: &Prim) -> bool {
@@ -903,16 +980,15 @@ fn make_primitive(e: &Ent) -> R<Prim> {
             }
             with(Kind::Converted, make_path(e)?)
         }
-        Ent::Poly { flags, verts, m_count, n_count, .. } => {
-            if flags & (POLY_MESH | POLY_FACE) == 0 {
-                if flags & POLY_3D == 0 && has_width(e) {
-                    return Err("Unsupported".into());
-                }
+        Ent::Poly { flags, .. } => {
+            let is_2d = flags & (POLY_3D | POLY_MESH | POLY_FACE) == 0;
+            if is_2d && has_width(e) {
+                return Ok(Prim { ent: e.clone(), kind: Kind::Mesh, path: None, mesh: poly_mesh(e)? });
+            }
+            if is_2d || flags & POLY_3D != 0 {
                 with(Kind::Converted, make_path(e)?)
-            } else if (flags & POLY_MESH != 0 && (*m_count < 2 || *n_count < 2)) || (flags & POLY_FACE != 0 && verts.is_empty()) {
-                empty(e)
             } else {
-                return Err("Unsupported".into());
+                Prim { ent: e.clone(), kind: Kind::Mesh, path: None, mesh: poly_mesh(e)? }
             }
         }
         _ => empty(e),
@@ -997,7 +1073,8 @@ fn prim_bbox(p: &Prim, fast: bool) -> BBox {
 fn multi_recursive(ents: Vec<Ent>, fast: bool, blocks: &Blocks) -> R<Vec<BBox>> {
     let mut out = Vec::new();
     for e in recursive_decompose(ents, blocks)? {
-        let p = make_primitive(&e)?;
+        // PEP 479: StopIteration escaping a generator becomes RuntimeError
+        let p = make_primitive(&e).map_err(|x| if x == "StopIteration" { "RuntimeError".to_string() } else { x })?;
         if prim_is_empty(&p) {
             continue;
         }
@@ -1124,7 +1201,10 @@ fn run_inner(case: &Value) -> R<Value> {
             }))
         }
         "to_vertices" | "to_control_vertices" | "to_paths" => {
-            let prims: Vec<Prim> = ents.iter().map(make_primitive).collect::<R<_>>()?;
+            let prims: Vec<Prim> = ents
+                .iter()
+                .map(|e| make_primitive(e).map_err(|x| if x == "StopIteration" { "RuntimeError".to_string() } else { x }))
+                .collect::<R<_>>()?;
             let mut verts = Vec::new();
             let mut paths = Vec::new();
             for p in &prims {

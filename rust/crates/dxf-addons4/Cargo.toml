@@ -12,3 +12,5 @@ dxf-backends = { path = "../dxf-backends" }
 dxf-tools = { path = "../dxf-tools" }
 dxf-entity = { path = "../dxf-entity" }
 dxf-path = { path = "../dxf-path" }
+dxf-textlayout = { path = "../dxf-textlayout" }
+dxf-fonts = { path = "../dxf-fonts" }

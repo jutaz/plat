@@ -1298,9 +1298,6 @@ fn load_graphic(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entit
             }
             parts.push(tail);
             extra.text = Some(parts.concat().replace('\r', "").replace('\n', "\\P"));
-            if entity.xdata.iter().any(|(appid, _)| appid == MTEXT_COLUMN_APPID) {
-                return Err(PyErr::Unsupported);
-            }
             rest
         }
     };
@@ -1309,9 +1306,237 @@ fn load_graphic(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entit
     if def.dxftype == "MTEXT" {
         if let Some(object) = tags.embedded.as_ref().and_then(|e| e.first()).filter(|o| !o.is_empty()) {
             extra.columns = Some(load_embedded_columns(&mut entity.ns, object)?);
+        } else if let Some((_, acad)) = entity.xdata.iter().find(|(appid, _)| appid == MTEXT_COLUMN_APPID) {
+            extra.columns = load_columns_from_xdata(acad)?;
         }
     }
     Ok(())
+}
+
+/// `MText.post_load_hook`: link the column MTEXTs (DXF < R2018) and unlink
+/// them from the layout entity space.
+pub fn mtext_post_load(db: &mut EntityDb, version: &str) -> Res<()> {
+    let mains: Vec<Id> = db
+        .items()
+        .map(|(_, id)| id)
+        .filter(|&id| db.records[id].entity.dxftype == "MTEXT")
+        .collect();
+    for &id in &mains {
+        destroy_text_frames(db, id)?;
+    }
+    let mains: Vec<Id> = mains.into_iter().filter(|&id| db.records[id].extra.columns.is_some()).collect();
+    for id in mains {
+        let handles = db.records[id].extra.columns.as_mut().and_then(|c| c.linked_handles.take());
+        if version < DXF2018 {
+            let found: Vec<Id> = handles
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|h| db.get(h))
+                .collect();
+            if let Some(cols) = db.records[id].extra.columns.as_mut() {
+                cols.linked = found;
+            }
+        } else if let Some(cols) = db.records[id].extra.columns.as_mut() {
+            cols.linked_handles = handles;
+        }
+        let linked = db.records[id].extra.columns.as_ref().map(|c| c.linked.clone()).unwrap_or_default();
+        match crate::layout_core::get_layout(db, id)? {
+            Some(record) => {
+                for mtext in linked {
+                    crate::layout_core::unlink_entity(db, record, mtext)?;
+                }
+            }
+            None => {
+                for mtext in linked {
+                    db.set_owner(mtext, Value::Null, 0)?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+const TEXT_BORDERS: &str = "ACAD_MTEXT_TEXT_BORDERS";
+
+/// `extract_mtext_text_frame_handles` + `destroy_text_frame_entity`: the
+/// frame LWPOLYLINEs (until R2018) are destroyed, their XDATA removed.
+fn destroy_text_frames(db: &mut EntityDb, id: Id) -> Res<()> {
+    let Some(pos) = db.records[id].entity.xdata.iter().position(|(appid, _)| appid == MTEXT_COLUMN_APPID) else {
+        return Ok(());
+    };
+    let group = &db.records[id].entity.xdata[pos].1;
+    let mut index = Vec::new();
+    let mut tags: Vec<XTag> = Vec::new();
+    for (i, item) in group.iter().enumerate() {
+        if let CompiledItem::Tag(t) = item {
+            index.push(i);
+            tags.push((t.code, t.value.clone()));
+        }
+    }
+    let Some((start, end)) = find_xdata_range(TEXT_BORDERS, &tags)? else {
+        return Ok(());
+    };
+    let handles: Vec<String> = tags[start..end]
+        .iter()
+        .filter(|(code, _)| *code == XDATA_HANDLE)
+        .map(|(_, v)| xdata_text(v).to_string())
+        .collect();
+    let (from, to) = (index[start], index[end - 1] + 1);
+    let group = &mut db.records[id].entity.xdata[pos].1;
+    group.drain(from..to);
+    if group.len() < 2 {
+        db.records[id].entity.xdata.remove(pos);
+    }
+    for handle in handles {
+        if let Some(frame) = db.get(&handle) {
+            db.destroy_tree(frame);
+        }
+    }
+    Ok(())
+}
+
+type XTag = (i32, TagValue);
+
+const COLUMN_INFO: &str = "ACAD_MTEXT_COLUMN_INFO";
+const COLUMN_HANDLES: &str = "ACAD_MTEXT_COLUMNS";
+const COLUMN_DEFINED_HEIGHT: &str = "ACAD_MTEXT_DEFINED_HEIGHT";
+const XDATA_STRING: i32 = 1000;
+const XDATA_HANDLE: i32 = 1005;
+const XDATA_REAL: i32 = 1040;
+const XDATA_INT: i32 = 1070;
+
+fn xdata_text(value: &TagValue) -> &str {
+    match value {
+        TagValue::Str(s) => s,
+        _ => "",
+    }
+}
+
+fn xdata_f64(value: &TagValue) -> Res<f64> {
+    match value {
+        TagValue::Float(f) => Ok(*f),
+        TagValue::Int(i) => Ok(*i as f64),
+        _ => Err(PyErr::TypeError),
+    }
+}
+
+fn xdata_i64(value: &TagValue) -> Res<i64> {
+    match value {
+        TagValue::Int(i) => Ok(*i),
+        TagValue::Float(f) => Ok(*f as i64),
+        _ => Err(PyErr::TypeError),
+    }
+}
+
+/// `find_begin_and_end_of_encoded_xdata_tags`: `Ok(None)` is the
+/// `NotFoundException`.
+fn find_xdata_range(name: &str, tags: &[XTag]) -> Res<Option<(usize, usize)>> {
+    let begin = format!("{name}_BEGIN");
+    let end_name = format!("{name}_END");
+    let (mut start, mut end) = (None, None);
+    for (index, (code, value)) in tags.iter().enumerate() {
+        if *code != XDATA_STRING {
+            continue;
+        }
+        if xdata_text(value) == begin {
+            start = Some(index);
+        } else if xdata_text(value) == end_name {
+            end = Some(index + 1);
+            break;
+        }
+    }
+    match (start, end) {
+        (Some(s), Some(e)) => Ok(Some((s, e))),
+        (None, None) => Ok(None),
+        _ => Err(PyErr::DxfStructureError),
+    }
+}
+
+/// `load_mtext_column_info`.
+fn load_column_info(tags: &[XTag]) -> Res<Option<MColumns>> {
+    let Some((start, end)) = find_xdata_range(COLUMN_INFO, tags)? else {
+        return Ok(None);
+    };
+    let mut cols = MColumns { column_type: 1, count: 1, ..MColumns::default() };
+    let mut height_count = 0;
+    let mut group_code: Option<TagValue> = None;
+    for (code, value) in &tags[start + 1..end] {
+        if height_count > 0 {
+            if *code == XDATA_REAL {
+                cols.heights.push(xdata_f64(value)?);
+                height_count -= 1;
+                continue;
+            }
+            height_count = 0;
+        }
+        let Some(group) = group_code.take() else {
+            group_code = Some(value.clone());
+            continue;
+        };
+        match xdata_i64(&group).ok() {
+            Some(75) => {
+                cols.column_type = xdata_i64(value)?;
+                if !(0..=2).contains(&cols.column_type) {
+                    return Err(PyErr::ValueError);
+                }
+            }
+            Some(79) => cols.auto_height = xdata_i64(value)? != 0,
+            Some(76) => cols.count = xdata_i64(value)?,
+            Some(78) => cols.reversed_column_flow = xdata_i64(value)? != 0,
+            Some(48) => cols.width = xdata_f64(value)?,
+            Some(49) => cols.gutter_width = xdata_f64(value)?,
+            Some(50) => height_count = xdata_i64(value)?,
+            _ => {}
+        }
+    }
+    Ok(Some(cols))
+}
+
+/// `load_columns_from_xdata` for the ACAD XDATA group (with its 1001 tag).
+fn load_columns_from_xdata(group: &[CompiledItem]) -> Res<Option<MColumns>> {
+    let tags: Vec<XTag> = group
+        .iter()
+        .filter_map(|item| match item {
+            CompiledItem::Tag(t) => Some((t.code, t.value.clone())),
+            _ => None,
+        })
+        .collect();
+    let mut cols = match load_column_info(&tags) {
+        Ok(Some(cols)) => cols,
+        Ok(None) | Err(PyErr::DxfStructureError) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    cols.linked_handles = match find_xdata_range(COLUMN_HANDLES, &tags) {
+        Ok(None) => Some(Vec::new()),
+        Ok(Some((start, end))) => Some(
+            tags[start..end].iter().filter(|(code, _)| *code == XDATA_HANDLE).map(|(_, v)| xdata_text(v).to_string()).collect(),
+        ),
+        Err(_) => None,
+    };
+    cols.total_width = if cols.count > 0 {
+        cols.count as f64 * cols.width + (cols.count - 1) as f64 * cols.gutter_width
+    } else {
+        0.0
+    };
+    if !cols.heights.is_empty() {
+        cols.total_height = cols.heights.iter().copied().fold(f64::MIN, f64::max);
+    } else {
+        match find_xdata_range(COLUMN_DEFINED_HEIGHT, &tags) {
+            Ok(None) => cols.defined_height = 0.0,
+            Ok(Some((start, end))) => {
+                let mut height = 0.0;
+                for (code, value) in &tags[start..end] {
+                    if *code == XDATA_REAL {
+                        height = xdata_f64(value)?;
+                    }
+                }
+                cols.defined_height = height;
+            }
+            Err(_) => {}
+        }
+        cols.total_height = cols.defined_height;
+    }
+    Ok(Some(cols))
 }
 
 fn item_text_of(tag: &dxf_codec::tag::DxfTag) -> Res<String> {
@@ -1433,6 +1658,16 @@ fn bind_children(db: &mut EntityDb, id: Id) -> Res<()> {
 }
 
 fn bind_linked(db: &mut EntityDb, id: Id) -> Res<()> {
+    if db.records[id].entity.dxftype == "MTEXT" {
+        // `MText.add_sub_entities_to_entitydb`: virtual linked columns only
+        let linked = db.records[id].extra.columns.as_ref().map(|c| c.linked.clone()).unwrap_or_default();
+        for column in linked {
+            if db.records[column].entity.alive && db.handle_of(column)?.is_none() {
+                db.add(column)?;
+            }
+        }
+        return Ok(());
+    }
     if !is_linked_type(&db.records[id].entity.dxftype) {
         return Ok(());
     }
@@ -1630,6 +1865,111 @@ fn block_name_text(ns: &Namespace, version: &str) -> Res<String> {
 /// `DXFGraphic.export_entity` writes the proxy graphic data at the end of the
 /// AcDbEntity subclass.
 pub fn export_entity(db: &mut EntityDb, id: Id, version: &str, out: &mut String) -> Res<()> {
+    let linked = prepare_linked_columns(db, id, version)?;
+    let Some(linked) = linked else {
+        return Ok(());
+    };
+    export_entity_single(db, id, version, out)?;
+    // Linked MTEXT entities are not stored in the layout entity space.
+    for mtext in linked {
+        if db.handle_of(mtext)?.is_none() {
+            return Err(PyErr::DxfStructureError);
+        }
+        export_entity(db, mtext, version, out)?;
+    }
+    Ok(())
+}
+
+fn column_xdata(cols: &MColumns, handles: &[String]) -> Value {
+    let manual = cols.column_type == 2 && !cols.auto_height;
+    let mut t = vec![
+        json!(["tag", XDATA_STRING, "ACAD_MTEXT_COLUMN_INFO_BEGIN"]),
+        json!(["tag", XDATA_INT, 75]), json!(["tag", XDATA_INT, cols.column_type]),
+        json!(["tag", XDATA_INT, 79]), json!(["tag", XDATA_INT, cols.auto_height as i64]),
+        json!(["tag", XDATA_INT, 76]), json!(["tag", XDATA_INT, cols.count]),
+        json!(["tag", XDATA_INT, 78]), json!(["tag", XDATA_INT, cols.reversed_column_flow as i64]),
+        json!(["tag", XDATA_INT, 48]), json!(["tag", XDATA_REAL, cols.width]),
+        json!(["tag", XDATA_INT, 49]), json!(["tag", XDATA_REAL, cols.gutter_width]),
+    ];
+    if manual {
+        t.push(json!(["tag", XDATA_INT, 50]));
+        t.push(json!(["tag", XDATA_INT, cols.heights.len()]));
+        t.extend(cols.heights.iter().map(|h| json!(["tag", XDATA_REAL, h])));
+    }
+    t.push(json!(["tag", XDATA_STRING, "ACAD_MTEXT_COLUMN_INFO_END"]));
+    t.push(json!(["tag", XDATA_STRING, "ACAD_MTEXT_COLUMNS_BEGIN"]));
+    t.push(json!(["tag", XDATA_INT, 47]));
+    t.push(json!(["tag", XDATA_INT, cols.count]));
+    t.extend(handles.iter().map(|h| json!(["tag", XDATA_HANDLE, h])));
+    t.push(json!(["tag", XDATA_STRING, "ACAD_MTEXT_COLUMNS_END"]));
+    if !manual {
+        t.extend(defined_height_xdata(cols));
+    }
+    Value::Array(t)
+}
+
+fn defined_height_xdata(cols: &MColumns) -> Vec<Value> {
+    vec![
+        json!(["tag", XDATA_STRING, "ACAD_MTEXT_DEFINED_HEIGHT_BEGIN"]),
+        json!(["tag", XDATA_INT, 46]),
+        json!(["tag", XDATA_REAL, cols.defined_height]),
+        json!(["tag", XDATA_STRING, "ACAD_MTEXT_DEFINED_HEIGHT_END"]),
+    ]
+}
+
+/// `MText.preprocess_export` plus `set_column_xdata` and
+/// `set_linked_columns_xdata` (DXF < R2018). `None`: do not export at all.
+fn prepare_linked_columns(db: &mut EntityDb, id: Id, version: &str) -> Res<Option<Vec<Id>>> {
+    let record = db.alive(id)?;
+    if record.entity.dxftype != "MTEXT" || version >= DXF2018 {
+        return Ok(Some(Vec::new()));
+    }
+    let Some(cols) = record.extra.columns.clone() else {
+        return Ok(Some(Vec::new()));
+    };
+    if !cols.linked.iter().all(|&m| db.records[m].entity.alive) {
+        return Ok(None);
+    }
+    let common: Vec<(String, Value)> = db.records[id]
+        .entity
+        .ns
+        .ordered_items()
+        .into_iter()
+        .filter(|(k, _)| !matches!(k.as_str(), "handle" | "insert" | "rect_width" | "rect_height"))
+        .collect();
+    for &mtext in &cols.linked {
+        for (key, value) in &common {
+            db.alive_mut(mtext)?.entity.ns.set(key, value.clone()).map_err(ns_err)?;
+        }
+    }
+    if cols.column_type == 0 {
+        return Ok(Some(cols.linked));
+    }
+    let mut handles = Vec::new();
+    for &mtext in &cols.linked {
+        handles.push(db.handle_of(mtext)?.ok_or(PyErr::DxfStructureError)?);
+    }
+    let handles = match cols.linked_handles.as_ref().filter(|h| !h.is_empty()) {
+        Some(h) => h.clone(),
+        None => handles,
+    };
+    let xdata = column_xdata(&cols, &handles);
+    let entity = &mut db.alive_mut(id)?.entity;
+    entity.discard_xdata(MTEXT_COLUMN_APPID).map_err(|_| PyErr::Unsupported)?;
+    entity.set_xdata(MTEXT_COLUMN_APPID, &xdata).map_err(|_| PyErr::Unsupported)?;
+    let manual = cols.column_type == 2 && !cols.auto_height;
+    for &mtext in &cols.linked {
+        let entity = &mut db.alive_mut(mtext)?.entity;
+        entity.discard_xdata(MTEXT_COLUMN_APPID).map_err(|_| PyErr::Unsupported)?;
+        if !manual {
+            let tags = Value::Array(defined_height_xdata(&cols));
+            entity.set_xdata(MTEXT_COLUMN_APPID, &tags).map_err(|_| PyErr::Unsupported)?;
+        }
+    }
+    Ok(Some(cols.linked))
+}
+
+fn export_entity_single(db: &mut EntityDb, id: Id, version: &str, out: &mut String) -> Res<()> {
     let start = out.len();
     export_entity_body(db, id, version, out)?;
     let Some(data) = db.records[id].extra.proxy_graphic.as_ref().filter(|d| !d.is_empty()) else {
@@ -2189,10 +2529,9 @@ fn export_entity_body(db: &mut EntityDb, id: Id, version: &str, out: &mut String
                 ]);
                 write_names(ns, &rest, version, out)?;
                 if let Some(cols) = db.records[id].extra.columns.as_ref().filter(|c| c.column_type != 0) {
-                    if version < DXF2018 {
-                        return Err(PyErr::Unsupported);
+                    if version >= DXF2018 {
+                        write_embedded_columns(ns, cols, out)?;
                     }
-                    write_embedded_columns(ns, cols, out)?;
                 }
             }
             "MPOLYGON" => {

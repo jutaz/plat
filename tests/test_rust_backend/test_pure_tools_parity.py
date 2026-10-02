@@ -8,8 +8,8 @@
   number regex `(:?` typo accepts "1:.5" and float() then raises ValueError.
 * `ezdxf.query` pieces on plain data: `name_query`/`name_matcher` and
   `entity_matcher` driven by stand-in entities (`dxftype()` +
-  `dxf.get_default()`); regex relations ("?", "!?") are out of scope (no
-  regex engine in Rust).
+  `dxf.get_default()`); the regex relations ("?", "!?") are covered with real
+  entities in test_layout_query_parity.
 * `R12NameTranslator` (mirrors test_428) as a name script.
 * `ezdxf.reorder.ascending/descending` (mirrors test_513) with handle
   stand-ins.

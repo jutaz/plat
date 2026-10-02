@@ -39,6 +39,9 @@ enum ObjKind {
     Visualstyle,
     Group,
     Spatialfilter,
+    Idbuffer,
+    Vba,
+    Geodata,
 }
 
 #[derive(Debug)]
@@ -77,6 +80,9 @@ fn defs() -> &'static Defs {
                 "visualstyle" => ObjKind::Visualstyle,
                 "group" => ObjKind::Group,
                 "spatialfilter" => ObjKind::Spatialfilter,
+                "idbuffer" => ObjKind::Idbuffer,
+                "vba" => ObjKind::Vba,
+                "geodata" => ObjKind::Geodata,
                 _ => ObjKind::Xrecord,
             };
             let loads = e["loads"]
@@ -250,6 +256,87 @@ fn load_sort_table(unprocessed: &[Value]) -> Res<Vec<(String, String)>> {
     Ok(table)
 }
 
+const VBA_DATA_CODE: i32 = 310;
+const VBA_CHUNK: usize = 127;
+const GEO_VERSION_CODE: i32 = 90;
+const GEO_DEFAULT_VERSION: i64 = 2;
+const GEO_CSD_CHUNK: usize = 255;
+const GEO_FACE_LEN: usize = 3;
+
+fn handles_of(sub: &[CompiledItem]) -> Vec<String> {
+    sub.iter()
+        .filter(|i| code_of(i) == 330)
+        .filter_map(|i| match i {
+            CompiledItem::Tag(t) => match &t.value {
+                TagValue::Str(s) => Some(s.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// `GeoData.load_coordinate_system_definition` + `load_mesh_data` (version > 1).
+fn load_geo(unprocessed: &[Value], version: i64) -> Res<Obj> {
+    let (src, target) = if version < 2 { (12, 13) } else { (13, 14) };
+    let mut lines = String::new();
+    let (mut source, mut dest): (Vec<[f64; 2]>, Vec<[f64; 2]>) = (Vec::new(), Vec::new());
+    let mut faces: Vec<Vec<i64>> = Vec::new();
+    let mut face: Vec<i64> = Vec::new();
+    for item in unprocessed {
+        let code = item[1].as_i64().unwrap_or(-1);
+        match (item[0].as_str(), code) {
+            (Some("tag"), 301 | 303) => lines.push_str(&item[2].as_str().unwrap_or("").replace("^J", "\n")),
+            (Some("vertex"), c) if c == src || c == target => {
+                let coords: Vec<f64> = item[2].as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+                let [x, y] = coords[..] else { return Err(PyErr::ValueError) };
+                if c == src { source.push([x, y]) } else { dest.push([x, y]) }
+            }
+            (Some("tag"), 97..=99) => {
+                if code == 97 && !face.is_empty() {
+                    if face.len() != GEO_FACE_LEN {
+                        return Err(PyErr::DxfStructureError);
+                    }
+                    faces.push(std::mem::take(&mut face));
+                }
+                face.push(item[2].as_i64().unwrap_or(0));
+            }
+            _ => {}
+        }
+    }
+    if !face.is_empty() {
+        faces.push(face);
+    }
+    if source.len() != dest.len() {
+        return Err(PyErr::DxfStructureError);
+    }
+    Ok(Obj::Geo { csd: lines, source, target: dest, faces })
+}
+
+/// `split_mtext_string(text, size)`.
+fn split_mtext(text: &str, size: usize) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut chunks = Vec::new();
+    let mut pos = 0;
+    loop {
+        let end = (pos + size).min(chars.len());
+        let mut chunk: Vec<char> = chars.get(pos..end).unwrap_or(&[]).to_vec();
+        if chunk.is_empty() {
+            return chunks;
+        }
+        if chunk.len() < size {
+            chunks.push(chunk.into_iter().collect());
+            return chunks;
+        }
+        pos += size;
+        if chunk.last() == Some(&'^') {
+            chunk.pop();
+            pos -= 1;
+        }
+        chunks.push(chunk.into_iter().collect());
+    }
+}
+
 fn tag_line(out: &mut String, code: i32, value: &TagValue) {
     out.push_str(&write_items(&[CompiledItem::Tag(DxfTag { code, value: value.clone() })]));
 }
@@ -257,6 +344,10 @@ fn tag_line(out: &mut String, code: i32, value: &TagValue) {
 fn load_typed(def: &ObjDef, dxftype: &str, version: &str, tags: &XTags, xdict: Option<String>) -> Res<Record> {
     let mut entity = Entity::load(dxftype, def.schema.clone(), &HashMap::new(), tags);
     finish_appdata(&mut entity);
+    // Loading without an owner tag leaves the key unset (`rewire` skips `None`).
+    if entity.ns.attr("owner").map_err(ns_err)?.is_null() {
+        entity.ns.discard("owner");
+    }
     let mut obj = None;
     if def.kind == ObjKind::Xrecord {
         let sub = tags.subclasses.get(1).ok_or(PyErr::DxfStructureError)?;
@@ -301,6 +392,38 @@ fn load_typed(def: &ObjDef, dxftype: &str, version: &str, tags: &XTags, xdict: O
             obj = Some(Obj::VStyle(sub[index + 1..].to_vec()));
             subclasses[1].truncate(index + 1);
         }
+        if def.kind == ObjKind::Idbuffer {
+            let index = if dxftype == "LAYER_FILTER" { 2 } else { 1 };
+            let sub = subclasses.get(index).ok_or(PyErr::DxfStructureError)?;
+            obj = Some(Obj::Handles(handles_of(sub)));
+        }
+        if def.kind == ObjKind::Vba {
+            let sub = subclasses.get(1).ok_or(PyErr::IndexError)?;
+            let data = sub.iter().filter_map(|i| match i {
+                CompiledItem::Binary(b) if b.code == VBA_DATA_CODE => Some(b.data.clone()),
+                _ => None,
+            });
+            obj = Some(Obj::Bytes(data.flatten().collect()));
+        }
+        if def.kind == ObjKind::Geodata {
+            let version = match subclasses.get(1).and_then(|sub| sub.get(1)) {
+                Some(CompiledItem::Tag(t)) if t.code == GEO_VERSION_CODE => t.value.to_json().as_i64().unwrap_or(GEO_DEFAULT_VERSION),
+                _ => GEO_DEFAULT_VERSION,
+            };
+            let loaded = fast_load(&def.loads[0].1, &subclasses, def.loads[0].0, r12).map_err(|e| py_err(&e))?;
+            for (key, value) in loaded.values {
+                if key == "handle" || key == "owner" {
+                    continue;
+                }
+                entity.ns.unprotected_set(&key, value);
+            }
+            if version > 1 {
+                obj = Some(load_geo(&loaded.unprocessed, version)?);
+            } else {
+                entity.ns.discard("north_direction");
+                obj = Some(Obj::Geo { csd: String::new(), source: Vec::new(), target: Vec::new(), faces: Vec::new() });
+            }
+        }
         if def.kind == ObjKind::Fieldlist {
             if subclasses.len() < 3 {
                 return Err(PyErr::DxfStructureError);
@@ -314,7 +437,7 @@ fn load_typed(def: &ObjDef, dxftype: &str, version: &str, tags: &XTags, xdict: O
             });
             obj = Some(Obj::Handles(handles.collect()));
         }
-        for (index, (selector, mapping)) in def.loads.iter().enumerate() {
+        for (index, (selector, mapping)) in def.loads.iter().enumerate().filter(|_| def.kind != ObjKind::Geodata) {
             let loaded = fast_load(mapping, &subclasses, *selector, r12).map_err(|e| py_err(&e))?;
             for (key, value) in loaded.values {
                 if key == "handle" || key == "owner" {
@@ -433,6 +556,11 @@ fn export_typed(db: &mut EntityDb, id: Id, version: &str, out: &mut String) -> R
     let record = &db.records[id];
     write_base(db, id, version, out)?;
     let ns = &record.entity.ns;
+    // `export_base_class` writes the stored `None` owner literally.
+    if version >= DXF2000 && ns.hasattr("owner") && ns.attr("owner").map_err(ns_err)?.is_null() && out.ends_with("330\n0\n") {
+        out.truncate(out.len() - "330\n0\n".len());
+        line(out, 330, "None");
+    }
     match (&record.extra.obj, def.kind) {
         (Some(Obj::Xrecord(payload)), _) => {
             line(out, 100, "AcDbXrecord");
@@ -449,6 +577,56 @@ fn export_typed(db: &mut EntityDb, id: Id, version: &str, out: &mut String) -> R
                 line(out, *value_code, handle);
             }
             write_events(ns, &events[split..], version, out)?;
+        }
+        (Some(Obj::Handles(handles)), ObjKind::Idbuffer) => {
+            let events = def.export[slot(version)].as_deref().unwrap_or(&[]);
+            write_events(ns, events, version, out)?;
+            for handle in handles {
+                line(out, 330, handle);
+            }
+        }
+        (Some(Obj::Bytes(data)), _) => {
+            let events = def.export[slot(version)].as_deref().unwrap_or(&[]);
+            write_events(ns, events, version, out)?;
+            line(out, 90, &data.len().to_string());
+            for chunk in data.chunks(VBA_CHUNK) {
+                out.push_str(&write_items(&[CompiledItem::Binary(dxf_codec::tag::DxfBinaryTag { code: VBA_DATA_CODE, data: chunk.to_vec() })]));
+            }
+        }
+        (Some(Obj::Geo { csd, source, target, faces }), _) => {
+            let events = def.export[slot(version)].as_deref().unwrap_or(&[]);
+            let [marker, main, tail] = events else { return Err(PyErr::Unsupported) };
+            write_events(ns, std::slice::from_ref(marker), version, out)?;
+            write_events(ns, std::slice::from_ref(main), version, out)?;
+            let mut chunks = split_mtext(&csd.replace('\n', "^J"), GEO_CSD_CHUNK);
+            if chunks.is_empty() {
+                chunks.push(String::new());
+            }
+            let last = chunks.pop().unwrap_or_default();
+            for chunk in &chunks {
+                line(out, 303, chunk);
+            }
+            line(out, 301, &last);
+            write_events(ns, std::slice::from_ref(tail), version, out)?;
+            if source.len() != target.len() {
+                return Err(PyErr::DxfStructureError);
+            }
+            let version_no = ns.attr("version").map_err(ns_err)?.as_i64().unwrap_or(GEO_DEFAULT_VERSION);
+            let (src, dst) = if version_no < 2 { (12, 13) } else { (13, 14) };
+            line(out, 93, &source.len().to_string());
+            for (s, t) in source.iter().zip(target) {
+                for (code, point) in [(src, s), (dst, t)] {
+                    tag_line(out, code, &TagValue::Float(point[0]));
+                    tag_line(out, code + 10, &TagValue::Float(point[1]));
+                }
+            }
+            line(out, 96, &faces.len().to_string());
+            for face in faces {
+                let [f1, f2, f3] = face[..] else { return Err(PyErr::DxfStructureError) };
+                for (code, index) in [(97, f1), (98, f2), (99, f3)] {
+                    line(out, code, &index.to_string());
+                }
+            }
         }
         (Some(Obj::Handles(handles)), _) => {
             let events = def.export[slot(version)].as_deref().unwrap_or(&[]);
@@ -579,6 +757,13 @@ pub fn object_view(db: &EntityDb, id: Id) -> Value {
         Some(Obj::Xrecord(tags)) => json!({"payload": items(tags)}),
         Some(Obj::Sort(table)) => json!({"table": table}),
         Some(Obj::Handles(handles)) => json!({"handles": handles}),
+        Some(Obj::Bytes(data)) => json!({"data": data}),
+        Some(Obj::Geo { csd, source, target, faces }) => json!({
+            "csd": csd,
+            "source": source,
+            "target": target,
+            "faces": faces,
+        }),
         Some(Obj::Material(matrices)) => json!({
             "matrices": matrices.iter().map(|m| m.as_ref().map(|v| v.iter().map(|x| typed_json(&json!(x))).collect::<Vec<_>>())).collect::<Vec<_>>(),
         }),
@@ -645,6 +830,9 @@ pub(crate) fn new_object(db: &mut EntityDb, section: &mut ObjectsSection, dxftyp
         ObjKind::Xrecord => Some(Obj::Xrecord(Vec::new())),
         ObjKind::Mlinestyle => Some(Obj::MLine(Vec::new())),
         ObjKind::Material => Some(Obj::Material(vec![None; 7])),
+        ObjKind::Idbuffer => Some(Obj::Handles(Vec::new())),
+        ObjKind::Vba => Some(Obj::Bytes(Vec::new())),
+        ObjKind::Geodata => Some(Obj::Geo { csd: String::new(), source: Vec::new(), target: Vec::new(), faces: Vec::new() }),
         _ => None,
     };
     let id = db.push(Record { kind: Kind::Object, entity, pattern: None, xdict: None, base: Vec::new(), extra: Extra { obj, ..Extra::default() } });

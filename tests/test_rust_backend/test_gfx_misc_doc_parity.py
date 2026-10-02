@@ -44,6 +44,45 @@ def oracle(version, d):
     }
 
 
+def oracle_entity(version, dxftype, vertices):
+    doc = ezdxf.new(version)
+    e = doc.modelspace().new_entity(dxftype, {})
+    if dxftype == "LEADER":
+        e.vertices = [tuple(v) for v in vertices]
+    if dxftype == "ATTRIB" and vertices == "tag":
+        e.dxf.tag = "T"
+    auditor = Auditor(doc)
+    e.audit(auditor)
+    auditor.empty_trashcan()
+    return {
+        "alive": e.is_alive,
+        "fixes": [[x.code, x.message] for x in auditor.fixes],
+        "errors": [[x.code, x.message] for x in auditor.errors],
+    }
+
+
+ENTITY_CASES = {
+    "attrib_no_tag": ("ATTRIB", None),
+    "attdef_no_tag": ("ATTDEF", None),
+    "attrib_tag": ("ATTRIB", "tag"),
+    "leader_0": ("LEADER", []),
+    "leader_1": ("LEADER", [[0, 0, 0]]),
+    "leader_2": ("LEADER", [[0, 0, 0], [1, 1, 0]]),
+}
+
+
+@pytest.mark.parametrize("version", ["R2000", "R2007"])
+def test_attrib_leader_audit(version, tmp_path):
+    cases = [
+        {"id": k, "op": "entity", "version": version, "dxftype": t, "vertices": v}
+        for k, (t, v) in ENTITY_CASES.items()
+    ]
+    results = run_rust_runner(cases, tmp_path, "dxf-doc", "entity_audit_runner")
+    for key, (t, v) in ENTITY_CASES.items():
+        assert "ok" in results[key], (key, results[key])
+        assert results[key]["ok"] == oracle_entity(version, t, v), key
+
+
 @pytest.mark.parametrize("version", ["R2000", "R2007"])
 def test_mesh_audit(version, tmp_path):
     cases = [{"id": k, "version": version, "data": d} for k, d in CASES.items()]

@@ -109,9 +109,11 @@ version = "0.1.0"
 dependencies = [
  "dxf-backends",
  "dxf-entity",
+ "dxf-fonts",
  "dxf-math",
  "dxf-path",
  "dxf-render",
+ "dxf-textlayout",
  "dxf-tools",
  "serde",
  "serde_json",
@@ -266,6 +268,7 @@ dependencies = [
  "dxf-entity",
  "dxf-fonts",
  "dxf-math",
+ "dxf-textlayout",
  "dxf-tools",
  "serde_json",
 ]
@@ -313,6 +316,16 @@ dependencies = [
  "dxf-codec",
  "dxf-math",
  "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "dxf-textlayout"
+version = "0.1.0"
+dependencies = [
+ "dxf-fonts",
+ "dxf-math",
+ "dxf-tools",
  "serde_json",
 ]
 

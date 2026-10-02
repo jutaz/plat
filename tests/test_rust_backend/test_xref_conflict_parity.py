@@ -7,8 +7,8 @@ small op script (same ops on both sides), runs one or more Loader passes and
 compares the full `doc.write()` text of the target document (fixed metadata,
 handles included) plus a summary of table sizes and modelspace entities.
 
-Not covered: the audit check (`document_has_no_errors`) and every entity type
-that is not listed in the ops below.
+The audit verdict (`document_has_no_errors`) is compared for every case. Other
+entity types are covered by the sibling xref parity files.
 """
 
 from __future__ import annotations
@@ -117,7 +117,10 @@ def expected(case):
         run_loader(sdoc, tdoc, case["policy"], step)
     out = io.StringIO()
     tdoc.write(out)
-    return {"text": sort_classes(sort_group_items(out.getvalue())), "summary": summary(tdoc)}
+    value = {"text": sort_classes(sort_group_items(out.getvalue())), "summary": summary(tdoc)}
+    if case.get("audit"):
+        value["no_issues"] = not tdoc.audit().has_issues
+    return value
 
 
 def table_case(kind, policy, conflict, passes):
@@ -162,6 +165,7 @@ def table_case(kind, policy, conflict, passes):
         "id": f"{kind}-{policy}-{'conflict' if conflict else 'clean'}-{passes}",
         "policy": policy,
         "sdoc_filename": "xref.dxf",
+        "audit": True,
         "sdoc_ops": ops[0],
         "tdoc_ops": ops[1],
         "steps": [{"commands": [list(ops[2])]}] * passes,
@@ -174,6 +178,7 @@ def modelspace_cases():
         case = {
             "id": f"{case_id}-{policy}",
             "policy": policy,
+            "audit": True,
             "sdoc_ops": sdoc_ops,
             "tdoc_ops": tdoc_ops,
             "steps": [{"commands": [["load_modelspace"]]}],

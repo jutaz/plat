@@ -36,6 +36,32 @@ fn run_mesh(case: &Value) -> Res<Value> {
     }))
 }
 
+fn run_entity(case: &Value) -> Res<Value> {
+    let mut doc = Drawing::new(case["version"].as_str().expect("version"))?;
+    let record: Id = doc.tables.get(BLOCK_RECORD, &PyVal::Str("*Model_Space".to_string()))?[0];
+    let dxftype = case["dxftype"].as_str().expect("dxftype");
+    let id = factories::new_entity(&mut doc.tables.db, record, dxftype, &Vec::new())?;
+    match &case["vertices"] {
+        Value::Array(list) => {
+            doc.tables.db.records[id].extra.vertices = list
+                .iter()
+                .map(|v| v.as_array().expect("vertex").iter().map(|c| c.as_f64().expect("coord")).collect())
+                .collect();
+        }
+        Value::String(_) => doc.tables.db.set_ns(id, "tag", json!("T"))?,
+        _ => {}
+    }
+    let mut auditor = Auditor::new(&doc)?;
+    auditor.audit_entity(&mut doc.tables, id)?;
+    auditor.empty_trashcan(&mut doc.tables);
+    let entries = |l: &[dxf_doc::audit::ErrorEntry]| json!(l.iter().map(|e| json!([e.code, e.message])).collect::<Vec<_>>());
+    Ok(json!({
+        "alive": doc.tables.db.records[id].entity.alive,
+        "fixes": entries(&auditor.fixes),
+        "errors": entries(&auditor.errors),
+    }))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() != 3 {
@@ -48,7 +74,7 @@ fn main() {
         .expect("cases")
         .iter()
         .map(|c| {
-            let value = match run_mesh(c) {
+            let value = match if c["op"] == "entity" { run_entity(c) } else { run_mesh(c) } {
                 Ok(v) => json!({"ok": v}),
                 Err(e) => json!({"error": e.to_string()}),
             };

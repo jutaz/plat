@@ -12,7 +12,8 @@ use crate::{block_apply_conversion_factor, mtext_apply_conversion_factor, set_sc
 use dxf_doc::mleader::{BlockData, Context, MTextData};
 use dxf_fonts::fonts::{MonospaceFont, DESCENDER_FACTOR, X_HEIGHT_FACTOR};
 use dxf_math::{Matrix44, Vec3};
-use dxf_tools::texthelp::{escape_dxf_line_endings, fast_plain_mtext, has_inline_formatting_codes, leading};
+use dxf_textlayout::estimate::estimate_mtext_content_extents;
+use dxf_tools::texthelp::{escape_dxf_line_endings, has_inline_formatting_codes};
 use serde_json::{json, Value};
 
 pub type Res<T> = Result<T, String>;
@@ -29,7 +30,6 @@ const UNDERLINE_DISTANCE_FACTOR: f64 = 0.20;
 const DEFAULT_TEXT_ATTACHMENT_POINT: i64 = 1;
 const MONOSPACE: &str = "*monospace";
 const DEFAULT_TTF: &str = "DejaVuSans.ttf";
-const SAFETY_FACTOR: f64 = 1.01;
 const BLOCK_ALIGN_CENTER_EXTENTS: i64 = 0;
 const BLOCK_ALIGN_INSERTION_POINT: i64 = 1;
 
@@ -114,39 +114,6 @@ pub struct BlockDef {
     pub handle: String,
     pub base_point: [f64; 3],
     pub entities: Vec<Value>,
-}
-
-/// `estimate_mtext_content_extents` for a font given by its measurements.
-pub fn estimate_mtext_content_extents(
-    content: &str,
-    font: &MonospaceFont,
-    column_width: f64,
-    line_spacing_factor: f64,
-) -> (f64, f64) {
-    let mut max_width = 0.0_f64;
-    let mut height = 0.0;
-    let cap_height = font.measurements.cap_height;
-    let has_column_width = column_width > 0.0;
-    let lines = fast_plain_mtext(content, true);
-    if lines.iter().any(|l| !l.is_empty()) {
-        let mut line_count: i64 = 0;
-        for line in &lines {
-            let mut line_width = font.text_width(line);
-            if line_width == 0.0 && !line.is_empty() {
-                line_width = line.chars().count() as f64 * font.space_width();
-            }
-            if has_column_width {
-                line_count += (line_width / column_width).ceil() as i64;
-                line_width = line_width.min(column_width);
-            } else {
-                line_count += 1;
-            }
-            max_width = max_width.max(line_width);
-        }
-        let spacing = leading(cap_height, line_spacing_factor) - cap_height;
-        height = cap_height * line_count as f64 + spacing * (line_count - 1) as f64;
-    }
-    (max_width * SAFETY_FACTOR, height)
 }
 
 fn rotate_z(v: [f64; 3], angle: f64) -> [f64; 3] {

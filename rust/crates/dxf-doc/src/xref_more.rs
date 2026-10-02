@@ -244,3 +244,118 @@ pub(crate) fn export_local(db: &crate::entitydb::EntityDb, id: Id, version: &str
     crate::tables::write_names(&db.records[id].entity.ns, &names, version, out)?;
     crate::entities::write_tail(db, id, version, out)
 }
+
+fn json_vec3(value: &Value) -> Option<dxf_math::Vec3> {
+    let a = value.as_array()?;
+    Some(dxf_math::Vec3::from_xyz(a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(0.0)))
+}
+
+fn vec3_json(v: dxf_math::Vec3) -> Value {
+    json!([v.x, v.y, v.z])
+}
+
+fn point_attr(db: &crate::entitydb::EntityDb, id: Id, key: &str) -> Res<Option<dxf_math::Vec3>> {
+    let value = db.alive(id)?.entity.ns.get(key, Value::Null).map_err(ns_err)?;
+    Ok(json_vec3(&value))
+}
+
+fn flat(v: dxf_math::Vec3, z: f64) -> dxf_math::Vec3 {
+    dxf_math::Vec3::from_xyz(v.x, v.y, z)
+}
+
+/// `Dimension.__virtual_entities__` `ocs_to_wcs()` on one copied block entity.
+fn dim_ocs_to_wcs(db: &mut crate::entitydb::EntityDb, copy: Id, ocs: &dxf_math::Ocs, elevation: f64) -> Res<()> {
+    let dxftype = db.alive(copy)?.entity.dxftype.clone();
+    let required = |db: &crate::entitydb::EntityDb, key: &str| point_attr(db, copy, key)?.ok_or(PyErr::DxfValueError);
+    match dxftype.as_str() {
+        "LINE" => {
+            for key in ["start", "end"] {
+                let p = ocs.to_wcs(flat(required(db, key)?, elevation));
+                db.set_ns(copy, key, vec3_json(p))?;
+            }
+        }
+        "MTEXT" => {
+            if db.alive(copy)?.entity.ns.hasattr("rotation") {
+                if !db.alive(copy)?.entity.ns.hasattr("text_direction") {
+                    let extrusion = point_attr(db, copy, "extrusion")?.unwrap_or(dxf_math::Vec3::from_xyz(0.0, 0.0, 1.0));
+                    let rotation = db.alive(copy)?.entity.ns.get("rotation", Value::Null).map_err(ns_err)?.as_f64().unwrap_or(0.0);
+                    let dir = dxf_math::Ocs::new(extrusion).to_wcs(dxf_math::Vec3::from_deg_angle(rotation, 1.0));
+                    db.set_ns(copy, "text_direction", vec3_json(dir))?;
+                }
+                db.alive_mut(copy)?.entity.ns.discard("rotation");
+            }
+            db.set_ns(copy, "extrusion", vec3_json(ocs.uz()))?;
+            let dir = db.alive(copy)?.entity.ns.attr("text_direction").map_err(ns_err)?;
+            let dir = json_vec3(&dir).ok_or(PyErr::TypeError)?;
+            db.set_ns(copy, "text_direction", vec3_json(ocs.to_wcs(dir)))?;
+            let insert = ocs.to_wcs(flat(required(db, "insert")?, elevation));
+            db.set_ns(copy, "insert", vec3_json(insert))?;
+        }
+        "POINT" => {
+            let p = ocs.to_wcs(flat(required(db, "location")?, elevation));
+            db.set_ns(copy, "location", vec3_json(p))?;
+        }
+        _ => {
+            db.set_ns(copy, "extrusion", vec3_json(ocs.uz()))?;
+            let has = |db: &crate::entitydb::EntityDb, key: &str| db.alive(copy).map(|r| r.entity.ns.hasattr(key)).unwrap_or(false);
+            if has(db, "insert") {
+                let p = required(db, "insert")?;
+                db.set_ns(copy, "insert", vec3_json(flat(p, elevation)))?;
+            } else if has(db, "center") {
+                let p = required(db, "center")?;
+                db.set_ns(copy, "center", vec3_json(flat(p, elevation)))?;
+            } else if dxftype == "SOLID" {
+                for key in ["vtx0", "vtx1", "vtx2", "vtx3"] {
+                    let p = point_attr(db, copy, key)?.unwrap_or(dxf_math::Vec3::new());
+                    db.set_ns(copy, key, vec3_json(flat(p, elevation)))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `entity.transform(m)` through the shared entity transformation code; the
+/// attributes that changed are written back.
+fn dim_translate(db: &mut crate::entitydb::EntityDb, copy: Id, m: &dxf_math::Matrix44) -> Res<()> {
+    let rec = db.alive(copy)?;
+    let before = rec.entity.ns.values_clone();
+    let mut e = json!({"type": rec.entity.dxftype, "attribs": Value::Object(before.clone())});
+    if rec.entity.dxftype == "MTEXT" {
+        e["text"] = json!(rec.extra.text.clone().unwrap_or_default());
+    }
+    dxf_entity::explode::transform_entity(&mut e, m).map_err(|name| crate::tables::py_err(&name))?;
+    for (key, value) in e["attribs"].as_object().cloned().unwrap_or_default() {
+        if before.get(&key) != Some(&value) {
+            db.set_ns(copy, &key, value)?;
+        }
+    }
+    Ok(())
+}
+
+/// `Dimension.virtual_entities()` of the source DIMENSION `dim`: copies of the
+/// geometry block content (not yet bound) located at the DIMENSION location.
+pub(crate) fn dimension_virtual_content(sdb: &crate::entitydb::EntityDb, tdb: &mut crate::entitydb::EntityDb, dim: Id, content: &[Id]) -> Res<Vec<Id>> {
+    let extrusion = sdb.alive(dim)?.entity.ns.attr("extrusion").map_err(ns_err)?;
+    let ocs = dxf_math::Ocs::new(json_vec3(&extrusion).ok_or(PyErr::TypeError)?);
+    let elevation = point_attr(sdb, dim, "text_midpoint")?.ok_or(PyErr::DxfValueError)?.z;
+    let matrix = match point_attr(sdb, dim, "insert")? {
+        Some(p) if !p.is_null() => {
+            let w = ocs.to_wcs(p);
+            Some(dxf_math::Matrix44::translate(w.x, w.y, w.z))
+        }
+        _ => None,
+    };
+    let mut out = Vec::new();
+    for &entity in content {
+        let copy = crate::xref::copy_unbound(sdb, tdb, entity)?;
+        if ocs.transform {
+            dim_ocs_to_wcs(tdb, copy, &ocs, elevation)?;
+        }
+        if let Some(m) = &matrix {
+            dim_translate(tdb, copy, m)?;
+        }
+        out.push(copy);
+    }
+    Ok(out)
+}

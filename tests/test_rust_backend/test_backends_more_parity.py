@@ -87,13 +87,9 @@ SETTINGS = [
     settings(fit=False, scale=2.0, crop=True), settings(ocs=1000), settings(sw=(0.01, 0.2, 0.5)),
     *[settings(align=a) for a in range(1, 10)],
 ]  # fmt: skip
-# Known divergence outside this crate: `dxf-shapes` ClippingShape.clip_polygon emits one
-# extra vertex for a polygon touching the crop edge within ~1e-10 (auto page 120 max, rot 90).
-SKIP_SVG = {(5, 7)}
 for pi, p in enumerate(PAGES):
     for si, st in enumerate(SETTINGS):
-        if (pi, si) not in SKIP_SVG:
-            case("svg_backend", spec(p, st), *CONTENT, ["string", True])
+        case("svg_backend", spec(p, st), *CONTENT, ["string", True])
         case("plt_backend", spec(p, st), *CONTENT, ["compatible"], ["high"])
 for st in (settings(crop=True), settings(crop=True, fit=False, scale=3.0)):
     p = page(100, 100, MM, (20, 20, 20, 20))

@@ -644,6 +644,13 @@ impl Parser {
         }
     }
 
+    /// `MTextParser(content, ctx)`: parse with a custom initial context.
+    pub fn with_context(content: &str, ctx: MTextContext, yield_props: bool) -> Parser {
+        let mut p = Parser::new(content, yield_props);
+        p.ctx = ctx;
+        p
+    }
+
     pub fn context(&self) -> &MTextContext {
         &self.ctx
     }

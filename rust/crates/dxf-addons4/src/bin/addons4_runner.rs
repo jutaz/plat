@@ -285,6 +285,7 @@ fn run(c: &Value) -> Value {
         }
         "records" => records(a),
         "mtext_surrogate" => surrogate(a),
+        "mtxpl_explode" => dxf_addons4::mtxpl::explode(&a[0]).map_err(|e| Box::leak(e.into_boxed_str()) as &'static str),
         "str_matrix44" => Ok(json!(openscad::str_matrix44(&mat(&a[0])))),
         "str_polygon" => {
             let holes: Option<Vec<Vec<(f64, f64)>>> =

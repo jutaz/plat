@@ -8,15 +8,12 @@ on `collections_runner`.
 Ported here: `layouts.new` with invalid characters (DXFValueError), `Layouts.get`
 for an unknown name (KeyError), the layout count / tab order of a new drawing.
 
-Not ported yet (no Rust implementation, no runner op; portable in principle):
-`Drawing.layout()` / `Drawing.paperspace()` lookups (`Layouts.get("")` returns
-the first paperspace in tab order, src/ezdxf/layouts/layouts.py) and
-`Layout.page_setup()` (src/ezdxf/layouts/layout.py:600). Covered elsewhere:
-test_300 entity parts and gaps (test_layout_core_layouts_parity), reset_limits /
-extents / viewports (test_limits_extents_parity), layout new/rename/delete
-(test_doc_layouts_groups_parity), redraw order (test_313).
-Not ported: test_308 regex relations (`?`, `!?`), the Rust workspace has no regex
-engine.
+Covered elsewhere: `Drawing.layout()` / `Drawing.paperspace()` lookups and
+`Layout.page_setup()` (test_layout_api_parity), test_300 entity parts and gaps
+(test_layout_core_layouts_parity), reset_limits / extents / viewports
+(test_limits_extents_parity), layout new/rename/delete
+(test_doc_layouts_groups_parity), redraw order (test_313), test_308 regex
+relations (test_layout_query_parity).
 """
 
 from __future__ import annotations

@@ -9,9 +9,9 @@ Query steps (`q*`) keep named `EntityQuery` objects, `v_*` steps keep named
 `name` is the smallest `$name` bound to the entity. Python `set` order is
 arbitrary, set operation results are reported sorted.
 
-Not covered: the regex relations (`?`, `!?`, `EntityQuery.match`), the Rust
-build has no regex engine; `query.filter(lambda)`, which cannot cross the
-bridge, is replaced by a `dxftype` filter.
+The regex relations (`?`, `!?`) and `EntityQuery.match` run on the pyre regex
+engine. Not covered: `query.filter(lambda)`, which cannot cross the bridge, is
+replaced by a `dxftype` filter.
 """
 
 from __future__ import annotations
@@ -99,6 +99,8 @@ def query_op(docs, s):
     if op == "q_cmp":
         q = docs.queries[s["q"]]
         return store(docs, s, CMP[s["cmp"]](q, decode(s["value"])))
+    if op == "q_match":
+        return store(docs, s, docs.queries[s["q"]].match(decode(s["pattern"])))
     if op == "q_ignore_case":
         docs.queries[s["q"]].ignore_case = s.get("value", True)
         return None
@@ -399,6 +401,37 @@ def test_308_query_getitem_and_operators(tmp_path):
         step("state"),
     ]
     run([case("query-operators", new("AC1032", "1000"), *steps)], tmp_path)
+
+
+def test_308_regex_relations_and_match(tmp_path):
+    steps = [
+        on(MSP, "add_line", a=[0, 0], b=[1, 1], dxfattribs={"layer": "Lay1", "color": 1}, **{"as": "line"}),
+        on(MSP, "add_text", a="T", dxfattribs={"layer": "Lay2", "color": 2}, **{"as": "text"}),
+        on(MSP, "add_circle", a=[0, 0], b=1, dxfattribs={"layer": "lay_circle"}, **{"as": "circle"}),
+        q("all", ML),
+        step("q_get", q="all", attr="layer", **{"as": "layers"}),
+        step("q_match", q="layers", pattern="Lay\\d"),
+        step("q_match", q="layers", pattern="Lay"),
+        step("q_match", q="layers", pattern="lay.*"),
+        step("q_match", q="layers", pattern="Lay[12]$"),
+        step("q_match", q="layers", pattern="^(Lay1|lay_circle)", **{"as": "m"}),
+        qs("q_selected", "m"),
+        qs("q_ignore_case", "layers", value=True),
+        step("q_match", q="layers", pattern="lay\\d"),
+        step("q_match", q="layers", pattern="LAY.*"),
+        step("q_match", q="layers", pattern="("),
+        step("q_get", q="all", attr="color", **{"as": "colors"}),
+        step("q_match", q="colors", pattern="1"),
+        step("q_match", q="all", pattern=".*"),
+        q("rx1", ML, "*[layer ? 'Lay\\d']"),
+        q("rx2", ML, "*[layer !? 'Lay\\d']"),
+        q("rx3", ML, "*[layer ? 'lay.*']"),
+        q("rx4", ML, "LINE[layer ? 'Lay']"),
+        q("rx5", ML, "*[layer ? '(']"),
+        q("rx6", ML, "*[layer !? '^lay_.*$']"),
+        step("state"),
+    ]
+    run([case("query-match", new("AC1032", "1000"), *steps)], tmp_path)
 
 
 def test_308_set_operations(tmp_path):

@@ -184,6 +184,22 @@ fn build(doc: &mut Drawing, ops: &[Value]) -> Res<()> {
                 let p = add_point(doc, Some("Layer0"))?;
                 xref::add_xdict_entry(doc, p, "Test0", None, Some("Content0"))?;
             }
+            "group" => {
+                let first = add_line_model(doc)?;
+                let version = doc.version.clone();
+                let record = model(doc);
+                let pos = vec![PyVal::List(vec![PyVal::Int(0), PyVal::Int(0)]), PyVal::List(vec![PyVal::Int(2), PyVal::Int(1)])];
+                let second = factories::add(&mut doc.tables.db, &version, record, "add_line", &Args { positional: pos, ..Args::default() }, &Vec::new())?;
+                let group = doc.groups_new(&s(a(0)), "", true)?;
+                doc.group_extend(group, &[first, second])?;
+            }
+            "xdict_nested" => {
+                let p = add_point(doc, Some("Layer0"))?;
+                xref::add_xdict_entry(doc, p, "Test0", None, Some("Content0"))?;
+                let tags = vec![CompiledItem::Tag(DxfTag::new(3, TagValue::Str("Content".to_string())))];
+                xref::add_xdict_entry(doc, p, "Rec", Some(tags), None)?;
+                xref::add_xdict_sub_dictionary(doc, p, "Sub", "Inner", "X")?;
+            }
             "xrec_appdata" => {
                 let line = add_line_model(doc)?;
                 let xrec = xref::add_owned_xrecord(doc, line, Vec::new())?;
@@ -206,6 +222,12 @@ fn build(doc: &mut Drawing, ops: &[Value]) -> Res<()> {
             "mtext" => {
                 let record = model(doc);
                 fm::add_mtext(doc, record, &s(a(0)), &s(a(1)))?;
+            }
+            "mtext_columns" => {
+                let record = model(doc);
+                let mtext = fm::add_mtext_static_columns_r2000(doc, record, &["mtext0", "column1", "column2"], 5.0, 1.0, 5.0, &s(a(0)))?;
+                let second = doc.tables.db.records[mtext].extra.columns.as_ref().expect("columns").linked[1];
+                set(doc, second, "style", json!(s(a(1))))?;
             }
             "attdef_embedded" => {
                 let record = model(doc);
@@ -305,7 +327,14 @@ fn build(doc: &mut Drawing, ops: &[Value]) -> Res<()> {
             }
             "dimension" => {
                 let record = model(doc);
-                let attribs = vec![("dimstyle".to_string(), pv(&s(a(0)))), ("geometry".to_string(), pv(&s(a(1)))), ("text_midpoint".to_string(), PyVal::List(vec![PyVal::Int(0), PyVal::Int(0), PyVal::Int(0)]))];
+                let mut attribs = vec![("dimstyle".to_string(), pv(&s(a(0)))), ("geometry".to_string(), pv(&s(a(1)))), ("text_midpoint".to_string(), PyVal::List(vec![PyVal::Int(0), PyVal::Int(0), PyVal::Int(0)]))];
+                for (key, value) in a(3).as_object().into_iter().flatten() {
+                    let point = PyVal::List(value.as_array().expect("point").iter().map(|n| PyVal::Int(n.as_i64().expect("int"))).collect());
+                    match attribs.iter_mut().find(|(k, _)| k == key) {
+                        Some(slot) => slot.1 = point,
+                        None => attribs.push((key.clone(), point)),
+                    }
+                }
                 let id = factories::new_entity(&mut doc.tables.db, record, "DIMENSION", &attribs)?;
                 if let Some(name) = a(2).as_str() {
                     let block = *doc.tables.get(dxf_doc::tables::BLOCK_RECORD, &pv(name))?.first().ok_or(PyErr::KeyError)?;
@@ -563,6 +592,20 @@ fn summary(doc: &mut Drawing) -> Res<Value> {
     }))
 }
 
+fn columns_summary(doc: &mut Drawing) -> Res<Value> {
+    let mut out = Vec::new();
+    for id in dxf_doc::layout_core::entities(&doc.tables.db, model(doc)) {
+        let Some(cols) = doc.tables.db.records[id].extra.columns.clone() else { continue };
+        let mut linked = Vec::new();
+        for column in cols.linked {
+            let alive = doc.tables.db.records[column].entity.alive;
+            linked.push(json!([opt(doc, column, "style")?, opt(doc, column, "owner")? == Value::Null, alive]));
+        }
+        out.push(json!([cols.count, linked]));
+    }
+    Ok(Value::Array(out))
+}
+
 fn run(case: &Value) -> Res<Value> {
     let policy = match case["policy"].as_str().expect("policy") {
         "keep" => ConflictPolicy::Keep,
@@ -571,10 +614,14 @@ fn run(case: &Value) -> Res<Value> {
         other => panic!("unknown policy {other}"),
     };
     let filename = case.get("sdoc_filename").and_then(Value::as_str).map(str::to_string);
-    let mut sdoc = Drawing::new(VERSION)?;
-    let mut tdoc = Drawing::new(VERSION)?;
+    let version = case.get("version").and_then(Value::as_str).unwrap_or(VERSION);
+    let mut sdoc = Drawing::new(version)?;
+    let mut tdoc = Drawing::new(version)?;
     build(&mut sdoc, case["sdoc_ops"].as_array().expect("sdoc_ops"))?;
     build(&mut tdoc, case["tdoc_ops"].as_array().expect("tdoc_ops"))?;
+    if case.get("roundtrip").and_then(Value::as_bool).unwrap_or(false) {
+        sdoc = Drawing::load(sdoc.write_string()?.as_bytes())?;
+    }
     for step in case["steps"].as_array().expect("steps") {
         run_step(&mut sdoc, &mut tdoc, policy, &filename, step)?;
     }
@@ -587,6 +634,9 @@ fn run(case: &Value) -> Res<Value> {
     }
     let text = tdoc.write_string()?;
     let mut value = json!({"text": text, "summary": summary});
+    if case.get("columns").and_then(Value::as_bool).unwrap_or(false) {
+        value["columns"] = columns_summary(&mut tdoc)?;
+    }
     if case.get("audit").and_then(Value::as_bool).unwrap_or(false) {
         let mut auditor = dxf_doc::audit::Auditor::new(&tdoc)?;
         auditor.run(&mut tdoc)?;

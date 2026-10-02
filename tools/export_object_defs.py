@@ -58,6 +58,10 @@ MATERIAL_TYPES = ["MATERIAL"]
 VISUALSTYLE_TYPES = ["VISUALSTYLE"]
 GROUP_TYPES = ["GROUP"]
 SPATIAL_TYPES = ["SPATIAL_FILTER"]
+# Handle lists in `IDBuffer.handles`: the 330 tags follow the markers.
+IDBUFFER_TYPES = ["IDBUFFER", "LAYER_FILTER"]
+VBA_TYPES = ["VBA_PROJECT"]
+GEODATA_TYPES = ["GEODATA"]
 
 # Closure validators (`is_in_integer_range`) by attribute name.
 CLOSURE_VALIDATORS = {
@@ -238,6 +242,41 @@ def export_objects() -> dict:
             "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
             "export": {"r12": [], "r2000": events, "r2007": events},
         }
+    for dxftype in IDBUFFER_TYPES:
+        entries[dxftype] = {"kind": "idbuffer", **_entry_without_loads(factory.cls(dxftype))}
+    for dxftype in VBA_TYPES:
+        # the byte count and the 310 chunks are written dynamically
+        cls = factory.cls(dxftype)
+        events = [["m", "AcDbVbaProject"]]
+        entries[dxftype] = {
+            "kind": "vba",
+            "schema": _schema(cls),
+            "loads": [],
+            "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+            "export": {"r12": [], "r2000": events, "r2007": events},
+        }
+    for dxftype in GEODATA_TYPES:
+        from ezdxf.entities import geodata
+
+        # the definition string and the mesh data are written dynamically
+        cls = factory.cls(dxftype)
+        patched = {
+            name: getattr(cls, name)
+            for name in ("export_coordinate_system_definition", "export_mesh_data")
+        }
+        for name in patched:
+            setattr(cls, name, lambda *args: None)
+        min_version = cls.MIN_DXF_VERSION_FOR_EXPORT
+        try:
+            entry = _entry_without_export(cls)
+            cls.MIN_DXF_VERSION_FOR_EXPORT = "AC1009"
+            entry["export"] = entities._record_static(cls)
+        finally:
+            cls.MIN_DXF_VERSION_FOR_EXPORT = min_version
+            for name, method in patched.items():
+                setattr(cls, name, method)
+        entry["loads"] = [[1, entities._mapping_pairs(geodata.acdb_geo_data_group_codes)]]
+        entries[dxftype] = {"kind": "geodata", **entry}
     return {"registered": sorted(factory.ENTITY_CLASSES), "entries": entries}
 
 

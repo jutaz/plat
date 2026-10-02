@@ -14,8 +14,14 @@ use crate::constructions::GeoError;
 
 pub type P2 = (f64, f64);
 
+/// `Vec2.isclose(other, abs_tol=abs_tol)`: the default `rel_tol` (1e-9) applies too.
 fn close(a: P2, b: P2, abs_tol: f64) -> bool {
-    (a.0 - b.0).abs() <= abs_tol && (a.1 - b.1).abs() <= abs_tol
+    const REL_TOL: f64 = 1e-9;
+    let c = |x: f64, y: f64| {
+        let diff = (y - x).abs();
+        diff <= (REL_TOL * y).abs() || diff <= (REL_TOL * x).abs() || diff <= abs_tol
+    };
+    c(a.0, b.0) && c(a.1, b.1)
 }
 
 fn lerp(a: P2, b: P2, f: f64) -> P2 {

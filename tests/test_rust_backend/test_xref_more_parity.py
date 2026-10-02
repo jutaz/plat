@@ -111,7 +111,9 @@ def build(doc, ops):
                     MLineVertex.new((x * 5, 0, 0), (1, 0, 0), (0, 1, 0), [(0.5, -0.5)] * len(style.elements), [()] * len(style.elements))
                 )
         elif name == "dimension":
-            dim = msp.new_entity("DIMENSION", {"dimstyle": args[0], "geometry": args[1], "text_midpoint": (0, 0, 0)})
+            attribs = {"dimstyle": args[0], "geometry": args[1], "text_midpoint": (0, 0, 0)}
+            attribs.update({k: tuple(v) for k, v in (args[3] if len(args) > 3 else {}).items()})
+            dim = msp.new_entity("DIMENSION", attribs)
             if args[2]:
                 handle = doc.block_records.get(args[2]).dxf.handle
                 dim.set_xdata("ACAD", [(1000, "DSTYLE"), (1002, "{"), (1070, 342), (1005, handle), (1002, "}")])
@@ -191,6 +193,14 @@ def cases():
         out.append(make("dimension", dim + [["dimension", "DS", "*D1", None]], [], policy, load))
         out.append(make("dimension-override", dim + [["dimension", "DS", "*D1", "ARROW"]], [], policy, load))
         out.append(make("dimension-conflict", dim + [["dimension", "DS", "*D1", "ARROW"]], [["dimstyle", "DS", "other"], ["block", "ARROW", None, None]], policy, load))
+        for tag, extra in (
+            ("insert", {"insert": [3, 4, 0]}),
+            ("extrusion", {"extrusion": [0, 1, 0], "text_midpoint": [0, 0, 2]}),
+            ("both", {"insert": [3, 4, 5], "extrusion": [1, 1, 1], "text_midpoint": [1, 2, 3]}),
+            ("zero-insert", {"insert": [0, 0, 0]}),
+        ):
+            out.append(make(f"dimension-{tag}", dim + [["dimension", "DS", "*D1", None, extra]], [], policy, load))
+            out.append(make(f"dimension-{tag}-twice", dim + [["dimension", "DS", "*D1", None, extra]], [], policy, load, steps=[{"commands": load}, {"commands": load}]))
         out.append(make("dimension-standard", [["block", "*D1", None, None], ["dimension", "Standard", "*D1", None]], [], policy, load))
         psp = [["layout", "MyLayout"], ["psp_line", "MyLayout"]]
         setup = psp + [["psp_setup", "MyLayout"]]

@@ -7,12 +7,9 @@ annotation handle, associative HATCH, an empty POLYLINE in a block and a layer
 with a custom default material. Python is the oracle; the written text of the
 target document, a summary and the audit verdict are compared.
 
-NOT ported (oracle evidence: the Rust `Unsupported` stand-in in xref.rs):
-- MTEXT with columns: the R2000 column MTEXTs are linked through the
-  ACAD_MTEXT_COLUMN_INFO XDATA, which the Rust MTEXT loader/model rejects.
-- DIMENSION rendered by `dim.render()`: dxf-doc cannot depend on
-  dxf-dimrender; DIMENSION with an explicit geometry block, IMAGE, UNDERLAY,
-  WIPEOUT, MLINE, MULTILEADER and paperspace are in test_xref_more_parity.py.
+Also covered: MTEXT with R2000 linked columns (ACAD_MTEXT_COLUMN_INFO XDATA;
+load, conflict, round trip, double load). DIMENSION, IMAGE, UNDERLAY, WIPEOUT,
+MLINE, MULTILEADER and paperspace are in test_xref_more_parity.py.
 """
 
 from __future__ import annotations
@@ -42,6 +39,11 @@ def build(doc, ops):
         name, args = op[0], op[1:]
         if name == "mtext":
             msp.add_mtext(args[0], dxfattribs={"style": args[1]})
+        elif name == "mtext_columns":
+            mtext = msp.add_mtext_static_columns(
+                ["mtext0", "column1", "column2"], width=5, gutter_width=1, height=5, dxfattribs={"style": args[0]}
+            )
+            mtext.columns.linked_columns[1].dxf.style = args[1]
         elif name == "attdef_embedded":
             attdef = msp.add_attdef("TEST", insert=(0, 0))
             mtext = msp.add_mtext("TEST", dxfattribs={"style": args[0]})
@@ -75,18 +77,36 @@ def build(doc, ops):
             build_base(doc, [op])
 
 
+def columns_summary(doc):
+    out = []
+    for e in doc.modelspace():
+        if e.dxftype() == "MTEXT" and e.has_columns:
+            cols = e.columns
+            out.append([cols.count, [[m.dxf.style, m.dxf.owner is None, m.is_alive] for m in cols.linked_columns]])
+    return out
+
+
 def expected(case):
-    sdoc = ezdxf.new()
+    version = case.get("version")
+    sdoc = ezdxf.new(version) if version else ezdxf.new()
     if case.get("sdoc_filename"):
         sdoc.filename = case["sdoc_filename"]
     build(sdoc, case["sdoc_ops"])
-    tdoc = ezdxf.new()
+    if case.get("roundtrip"):
+        text = io.StringIO()
+        sdoc.write(text)
+        text.seek(0)
+        sdoc = ezdxf.read(text)
+        sdoc.filename = case.get("sdoc_filename")
+    tdoc = ezdxf.new(version) if version else ezdxf.new()
     build(tdoc, case["tdoc_ops"])
     for step in case["steps"]:
         run_loader(sdoc, tdoc, case["policy"], step)
     out = io.StringIO()
     tdoc.write(out)
     value = {"text": sort_classes(sort_group_items(out.getvalue())), "summary": summary(tdoc)}
+    if case.get("columns"):
+        value["columns"] = columns_summary(tdoc)
     if case.get("audit"):
         value["no_issues"] = not tdoc.audit().has_issues
     return value
@@ -101,6 +121,12 @@ def cases():
         load = [["load_modelspace"]]
         out.append(make("mtext", [STYLE, ["mtext", "MyText", "ARIAL"]], [], policy, load))
         out.append(make("mtext-conflict", [STYLE, ["mtext", "MyText", "ARIAL"]], [["style", "ARIAL", "other.ttf"]], policy, load))
+        cols = [STYLE, ["style", "ARIAL2", "Arial2.ttf"], ["mtext_columns", "ARIAL", "ARIAL2"]]
+        extra = {"version": "AC1015", "columns": True}
+        out.append(make("mtext-columns", cols, [], policy, load, **extra))
+        out.append(make("mtext-columns-conflict", cols, [["style", "ARIAL", "other.ttf"]], policy, load, **extra))
+        out.append(make("mtext-columns-roundtrip", cols, [], policy, load, roundtrip=True, **extra))
+        out.append(make("mtext-columns-twice", cols, [], policy, [["load_modelspace"], ["load_modelspace"]], **extra))
         out.append(make("attdef-embedded", [STYLE, ["attdef_embedded", "ARIAL"]], [], policy, load, audit=False))
         out.append(make("polyface", [["polyface"]], [], policy, load))
         out.append(make("tolerance", [["dimstyle", "EZDXF", "x"], ["tolerance", "EZDXF"]], [], policy, load))
