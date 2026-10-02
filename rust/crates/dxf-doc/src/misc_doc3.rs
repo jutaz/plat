@@ -6,9 +6,10 @@
 //! The Rust entity record has no `_source_of_copy` slot: the session keeps it
 //! as a side table with the oracle's `origin_of_copy` rule.
 //!
-//! Not ported: `Insert.virtual_entities()` keeping the extension dictionary of
-//! the block entity (the explode path rebuilds entities from attribute dumps);
-//! the same virtual copy is reproduced with `copy()`.
+//! Also: new-drawing defaults (test_115), `Auditor.run` on the whole document
+//! (test_424), style table `add` / `add_shx` / export (test_404a) and
+//! `Insert.virtual_entities()` (the virtual copy keeps a copy of the extension
+//! dictionary of the block entity).
 
 use crate::audit::Auditor;
 use crate::dict_api::{dict_get, dict_keys, Entry};
@@ -18,7 +19,7 @@ use crate::factories::{self, Args, Attribs};
 use crate::layout_core;
 use crate::pyval::{PyErr, PyVal};
 use crate::query;
-use crate::tables::BLOCK_RECORD;
+use crate::tables::{to_json, APPID, BLOCK_RECORD, DIMSTYLE, LAYER, LTYPE, STYLE};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -125,6 +126,51 @@ impl Session {
         }))
     }
 
+    fn newdoc_info(&mut self) -> Res<Value> {
+        let root = self.doc.rootdict;
+        let db = &mut self.doc.tables.db;
+        let root_keys = dict_keys(db, root)?;
+        let materials = crate::drawing::required_dict_pub(db, root, "ACAD_MATERIAL")?;
+        let plotstyles = crate::drawing::required_dict_pub(db, root, "ACAD_PLOTSTYLENAME")?;
+        let mut handle_of = |db: &mut crate::entitydb::EntityDb, dict: Id, key: &str| -> Res<Value> {
+            match dict_get(db, dict, key, true)? {
+                Some(Entry::Ent(id)) => Ok(json!(db.handle_of(id)?)),
+                _ => Err(PyErr::DxfKeyError),
+            }
+        };
+        let global = handle_of(db, materials, "Global")?;
+        let normal = handle_of(db, plotstyles, "Normal")?;
+        let layer0 = self.doc.tables.get(LAYER, &PyVal::Str("0".into()))?[0];
+        let ns = &self.doc.tables.db.alive(layer0)?.entity.ns;
+        let (material, plotstyle) = (ns.attr("material_handle").map_err(ns_err)?, ns.attr("plotstyle_handle").map_err(ns_err)?);
+        let ltypes: Vec<Value> = self
+            .doc
+            .tables
+            .iter_entries(LTYPE)
+            .into_iter()
+            .map(|id| self.doc.tables.db.records[id].entity.ns.attr("name").map_err(ns_err))
+            .collect::<Res<_>>()?;
+        let t = &self.doc.tables;
+        Ok(json!({
+            "root_keys": root_keys,
+            "first_object_is_root": self.doc.objects.ids().first() == Some(&root),
+            "blocks": self.doc.blocks.len(t),
+            "layers": t.len(LAYER),
+            "linetypes": t.len(LTYPE),
+            "linetype_names": ltypes,
+            "styles": t.len(STYLE),
+            "dimstyles": t.len(DIMSTYLE),
+            "appids": t.len(APPID),
+            "ucs": t.len(5),
+            "views": t.len(6),
+            "viewports": t.len(7),
+            "active_viewports": t.get(7, &PyVal::Str("*Active".into()))?.len(),
+            "layer0_material_is_global": material == global,
+            "layer0_plotstyle_is_normal": plotstyle == normal,
+            "acadver": to_json(&self.doc.header.get("$ACADVER", PyVal::None))?,
+        }))
+    }
+
     fn sub_info(&self, id: Id) -> Res<Value> {
         let db = &self.doc.tables.db;
         let rec = db.alive(id)?;
@@ -190,6 +236,55 @@ impl Session {
                 layout_core::add_entity(&mut self.doc.tables.db, record, id)?;
                 self.flush_pending();
             }
+            "new_block" => {
+                let Drawing { tables, blocks, .. } = &mut self.doc;
+                let base = PyVal::List(vec![PyVal::Float(0.0); 3]);
+                blocks.new_block(tables, &PyVal::Str(s(step, "name").to_string()), &base, Vec::new())?;
+            }
+            "virtual" => {
+                let insert = self.id(s(step, "ref"))?;
+                let ids = crate::explode_doc::virtual_entities(&mut self.doc, insert)?;
+                let mut infos = Vec::new();
+                for (i, id) in ids.iter().enumerate() {
+                    self.names.push((format!("{}{i}", s(step, "as")), *id));
+                    let extra = &self.doc.tables.db.records[*id].extra;
+                    let dict = extra.xdict.filter(|&d| self.doc.tables.db.records[d].entity.alive);
+                    let keys = match dict {
+                        Some(d) => Some(dict_keys(&mut self.doc.tables.db, d)?),
+                        None => None,
+                    };
+                    infos.push(json!({"type": self.doc.tables.db.records[*id].entity.dxftype, "xdict_keys": keys}));
+                }
+                return Ok(json!(infos));
+            }
+            "add_style" => {
+                let name = PyVal::Str(s(step, "name").to_string());
+                let font = PyVal::Str(s(step, "font").to_string());
+                let attribs: Attribs = match step.get("attribs") {
+                    Some(Value::Object(map)) => map.iter().map(|(k, v)| Ok((k.clone(), PyVal::from_json(v)?))).collect::<Res<_>>()?,
+                    _ => Vec::new(),
+                };
+                let id = self.doc.tables.add_style(&name, &font, attribs)?;
+                self.bind(step, id);
+            }
+            "add_shx" => {
+                let id = self.doc.tables.add_shx(&PyVal::Str(s(step, "name").to_string()), Vec::new())?;
+                self.bind(step, id);
+            }
+            "style_fonts" => {
+                let version = self.doc.version.clone();
+                let text = self.doc.tables.export_table(STYLE, &version)?;
+                let lines: Vec<&str> = text.lines().collect();
+                let fonts: Vec<&str> = lines.chunks(2).filter(|c| c[0].trim() == "3").map(|c| c[1]).collect();
+                return Ok(json!(fonts));
+            }
+            "audit" => {
+                let mut auditor = Auditor::new(&self.doc)?;
+                auditor.run(&mut self.doc)?;
+                self.flush_pending();
+                return Ok(json!([auditor.fixes.iter().map(|f| f.code).collect::<Vec<_>>(), auditor.errors.iter().map(|f| f.code).collect::<Vec<_>>()]));
+            }
+            "newdoc_info" => return self.newdoc_info(),
             "xdict_info" => return self.xdict_info(step),
             "sub_info" => return self.sub_info(self.id(s(step, "ref"))?),
             "is_virtual" => return Ok(json!(self.is_virtual(self.id(s(step, "ref"))?)?)),

@@ -311,6 +311,21 @@ fn add_in(db: &mut EntityDb, version: &str, layout: Option<Id>, op: &str, args: 
             }
             new_in(db, layout, "TEXT", &attribs)
         }
+        "add_ray" | "add_xline" => {
+            if version < DXF2000 {
+                return Err(PyErr::Named("DXFVersionError"));
+            }
+            let start = vec3(args.get(0)?)?;
+            let unit = vec3(args.get(1)?)?;
+            let unit = dxf_math::Vec3::from_xyz(unit[0], unit[1], unit[2]);
+            if unit.magnitude() == 0.0 {
+                return Err(PyErr::Named("ZeroDivisionError"));
+            }
+            let unit = unit.normalize(1.0);
+            put(&mut attribs, "start", floats(start));
+            put(&mut attribs, "unit_vector", floats([unit.x, unit.y, unit.z]));
+            new_in(db, layout, if op == "add_ray" { "RAY" } else { "XLINE" }, &attribs)
+        }
         "add_shape" => {
             put(&mut attribs, "name", PyVal::Str(args.get(0)?.py_str()));
             put(&mut attribs, "insert", floats(args.opt(1).map_or(Ok([0.0; 3]), vec3)?));

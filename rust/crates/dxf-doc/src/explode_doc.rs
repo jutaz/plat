@@ -75,59 +75,12 @@ impl Session {
         factories::add(&mut self.doc.tables.db, &version, record, s(step, "kind"), &args, &attribs)
     }
 
-    fn dump(&self, id: Id) -> Res<Value> {
-        let record = self.doc.tables.db.alive(id)?;
-        let attribs: Map<String, Value> = record.entity.ns.ordered_items().into_iter().collect();
-        let mut dump = json!({"type": record.entity.dxftype, "attribs": attribs});
-        match record.entity.dxftype.as_str() {
-            "LWPOLYLINE" => dump["points"] = json!(record.extra.lw),
-            "MTEXT" => dump["text"] = json!(record.extra.text.clone().unwrap_or_default()),
-            _ => {}
-        }
-        Ok(dump)
-    }
-
-    /// `virtual_block_reference_entities` + `Insert.virtual_entities`.
     fn virtual_entities(&mut self, insert: Id) -> Res<Vec<Id>> {
-        let db = &self.doc.tables.db;
-        if db.records[insert].entity.dxftype != "INSERT" {
-            return Err(PyErr::AttributeError);
-        }
-        let mut blocks = Map::new();
-        for block_name in self.doc.blocks.block_names(&self.doc.tables) {
-            let Ok(ids) = self.doc.tables.get(BLOCK_RECORD, &PyVal::Str(block_name.clone())) else { continue };
-            let record = ids[0];
-            let Some(block) = db.records[record].extra.block else { continue };
-            let base_point = db.alive(block)?.entity.ns.attr("base_point").map_err(ns_err)?;
-            let mut entities = Vec::new();
-            for id in layout_core::entities(db, record) {
-                entities.push(self.dump(id)?);
-            }
-            let real = match db.alive(record)?.entity.ns.attr("name").map_err(ns_err)? {
-                Value::String(real) => real,
-                _ => block_name,
-            };
-            blocks.insert(real, json!({"attribs": {"base_point": base_point}, "entities": entities}));
-        }
-        let case = json!({"id": 0, "ty": "virtual_block_ref", "insert": self.dump(insert)?, "blocks": blocks});
-        let result = dxf_entity::explode::run(&case);
-        if let Some(error) = result["value"]["error"].as_str() {
-            return Err(py_err(error));
-        }
-        let mut out = Vec::new();
-        for entity in result["value"]["ok"]["entities"].as_array().cloned().unwrap_or_default() {
-            let attribs: Attribs = entity["attribs"]
-                .as_object()
-                .into_iter()
-                .flatten()
-                .filter(|(k, _)| *k != "handle" && *k != "owner")
-                .map(|(k, v)| Ok((k.clone(), PyVal::from_json(v)?)))
-                .collect::<Res<_>>()?;
-            let id = factories::new_virtual(&mut self.doc.tables.db, entity["type"].as_str().unwrap_or(""), &attribs)?;
+        let ids = virtual_entities(&mut self.doc, insert)?;
+        for &id in &ids {
             self.block_ref.entry(id).or_insert(insert);
-            out.push(id);
         }
-        Ok(out)
+        Ok(ids)
     }
 
     fn info(&self, id: Id) -> Res<Value> {
@@ -211,6 +164,69 @@ impl Session {
         }
         Ok(Value::Null)
     }
+}
+
+fn dump(doc: &Drawing, id: Id) -> Res<Value> {
+    let record = doc.tables.db.alive(id)?;
+    let attribs: Map<String, Value> = record.entity.ns.ordered_items().into_iter().collect();
+    let mut dump = json!({"type": record.entity.dxftype, "attribs": attribs});
+    match record.entity.dxftype.as_str() {
+        "LWPOLYLINE" => dump["points"] = json!(record.extra.lw),
+        "MTEXT" => dump["text"] = json!(record.extra.text.clone().unwrap_or_default()),
+        _ => {}
+    }
+    Ok(dump)
+}
+
+/// `virtual_block_reference_entities` + `Insert.virtual_entities`.
+pub(crate) fn virtual_entities(doc: &mut Drawing, insert: Id) -> Res<Vec<Id>> {
+    let db = &doc.tables.db;
+    if db.records[insert].entity.dxftype != "INSERT" {
+        return Err(PyErr::AttributeError);
+    }
+    let mut blocks = Map::new();
+    for block_name in doc.blocks.block_names(&doc.tables) {
+        let Ok(ids) = doc.tables.get(BLOCK_RECORD, &PyVal::Str(block_name.clone())) else { continue };
+        let record = ids[0];
+        let Some(block) = db.records[record].extra.block else { continue };
+        let base_point = db.alive(block)?.entity.ns.attr("base_point").map_err(ns_err)?;
+        let mut entities = Vec::new();
+        for id in layout_core::entities(db, record) {
+            let mut item = dump(doc, id)?;
+            item["src"] = json!(id);
+            entities.push(item);
+        }
+        let real = match db.alive(record)?.entity.ns.attr("name").map_err(ns_err)? {
+            Value::String(real) => real,
+            _ => block_name,
+        };
+        blocks.insert(real, json!({"attribs": {"base_point": base_point}, "entities": entities}));
+    }
+    let case = json!({"id": 0, "ty": "virtual_block_ref", "insert": dump(doc, insert)?, "blocks": blocks});
+    let result = dxf_entity::explode::run(&case);
+    if let Some(error) = result["value"]["error"].as_str() {
+        return Err(py_err(error));
+    }
+    let mut out = Vec::new();
+    for entity in result["value"]["ok"]["entities"].as_array().cloned().unwrap_or_default() {
+        let attribs: Attribs = entity["attribs"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(k, _)| *k != "handle" && *k != "owner")
+            .map(|(k, v)| Ok((k.clone(), PyVal::from_json(v)?)))
+            .collect::<Res<_>>()?;
+        let id = factories::new_virtual(&mut doc.tables.db, entity["type"].as_str().unwrap_or(""), &attribs)?;
+        if let Some(src) = entity.get("src").and_then(Value::as_u64) {
+            let src = src as Id;
+            if doc.tables.db.records[src].extra.xdict.is_some_and(|d| doc.tables.db.records[d].entity.alive) {
+                let copy = layout_core::copy_entity(&mut doc.tables.db, src)?;
+                doc.tables.db.records[id].extra.xdict = doc.tables.db.records[copy].extra.xdict;
+            }
+        }
+        out.push(id);
+    }
+    Ok(out)
 }
 
 pub fn run_session(case: &Value) -> Value {

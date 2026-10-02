@@ -6,9 +6,10 @@ entities) and test_219 (default attributes and setters of entities created in a
 `VirtualLayout`) on the `misc_doc3_runner` op-script harness. Every case is
 replayed on `ezdxf.new(version)` and on `dxf_doc::misc_doc3`.
 
-Not ported: `Insert.virtual_entities()` keeping the extension dictionary of the
-block entity (explode rebuilds entities from attribute dumps); the equivalent
-virtual copy is covered with `copy`.
+Also: test_115 new-drawing defaults, test_424 `fix_entities_with_invalid_owner_handle`,
+test_404a style table (`add` flags, multi `add_shx` export), test_219
+`add_ray` / `add_xline` / `add_shape` and `Insert.virtual_entities()` keeping
+(a copy of) the extension dictionary of the block entity.
 """
 
 from __future__ import annotations
@@ -36,7 +37,11 @@ def vline(name="v", vl="vl", **kw):
 
 
 def _layout(doc, name):
-    return doc.modelspace() if name == "msp" else doc.layout()
+    if name == "msp":
+        return doc.modelspace()
+    if name == "psp":
+        return doc.layout()
+    return doc.blocks.get(name)
 
 
 def _enc(n, e):
@@ -112,6 +117,55 @@ def step_run(doc, n, vls, s):
         _layout(doc, s.get("layout", "msp")).add_entity(n[s["ref"]])
     elif o == "xdict_info":
         return _xdict_info(doc, n, s)
+    elif o == "new_block":
+        doc.blocks.new(s["name"])
+    elif o == "virtual":
+        out = []
+        for i, e in enumerate(n[s["ref"]].virtual_entities()):
+            n[f"{s['as']}{i}"] = e
+            keys = list(e.get_extension_dict().dictionary.keys()) if e.has_extension_dict else None
+            out.append({"type": e.dxftype(), "xdict_keys": keys})
+        return out
+    elif o == "add_style":
+        n[s["as"]] = doc.styles.add(s["name"], font=s["font"], dxfattribs=s.get("attribs"))
+    elif o == "add_shx":
+        n[s["as"]] = doc.styles.add_shx(s["name"])
+    elif o == "style_fonts":
+        from ezdxf.lldxf.tagwriter import TagCollector
+
+        w = TagCollector()
+        doc.styles.export_dxf(w)
+        return [t.value for t in w.tags if t.code == 3]
+    elif o == "audit_entity":
+        from ezdxf.audit import Auditor
+
+        a = Auditor(doc)
+        n[s["ref"]].audit(a)
+        return [bool(a.errors), bool(a.fixes)]
+    elif o == "audit":
+        r = doc.audit()
+        return [[f.code for f in r.fixes], [f.code for f in r.errors]]
+    elif o == "newdoc_info":
+        root = doc.rootdict
+        l0 = doc.layers.get("0")
+        return {
+            "root_keys": list(root.keys()),
+            "first_object_is_root": doc.objects.get_entity_space()[0] is root,
+            "blocks": len(doc.blocks),
+            "layers": len(doc.layers),
+            "linetypes": len(doc.linetypes),
+            "linetype_names": [e.dxf.name for e in doc.linetypes],
+            "styles": len(doc.styles),
+            "dimstyles": len(doc.dimstyles),
+            "appids": len(doc.appids),
+            "ucs": len(doc.ucs),
+            "views": len(doc.views),
+            "viewports": len(doc.viewports),
+            "active_viewports": len(doc.viewports.get("*Active")),
+            "layer0_material_is_global": l0.dxf.material_handle == doc.materials["Global"].dxf.handle,
+            "layer0_plotstyle_is_normal": l0.dxf.plotstyle_handle == doc.plotstyles["Normal"].dxf.handle,
+            "acadver": doc.header["$ACADVER"],
+        }
     elif o == "is_virtual":
         return n[s["ref"]].is_virtual
     elif o == "source_of_copy":
@@ -232,6 +286,52 @@ def make_cases(version="AC1027"):
         vline("v1"), op("vl_move_all", vl="vl", layout="psp"), op("len", layout="psp"),
         op("last", layout="psp", **{"as": "l"}), op("owner_is_layout", ref="l", layout="psp"),
         op("owner_is_layout", ref="l"),
+    ]
+    c["newdoc_defaults"] = [op("newdoc_info")]
+    c["invalid_owner_fix"] = [
+        line(), op("new_block", name="TEST"), op("add_entity", ref="e", layout="TEST"),
+        op("audit"), op("len", layout="TEST"), op("len"),
+        op("attr", ref="e", key="owner"), op("owner_is_layout", ref="e", layout="TEST"),
+        op("audit"),
+    ]
+    c["audit_entity_invalid_owner"] = [
+        line(), op("new_block", name="TEST"), op("add_entity", ref="e", layout="TEST"),
+        op("audit_entity", ref="e"), op("len", layout="TEST"),
+    ]
+    c["style_flags_and_shx"] = [
+        op("add_style", name="NEW_STYLE", font="Arial.ttf", attribs={"flags": 3}, **{"as": "st"}),
+        op("attr", ref="st", key="name"), op("attr", ref="st", key="font"), op("attr", ref="st", key="flags"),
+        op("add_style", name="NEW_STYLE", font="Arial.ttf", **{"as": "st2"}),
+        op("add_shx", name="export1.shx", **{"as": "s1"}), op("add_shx", name="export2.shx", **{"as": "s2"}),
+        op("add_shx", name="export1.shx", **{"as": "s3"}),
+        op("attr", ref="s1", key="name"), op("attr", ref="s1", key="flags"),
+        op("style_fonts"),
+    ]
+    c["ray_xline_shape"] = [
+        op("add", kind="add_ray", a=[1, 2, 0], b=[1, 0, 0], **{"as": "r"}),
+        op("attr", ref="r", key="start"), op("attr", ref="r", key="unit_vector"),
+        op("add", kind="add_xline", a=[1, 2, 0], b=[0, 3, 4], **{"as": "x"}),
+        op("attr", ref="x", key="start"), op("attr", ref="x", key="unit_vector"),
+        op("add", kind="add_ray", a=[1, 2], b=[0, 0, 0], **{"as": "z"}),
+        op("add", kind="add_xline", a=[1, 2], b=[0, 0, 0], **{"as": "z"}),
+        op("add", kind="add_ray", a=[0, 0], b=[1, 1], vl="vl", **{"as": "vr"}),
+        op("attr", ref="vr", key="unit_vector"),
+        op("add", kind="add_shape", a="TestShape", b=[1, 2], c=3.0, **{"as": "sh"}),
+        op("attr", ref="sh", key="name"), op("attr", ref="sh", key="insert"),
+        op("attr", ref="sh", key="size"), op("attr", ref="sh", key="rotation"),
+        op("attr", ref="sh", key="xscale"), op("attr", ref="sh", key="oblique"),
+        op("add", kind="add_shape", a="S2", **{"as": "sh2"}),
+        op("attr", ref="sh2", key="insert"), op("attr", ref="sh2", key="size"),
+    ]
+    c["insert_virtual_xdict"] = [
+        op("new_block", name="B"),
+        op("add", kind="add_line", a=[0, 0], b=[1, 0], layout="B", **{"as": "bl"}),
+        newx("bl"), ph("bp", "K", "bl"),
+        op("add", kind="add_circle", a=[0, 0], b=1, layout="B", **{"as": "bc"}),
+        op("add", kind="add_blockref", a="B", b=[5, 5], **{"as": "ins"}),
+        op("virtual", ref="ins", **{"as": "v"}),
+        op("xdict_info", ref="bl"), op("xdict_info", ref="v0", other="bl"),
+        op("is_virtual", ref="v0"), op("db_len"),
     ]
     c["unsupported_attr"] = [
         line(), op("attr", ref="e", key="no_such_attr"), op("has", ref="e", key="no_such_attr"),
