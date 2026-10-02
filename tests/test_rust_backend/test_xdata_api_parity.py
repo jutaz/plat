@@ -6,9 +6,9 @@ Mirrors `test_105_xdata.py` (XData, XDataUserList, XDataUserDict,
 transform_xdata_tags, encoded XDATA tags). The op-script session is replayed by
 the Python oracle below and by `dxf-entity` runner `xdata_runner`.
 
-Not covered: the `XDataUserList.entity()` / `XDataUserDict.entity()` context
-manager classmethods (need a live `DXFEntity` with an `xdata` slot, the Rust
-`Entity` keeps xdata in a different container) - the instance context manager
+The `XDataUserList.entity()` / `XDataUserDict.entity()` classmethods run on a
+`DXFEntity` (`e_*` ops; the Rust side models the entity's `xdata` slot, `None`
+until the context manager creates it). The instance context manager
 (`with XDataUserList(xdata) as l:`) is covered via the `*_ctx_*` ops.
 """
 
@@ -17,6 +17,8 @@ from __future__ import annotations
 import copy
 
 import pytest
+
+from ezdxf.entities import DXFEntity
 
 from ezdxf.lldxf.extendedtags import ExtendedTags
 from ezdxf.lldxf.tags import (
@@ -270,6 +272,29 @@ def _step(st, step):
     if op == "x_find_encoded":
         tags = Tags.from_text(step["text"])
         return list(find_begin_and_end_of_encoded_xdata_tags(step["name"], tags))
+    if op == "e_new":
+        e = DXFEntity()
+        if "text" in step:
+            e.xdata = _groups(step["text"], False)
+        st["e"][step["e"]] = e
+        return None
+    if op == "e_has_xdata":
+        return st["e"][step["e"]].xdata is not None
+    if op == "e_get":
+        return freeze_tags(st["e"][step["e"]].xdata.get(step["appid"]))
+    if op in ("e_ctx_list", "e_ctx_dict"):
+        e = st["e"][step["e"]]
+        kw = {k: step[k] for k in ("name", "appid") if k in step}
+        cls = XDataUserList if op == "e_ctx_list" else XDataUserDict
+        with cls.entity(e, **kw) as c:
+            if op == "e_ctx_list":
+                c.extend(_dec(v) for v in step["values"])
+            else:
+                for k, v in step["items"]:
+                    c[_dec(k)] = _dec(v)
+            if step.get("fail"):
+                raise RuntimeError("fail")
+        return None
     if op == "l_new":
         name = step["l"]
         xname = step.get("x", "x")
@@ -357,7 +382,7 @@ def _step(st, step):
 
 
 def _session(case):
-    st = {"x": {}, "l": {}, "d": {}}
+    st = {"x": {}, "l": {}, "d": {}, "e": {}}
     out = []
     for step in case["steps"]:
         try:
@@ -738,6 +763,66 @@ def _rt_session(case):
     return out
 
 
+ENTITY_CASES = {
+    "entity_list_creates_xdata": S(
+        {"op": "e_new", "e": "e"},
+        {"op": "e_has_xdata", "e": "e"},
+        {"op": "e_ctx_list", "e": "e", "values": ["String", {"v": [1, 2, 3]}, 3.5, 7]},
+        {"op": "e_has_xdata", "e": "e"},
+        {"op": "e_get", "e": "e", "appid": "EZDXF"},
+    ),
+    "entity_list_existing": S(
+        {"op": "e_new", "e": "e", "text": XDATA_TEXT},
+        {"op": "e_ctx_list", "e": "e", "name": "MyList", "appid": "MYAPP", "values": ["a"]},
+        {"op": "e_get", "e": "e", "appid": "MYAPP"},
+        {"op": "e_get", "e": "e", "appid": "MOZMAN"},
+        {"op": "e_ctx_list", "e": "e", "name": "MyList", "appid": "MYAPP", "values": ["b"]},
+        {"op": "e_get", "e": "e", "appid": "MYAPP"},
+    ),
+    "entity_list_loads_existing": S(
+        {"op": "e_new", "e": "e", "text": LIST1},
+        {"op": "e_ctx_list", "e": "e", "values": [9]},
+        {"op": "e_get", "e": "e", "appid": "EZDXF"},
+    ),
+    "entity_list_error_no_commit": S(
+        {"op": "e_new", "e": "e"},
+        {"op": "e_ctx_list", "e": "e", "values": ["x"], "fail": True},
+        {"op": "e_has_xdata", "e": "e"},
+        {"op": "e_get", "e": "e", "appid": "EZDXF"},
+    ),
+    "entity_list_bad_value": S(
+        {"op": "e_new", "e": "e"},
+        {"op": "e_ctx_list", "e": "e", "values": ["x" * 300]},
+        {"op": "e_has_xdata", "e": "e"},
+    ),
+    "entity_dict_creates_xdata": S(
+        {"op": "e_new", "e": "e"},
+        {"op": "e_ctx_dict", "e": "e", "items": [["Key", "Value"], ["Num", 5]]},
+        {"op": "e_has_xdata", "e": "e"},
+        {"op": "e_get", "e": "e", "appid": "EZDXF"},
+    ),
+    "entity_dict_existing": S(
+        {"op": "e_new", "e": "e", "text": DICT1},
+        {"op": "e_ctx_dict", "e": "e", "items": [["Key0", "New"], ["K2", 1.5]]},
+        {"op": "e_get", "e": "e", "appid": "EZDXF"},
+    ),
+    "entity_dict_user": S(
+        {"op": "e_new", "e": "e", "text": USER_DICT},
+        {"op": "e_ctx_dict", "e": "e", "name": "MyUserDict", "appid": "MyAppID", "items": [["MyKey", "X"]]},
+        {"op": "e_get", "e": "e", "appid": "MyAppID"},
+    ),
+    "entity_dict_bad_key": S(
+        {"op": "e_new", "e": "e"},
+        {"op": "e_ctx_dict", "e": "e", "items": [[1, "v"]]},
+        {"op": "e_has_xdata", "e": "e"},
+    ),
+    "entity_dict_error_no_commit": S(
+        {"op": "e_new", "e": "e"},
+        {"op": "e_ctx_dict", "e": "e", "items": [["a", "b"]], "fail": True},
+        {"op": "e_has_xdata", "e": "e"},
+    ),
+}
+
 RT_CASES = {
     "rt_init": S({"op": "r_new", "r": "a"}, {"op": "r_tags", "r": "a"}),
     "rt_has_section": S(
@@ -787,6 +872,10 @@ def _cases(table):
 
 def test_xdata_api_parity(tmp_path):
     assert_parity(_cases(CASES), _session, tmp_path, PKG, BIN)
+
+
+def test_xdata_entity_classmethods_parity(tmp_path):
+    assert_parity(_cases(ENTITY_CASES), _session, tmp_path, PKG, BIN)
 
 
 def test_roundtrip_xrecord_api_parity(tmp_path):

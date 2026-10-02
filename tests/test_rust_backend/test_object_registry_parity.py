@@ -10,11 +10,8 @@ object without an owner (the oracle writes the literal `330 None`).
 Each case is an op-script replayed on `ezdxf.new(version)` and on the Rust `Drawing`.
 
 Not ported:
-- `GeoData.get_crs` / `get_crs_transformation` / `decoded_units`: pure functions of the
-  entity (XML parsing through `xml.etree`), no document state; the Rust registry keeps
-  the definition string only.
-- PLOTSETTINGS (`doc.objects.new_entity`): the oracle class is registered, the Rust
-  registry has no schema (`Unsupported`) and the type needs a dedicated mapping export.
+- `GeoData.get_crs` / `get_crs_transformation` / `decoded_units`: see
+  `test_geodata_xml_parity.py`.
 """
 
 from __future__ import annotations
@@ -131,6 +128,13 @@ CASES = {
         "R2010",
         [new("GEODATA", "g", owner="0"), assign("g", "csd", "z" * 255), exp("g", "AC1024"), assign("g", "csd", "z" * 510), exp("g", "AC1024")],
     ),
+    "plotsettings_new": ("R2007", [new("PLOTSETTINGS", "p", owner="0"), st("view", ref="p"), exp("p"), exp("p", "AC1015")]),
+    "plotsettings_attribs": (
+        "R2007",
+        [new("PLOTSETTINGS", "p", owner="0", page_setup_name="A", paper_width=210.0, plot_type=5, scale_numerator=2.0), st("view", ref="p"), exp("p")],
+    ),
+    "plotsettings_no_owner": ("R2007", [new("PLOTSETTINGS", "p"), exp("p")]),
+    "plotsettings_r12": ("R12", [new("PLOTSETTINGS", "p"), exp("p", "AC1009")]),
     "msp_get_geodata_none": ("R2010", [st("get_geodata", layout="msp")]),
     "msp_new_geodata": (
         "R2010",

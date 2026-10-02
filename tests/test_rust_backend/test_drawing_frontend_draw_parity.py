@@ -15,13 +15,14 @@ the final clipping stack depth must be 0 (push/pop balance, see 811a).
 Covered: draw_layout (Model/paper background), draw_entities, filter_func,
 POINT (pdmode, Defpoints), LINE, LWPOLYLINE/POLYLINE (plain, banded, 3D, polymesh,
 polyface), CIRCLE/ARC/ELLIPSE/SPLINE, SOLID/TRACE/3DFACE, MESH, solid HATCH with
-polyline paths, TEXT and simple MTEXT with stroke fonts (LFF/SHX from
-fonts/strokefonts, one path per glyph), linetypes, property override stack,
+polyline/edge paths, pattern and gradient HATCH, TEXT and MTEXT (simple and
+complex: columns, inline codes, style width/oblique) with stroke fonts (LFF/SHX
+from fonts/strokefonts, one path per glyph), linetypes, property override stack,
 layer/BYBLOCK property resolving, INSERT/MINSERT, XCLIP (frame policy, nested,
 inverted, disabled), proxy graphic (test_issue_873_parity.py).
-Not ported: TEXT/MTEXT with TrueType fonts (fontTools metrics), complex MTEXT
-(columns, inline codes, style width/oblique), ATTRIB, pattern/gradient HATCH, HATCH
-edge paths, IMAGE, MPOLYGON, WIPEOUT, VIEWPORT content (ordering is covered by
+Not ported: TEXT/MTEXT with TrueType fonts (fontTools metrics; this includes
+811b `test_2d_text_as_filled_paths` and upstream `test_mtext`/`test_2d_text` with
+DejaVuSans), ATTRIB, IMAGE, MPOLYGON, WIPEOUT, VIEWPORT content (ordering is covered by
 `select_viewports` in test_drawing_recorder_parity.py).
 """
 
@@ -44,6 +45,7 @@ from ezdxf.addons.drawing.properties import RenderContext  # noqa: E402
 from pathlib import Path  # noqa: E402
 
 from ezdxf.fonts import fonts  # noqa: E402
+from ezdxf.render import hatching  # noqa: E402
 
 from ._bridge import assert_parity
 from .test_explode_transform_parity import build_entity, dump_entity
@@ -214,8 +216,25 @@ def prepare(name, r, path_backend):
             e.__class__ = Polymesh
         if e.dxftype() == "MESH":
             e.faces = s["faces"]
+        if s.get("gradient"):
+            e.set_gradient(s["gradient"]["color1"], (255, 255, 255), rotation=0.0)
+            e.gradient.kind = s["gradient"]["kind"]
+        if s.get("columns"):
+            from ezdxf.entities.mtext import MTextColumns
+
+            c = s["columns"]
+            cols = MTextColumns()
+            cols.count = c["count"]
+            cols.width = c["width"]
+            cols.gutter_width = c["gutter_width"]
+            cols.defined_height = c.get("defined_height", 0.0)
+            cols.heights = list(c.get("heights", []))
+            cols.auto_height = False
+            e.setup_columns(cols)
         layout.add_entity(e)
         spec = dump_entity(e)
+        if s.get("columns"):
+            spec["columns"] = dict(s["columns"])
         if e.dxftype() == "MESH":
             spec["faces"] = [[int(i) for i in f] for f in e.faces]
         spec["handle"] = e.dxf.handle
@@ -306,7 +325,13 @@ def make_override(o):
 
 
 def expected(c):
-    return json.loads(json.dumps(oracle(c["id"])))
+    # the oracle jiggles pattern origins randomly, the port uses the mid value of the range
+    saved = hatching._jiggle_factor
+    hatching._jiggle_factor = lambda: 0.0003 + 0.0007 / 2.0
+    try:
+        return json.loads(json.dumps(oracle(c["id"])))
+    finally:
+        hatching._jiggle_factor = saved
 
 
 # ---------------------------------------------------------------- cases
@@ -473,6 +498,84 @@ case(
         ),
     ],
 )
+EDGE_SQUARE = {
+    "type": "edge",
+    "edges": [
+        {"type": "line", "start": [0, 0], "end": [10, 0]},
+        {"type": "line", "start": [10, 0], "end": [10, 10]},
+        {"type": "line", "start": [10, 10], "end": [0, 10]},
+        {"type": "line", "start": [0, 10], "end": [0, 0]},
+    ],
+}
+EDGE_CURVES = {
+    "type": "edge",
+    "edges": [
+        {"type": "line", "start": [0, 0], "end": [6, 0]},
+        {"type": "arc", "center": [6, 2], "radius": 2, "start_angle": 270, "end_angle": 90, "ccw": True},
+        {"type": "ellipse", "center": [3, 4], "major_axis": [3, 0], "ratio": 0.5, "start_angle": 0, "end_angle": 180,
+         "ccw": True},
+        {"type": "line", "start": [0, 4], "end": [0, 0]},
+    ],
+}
+EDGE_SPLINE = {
+    "type": "edge",
+    "edges": [
+        {"type": "spline", "degree": 3, "control_points": [[0, 0], [2, 4], [5, 4], [8, 0]],
+         "knot_values": [0, 0, 0, 0, 1, 1, 1, 1], "weights": [], "fit_points": [], "start_tangent": None,
+         "end_tangent": None},
+        {"type": "line", "start": [8, 0], "end": [0, 0]},
+    ],
+}
+ANSI_LINES = [[45, [0, 0], [0, 1.5], []], [135, [0, 0], [0, 3.0], [1.0, -0.5]]]
+POLY_SQUARE = {"type": "polyline", "vertices": SQUARE, "closed": True}
+POLY_HOLE = {"type": "polyline", "vertices": [[3, 3, 0], [7, 3, 0], [7, 7, 0], [3, 7, 0]], "closed": True}
+
+
+def pattern_hatch(paths, lines, **kw):
+    kw.setdefault("solid_fill", 0)
+    kw.setdefault("pattern_name", "TEST")
+    return {"type": "HATCH", "attribs": kw, "paths": paths, "pattern": lines}
+
+
+case(
+    "hatch_edge_paths",
+    entities=[
+        hatch([EDGE_SQUARE], solid_fill=1, color=3),
+        hatch([EDGE_CURVES, EDGE_SPLINE], solid_fill=1),
+        hatch([EDGE_SQUARE], solid_fill=1, elevation=V(0, 0, 2), extrusion=V(0, 0, -1)),
+        hatch([EDGE_SQUARE], solid_fill=1, extrusion=V(1, 1, 1)),
+        hatch([EDGE_SQUARE, POLY_HOLE], solid_fill=1),
+        hatch([], solid_fill=1),
+    ],
+)
+case(
+    "hatch_pattern",
+    entities=[
+        pattern_hatch([POLY_SQUARE, POLY_HOLE], ANSI_LINES),
+        pattern_hatch([EDGE_SQUARE], ANSI_LINES, color=2),
+        pattern_hatch([EDGE_CURVES], ANSI_LINES, layer="0"),
+        pattern_hatch([POLY_SQUARE], ANSI_LINES, elevation=V(0, 0, 2), extrusion=V(0, 0, -1)),
+        pattern_hatch([EDGE_SQUARE], ANSI_LINES, extrusion=V(1, 1, 1)),
+        pattern_hatch([POLY_SQUARE], [[0, [0, 0], [0, 2.0], []]]),
+        pattern_hatch([POLY_SQUARE], []),
+    ],
+)
+case(
+    "hatch_pattern_dense_fallback",
+    entities=[pattern_hatch([POLY_SQUARE], [[0, [0, 0], [0, 1e-6], []]], color=4)],
+)
+case(
+    "hatch_pattern_linetype",
+    layers=LAYERS,
+    entities=[pattern_hatch([POLY_SQUARE], ANSI_LINES, layer="Blue")],
+)
+case(
+    "hatch_gradient",
+    entities=[
+        {**hatch([POLY_SQUARE], solid_fill=1, color=5), "gradient": {"kind": 1, "color1": (255, 0, 0)}},
+        {**hatch([EDGE_SQUARE], solid_fill=1), "gradient": {"kind": 0, "color1": (0, 255, 0)}},
+    ],
+)
 case(
     "linetypes",
     layers=LAYERS,
@@ -623,6 +726,35 @@ MTEXTS += [
      "text": "spatial"},
 ]
 case("mtext_stroke", text=True, entities=MTEXTS)
+
+
+def mt(text, style="ISO", columns=None, **kw):
+    a = {"insert": V(0, 0), "char_height": 2.5, "style": style}
+    a.update(kw)
+    d = {"type": "MTEXT", "attribs": a, "text": text}
+    if columns:
+        d["columns"] = columns
+    return d
+
+
+CMTEXTS = [
+    mt("plain text", "WIDE"),
+    mt("one\\Ptwo", "WIDE", width=20, attachment_point=5),
+    mt("red \\C1;word\\C0; back"),
+    mt("big \\H2x;word\\H1x; small"),
+    mt("frac \\S1/2; end", "ISOSHX"),
+    mt("a\\P\\Pb"),
+    mt("rot", "AZO", rotation=30.0, attachment_point=9, line_spacing_factor=1.5),
+    mt("bg \\C2;fill", bg_fill=1, bg_fill_color=3, box_fill_scale=1.2),
+    mt("bgc \\C2;fill", bg_fill=3, box_fill_scale=1.5),
+    mt("wrap this long text in a width \\C3;now", width=12),
+    mt("dir \\C1;x", text_direction=[0, 1, 0]),
+    mt("under \\Lline\\l and \\Ostrike\\o and \\Kk\\k"),
+    mt("col one text col two text col three text", "ISO", width=10, 
+       columns={"count": 3, "width": 10.0, "gutter_width": 2.0, "defined_height": 12.0, "heights": [12.0, 12.0, 12.0]}),
+    mt("spatial \\C1;x", extrusion=[1, 1, 1]),
+]
+case("mtext_complex", text=True, entities=CMTEXTS)
 
 
 def test_frontend_draw(tmp_path):

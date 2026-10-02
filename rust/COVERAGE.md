@@ -109,7 +109,7 @@ Still open (uncovered or partial; no gap is yet documented as justified):
 | 113_dxfclass, 405 | `test_classes_parity`, `test_struct_parity` | covered |
 | 114_factory | `test_objects_section_parity` (type dispatch) | partial |
 | 116_dictionary | `test_view_dict_parity` | covered |
-| 117-124 table entries | `test_tables_parity`, `test_block_tables_parity`, `test_dimstyle_parity`, `test_appid_geodata_parity`, `test_view_dict_parity` | covered (scoped exclusions: complex LTYPE, layer transparency/XDATA, acad arrow blocks) |
+| 117-124 table entries | `test_tables_parity`, `test_block_tables_parity`, `test_dimstyle_parity`, `test_appid_geodata_parity`, `test_view_dict_parity` | covered |
 | 125_image_def, 126_image_def_reactor | `test_imagedef_parity` | partial (IMAGEDEF<->IMAGE reactor binding needs a document, not ported) |
 | 127_raster_variables, 129_xrecord, 130_id_buffer, 131_field_list, 132_layer_filter, 133_sun, 134_material, 135_geo_data, 136_vba_project, 137_sortentstable, 138_setup_visual_styles, 140_block_record | `test_field_parity`, `test_xrecord_parity`, `test_idbuffer_parity`, `test_fieldlist_parity`, `test_sun_parity`, `test_material_parity`, `test_appid_geodata_parity`, `test_struct_parity`, `test_visualstyle_parity`, `test_block_tables_parity` | covered |
 | 143_spatial_filter | `test_miscobj_parity` | covered |

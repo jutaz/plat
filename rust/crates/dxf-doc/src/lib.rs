@@ -55,3 +55,5 @@ pub mod table_entries;
 pub mod misc_doc;
 pub mod xdict_api;
 pub mod gfx_doc;
+pub mod explode_doc;
+pub mod geodata_xml;

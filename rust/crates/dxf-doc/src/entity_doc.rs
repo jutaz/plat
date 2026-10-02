@@ -155,8 +155,15 @@ impl Drawing {
         if version <= "AC1009" {
             return self.tables.export_table(DIMSTYLE, version);
         }
-        // The table export repeats the handle step with block record names only; the
-        // handles are final here, so show it the block names and restore the arrows.
+        let saved = self.dimstyle_arrows_to_blocks()?;
+        let result = self.tables.export_table(DIMSTYLE, version);
+        self.dimstyle_arrows_restore(saved)?;
+        result
+    }
+
+    /// The table export repeats the handle step with block record names only; the
+    /// handles are final here, so show it the block names (creating acad arrow blocks).
+    pub fn dimstyle_arrows_to_blocks(&mut self) -> Res<Vec<(Id, &'static str, String)>> {
         let mut saved = Vec::new();
         for id in self.tables.iter_entries(DIMSTYLE) {
             self.dimstyle_set_handles(id)?;
@@ -166,11 +173,14 @@ impl Drawing {
                 saved.push((id, key, name));
             }
         }
-        let result = self.tables.export_table(DIMSTYLE, version);
+        Ok(saved)
+    }
+
+    pub fn dimstyle_arrows_restore(&mut self, saved: Vec<(Id, &'static str, String)>) -> Res<()> {
         for (id, key, name) in saved {
             self.put_attr(id, key, json!(name))?;
         }
-        result
+        Ok(())
     }
 
     /// The text, line and extension line setters of `DimStyle`; `args` holds

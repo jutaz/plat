@@ -10,12 +10,10 @@ Each case is an op-script replayed on a fresh `ezdxf.new(version)` (oracle) and 
 the Rust `Drawing::new`. Every step yields `{ok: value}` or `{error: Name}`.
 
 Not ported:
-- `add_leader(override={"dimldrblk": <arrow needing LWPOLYLINE geometry>})`
-  (OPEN, CLOSED, ... create the `_NAME` arrow block through ARROWS.create_block;
-  the Rust arrow shapes exist, but creating LWPOLYLINE block content is not
-  ported). Arrows made of LINE/SOLID/CIRCLE/ARC ("" and user blocks) are covered.
-- LEADER.virtual_entities with a user arrow block holding content (INSERT
-  explode): only empty user blocks are covered.
+- LEADER.virtual_entities with a user arrow block holding other content than
+  LINE/CIRCLE/ARC/SOLID/LWPOLYLINE/MTEXT/TEXT (other entity types report
+  Unsupported); `add_leader` arrow blocks (OPEN, CLOSED, ... via
+  ARROWS.create_block) and INSERT explode of user blocks are covered.
 - `set_text("new\\r\\ntext")`-like raw int content (`mtext.text = 123`) stores the raw
   int in Python, an oracle quirk.
 """
@@ -134,6 +132,29 @@ CASES = {
     "leader_virtual_user_block": (
         "R2018",
         [{"op": "new_block", "name": "MYARROW"}, leader(TRI, override={"dimldrblk": "MYARROW"}), v("l"), lvirt()],
+    ),
+    **{
+        f"leader_arrow_{name.lower()}": ("R2018", [leader(TRI, override={"dimldrblk": name}), v("l"), lvirt()])
+        for name in ("OPEN", "CLOSED", "closed_filled", "ARCHTICK", "DATUMBLANK", "INTEGRAL", "BOXBLANK", "ORIGIN2", "DOTBLANK", "EZ_ARROW", "OPEN30", "NONE")
+    },
+    "leader_arrow_r2000": ("R2000", [leader(TRI, override={"dimldrblk": "OPEN"}), lvirt()]),
+    "leader_arrow_bad_name": ("R2018", [leader(TRI, override={"dimldrblk": "NOT_AN_ARROW"})]),
+    "leader_user_block_content": (
+        "R2018",
+        [
+            {"op": "new_block", "name": "MYARROW", "content": True},
+            leader(TRI, override={"dimldrblk": "MYARROW"}),
+            v("l"),
+            lvirt(),
+        ],
+    ),
+    "leader_user_block_poly": (
+        "R2018",
+        [
+            {"op": "new_block", "name": "MYARROW", "content": "poly"},
+            leader([[0, 0], [1, 2], [2, 1]], override={"dimldrblk": "MYARROW"}, attribs={"color": 0, "block_color": 5}),
+            lvirt(),
+        ],
     ),
     "leader_virtual_missing_block": ("R2018", [leader(TRI, override={"dimldrblk": "NOPE"})]),
     "leader_virtual_one_vertex": ("R2018", [leader([[0, 0]]), lvirt()]),
@@ -255,6 +276,8 @@ def plain(value):
 
 def virt_view(e) -> dict:
     out = {"type": e.dxftype(), "attribs": sorted([k, plain(val)] for k, val in e.dxf.all_existing_dxf_attribs().items() if k not in ("handle", "owner"))}
+    if e.dxftype() == "LWPOLYLINE":
+        out["lwpoints"] = [[float(x) for x in p] for p in e.get_points("xyseb")]
     if e.dxftype() == "SPLINE":
         out["spline"] = {
             "control": [[float(x) for x in p] for p in e.control_points],
@@ -291,7 +314,12 @@ def oracle_case(case):
         try:
             value = None
             if op == "new_block":
-                doc.blocks.new(s["name"])
+                blk = doc.blocks.new(s["name"])
+                if s.get("content") is True:
+                    blk.add_line((-1, 0.5), (0, 0))
+                    blk.add_circle((0.25, 0), 0.125)
+                elif s.get("content") == "poly":
+                    blk.add_lwpolyline([(-1, 0.5, 0, 0, 0), (0, 0, 0, 0, 0.5), (-1, -0.5, 0, 0, 0)], format="xyseb")
             elif op == "add_mesh":
                 names[s["as"]] = layout_of(doc, s["layout"]).add_mesh(s.get("attribs"))
             elif op == "new_entity":

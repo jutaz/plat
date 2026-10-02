@@ -733,7 +733,13 @@ impl Drawing {
 
     pub fn export_tables(&mut self) -> Res<String> {
         let version = self.version.clone();
-        self.tables.export(&version)
+        if version.as_str() <= DXF12 {
+            return self.tables.export(&version);
+        }
+        let saved = self.dimstyle_arrows_to_blocks()?;
+        let result = self.tables.export(&version);
+        self.dimstyle_arrows_restore(saved)?;
+        result
     }
 
     pub fn export_blocks(&mut self) -> Res<String> {

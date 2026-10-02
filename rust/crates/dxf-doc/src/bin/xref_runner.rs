@@ -464,6 +464,26 @@ fn build(doc: &mut Drawing, ops: &[Value]) -> Res<()> {
                 dxf_doc::xref_ops::define(doc, &s(a(1)), &s(a(0)), false)?;
                 add_blockref(doc, &s(a(1)), None)?;
             }
+            "fwd" => {
+                for _ in 0..a(0).as_i64().expect("count") {
+                    doc.tables.db.next_handle();
+                }
+            }
+            "ltype_pat" => {
+                let length = a(3).as_f64().expect("length");
+                doc.tables.add_ltype_len(&pv(&s(a(0))), pv(&s(a(1))), Some(pv(&s(a(2)))), length, Vec::new())?;
+            }
+            "layer_lt" => {
+                doc.tables.add_layer(&pv(&s(a(0))), None, Some(pv(&s(a(1)))), None, None, None, Vec::new())?;
+            }
+            "dimstyle_full" => {
+                let attribs = vec![
+                    ("dimtxsty".to_string(), pv(&s(a(1)))),
+                    ("dimltype".to_string(), pv(&s(a(2)))),
+                    ("dimblk".to_string(), pv(&s(a(3)))),
+                ];
+                doc.tables.add_generic(DIMSTYLE, &pv(&s(a(0))), attribs)?;
+            }
             _ => panic!("unknown op {name}"),
         }
     }
@@ -642,6 +662,7 @@ fn run(case: &Value) -> Res<Value> {
     for step in case["steps"].as_array().expect("steps") {
         run_step(&mut sdoc, &mut tdoc, policy, &filename, step)?;
     }
+    let text = tdoc.write_string()?;
     let mut summary = summary(&mut tdoc)?;
     if !case.get("blocks").and_then(Value::as_bool).unwrap_or(false) {
         summary.as_object_mut().expect("summary").remove("blocks");
@@ -649,7 +670,6 @@ fn run(case: &Value) -> Res<Value> {
             entry.as_array_mut().expect("entry").truncate(5);
         }
     }
-    let text = tdoc.write_string()?;
     let mut value = json!({"text": text, "summary": summary});
     if case.get("columns").and_then(Value::as_bool).unwrap_or(false) {
         value["columns"] = columns_summary(&mut tdoc)?;

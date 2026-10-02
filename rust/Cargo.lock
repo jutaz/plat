@@ -202,6 +202,7 @@ dependencies = [
  "dxf-path",
  "dxf-render",
  "dxf-shapes",
+ "dxf-textlayout",
  "dxf-tools",
  "serde",
  "serde_json",

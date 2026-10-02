@@ -197,16 +197,19 @@ pub fn add_leader(
             continue;
         }
         let name = PyVal::from_json(value)?.py_str();
-        let handle = if name.is_empty() {
-            "0".to_string()
+        // `doc.acquire_arrow(name)`, then `dim_style_attr_names_to_handles`
+        let block_name = if arrows::contains(&name) {
+            doc.arrow_create_block(&name)?
         } else if doc.tables.has(BLOCK_RECORD, &PyVal::Str(name.clone()))? {
-            let record = doc.tables.get(BLOCK_RECORD, &PyVal::Str(name))?[0];
-            doc.tables.db.handle_of(record)?.ok_or(PyErr::Unsupported)?
-        } else if arrows::is_acad_arrow(&name) {
-            // ARROWS.create_block would create the arrow geometry
-            return Err(PyErr::Unsupported);
+            name
         } else {
             return Err(PyErr::DxfValueError);
+        };
+        let handle = if block_name == "_CLOSEDFILLED" {
+            "0".to_string()
+        } else {
+            let record = doc.tables.get(BLOCK_RECORD, &PyVal::Str(block_name))?[0];
+            doc.tables.db.handle_of(record)?.ok_or(PyErr::Unsupported)?
         };
         let tags = json!([["tag", 1000, "DSTYLE"], ["tag", 1002, "{"], ["tag", 1070, DSTYLE_LDRBLK_CODE], ["tag", 1005, handle], ["tag", 1002, "}"]]);
         docops::set_xdata(doc, id, "ACAD", &tags)?;
@@ -270,8 +273,67 @@ fn arrow_view(entity: &ArrowEntity, base: &[(String, Value)]) -> Res<Value> {
             "ARC",
             with(base, vec![("center", p(*center)), ("radius", json!(radius)), ("start_angle", json!(start_angle)), ("end_angle", json!(end_angle))]),
         ),
-        ArrowEntity::LwPolyline { .. } => return Err(PyErr::Unsupported),
+        ArrowEntity::LwPolyline { points, closed, const_width } => {
+            let mut extra = vec![("flags", json!(i64::from(*closed)))];
+            if let Some(width) = const_width {
+                extra.push(("const_width", json!(width)));
+            }
+            let mut view = virt("LWPOLYLINE", with(base, extra));
+            view["lwpoints"] = json!(points.iter().map(|p| json!([p.0, p.1, 0.0, 0.0, p.2])).collect::<Vec<_>>());
+            view
+        }
     })
+}
+
+/// Canonical entity dump `{type, attribs, ...}` of a block entity for `explode::run`.
+fn explode_dump(db: &entitydb::EntityDb, id: Id) -> Res<Value> {
+    let record = db.alive(id)?;
+    let dxftype = record.entity.dxftype.as_str();
+    let attribs: serde_json::Map<String, Value> = record.entity.ns.ordered_items().into_iter().collect();
+    let mut dump = json!({"type": dxftype, "attribs": attribs});
+    match dxftype {
+        "LINE" | "CIRCLE" | "ARC" | "SOLID" | "TRACE" | "3DFACE" | "POINT" | "TEXT" | "ELLIPSE" => {}
+        "LWPOLYLINE" => dump["points"] = json!(record.extra.lw),
+        "MTEXT" => dump["text"] = json!(record.extra.text.clone().unwrap_or_default()),
+        _ => return Err(PyErr::Unsupported),
+    }
+    Ok(dump)
+}
+
+/// `Insert.virtual_entities()` of the arrow block `name` inserted with `insert_attribs`.
+fn insert_virtual_entities(doc: &Drawing, block_record: Id, name: &str, insert_attribs: Vec<(String, Value)>) -> Res<Vec<Value>> {
+    let db = &doc.tables.db;
+    let block = db.alive(block_record)?.extra.block.ok_or(PyErr::AssertionError)?;
+    let base_point = db.alive(block)?.entity.ns.attr("base_point").map_err(ns_err)?;
+    let mut entities = Vec::new();
+    for id in layout_core::entities(db, block_record) {
+        entities.push(explode_dump(db, id)?);
+    }
+    let mut attribs: serde_json::Map<String, Value> = insert_attribs.into_iter().collect();
+    attribs.insert("name".into(), json!(name));
+    let case = json!({
+        "id": 0, "ty": "virtual_block_ref",
+        "insert": {"type": "INSERT", "attribs": attribs},
+        "blocks": {name: {"attribs": {"base_point": base_point}, "entities": entities}},
+    });
+    let result = dxf_entity::explode::run(&case);
+    if let Some(error) = result["value"]["error"].as_str() {
+        return Err(py_err(error));
+    }
+    Ok(result["value"]["ok"]["entities"].as_array().cloned().unwrap_or_default())
+}
+
+fn exploded_view(entity: &Value) -> Value {
+    let attribs: Vec<(String, Value)> = entity["attribs"]
+        .as_object()
+        .map(|o| o.iter().filter(|(k, _)| *k != "handle" && *k != "owner").map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default();
+    let dxftype = entity["type"].as_str().unwrap_or("");
+    let mut view = virt(dxftype, attribs);
+    if dxftype == "LWPOLYLINE" {
+        view["lwpoints"] = entity["points"].clone();
+    }
+    view
 }
 
 /// `LEADER.virtual_entities()` as `{type, attribs, spline?}` views.
@@ -353,12 +415,23 @@ pub fn leader_virtual(doc: &Drawing, id: Id) -> Res<Value> {
     let rotation = vertices[0].sub(vertices[1]).angle_deg();
     let user_block = !name.is_empty() && doc.tables.has(BLOCK_RECORD, &PyVal::Str(name.clone()))?;
     if user_block {
-        let record = doc.tables.get(BLOCK_RECORD, &PyVal::Str(name))?[0];
-        if layout_core::len(db, record) > 0 {
-            // INSERT.virtual_entities() of a block with content is not ported
-            return Err(PyErr::Unsupported);
-        }
+        let record = doc.tables.get(BLOCK_RECORD, &PyVal::Str(name.clone()))?[0];
+        let rotation_value = json!(rotation);
+        let scale = json!(size);
+        let insert_attribs = with(
+            &base,
+            vec![
+                ("insert", xyz(vertices[0])),
+                ("rotation", rotation_value),
+                ("xscale", scale.clone()),
+                ("yscale", scale.clone()),
+                ("zscale", scale),
+            ],
+        );
         check_linetype(doc, &base)?;
+        for entity in insert_virtual_entities(doc, record, &name, insert_attribs)? {
+            out.push(exploded_view(&entity));
+        }
         return Ok(Value::Array(out));
     }
     check_linetype(doc, &base)?;

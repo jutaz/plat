@@ -8,9 +8,10 @@ Python is the oracle. Each case builds a section against a stand-in document
 material and a `Normal` plot style), replays scripted steps and reports every
 step plus the final state as a result or exception type name.
 
-Scoped out (documented in rust/README.md): complex LTYPE string patterns,
-Layer transparency, DIMSTYLE handle resolution (`set_handles`) and the
-post-load hook, table audit, extension-dict export ordering.
+Needs a real `Drawing` and is therefore covered elsewhere (see rust/README.md):
+complex LTYPE patterns and Layer transparency (test_table_entries_more_parity),
+DIMSTYLE `set_handles` (test_entity_doc_binding_parity), table audit
+(test_audit_parity), extension-dict export (test_extension_dict_api_parity).
 """
 
 from __future__ import annotations

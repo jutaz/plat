@@ -18,3 +18,4 @@ dxf-addons2 = { path = "../dxf-addons2" }
 dxf-fonts = { path = "../dxf-fonts" }
 dxf-codec = { path = "../dxf-codec" }
 dxf-render = { path = "../dxf-render" }
+dxf-textlayout = { path = "../dxf-textlayout" }

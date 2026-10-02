@@ -276,6 +276,7 @@ pub fn from_hatch_boundary_path(boundary: &BPath, ocs: Option<&Ocs>, elevation: 
         let o = ocs.to_wcs(Vec3::from_xyz(offset.x, offset.y, elevation));
         p = p.transform(&Matrix44::translate(o.x, o.y, o.z));
     }
+    p.set_user_data(Some(crate::hatch_doc::boundary_state(Some(flags_of(boundary)))));
     Ok(p)
 }
 

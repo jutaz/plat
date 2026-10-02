@@ -272,6 +272,22 @@ fn run_step(st: &mut State, step: &Value) -> Res<Value> {
             z.dedup();
             return Ok(json!({"count": lines.len(), "z": if opt(step, "z").map_or(true, |v| v.as_bool().expect("z")) { json!(z) } else { Value::Null }}));
         }
+        "boundary_path" => {
+            let id = target(st, step)?;
+            let index = usize::try_from(step["path"].as_i64().expect("path")).map_err(|_| PyErr::IndexError)?;
+            let elevation = opt(step, "elevation").map_or(0.0, f);
+            let ocs = opt(step, "extrusion").map(|v| {
+                let e = floats(v);
+                dxf_math::Ocs::new(dxf_math::Vec3::from_xyz(e[0], e[1], e[2]))
+            });
+            let offset = opt(step, "offset").map_or(dxf_math::Vec3::new(), |v| {
+                let e = floats(v);
+                dxf_math::Vec3::from_xyz(e[0], e[1], e[2])
+            });
+            let boundary = hatch_doc::hatch_mut(&mut st.doc, id)?.paths.get(index).cloned().ok_or(PyErr::IndexError)?;
+            let path = hatch_geom::from_hatch_boundary_path(&boundary, ocs.as_ref(), elevation, offset)?;
+            return Ok(dxf_path::path_to_json(&path));
+        }
         "boundary_state" => return Ok(hatch_doc::boundary_state(opt(step, "flags").map(|v| v.as_i64().expect("flags")))),
         _ => return Err(PyErr::Unsupported),
     }

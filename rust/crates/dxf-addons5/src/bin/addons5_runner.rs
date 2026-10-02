@@ -1,6 +1,6 @@
 //! Fixture runner. Cases: `{"id", "fn", "args": [...]}`; errors are `{"error": <PythonExcName>}`.
 
-use dxf_addons5::{dwg, text2path};
+use dxf_addons5::{dwg, text2path, text2path_entities as t2e};
 use dxf_fonts::fonts::Measurements;
 use dxf_fonts::lff::fl;
 use dxf_math::bbox::BBox;
@@ -94,6 +94,19 @@ fn text_fn(name: &str, a: &[Value]) -> Result<Value, &'static str> {
         .map(|v| Value::Array(v.iter().map(path_json).collect()))
 }
 
+fn entity_fn(name: &str, a: &[Value]) -> Result<Value, &'static str> {
+    if name == "check_entity_type" {
+        return t2e::check_entity_type(a[0].as_str()).map(|_| Value::Null);
+    }
+    let e = t2e::TextEntity::from_json(&a[0]);
+    match name {
+        "make_path_from_entity" => t2e::make_path_from_entity(&e).map(|p| path_json(&p)),
+        "make_paths_from_entity" => t2e::make_paths_from_entity(&e).map(|v| Value::Array(v.iter().map(path_json).collect())),
+        "make_hatches_from_entity" => t2e::make_hatches_from_entity(&e).map(Value::Array),
+        _ => t2e::virtual_entities(&e, a[1].as_i64().unwrap()).map(Value::Array),
+    }
+}
+
 fn alignment_fn(a: &[Value]) -> Result<Value, &'static str> {
     let fm = f64s(&a[0]);
     let fm = Measurements { baseline: fm[0], cap_height: fm[1], x_height: fm[2], descender_height: fm[3] };
@@ -109,6 +122,7 @@ fn run(c: &Value) -> Value {
     let r: Result<Value, &str> = match f {
         "file_header" | "header_vars" | "classes" | "load" => file_fn(f, args),
         "make_path_from_str" | "make_paths_from_str" | "make_hatches_from_str" => text_fn(f, args),
+        "check_entity_type" | "make_path_from_entity" | "make_paths_from_entity" | "make_hatches_from_entity" | "virtual_entities" => entity_fn(f, args),
         "alignment_transformation" => alignment_fn(args),
         "load_commands" => dwg::load_commands(args[0].as_str().unwrap()).map(|c| dwg::commands_json(&c)),
         "header_description" => Ok(json!(dwg::HEADER_DESCRIPTION)),

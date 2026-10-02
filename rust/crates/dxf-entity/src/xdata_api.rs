@@ -6,9 +6,11 @@
 //! `NotFoundException`, ...). User values travel as JSON: strings, numbers,
 //! booleans, null and `{"v": [x, y, z]}` for `Vec3`.
 //!
-//! Not ported: the `entity()` context-manager classmethods (they need a
-//! `DXFEntity` with an `xdata` slot and are not exercised upstream) and the
-//! identity-only `update_keys` helper.
+//! `XDataUserList.entity()` / `XDataUserDict.entity()` run against a modelled
+//! entity (`e_*` ops): an `xdata` slot that is `None` until the context manager
+//! creates the `XData`.
+//!
+//! Not ported: the identity-only `update_keys` helper.
 
 use crate::gfx_api;
 use dxf_codec::tag::{
@@ -511,6 +513,7 @@ struct State {
     lists: HashMap<String, (String, UList)>,
     dicts: HashMap<String, (String, UDict)>,
     rt: HashMap<String, Vec<CompiledItem>>,
+    entities: HashMap<String, Option<XData>>,
 }
 
 fn s<'a>(step: &'a Value, key: &str) -> &'a str {
@@ -632,6 +635,43 @@ fn run_step(st: &mut State, step: &Value) -> Res<Value> {
         | "d_values" | "d_ctx_set" | "d_update" => {
             let (xname, dict) = st.dicts.get_mut(s(step, "d")).expect("dict");
             run_dict_op(op, step, dict, st.xdata.get_mut(xname).unwrap())
+        }
+        "e_new" => {
+            let xd = match step.get("text").and_then(Value::as_str) {
+                Some(text) => Some(XData::from_groups(&split_text(text)?.xdata, false)?),
+                None => None,
+            };
+            st.entities.insert(s(step, "e").to_string(), xd);
+            Ok(Value::Null)
+        }
+        "e_has_xdata" => Ok(json!(st.entities[s(step, "e")].is_some())),
+        "e_get" => {
+            let xd = st.entities[s(step, "e")].as_ref().ok_or("AttributeError")?;
+            xd.get(s(step, "appid")).map(|g| freeze(g))
+        }
+        "e_ctx_list" | "e_ctx_dict" => {
+            let slot = st.entities.get_mut(s(step, "e")).expect("entity");
+            let xd = slot.get_or_insert_with(XData::default);
+            let (appid, name_default) = (opt_s(step, "appid", "EZDXF"), if op == "e_ctx_list" { "DefaultList" } else { "DefaultDict" });
+            let name = opt_s(step, "name", name_default);
+            let fail = step.get("fail").and_then(Value::as_bool).unwrap_or(false);
+            if op == "e_ctx_list" {
+                let mut list = UList::load(xd, name, appid)?;
+                list.data.extend(step["values"].as_array().expect("values").iter().map(UVal::from_json));
+                if fail {
+                    return Err("RuntimeError".to_string());
+                }
+                list.commit(xd).map(|_| Value::Null)
+            } else {
+                let mut dict = UDict::load(xd, name, appid)?;
+                for pair in step["items"].as_array().expect("items") {
+                    dict.set(UVal::from_json(&pair[0]), UVal::from_json(&pair[1]))?;
+                }
+                if fail {
+                    return Err("RuntimeError".to_string());
+                }
+                dict.commit(xd).map(|_| Value::Null)
+            }
         }
         "r_new" => {
             let items = match step.get("text").and_then(Value::as_str) {

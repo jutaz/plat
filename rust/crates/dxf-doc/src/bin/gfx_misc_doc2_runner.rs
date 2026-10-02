@@ -85,7 +85,21 @@ fn run_step(st: &mut State, step: &Value) -> Res<Value> {
     match op {
         "new_block" => {
             let State { doc, .. } = st;
-            doc.blocks.new_block(&mut doc.tables, &PyVal::Str(s(step, "name").to_string()), &PyVal::Tuple(vec![PyVal::Int(0), PyVal::Int(0)]), Vec::new())?;
+            let record = doc.blocks.new_block(&mut doc.tables, &PyVal::Str(s(step, "name").to_string()), &PyVal::Tuple(vec![PyVal::Int(0), PyVal::Int(0)]), Vec::new())?;
+            let content = step.get("content").cloned().unwrap_or(Value::Null);
+            let pt = |x: f64, y: f64| PyVal::Tuple(vec![PyVal::Float(x), PyVal::Float(y)]);
+            if content == json!(true) {
+                let mut args = Args::default();
+                args.positional = vec![pt(-1.0, 0.5), pt(0.0, 0.0)];
+                factories::add(&mut doc.tables.db, &version, record, "add_line", &args, &Vec::new())?;
+                let mut args = Args::default();
+                args.positional = vec![pt(0.25, 0.0), PyVal::Float(0.125)];
+                factories::add(&mut doc.tables.db, &version, record, "add_circle", &args, &Vec::new())?;
+            } else if content == json!("poly") {
+                let poly = factories::new_entity(&mut doc.tables.db, record, "LWPOLYLINE", &Vec::new())?;
+                doc.tables.db.records[poly].extra.lw = vec![[-1.0, 0.5, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0, 0.5], [-1.0, -0.5, 0.0, 0.0, 0.0]];
+                doc.tables.db.set_ns(poly, "flags", json!(0))?;
+            }
         }
         "add_mesh" => {
             let layout = record_of(st, s(step, "layout"))?;

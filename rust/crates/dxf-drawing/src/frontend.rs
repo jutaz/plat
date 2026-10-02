@@ -16,6 +16,11 @@ use dxf_math::ucs::axis_rotate;
 use dxf_math::Matrix44;
 use dxf_tools::texthelp::{fast_plain_mtext, has_inline_formatting_codes, replace_non_printable_characters};
 use dxf_math::{Ocs, Vec3};
+use dxf_doc::hatch::{Edge, Path as BPath, Spline as HatchSpline};
+use dxf_doc::hatch_geom::from_hatch_boundary_path;
+use dxf_math::constructions::{py_hypot, py_sum};
+use dxf_math::vec2::Vec2;
+use dxf_render::hatching::{self, HPath, PathCmd};
 use dxf_path::shapes::from_vertices as path_from_vertices;
 use dxf_path::{path_from_json, Path};
 use dxf_shapes::clipping_portal::{bbox_of, pts, ClippingPortal, ClippingShape};
@@ -27,6 +32,8 @@ use dxf_tools::render_small::trace::{PolyPoint, TraceBuilder};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::OnceLock;
+
+mod mtext_complex;
 
 pub type R<T> = Result<T, String>;
 
@@ -127,6 +134,136 @@ fn to_path2d(p: &Path) -> Path2d {
     let st = p.start();
     let codes: Vec<i8> = p.command_codes().iter().map(|c| *c as i8).collect();
     Path2d::from_path_parts(&cv, (st.x, st.y), &codes)
+}
+
+const BOUNDARY_PATH_EXTERNAL: i64 = 1;
+const BOUNDARY_PATH_TEXTBOX: i64 = 8;
+const BOUNDARY_PATH_OUTERMOST: i64 = 16;
+const HATCH_STYLE_NESTED: i64 = 0;
+const HATCH_STYLE_OUTERMOST: i64 = 1;
+const HATCH_JIGGLE_FACTOR: f64 = 0.0003 + 0.0007 / 2.0;
+
+fn vec2_of(v: &Value) -> Vec2 {
+    Vec2::from_xy(v[0].as_f64().unwrap_or(0.0), v[1].as_f64().unwrap_or(0.0))
+}
+
+fn p2_arr(v: &Value) -> [f64; 2] {
+    [v[0].as_f64().unwrap_or(0.0), v[1].as_f64().unwrap_or(0.0)]
+}
+
+fn opt_p2_arr(v: &Value) -> Option<[f64; 2]> {
+    if v.is_null() {
+        None
+    } else {
+        Some(p2_arr(v))
+    }
+}
+
+fn bpath_flags(b: &BPath) -> i64 {
+    match b {
+        BPath::Edges { flags, .. } | BPath::Polyline { flags, .. } => *flags,
+    }
+}
+
+/// Boundary paths of a HATCH spec (`{"type": "polyline" | "edge", ...}`).
+fn hatch_boundaries(spec: &Value) -> R<Vec<BPath>> {
+    const DEFAULT_FLAGS: i64 = 1;
+    const POLYLINE_FLAG: i64 = 2;
+    let mut out = vec![];
+    for bp in spec["paths"].as_array().into_iter().flatten() {
+        if text(bp, "type", "") == "polyline" {
+            let vertices = bp["vertices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|v| [v[0].as_f64().unwrap_or(0.0), v[1].as_f64().unwrap_or(0.0), v[2].as_f64().unwrap_or(0.0)])
+                .collect();
+            let closed = bp["closed"].as_bool().unwrap_or(true);
+            out.push(BPath::Polyline {
+                flags: DEFAULT_FLAGS | POLYLINE_FLAG,
+                is_closed: i64::from(closed),
+                vertices,
+                source: vec![],
+            });
+            continue;
+        }
+        let mut edges = vec![];
+        for e in bp["edges"].as_array().into_iter().flatten() {
+            let ccw = e["ccw"].as_bool().unwrap_or(true);
+            edges.push(match text(e, "type", "") {
+                "line" => Edge::Line { start: p2_arr(&e["start"]), end: p2_arr(&e["end"]) },
+                "arc" => Edge::Arc {
+                    center: p2_arr(&e["center"]),
+                    radius: num(e, "radius", 0.0),
+                    start_angle: num(e, "start_angle", 0.0),
+                    end_angle: num(e, "end_angle", 0.0),
+                    ccw,
+                },
+                "ellipse" => Edge::Ellipse {
+                    center: p2_arr(&e["center"]),
+                    major_axis: p2_arr(&e["major_axis"]),
+                    ratio: num(e, "ratio", 1.0),
+                    start_angle: num(e, "start_angle", 0.0),
+                    end_angle: num(e, "end_angle", 0.0),
+                    ccw,
+                },
+                _ => {
+                    let pts = |k: &str| -> Vec<[f64; 2]> {
+                        e[k].as_array().into_iter().flatten().map(p2_arr).collect()
+                    };
+                    let weights = floats(&e["weights"]);
+                    Edge::Spline(HatchSpline {
+                        degree: int(e, "degree", 3),
+                        rational: i64::from(!weights.is_empty()),
+                        periodic: 0,
+                        knots: floats(&e["knot_values"]),
+                        control_points: pts("control_points"),
+                        fit_points: pts("fit_points"),
+                        weights,
+                        start_tangent: opt_p2_arr(&e["start_tangent"]),
+                        end_tangent: opt_p2_arr(&e["end_tangent"]),
+                    })
+                }
+            });
+        }
+        out.push(BPath::Edges { flags: DEFAULT_FLAGS, edges, source: vec![] });
+    }
+    Ok(out)
+}
+
+/// `BoundaryPaths.rendering_paths(hatch_style)`: EXTERNAL, OUTERMOST, then default paths.
+fn rendering_paths(paths: &[BPath], hatch_style: i64) -> Vec<&BPath> {
+    let kind = |flags: i64| {
+        if flags & BOUNDARY_PATH_EXTERNAL != 0 {
+            0
+        } else if flags & BOUNDARY_PATH_OUTERMOST != 0 {
+            1
+        } else {
+            2
+        }
+    };
+    let ignore = match hatch_style {
+        HATCH_STYLE_NESTED => 3,
+        HATCH_STYLE_OUTERMOST => 2,
+        _ => 1,
+    };
+    let mut order: Vec<(i32, usize)> = paths.iter().enumerate().map(|(i, p)| (kind(bpath_flags(p)), i)).collect();
+    order.sort();
+    order.into_iter().filter(|(k, _)| *k < ignore).map(|(_, i)| &paths[i]).collect()
+}
+
+fn to_hpath(p: &Path) -> HPath {
+    let cmds = p
+        .elements()
+        .iter()
+        .map(|e| match e.cmd {
+            dxf_path::LINE_TO => PathCmd::Line(e.pts[0]),
+            dxf_path::MOVE_TO => PathCmd::Move(e.pts[0]),
+            dxf_path::CURVE3_TO => PathCmd::Curve3 { end: e.pts[1], ctrl: e.pts[0] },
+            _ => PathCmd::Curve4 { end: e.pts[2], ctrl1: e.pts[0], ctrl2: e.pts[1] },
+        })
+        .collect();
+    HPath { start: p.start(), cmds }
 }
 
 fn shape_err(e: dxf_shapes::npshapes::ShapeError) -> String {
@@ -782,12 +919,12 @@ impl<'a> Frontend<'a> {
         }
         let key = text(a, "style", "Standard").to_lowercase();
         let style = self.styles.get(&key).cloned().unwrap_or(Value::Null);
-        let complex = spec.get("columns").is_some()
+        let complex = spec.get("columns").map_or(false, |c| !c.is_null())
             || has_inline_formatting_codes(text(spec, "text", ""))
             || num(&style, "width", 1.0) != 1.0
             || num(&style, "oblique", 0.0) != 0.0;
         if complex {
-            return Err(NOT_PORTED.to_string());
+            return self.draw_complex_mtext(spec, p);
         }
         let font = self.font_for(spec)?;
         self.draw_chunks(spec, &font, p)
@@ -875,30 +1012,98 @@ impl<'a> Frontend<'a> {
         Ok(())
     }
 
-    fn draw_hatch_entity(&mut self, spec: &Value, p: &Props) -> R<()> {
+    fn p_solid_lines(&mut self, lines: Vec<(P2, P2)>, p: &Props) {
+        let lines = if self.portal.is_active() {
+            lines.into_iter().flat_map(|(s, e)| self.portal.clip_line(s, e)).collect()
+        } else {
+            lines
+        };
+        let bp = self.bprops(p);
+        self.backend.draw_solid_lines(&lines, &bp);
+    }
+
+    /// `Frontend.draw_hatch_pattern`: `None` when the baselines are too dense
+    /// (the oracle falls through to the solid fill).
+    fn draw_hatch_pattern(&mut self, spec: &Value, boundaries: &[BPath], p: &Props) -> R<Option<()>> {
         let a = &spec["attribs"];
-        if int(a, "solid_fill", 1) == 0 {
-            return Ok(());
+        let lines: Vec<hatching::PatternLine> = spec["pattern"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|l| hatching::PatternLine {
+                angle: l[0].as_f64().unwrap_or(0.0),
+                base_point: vec2_of(&l[1]),
+                offset: vec2_of(&l[2]),
+                dash_length_items: floats(&l[3]),
+            })
+            .collect();
+        if lines.is_empty() {
+            return Ok(Some(()));
         }
-        let ext = vattr(a, "extrusion", z_axis());
+        let ocs = Ocs::new(vattr(a, "extrusion", z_axis()));
         let elevation = vattr(a, "elevation", Vec3::new()).z;
-        let mut loops = vec![];
-        for bp in spec["paths"].as_array().into_iter().flatten() {
-            if text(bp, "type", "") != "polyline" {
+        let mut paths = vec![];
+        for boundary in rendering_paths(boundaries, int(a, "hatch_style", 0)) {
+            if bpath_flags(boundary) & BOUNDARY_PATH_TEXTBOX != 0 {
                 continue;
             }
-            let verts: Vec<(f64, f64, f64)> = bp["vertices"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .map(|v| (v[0].as_f64().unwrap_or(0.0), v[1].as_f64().unwrap_or(0.0), v[2].as_f64().unwrap_or(0.0)))
-                .collect();
-            let closed = bp["closed"].as_bool().unwrap_or(true);
-            let path = extents::hatch_polyline_path(&verts, closed, ext, elevation)?;
+            let path = from_hatch_boundary_path(boundary, None, 0.0, Vec3::new()).map_err(|e| e.to_string())?;
             for mut sub in path.sub_paths() {
                 if sub.len() > 0 {
                     sub.close();
-                    loops.push(to_path2d(&sub));
+                    paths.push(to_hpath(&sub));
+                }
+            }
+        }
+        let offsets: Vec<f64> = lines.iter().map(|l| py_hypot(l.offset.x, l.offset.y)).collect();
+        let mean = py_sum(&offsets) / offsets.len() as f64;
+        // the oracle draws a random factor, the port the mid value of its range
+        let jiggle = Vec2::from_xy(HATCH_JIGGLE_FACTOR * mean, HATCH_JIGGLE_FACTOR * mean);
+        let baselines =
+            match hatching::pattern_baselines(&lines, hatching::MIN_HATCH_LINE_DISTANCE, jiggle) {
+                Ok(b) => b,
+                Err(hatching::HatchError::DenseHatchingLinesError) => return Ok(None),
+                Err(e) => return Err(e.name().to_string()),
+            };
+        let mut out: Vec<(P2, P2)> = vec![];
+        for baseline in &baselines {
+            for line in hatching::hatch_paths(baseline, &paths) {
+                let renderer = baseline.pattern_renderer(line.distance);
+                for (s, e) in renderer.render(line.start, line.end) {
+                    if ocs.transform {
+                        let ws = ocs.to_wcs(Vec3::from_xyz(s.x, s.y, elevation));
+                        let we = ocs.to_wcs(Vec3::from_xyz(e.x, e.y, elevation));
+                        out.push((xy(ws), xy(we)));
+                    } else {
+                        out.push(((s.x, s.y), (e.x, e.y)));
+                    }
+                }
+            }
+        }
+        let mut props = p.clone();
+        props.lt_pattern = vec![];
+        self.p_solid_lines(out, &props);
+        Ok(Some(()))
+    }
+
+    fn draw_hatch_entity(&mut self, spec: &Value, p: &Props) -> R<()> {
+        let a = &spec["attribs"];
+        let boundaries = hatch_boundaries(spec)?;
+        if int(a, "solid_fill", 1) == 0 && self.draw_hatch_pattern(spec, &boundaries, p)?.is_some() {
+            return Ok(());
+        }
+        let ocs = Ocs::new(vattr(a, "extrusion", z_axis()));
+        let elevation = vattr(a, "elevation", Vec3::new()).z;
+        let mut loops = vec![];
+        for boundary in rendering_paths(&boundaries, int(a, "hatch_style", 0)) {
+            let path = from_hatch_boundary_path(boundary, Some(&ocs), elevation, Vec3::new()).map_err(|e| e.to_string())?;
+            let textbox = path.user_data().is_some_and(|d| d["textbox"].as_bool() == Some(true));
+            for mut sub in path.sub_paths() {
+                if sub.len() > 0 {
+                    sub.close();
+                    if !textbox {
+                        loops.push(to_path2d(&sub));
+                    }
                 }
             }
         }

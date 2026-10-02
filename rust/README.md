@@ -340,11 +340,11 @@ same cases; pytest asserts equality. No test logic is ever forked.
   `tools/export_table_defs.py` into `data/table_defs.json`;
   `test_tables_section_parity.py` covers text/entity/corpus loading,
   structure errors, entry creation and export, and fails on table drift.
-  Scoped out (reported `Unsupported`, no oracle match): complex LTYPE string
-  patterns, Layer transparency/XDATA and `create_referenced_layers`, DIMSTYLE
-  `set_handles` with arrow blocks/styles/linetypes and its post-load hook,
-  table audit, and export of entries carrying an extension dictionary (the
-  handle stays unresolved until a real `Drawing` exists).
+  The section-level stand-in has no real `Drawing`, so the document-dependent
+  parts live in `dxf-doc` and are covered by their own parity tests: complex
+  LTYPE patterns and Layer transparency/description (`table_entries`),
+  DIMSTYLE `set_handles` with arrow blocks (`entity_doc`, `layout_api`), table
+  audit (`audit`) and extension dictionary export (`xdict_api`).
 - `dxf-doc::{entities, blocks, view}` mirror `sections/blocks.py` plus the
   BLOCK/ENDBLK/INSERT/POLYLINE/VERTEX/SEQEND sub-entity linker
   (`entities/subentity.py`) and the simple graphic entities (3DFACE, ARC,

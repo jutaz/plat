@@ -231,6 +231,54 @@ fn run_step(st: &mut State, step: &Value) -> Res<Value> {
             let (mut model, bodies) = acis_doc::load_source(&source, &st.builder_id)?;
             acis_doc::export_dxf(&mut st.doc, &mut st.st, id, &mut model, &bodies, &st.builder_id, st.date)?;
         }
+        "render_3dsolid" => {
+            // MeshBuilder.render_3dsolid(msp, dxfattribs): add_3dsolid, body_from_mesh, acis.export_dxf
+            let layout = msp(st)?;
+            let id = acis_doc::add_acis(&mut st.doc, &mut st.st, layout, "3DSOLID", attribs_of(step))?;
+            let mesh = if let Some(center) = step.get("cube").and_then(Value::as_bool) {
+                dxf_render::mesh::cube(center)
+            } else {
+                let vs = step["vertices"].as_array().expect("vertices").iter().map(|v| {
+                    let a = floats(v);
+                    dxf_math::Vec3::from_xyz(a[0], a[1], a[2])
+                });
+                let faces = step["faces"].as_array().expect("faces").iter().map(|f| f.as_array().expect("face").iter().map(|i| i.as_u64().expect("index") as usize).collect()).collect();
+                dxf_render::mesh::MeshBuilder::from_parts(vs.collect(), faces)
+            };
+            let mut model = dxf_acis::entities::Model::default();
+            let body = dxf_acis::mesh::body_from_mesh(&mut model, &mesh, 6).map_err(|_| PyErr::Unsupported)?;
+            acis_doc::export_dxf(&mut st.doc, &mut st.st, id, &mut model, &[body], &st.builder_id, st.date)?;
+            register(st, step, id)?;
+        }
+        "trace_entities" => {
+            // LinearTrace.virtual_entities(dxftype, dxfattribs, doc) + msp.add_entity of the first `add` entities
+            let dxftype = s(step, "dxftype");
+            if !matches!(dxftype, "SOLID" | "TRACE" | "3DFACE") {
+                return Err(PyErr::TypeError);
+            }
+            let mut trace = dxf_tools::render_small::trace::LinearTrace::default();
+            for sta in step["stations"].as_array().expect("stations") {
+                let p = floats(&sta[0]);
+                trace.add_station((p[0], p[1]), sta[1].as_f64().expect("width"), sta.get(2).and_then(Value::as_f64));
+            }
+            let faces = trace.faces().map_err(|_| PyErr::Unsupported)?;
+            let layout = msp(st)?;
+            let mut handles = Vec::new();
+            for (n, face) in faces.iter().enumerate() {
+                let mut attribs = attribs_of(step);
+                for i in 0..4 {
+                    let src = if dxftype != "3DFACE" && i >= 2 { 5 - i } else { i };
+                    attribs.retain(|(k, _)| k != &format!("vtx{i}"));
+                    attribs.push((format!("vtx{i}"), json!([face[src].0, face[src].1, 0.0])));
+                }
+                let id = dxf_doc::entities::create_db_entry(&mut st.doc.tables.db, dxftype, attribs)?;
+                handles.push(json!({"type": dxftype, "in_db": st.doc.tables.db.handle_of(id)?.is_some()}));
+                if step.get("add").and_then(Value::as_u64).map_or(false, |a| (n as u64) < a) {
+                    layout_core::add_entity(&mut st.doc.tables.db, layout, id)?;
+                }
+            }
+            return Ok(json!({"entities": handles, "msp_len": layout_core::len(&st.doc.tables.db, layout)}));
+        }
         "load_dxf" => {
             let id = target(st, step, "ref")?;
             return Ok(json!(acis_doc::load_dxf(&mut st.doc, &mut st.st, id, &st.builder_id)?));
