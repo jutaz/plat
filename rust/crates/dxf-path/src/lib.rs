@@ -13,6 +13,7 @@ pub mod shapes;
 pub mod spline;
 pub mod tools;
 pub mod bevel;
+pub mod entity_convert;
 
 /// Python exception class name, as compared across the bridge.
 pub type PyErr = &'static str;
@@ -71,6 +72,7 @@ pub struct Path {
     start_index: Vec<usize>,
     commands: Vec<u8>,
     has_sub_paths: bool,
+    user_data: Option<Value>,
 }
 
 impl Default for Path {
@@ -81,7 +83,7 @@ impl Default for Path {
 
 impl Path {
     pub fn new(start: Vec3) -> Path {
-        Path { vertices: vec![start], start_index: vec![], commands: vec![], has_sub_paths: false }
+        Path { vertices: vec![start], start_index: vec![], commands: vec![], has_sub_paths: false, user_data: None }
     }
 
     pub fn from_vertices_and_commands(vertices: Vec<Vec3>, commands: Vec<u8>) -> Path {
@@ -90,7 +92,7 @@ impl Path {
         }
         let start_index = make_vertex_index(&commands);
         let has_sub_paths = commands.contains(&MOVE_TO);
-        Path { vertices, start_index, commands, has_sub_paths }
+        Path { vertices, start_index, commands, has_sub_paths, user_data: None }
     }
 
     pub fn transform(&self, m: &Matrix44) -> Path {
@@ -104,6 +106,15 @@ impl Path {
             })
             .collect();
         p
+    }
+
+    /// `Path.user_data`: copied by value here (JSON data cannot alias).
+    pub fn user_data(&self) -> Option<&Value> {
+        self.user_data.as_ref()
+    }
+
+    pub fn set_user_data(&mut self, data: Option<Value>) {
+        self.user_data = data;
     }
 
     pub fn bbox(&self) -> BBox {
@@ -331,10 +342,12 @@ impl Path {
     pub fn sub_paths(&self) -> Vec<Path> {
         let mut out = vec![];
         let mut path = Path::new(self.start());
+        path.user_data = self.user_data.clone();
         for e in self.elements() {
             if e.cmd == MOVE_TO {
                 out.push(path);
                 path = Path::new(e.end());
+                path.user_data = self.user_data.clone();
             } else {
                 path.append_element(&e).unwrap();
             }
@@ -399,7 +412,11 @@ pub fn path_to_json(p: &Path) -> Value {
             Value::Array(c)
         })
         .collect();
-    json!({"start": vec_to_json(p.start()), "commands": cmds})
+    let mut out = json!({"start": vec_to_json(p.start()), "commands": cmds});
+    if let Some(data) = p.user_data() {
+        out["user_data"] = data.clone();
+    }
+    out
 }
 
 pub fn path_from_json(d: &Value) -> Path {
@@ -412,6 +429,9 @@ pub fn path_from_json(d: &Value) -> Path {
             CURVE3_TO => p.curve3_to(v(1), v(2)),
             _ => p.curve4_to(v(1), v(2), v(3)),
         }
+    }
+    if let Some(data) = d.get("user_data") {
+        p.set_user_data(Some(data.clone()));
     }
     p
 }

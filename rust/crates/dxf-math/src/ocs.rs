@@ -298,7 +298,7 @@ pub fn arc_segment_count(radius: f64, angle: f64, sagitta: f64) -> i64 {    let 
     (angle / alpha).ceil() as i64
 }
 
-fn arc_chord_length(radius: f64, sagitta: f64) -> f64 {
+pub fn arc_chord_length(radius: f64, sagitta: f64) -> f64 {
     // Mirrors the oracle: negative roots become 0.0 via ValueError, not NaN.
     let inner = 2.0 * radius * sagitta - sagitta * sagitta;
     if inner < 0.0 {

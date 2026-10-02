@@ -14,12 +14,14 @@ the final clipping stack depth must be 0 (push/pop balance, see 811a).
 
 Covered: draw_layout (Model/paper background), draw_entities, filter_func,
 POINT (pdmode, Defpoints), LINE, LWPOLYLINE/POLYLINE (plain, banded, 3D, polymesh,
-polyface), CIRCLE/ARC/ELLIPSE/SPLINE, SOLID/TRACE/3DFACE, solid HATCH with polyline
-paths, linetypes, property override stack, layer/BYBLOCK property resolving,
-INSERT/MINSERT, XCLIP (frame policy, nested, inverted, disabled).
-Not ported: TEXT/MTEXT/ATTRIB (text-to-path needs TrueType measurement: see
-dxf-fonts/src/fonts.rs), pattern/gradient HATCH, HATCH edge paths, IMAGE, MESH,
-MPOLYGON, WIPEOUT, proxy graphic, VIEWPORT content (ordering is covered by
+polyface), CIRCLE/ARC/ELLIPSE/SPLINE, SOLID/TRACE/3DFACE, MESH, solid HATCH with
+polyline paths, TEXT and simple MTEXT with stroke fonts (LFF/SHX from
+fonts/strokefonts, one path per glyph), linetypes, property override stack,
+layer/BYBLOCK property resolving, INSERT/MINSERT, XCLIP (frame policy, nested,
+inverted, disabled), proxy graphic (test_issue_873_parity.py).
+Not ported: TEXT/MTEXT with TrueType fonts (fontTools metrics), complex MTEXT
+(columns, inline codes, style width/oblique), ATTRIB, pattern/gradient HATCH, HATCH
+edge paths, IMAGE, MPOLYGON, WIPEOUT, VIEWPORT content (ordering is covered by
 `select_viewports` in test_drawing_recorder_parity.py).
 """
 
@@ -39,10 +41,22 @@ from ezdxf.addons.drawing.config import Configuration  # noqa: E402
 from ezdxf.addons.drawing.frontend import Frontend  # noqa: E402
 from ezdxf.addons.drawing.properties import RenderContext  # noqa: E402
 
+from pathlib import Path  # noqa: E402
+
+from ezdxf.fonts import fonts  # noqa: E402
+
 from ._bridge import assert_parity
 from .test_explode_transform_parity import build_entity, dump_entity
 
 PKG, BIN = "dxf-drawing", "frontend_runner"
+
+STROKE_DIR = Path("fonts/strokefonts").absolute()
+STYLES = {
+    "ISO": "iso3098.lff",
+    "ISOSHX": "iso3098.shx",
+    "AZO": "azomix.shx",
+    "WIDE": ("iso3098.lff", 0.8, 15.0),
+}
 
 
 def jp(p):
@@ -181,6 +195,13 @@ def clip_of(insert_entity, r):
 
 def prepare(name, r, path_backend):
     doc = build_doc(r)
+    if r.get("text"):
+        fonts.font_manager.scan_folder(STROKE_DIR)
+        for sname, spec in STYLES.items():
+            font, width, oblique = spec if isinstance(spec, tuple) else (spec, 1.0, 0.0)
+            st = doc.styles.add(sname, font=font)
+            st.dxf.width = width
+            st.dxf.oblique = oblique
     layout = doc.layout(r.get("layout", "Model"))
     for vp in list(layout.query("VIEWPORT")):
         layout.delete_entity(vp)
@@ -191,8 +212,12 @@ def prepare(name, r, path_backend):
             e.__class__ = Polyface
         elif e.dxftype() == "POLYLINE" and e.dxf.flags & 16:
             e.__class__ = Polymesh
+        if e.dxftype() == "MESH":
+            e.faces = s["faces"]
         layout.add_entity(e)
         spec = dump_entity(e)
+        if e.dxftype() == "MESH":
+            spec["faces"] = [[int(i) for i in f] for f in e.faces]
         spec["handle"] = e.dxf.handle
         if e.dxftype() == "INSERT" and i in r.get("clips", {}):
             spec["clip"] = clip_of(e, r["clips"][i])
@@ -231,6 +256,14 @@ def prepare(name, r, path_backend):
         "overrides": r.get("overrides", []),
         "exclude": r.get("exclude", []),
     }
+    if r.get("text"):
+        scene["font_dirs"] = [str(STROKE_DIR)]
+        scene["styles"] = {
+            k: {"font": v[0], "width": v[1], "oblique": v[2]}
+            if isinstance(v, tuple)
+            else {"font": v, "width": 1.0, "oblique": 0.0}
+            for k, v in STYLES.items()
+        }
     cid = f"{name}:{'path' if path_backend else 'basic'}:{len(CASES)}"
     CASES.append({"id": cid, "scene": scene, "entities": specs})
     PREP[cid] = (doc, layout, r, path_backend)
@@ -378,6 +411,18 @@ case(
     entities=[
         ent("POLYLINE", vertices=MESH, flags=16, m_count=3, n_count=3),
         ent("POLYLINE", vertices=FACES, flags=64, m_count=4, n_count=2),
+    ],
+)
+CUBE_V = [V(x, y, z) for z in (0, 1) for y in (0, 1) for x in (0, 1)]
+case(
+    "mesh_cube",
+    entities=[
+        {
+            "type": "MESH",
+            "attribs": {},
+            "vertices": CUBE_V,
+            "faces": [[0, 1, 3, 2], [4, 5, 7, 6], [0, 1, 5, 4], [2, 3, 7, 6], [0, 2, 6, 4], [1, 3, 7, 5], [0, 1, 3, 0], [0, 1]],
+        }
     ],
 )
 case(
@@ -537,6 +582,47 @@ case(
     entities=[insert("C2", (0, 0)), insert("C1", (30, 0))],
     clips={0: {"path": [(-2, -2), (20, 20)]}},
 )
+
+TEXTS = [
+    ent("TEXT", text="Hello", insert=V(0, 0), height=2.5, style="ISO"),
+    ent("TEXT", text="Rot 30", insert=V(5, 5), height=3, rotation=30.0, style="ISOSHX"),
+    ent("TEXT", text="Wid", insert=V(5, 5), height=3, width=0.7, style="AZO"),
+    ent("TEXT", text="Mirror", insert=V(1, 1), height=2, text_generation_flag=2, style="ISO"),
+    ent("TEXT", text="Back", insert=V(1, 1), height=2, text_generation_flag=4, style="ISO"),
+    ent("TEXT", text="Ext", insert=V(1, 1), height=2, extrusion=V(0, 0, -1), style="ISO"),
+    ent("TEXT", text="Spatial", insert=V(1, 1), height=2, extrusion=V(1, 1, 1), style="ISO"),
+    ent("TEXT", text="tiny", insert=V(1, 1), height=0.0001, style="ISO"),
+    ent("TEXT", text="a\tb\x01c", insert=V(1, 1), height=2, style="ISO"),
+    ent("TEXT", text="   ", insert=V(1, 1), height=2, style="ISO"),
+    ent("TEXT", text="Obl", insert=V(1, 1), height=2, oblique=20.0, style="WIDE"),
+]
+for h in (0, 1, 2):
+    for v in (0, 1, 2, 3):
+        TEXTS.append(
+            ent("TEXT", text="Align", insert=V(0, 0), align_point=V(3, 4), height=2, halign=h, valign=v, style="ISO")
+        )
+for h in (3, 4, 5):
+    TEXTS.append(
+        ent("TEXT", text="Fit Text", insert=V(0, 0), align_point=V(12, 3), height=2, halign=h, valign=0, style="ISO")
+    )
+case("text_stroke", text=True, entities=TEXTS)
+MTEXTS = []
+for ap in range(1, 10):
+    MTEXTS.append(
+        {"type": "MTEXT", "attribs": {"insert": V(0, 0), "char_height": 2.5, "attachment_point": ap, "style": "ISO"},
+         "text": "line one\\Pline two"}
+    )
+MTEXTS += [
+    {"type": "MTEXT", "attribs": {"insert": V(0, 0), "char_height": 2.5, "width": 12, "style": "ISO"},
+     "text": "a long text that must wrap at the width"},
+    {"type": "MTEXT", "attribs": {"insert": V(0, 0), "char_height": 2.5, "rotation": 30.0, "line_spacing_factor": 1.5, "style": "AZO"},
+     "text": "one\\Ptwo\\Pthree"},
+    {"type": "MTEXT", "attribs": {"insert": V(0, 0), "char_height": 2.5, "text_direction": [0, 1, 0], "style": "ISOSHX"},
+     "text": "dir"},
+    {"type": "MTEXT", "attribs": {"insert": V(0, 0), "char_height": 2.5, "extrusion": [1, 1, 1], "style": "ISO"},
+     "text": "spatial"},
+]
+case("mtext_stroke", text=True, entities=MTEXTS)
 
 
 def test_frontend_draw(tmp_path):

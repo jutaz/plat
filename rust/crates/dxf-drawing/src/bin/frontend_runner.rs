@@ -3,6 +3,7 @@
 
 use dxf_drawing::backend::{BackendInterface, BackendProps, ImageData};
 use dxf_drawing::frontend::Frontend;
+use dxf_drawing::gfxproxy::DxfGraphicProxy;
 use dxf_shapes::npshapes::{Path2d, Points2d, P2};
 use serde_json::{json, Value};
 use std::fs;
@@ -79,7 +80,20 @@ impl BackendInterface for Collector {
     fn finalize(&mut self) {}
 }
 
+fn run_proxy_case(case: &Value) -> Value {
+    let hex = case["data"].as_str().unwrap_or("");
+    let data: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).unwrap_or(0)).collect();
+    let version = case["dxfversion"].as_str().unwrap_or("AC1015");
+    match DxfGraphicProxy::virtual_entities_from_proxy_graphic(&data, version) {
+        Ok(v) => json!({"entities": v}),
+        Err(e) => json!({"error": e}),
+    }
+}
+
 fn run_case(case: &Value) -> Value {
+    if case["fn"] == "proxy_virtual" {
+        return run_proxy_case(case);
+    }
     let scene = &case["scene"];
     let mut c = Collector { out: vec![], path_backend: scene["path_backend"].as_bool().unwrap_or(false) };
     let ents = case["entities"].as_array().cloned().unwrap_or_default();

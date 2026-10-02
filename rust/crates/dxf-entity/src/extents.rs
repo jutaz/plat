@@ -72,7 +72,7 @@ fn tf_dir(m: &Matrix44, v: Vec3) -> Vec3 {
 // ---------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
-struct PVert {
+pub(crate) struct PVert {
     loc: Vec3,
     bulge: f64,
     wide: bool,
@@ -83,8 +83,8 @@ struct PVert {
 }
 
 #[derive(Clone, Debug)]
-struct Ins {
-    name: String,
+pub(crate) struct Ins {
+    pub(crate) name: String,
     insert: Vec3,
     scale: [f64; 3],
     rotation: f64,
@@ -96,7 +96,7 @@ struct Ins {
 }
 
 #[derive(Clone, Debug)]
-enum Ent {
+pub(crate) enum Ent {
     Line { start: Vec3, end: Vec3 },
     Point { location: Vec3 },
     Circle { center: Vec3, radius: f64, ext: Vec3 },
@@ -111,18 +111,18 @@ enum Ent {
     Other(String),
 }
 
-struct Block {
+pub(crate) struct Block {
     base: Vec3,
     ents: Vec<Ent>,
 }
 
-type Blocks = HashMap<String, Block>;
+pub(crate) type Blocks = HashMap<String, Block>;
 
-fn num(v: &Value) -> R<f64> {
+pub(crate) fn num(v: &Value) -> R<f64> {
     v.as_f64().ok_or_else(|| "TypeError".to_string())
 }
 
-fn vec3(v: &Value) -> R<Vec3> {
+pub(crate) fn vec3(v: &Value) -> R<Vec3> {
     let a = v.as_array().ok_or("TypeError")?;
     let n: Vec<f64> = a.iter().map(num).collect::<R<_>>()?;
     match n.len() {
@@ -139,7 +139,7 @@ fn floats(v: Option<&Value>) -> R<Vec<f64>> {
     }
 }
 
-fn parse_ent(spec: &Value) -> R<Ent> {
+pub(crate) fn parse_ent(spec: &Value) -> R<Ent> {
     let ty = spec.get("type").and_then(|t| t.as_str()).ok_or("TypeError")?;
     let a: Map<String, Value> = spec.get("attribs").and_then(|a| a.as_object()).cloned().unwrap_or_default();
     let gv = |k: &str, d: Vec3| -> R<Vec3> { Ok(a.get(k).map(vec3).transpose()?.unwrap_or(d)) };
@@ -239,7 +239,7 @@ fn parse_ent(spec: &Value) -> R<Ent> {
     })
 }
 
-fn parse_blocks(case: &Value) -> R<Blocks> {
+pub(crate) fn parse_blocks(case: &Value) -> R<Blocks> {
     let mut out = Blocks::new();
     if let Some(map) = case.get("blocks").and_then(|b| b.as_object()) {
         for (name, b) in map {
@@ -802,7 +802,7 @@ fn transform_all(ents: Vec<Ent>, m: &Matrix44, blocks: &Blocks) -> R<Vec<Ent>> {
     Ok(out)
 }
 
-fn virtual_block_reference_entities(i: &Ins, blocks: &Blocks) -> R<Vec<Ent>> {
+pub(crate) fn virtual_block_reference_entities(i: &Ins, blocks: &Blocks) -> R<Vec<Ent>> {
     let m = matrix44(i, blocks)?;
     let block = blocks.get(&i.name).ok_or("DXFStructureError")?;
     transform_all(block.ents.clone(), &m, blocks)
@@ -837,7 +837,7 @@ fn multi_insert(i: &Ins) -> Vec<Ent> {
     out
 }
 
-fn recursive_decompose(ents: Vec<Ent>, blocks: &Blocks) -> R<Vec<Ent>> {
+pub(crate) fn recursive_decompose(ents: Vec<Ent>, blocks: &Blocks) -> R<Vec<Ent>> {
     let mut out = Vec::new();
     for e in ents {
         let Ent::Insert(i) = &e else {
@@ -855,7 +855,7 @@ fn recursive_decompose(ents: Vec<Ent>, blocks: &Blocks) -> R<Vec<Ent>> {
 // primitives (ezdxf.disassemble)
 // ---------------------------------------------------------------------
 
-enum Kind {
+pub(crate) enum Kind {
     Empty,
     Line,
     Point,
@@ -864,7 +864,7 @@ enum Kind {
     Mesh,
 }
 
-struct Prim {
+pub(crate) struct Prim {
     ent: Ent,
     kind: Kind,
     path: Option<Path>,
@@ -951,7 +951,7 @@ fn poly_mesh(e: &Ent) -> R<Vec<Vec3>> {
     Ok(merge_faces(faces))
 }
 
-fn prim_is_empty(p: &Prim) -> bool {
+pub(crate) fn prim_is_empty(p: &Prim) -> bool {
     if matches!(p.kind, Kind::Mesh) {
         return p.mesh.is_empty();
     }
@@ -966,7 +966,7 @@ fn has_width(e: &Ent) -> bool {
     }
 }
 
-fn make_primitive(e: &Ent) -> R<Prim> {
+pub(crate) fn make_primitive(e: &Ent) -> R<Prim> {
     let empty = |e: &Ent| Prim { ent: e.clone(), kind: Kind::Empty, path: None, mesh: vec![] };
     let with = |kind: Kind, path: Path| Prim { ent: e.clone(), kind, path: Some(path), mesh: vec![] };
     Ok(match e {
@@ -999,7 +999,7 @@ fn truthy(p: &Option<Path>) -> Option<&Path> {
     p.as_ref().filter(|p| p.len() > 0)
 }
 
-fn vertices(p: &Prim) -> R<Vec<Vec3>> {
+pub(crate) fn vertices(p: &Prim) -> R<Vec<Vec3>> {
     match (&p.kind, &p.ent) {
         (Kind::Empty, _) => Ok(vec![]),
         (Kind::Mesh, _) => Ok(p.mesh.clone()),
@@ -1052,12 +1052,12 @@ fn flatten_entity(e: &Ent) -> R<Vec<Vec3>> {
     }
 }
 
-fn bbox_of(points: &[Vec3]) -> BBox {
+pub(crate) fn bbox_of(points: &[Vec3]) -> BBox {
     let pts: Vec<[f64; 3]> = points.iter().map(|v| arr(*v)).collect();
     BBox::new(3, &pts)
 }
 
-fn prim_bbox(p: &Prim, fast: bool) -> BBox {
+pub(crate) fn prim_bbox(p: &Prim, fast: bool) -> BBox {
     match (&p.kind, &p.ent) {
         (Kind::Line, Ent::Line { start, end }) => bbox_of(&[*start, *end]),
         (Kind::Point, Ent::Point { location }) => bbox_of(&[*location]),
@@ -1070,7 +1070,7 @@ fn prim_bbox(p: &Prim, fast: bool) -> BBox {
     }
 }
 
-fn multi_recursive(ents: Vec<Ent>, fast: bool, blocks: &Blocks) -> R<Vec<BBox>> {
+pub(crate) fn multi_recursive(ents: Vec<Ent>, fast: bool, blocks: &Blocks) -> R<Vec<BBox>> {
     let mut out = Vec::new();
     for e in recursive_decompose(ents, blocks)? {
         // PEP 479: StopIteration escaping a generator becomes RuntimeError
@@ -1086,7 +1086,7 @@ fn multi_recursive(ents: Vec<Ent>, fast: bool, blocks: &Blocks) -> R<Vec<BBox>> 
     Ok(out)
 }
 
-fn union(boxes: &[BBox]) -> BBox {
+pub(crate) fn union(boxes: &[BBox]) -> BBox {
     let mut acc = BBox::empty(3);
     for b in boxes {
         acc.extend(&[b.min, b.max]);
@@ -1109,7 +1109,7 @@ fn multi_flat(ents: &[Ent], fast: bool, blocks: &Blocks) -> R<Vec<BBox>> {
 // bridge
 // ---------------------------------------------------------------------
 
-fn box_json(b: &BBox) -> Value {
+pub(crate) fn box_json(b: &BBox) -> Value {
     if b.has_data() {
         json!([b.min, b.max])
     } else {
@@ -1117,11 +1117,11 @@ fn box_json(b: &BBox) -> Value {
     }
 }
 
-fn boxes_json(b: &[BBox]) -> Value {
+pub(crate) fn boxes_json(b: &[BBox]) -> Value {
     Value::Array(b.iter().map(box_json).collect())
 }
 
-fn vecs_json(v: &[Vec3]) -> Value {
+pub(crate) fn vecs_json(v: &[Vec3]) -> Value {
     Value::Array(v.iter().map(|p| json!(arr(*p))).collect())
 }
 

@@ -51,3 +51,17 @@ impl DxfGraphicProxy {
         }
     }
 }
+
+impl DxfGraphicProxy {
+    /// Virtual entities of a wrapped DXF entity that stores proxy graphic data
+    /// (`DXFEntity.__virtual_entities__()`: `ProxyGraphic(data, doc).virtual_entities()`).
+    pub fn virtual_entities_from_proxy_graphic(
+        proxy_graphic: &[u8],
+        dxfversion: &str,
+    ) -> Result<Vec<serde_json::Value>, String> {
+        if proxy_graphic.is_empty() {
+            return Ok(Vec::new());
+        }
+        dxf_entity::proxygraphic::virtual_entities(proxy_graphic, dxfversion, None)
+    }
+}

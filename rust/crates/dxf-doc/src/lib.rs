@@ -51,3 +51,7 @@ pub mod entity_doc;
 pub mod xref_more;
 pub mod hatch_geom;
 pub mod entity_audit;
+pub mod table_entries;
+pub mod misc_doc;
+pub mod xdict_api;
+pub mod gfx_doc;

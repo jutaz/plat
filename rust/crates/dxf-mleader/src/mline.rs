@@ -11,6 +11,8 @@ pub type Fail = &'static str;
 pub const TOP: i64 = 0;
 pub const BOTTOM: i64 = 2;
 const CLOSED: i64 = 2;
+const SUPPRESS_START_CAPS: i64 = 4;
+const SUPPRESS_END_CAPS: i64 = 8;
 const ZERO_DIVISION: Fail = "ZeroDivisionError";
 const DXF_VALUE_ERROR: Fail = "DXFValueError";
 const DXF_STRUCTURE_ERROR: Fail = "DXFStructureError";
@@ -133,6 +135,41 @@ fn miter(d1: Vec3, d2: Vec3) -> Result<Vec3, Fail> {
 impl MLine {
     pub fn is_closed(&self) -> bool {
         self.flags & CLOSED != 0
+    }
+
+    pub fn get_locations(&self) -> Vec<Vec3> {
+        self.vertices.iter().map(|v| v.location).collect()
+    }
+
+    pub fn clear(&mut self) {
+        self.vertices.clear();
+    }
+
+    pub fn start_caps(&self) -> bool {
+        self.flags & SUPPRESS_START_CAPS == 0
+    }
+
+    pub fn set_start_caps(&mut self, value: bool) {
+        self.flags = if value { self.flags & !SUPPRESS_START_CAPS } else { self.flags | SUPPRESS_START_CAPS };
+    }
+
+    pub fn end_caps(&self) -> bool {
+        self.flags & SUPPRESS_END_CAPS == 0
+    }
+
+    pub fn set_end_caps(&mut self, value: bool) {
+        self.flags = if value { self.flags & !SUPPRESS_END_CAPS } else { self.flags | SUPPRESS_END_CAPS };
+    }
+
+    /// `MLine.set_style` for a bound MLINE: a changed element count resets
+    /// the parametrization.
+    pub fn set_style(&mut self, style: Style) -> Result<(), Fail> {
+        let reset = self.style.offsets.len() != style.offsets.len();
+        self.style = style;
+        if reset {
+            return self.update_geometry();
+        }
+        Ok(())
     }
 
     pub fn start_location(&self) -> Vec3 {
@@ -279,11 +316,17 @@ impl MLine {
         for v in &mut self.vertices {
             v.transform(m);
         }
+        // `dxf.extrusion` / `dxf.scale_factor` validators (not-null / not-zero)
+        // fall back to the DXF default.
         self.extrusion = td(m, self.extrusion);
+        if self.extrusion.magnitude() == 0.0 {
+            self.extrusion = Vec3::from_xyz(0.0, 0.0, 1.0);
+        }
         let s = self.scale_factor;
         let sv = td(m, Vec3::from_xyz(s, s, s));
         if isclose(sv.x, sv.y, 1e-6) && isclose(sv.y, sv.z, 1e-6) {
-            self.scale_factor = (0.0 + sv.x + sv.y + sv.z) / 3.0;
+            let avg = (0.0 + sv.x + sv.y + sv.z) / 3.0;
+            self.scale_factor = if avg == 0.0 { 1.0 } else { avg };
         }
         self.update_geometry()
     }

@@ -1,0 +1,217 @@
+//! `ezdxf.edgesmith` chain builders: `polyline2d_from_chain`,
+//! `polyline_path_from_chain`, `edge_path_from_chain`, `path2d_from_chain`
+//! and the SPLINE branch of `is_closed_entity`.
+
+use crate::edgesmith::{dist, make_edge_2d, make_polyline_points, parse_ent, v3, Ent, P2, R};
+use dxf_edgeminer::{self as em, Edge};
+use dxf_math::bspline::fit_points_to_cad_cv;
+use dxf_math::bezier::cubic_bezier_arc_parameters;
+use dxf_math::ellipse::EllipseGeom;
+use dxf_math::Vec3;
+use dxf_path::tools::add_bezier4p;
+use dxf_path::Path;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::f64::consts::TAU;
+
+const LEN_TOL: f64 = 1e-9;
+
+fn py_mod(a: f64, b: f64) -> f64 {
+    let m = a % b;
+    if m != 0.0 && (m < 0.0) != (b < 0.0) {
+        m + b
+    } else {
+        m
+    }
+}
+
+fn spline_closed(case: &Value) -> R<Value> {
+    let fit: Vec<Vec3> = case
+        .get("fit_points")
+        .and_then(|f| f.as_array())
+        .ok_or("TypeError")?
+        .iter()
+        .map(|p| {
+            let a = p.as_array().ok_or("TypeError")?;
+            let g = |i: usize| a.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0);
+            Ok(Vec3::from_xyz(g(0), g(1), g(2)))
+        })
+        .collect::<R<_>>()?;
+    if fit.is_empty() {
+        return Ok(json!(false));
+    }
+    let cps = fit_points_to_cad_cv(&fit, None).map_err(|_| "ValueError".to_string())?.control_points();
+    if cps.len() < 3 {
+        return Ok(json!(false));
+    }
+    Ok(json!(cps[0].isclose(cps[cps.len() - 1], 1e-9, LEN_TOL)))
+}
+
+enum PEdge {
+    Line(P2, P2),
+    Arc { c: P2, r: f64, sa: f64, ea: f64, ccw: bool },
+}
+
+impl PEdge {
+    fn real_start(&self) -> P2 {
+        match self {
+            PEdge::Line(s, _) => *s,
+            PEdge::Arc { c, r, sa, ea, ccw } => {
+                let a = if *ccw { *sa } else { *ea };
+                arc_point(*c, *r, a)
+            }
+        }
+    }
+
+    fn real_end(&self) -> P2 {
+        match self {
+            PEdge::Line(_, e) => *e,
+            PEdge::Arc { c, r, sa, ea, ccw } => {
+                let a = if *ccw { *ea } else { *sa };
+                arc_point(*c, *r, a)
+            }
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        match self {
+            PEdge::Line(s, e) => json!(["line", s.0, s.1, e.0, e.1]),
+            PEdge::Arc { c, r, sa, ea, ccw } => json!(["arc", c.0, c.1, r, sa, ea, ccw]),
+        }
+    }
+}
+
+fn arc_point(c: P2, r: f64, deg: f64) -> P2 {
+    let rad = deg.to_radians();
+    (c.0 + rad.cos() * r, c.1 + rad.sin() * r)
+}
+
+fn close_gaps(edges: Vec<PEdge>, len_tol: f64) -> Vec<PEdge> {
+    if edges.len() < 2 {
+        return edges;
+    }
+    let first_start = edges[0].real_start();
+    let mut end_point = edges[0].real_end();
+    let mut it = edges.into_iter();
+    let mut out = vec![it.next().unwrap()];
+    for edge in it {
+        if dist(end_point, edge.real_start()) > len_tol {
+            out.push(PEdge::Line(end_point, edge.real_start()));
+        }
+        end_point = edge.real_end();
+        out.push(edge);
+    }
+    if dist(end_point, first_start) > len_tol {
+        out.push(PEdge::Line(end_point, first_start));
+    }
+    out
+}
+
+fn edge_path(edges: &[Edge], payloads: &HashMap<usize, Ent>) -> R<Vec<PEdge>> {
+    let mut out = Vec::new();
+    for edge in edges {
+        let reverse = edge.is_reverse;
+        match payloads.get(&edge.id) {
+            Some(Ent::Line { s, e }) => {
+                out.push(if reverse { PEdge::Line(*e, *s) } else { PEdge::Line(*s, *e) });
+            }
+            Some(Ent::Arc { c, r, sa, ea }) => {
+                out.push(PEdge::Arc { c: *c, r: *r, sa: *sa, ea: *ea, ccw: !reverse });
+            }
+            Some(Ent::Lw { .. }) => return Err("NotImplementedError".into()),
+            _ => out.push(PEdge::Line((edge.start.x, edge.start.y), (edge.end.x, edge.end.y))),
+        }
+    }
+    Ok(close_gaps(out, LEN_TOL))
+}
+
+fn arc_path(c: P2, radius: f64, sa: f64, ea: f64) -> R<Path> {
+    let mut path = Path::new(Vec3::new());
+    let radius = radius.abs();
+    if radius <= 1e-12 {
+        return Ok(path);
+    }
+    let g = EllipseGeom::from_arc(v3(c), radius, Vec3::from_xyz(0.0, 0.0, 1.0), sa, ea, true)
+        .map_err(|_| "ValueError".to_string())?;
+    let span = g.param_span();
+    if span.abs() < 1e-9 {
+        return Ok(path);
+    }
+    path.set_start(g.start_point().map_err(|_| "ValueError".to_string())?).map_err(|e| e.to_string())?;
+    let start = py_mod(g.start_param, TAU);
+    let mut end = start + span;
+    while start > end {
+        end += TAU;
+    }
+    let curves = cubic_bezier_arc_parameters(start, end, 1).map_err(|_| "ValueError".to_string())?;
+    let curves: Vec<Vec<Vec3>> = curves
+        .iter()
+        .map(|c| c.iter().map(|p| g.center.add(g.major_axis.mul(p.x)).add(g.minor_axis.mul(p.y))).collect())
+        .collect();
+    add_bezier4p(&mut path, &curves);
+    Ok(path)
+}
+
+fn path2d(edges: &[Edge], payloads: &HashMap<usize, Ent>) -> R<Value> {
+    let mut main = Path::new(Vec3::new());
+    for edge in edges {
+        let sub = match payloads.get(&edge.id) {
+            Some(Ent::Line { s, e }) => {
+                let mut p = Path::new(v3(*s));
+                p.line_to(v3(*e));
+                p
+            }
+            Some(Ent::Arc { c, r, sa, ea }) => arc_path(*c, *r, *sa, *ea)?,
+            _ => return Err("NotImplementedError".into()),
+        };
+        let sub = if edge.is_reverse { sub.reversed() } else { sub };
+        main.append_path(&sub);
+    }
+    let vertices: Vec<Value> = main.control_vertices().iter().map(|v| json!([v.x, v.y, v.z])).collect();
+    let s = main.start();
+    Ok(json!({
+        "commands": main.command_codes(),
+        "vertices": vertices,
+        "start": [s.x, s.y, s.z],
+        "is_closed": main.is_closed(),
+        "has_curves": main.has_curves(),
+        "has_lines": main.has_lines(),
+    }))
+}
+
+pub fn run_inner(case: &Value) -> R<Value> {
+    let ty = case.get("ty").and_then(|t| t.as_str()).ok_or("TypeError")?;
+    if ty == "spline_closed" {
+        return spline_closed(case);
+    }
+    let specs = case.get("entities").and_then(|e| e.as_array()).ok_or("TypeError")?;
+    let mut edges: Vec<Edge> = Vec::new();
+    let mut payloads: HashMap<usize, Ent> = HashMap::new();
+    for spec in specs {
+        let ent = parse_ent(spec)?;
+        let Some(mut edge) = make_edge_2d(&ent, em::GAP_TOL) else { continue };
+        payloads.insert(edge.id, ent);
+        if spec.get("reversed").and_then(|r| r.as_bool()).unwrap_or(false) {
+            edge = edge.reversed();
+        }
+        edges.push(edge);
+    }
+    match ty {
+        "polyline2d" | "polyline_path" => {
+            let pts = make_polyline_points(&edges, &payloads);
+            let verts: Vec<Value> = pts.iter().map(|(p, b)| json!([p.0, p.1, b])).collect();
+            if ty == "polyline2d" {
+                return Ok(json!(verts));
+            }
+            Ok(json!({"vertices": if edges.is_empty() { vec![] } else { verts }, "is_closed": true, "flags": 3}))
+        }
+        "edge_path" => {
+            let out = if edges.is_empty() { vec![] } else { edge_path(&edges, &payloads)? };
+            Ok(json!({"flags": 1, "edges": out.iter().map(|e| e.to_json()).collect::<Vec<_>>()}))
+        }
+        "path2d" => {
+            path2d(&edges, &payloads)
+        }
+        _ => Err("ValueError".into()),
+    }
+}

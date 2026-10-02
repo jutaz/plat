@@ -34,6 +34,11 @@ fn script(start: &Value, ops: &[Value]) -> Result<Value, PyErr> {
             "reversed" => path = path.reversed(),
             "clockwise" => path = path.clockwise()?,
             "counter_clockwise" => path = path.counter_clockwise()?,
+            "set_user_data" => path.set_user_data(Some(op[1].clone())),
+            "user_data" => out.push(path.user_data().cloned().unwrap_or(Value::Null)),
+            "sub_paths_user_data" => out.push(Value::Array(
+                path.sub_paths().iter().map(|p| p.user_data().cloned().unwrap_or(Value::Null)).collect(),
+            )),
             "is_closed" => out.push(json!(path.is_closed())),
             "has_lines" => out.push(json!(path.has_lines())),
             "has_curves" => out.push(json!(path.has_curves())),
@@ -66,6 +71,7 @@ fn run(c: &Value) -> Value {
             .or_else(|| shapes::run(other, a))
             .or_else(|| spline::run(other, a))
             .or_else(|| tools::run(other, a))
+            .or_else(|| entity_convert::run(other, a))
             .unwrap_or_else(|| panic!("unknown fn {other}")),
     };
     res.unwrap_or_else(|e| json!({"error": e}))

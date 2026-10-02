@@ -95,6 +95,12 @@ def build(doc, ops):
             p0 = msp.add_point((0, 0), dxfattribs={"layer": "Layer0"})
             p1 = msp.add_point((0, 0), dxfattribs={"layer": "Layer0"})
             p0.set_reactors([p1.dxf.handle, "FEFE"])
+        elif name == "style_ext":
+            style = doc.styles.add(args[0], font=args[1])
+            style.set_extended_font_data(family=args[2], italic=args[3], bold=args[4])
+        elif name == "xref_def":
+            doc.add_xref_def(args[0], args[1])
+            msp.add_blockref(args[1], insert=(0, 0))
         else:
             build_base(doc, [op])
 
@@ -231,6 +237,9 @@ def cases():
         ):
             out.append(make(f"loaded-{name}", ops, [], policy, [["load_modelspace"]], roundtrip=True))
             out.append(make(f"loaded-{name}-twice", ops, [], policy, [["load_modelspace"]], steps=[{"commands": [["load_modelspace"]]}] * 2, roundtrip=True))
+        out.append(make("style-extended-font", [["style_ext", "ARIAL", "Arial.ttf", "Arial", False, True]], [], policy, [["load_text_styles", ["arial"]]]))
+        out.append(make("style-extended-font-italic", [["style_ext", "ARIAL", "Arial.ttf", "Arial", True, False]], [], policy, [["load_text_styles", ["arial"]]]))
+        out.append(make("xref-def", [["xref_def", "my.dxf", "my_xref"]], [], policy, [["load_modelspace"]]))
         out.append(make("group-live", [["group", "G1"]], [], policy, [["load_modelspace"]]))
         out.append(make("xdict-nested-live", [["xdict_nested"]], [], policy, [["load_modelspace"]]))
     return out

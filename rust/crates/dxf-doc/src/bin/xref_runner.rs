@@ -447,6 +447,23 @@ fn build(doc: &mut Drawing, ops: &[Value]) -> Res<()> {
                     other => panic!("unknown link {other}"),
                 }
             }
+            "style_ext" => {
+                // ["style_ext", name, font, family, italic, bold]
+                let id = doc.tables.add_style(&pv(&s(a(0))), &pv(&s(a(1))), Vec::new())?;
+                let mut flags: i64 = 34;
+                if a(3).as_bool().unwrap_or(false) {
+                    flags += 1 << 24;
+                }
+                if a(4).as_bool().unwrap_or(false) {
+                    flags += 1 << 25;
+                }
+                let tags = json!([["tag", 1000, s(a(2))], ["tag", 1071, flags]]);
+                dxf_doc::docops::set_xdata(doc, id, "ACAD", &tags)?;
+            }
+            "xref_def" => {
+                dxf_doc::xref_ops::define(doc, &s(a(1)), &s(a(0)), false)?;
+                add_blockref(doc, &s(a(1)), None)?;
+            }
             _ => panic!("unknown op {name}"),
         }
     }

@@ -144,12 +144,12 @@ pub fn get_attrib_text(
 
 /// `attdef.dxfattribs(drop={"prompt", "handle"})`; the owner is dropped as
 /// well, `update_dxf_attribs` ignores it.
-fn attdef_attribs(db: &EntityDb, attdef: Id) -> Res<Vec<(String, Value)>> {
+pub(crate) fn attdef_attribs(db: &EntityDb, attdef: Id) -> Res<Vec<(String, Value)>> {
     let values = db.alive(attdef)?.entity.ns.values_clone();
     Ok(values.into_iter().filter(|(k, _)| !SKIPPED_ATTDEF_ATTRIBS.contains(&k.as_str())).collect())
 }
 
-fn pop(attribs: &mut Vec<(String, Value)>, key: &str) -> Option<Value> {
+pub(crate) fn pop(attribs: &mut Vec<(String, Value)>, key: &str) -> Option<Value> {
     let pos = attribs.iter().position(|(k, _)| k == key)?;
     Some(attribs.remove(pos).1)
 }
@@ -159,7 +159,7 @@ fn value_for(values: &[(String, String)], tag: &Value) -> Option<String> {
     values.iter().find(|(k, _)| k == tag).map(|(_, v)| v.clone())
 }
 
-fn attach(db: &mut EntityDb, insert: Id, mut attribs: Vec<(String, Value)>, tag: Value, text: Value, location: Value) -> Res<Id> {
+pub(crate) fn attach(db: &mut EntityDb, insert: Id, mut attribs: Vec<(String, Value)>, tag: Value, text: Value, location: Value) -> Res<Id> {
     attribs.push(("tag".to_string(), tag));
     attribs.push(("text".to_string(), text));
     attribs.push(("insert".to_string(), location));
@@ -237,7 +237,7 @@ pub(crate) fn insert_matrix(db: &EntityDb, insert: Id, base_point: Vec3) -> Res<
 }
 
 /// `Text.transform(m)` of a fresh ATTRIB.
-fn transform_attrib(db: &mut EntityDb, id: Id, m: &Matrix44) -> Res<()> {
+pub(crate) fn transform_attrib(db: &mut EntityDb, id: Id, m: &Matrix44) -> Res<()> {
     let ns = &db.alive(id)?.entity.ns;
     let get = |key: &str| ns.attr(key).map_err(ns_err);
     let num = |key: &str| get(key)?.as_f64().ok_or(PyErr::Unsupported);

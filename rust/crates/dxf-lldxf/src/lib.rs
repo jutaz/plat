@@ -9,6 +9,8 @@ pub mod ltype;
 pub mod packed;
 pub mod repair;
 pub mod tags;
+pub mod tags_api;
+pub mod xtags_api;
 pub mod util;
 pub mod validator;
 
@@ -27,6 +29,8 @@ pub fn run(case: &Value) -> Value {
 
 fn dispatch(name: &str, a: &[Value]) -> Option<util::R> {
     tags::dispatch(name, a)
+        .or_else(|| tags_api::dispatch(name, a))
+        .or_else(|| xtags_api::dispatch(name, a))
         .or_else(|| repair::dispatch(name, a))
         .or_else(|| attrs::dispatch(name, a))
         .or_else(|| validator::dispatch(name, a))

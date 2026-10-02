@@ -200,6 +200,7 @@ dependencies = [
  "dxf-fonts",
  "dxf-math",
  "dxf-path",
+ "dxf-render",
  "dxf-shapes",
  "dxf-tools",
  "serde",
@@ -221,8 +222,10 @@ name = "dxf-entity"
 version = "0.1.0"
 dependencies = [
  "dxf-codec",
+ "dxf-fonts",
  "dxf-math",
  "dxf-path",
+ "dxf-textlayout",
  "dxf-tools",
  "serde",
  "serde_json",

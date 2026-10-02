@@ -135,6 +135,26 @@ impl GfxAttribs {
         }
     }
 
+    pub fn layer(&self) -> &str {
+        &self.layer
+    }
+
+    pub fn color(&self) -> i64 {
+        self.color
+    }
+
+    pub fn linetype(&self) -> &str {
+        &self.linetype
+    }
+
+    pub fn lineweight(&self) -> i64 {
+        self.lineweight
+    }
+
+    pub fn ltscale(&self) -> f64 {
+        self.ltscale
+    }
+
     /// Mirrors `GfxAttribs.from_dict()`.
     pub fn from_dict(d: &serde_json::Map<String, Value>) -> Result<Self, &'static str> {
         let mut a = Self::default();

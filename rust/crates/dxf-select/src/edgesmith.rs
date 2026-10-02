@@ -14,8 +14,8 @@ use dxf_math::Vec3;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 
-type R<T> = Result<T, String>;
-type P2 = (f64, f64);
+pub(crate) type R<T> = Result<T, String>;
+pub(crate) type P2 = (f64, f64);
 
 const LEN_TOL: f64 = 1e-9;
 const DEG_TOL: f64 = 1e-9;
@@ -23,7 +23,7 @@ const RAD_TOL: f64 = 1e-7;
 const REL_TOL: f64 = 1e-9;
 const GEOM_TOL: f64 = 1e-10;
 
-enum Ent {
+pub(crate) enum Ent {
     Line { s: P2, e: P2 },
     Arc { c: P2, r: f64, sa: f64, ea: f64 },
     Circle { r: f64 },
@@ -37,7 +37,7 @@ fn num(v: &Value) -> R<f64> {
     v.as_f64().ok_or_else(|| "TypeError".to_string())
 }
 
-fn p2(v: &Value) -> R<P2> {
+pub(crate) fn p2(v: &Value) -> R<P2> {
     let a = v.as_array().ok_or("TypeError")?;
     if a.len() < 2 {
         return Err("TypeError".into());
@@ -53,15 +53,15 @@ fn isclose(a: f64, b: f64, abs_tol: f64) -> bool {
     diff <= (REL_TOL * b.abs()).max(REL_TOL * a.abs()).max(abs_tol)
 }
 
-fn v3(p: P2) -> Vec3 {
+pub(crate) fn v3(p: P2) -> Vec3 {
     Vec3::from_xyz(p.0, p.1, 0.0)
 }
 
-fn dist(a: P2, b: P2) -> f64 {
+pub(crate) fn dist(a: P2, b: P2) -> f64 {
     ((a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)).sqrt()
 }
 
-fn parse_ent(spec: &Value) -> R<Ent> {
+pub(crate) fn parse_ent(spec: &Value) -> R<Ent> {
     let ty = spec.get("type").and_then(|t| t.as_str()).ok_or("TypeError")?;
     let empty = Map::new();
     let a = spec.get("attribs").and_then(|a| a.as_object()).unwrap_or(&empty);
@@ -118,7 +118,7 @@ fn path_len(points: &[P2]) -> f64 {
     points.windows(2).map(|w| dist(w[0], w[1])).sum()
 }
 
-fn make_edge_2d(e: &Ent, gap_tol: f64) -> Option<Edge> {
+pub(crate) fn make_edge_2d(e: &Ent, gap_tol: f64) -> Option<Edge> {
     match e {
         Ent::Line { s, e } => validate(em::make_edge(v3(*s), v3(*e), dist(*s, *e), Payload::None), gap_tol),
         Ent::Arc { c, r, sa, ea } => {
@@ -149,7 +149,7 @@ fn make_edge_2d(e: &Ent, gap_tol: f64) -> Option<Edge> {
     }
 }
 
-type BulgePoints = Vec<(P2, f64)>;
+pub(crate) type BulgePoints = Vec<(P2, f64)>;
 
 fn revert_bulge_points(mut pts: BulgePoints) -> BulgePoints {
     if pts.len() < 2 {
@@ -193,7 +193,7 @@ fn edge_bulge_points(edge: &Edge, payload: Option<&Ent>) -> BulgePoints {
     }
 }
 
-fn make_polyline_points(edges: &[Edge], payloads: &HashMap<usize, Ent>) -> BulgePoints {
+pub(crate) fn make_polyline_points(edges: &[Edge], payloads: &HashMap<usize, Ent>) -> BulgePoints {
     let mut points: BulgePoints = Vec::new();
     for edge in edges {
         let ext = edge_bulge_points(edge, payloads.get(&edge.id));

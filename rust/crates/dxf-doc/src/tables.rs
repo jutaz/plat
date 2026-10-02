@@ -18,6 +18,7 @@ pub const LAYER: usize = 0;
 pub const LTYPE: usize = 1;
 pub const DIMSTYLE: usize = 3;
 pub const STYLE: usize = 4;
+pub const APPID: usize = 2;
 pub const VPORT: usize = 7;
 pub const BLOCK_RECORD: usize = 8;
 
@@ -476,9 +477,10 @@ impl TablesSection {
     fn new_entry(&mut self, idx: usize, mut attribs: Vec<(String, PyVal)>) -> Res<Id> {
         let def = &defs().tables[idx];
         let mut pattern = None;
+        let mut length = None;
         if idx == LTYPE {
             pattern = Some(pop(&mut attribs, "pattern").unwrap_or(PyVal::List(vec![PyVal::Float(0.0)])));
-            pop(&mut attribs, "length");
+            length = pop(&mut attribs, "length");
         }
         let mut ns = Namespace::new(def.schema.clone());
         for (key, value) in &def.default_attribs {
@@ -520,7 +522,7 @@ impl TablesSection {
             self.set_required_layer_attributes(id)?;
         }
         if let Some(pattern) = pattern {
-            self.setup_pattern(id, &pattern)?;
+            self.setup_pattern(id, &pattern, length.as_ref())?;
         }
         Ok(id)
     }
@@ -582,9 +584,18 @@ impl TablesSection {
         Ok(())
     }
 
-    fn setup_pattern(&mut self, id: Id, pattern: &PyVal) -> Res<()> {
+    fn setup_pattern(&mut self, id: Id, pattern: &PyVal, length: Option<&PyVal>) -> Res<()> {
         let items = match pattern {
-            PyVal::Str(_) | PyVal::Bytes(_) => return Err(PyErr::Unsupported),
+            PyVal::Str(definition) => {
+                let length = match length {
+                    Some(v) => py_float(v)?,
+                    None => 0.0,
+                };
+                let tags = crate::table_entries::complex_pattern(Some(&mut *self), definition, length)?;
+                self.db.alive_mut(id)?.pattern = Some(tags);
+                return Ok(());
+            }
+            PyVal::Bytes(_) => return Err(PyErr::Unsupported),
             PyVal::List(items) | PyVal::Tuple(items) => items,
             _ => return Err(PyErr::TypeError),
         };
@@ -665,12 +676,23 @@ impl TablesSection {
         name: &PyVal,
         pattern: PyVal,
         description: Option<PyVal>,
+        attribs: Vec<(String, PyVal)>,
+    ) -> Res<Id> {
+        self.add_ltype_len(name, pattern, description, 0.0, attribs)
+    }
+
+    pub fn add_ltype_len(
+        &mut self,
+        name: &PyVal,
+        pattern: PyVal,
+        description: Option<PyVal>,
+        length: f64,
         mut attribs: Vec<(String, PyVal)>,
     ) -> Res<Id> {
         put(&mut attribs, "name", name.clone());
         put(&mut attribs, "description", PyVal::Str(description.unwrap_or(PyVal::Str(String::new())).py_str()));
         put(&mut attribs, "pattern", pattern);
-        put(&mut attribs, "length", PyVal::Float(0.0));
+        put(&mut attribs, "length", PyVal::Float(length));
         self.new_entry(LTYPE, attribs)
     }
 

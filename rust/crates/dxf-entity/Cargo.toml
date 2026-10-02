@@ -10,3 +10,5 @@ dxf-codec = { path = "../dxf-codec" }
 dxf-math = { path = "../dxf-math" }
 dxf-path = { path = "../dxf-path" }
 dxf-tools = { path = "../dxf-tools" }
+dxf-fonts = { path = "../dxf-fonts" }
+dxf-textlayout = { path = "../dxf-textlayout" }

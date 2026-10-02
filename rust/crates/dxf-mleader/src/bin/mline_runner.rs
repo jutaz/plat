@@ -91,6 +91,67 @@ fn run_mline(case: &Value) -> Res<Value> {
     Ok(dump(&mline))
 }
 
+fn style_of(v: &Value) -> Res<Style> {
+    Ok(Style {
+        offsets: v["offsets"].as_array().ok_or("TypeError")?.iter().map(f).collect::<Res<_>>()?,
+        start_angle: f(&v["start_angle"])?,
+        end_angle: f(&v["end_angle"])?,
+    })
+}
+
+/// Scripted `MLine` API session: one `{"ok"|"error"}` entry per op.
+fn run_mline_api(case: &Value) -> Res<Value> {
+    let closed = case["close"].as_bool().unwrap_or(false);
+    let mut mline = MLine {
+        vertices: Vec::new(),
+        extrusion: vec3(&case["extrusion"])?,
+        scale_factor: f(&case["scale_factor"])?,
+        justification: case["justification"].as_i64().ok_or("TypeError")?,
+        flags: if closed { 2 } else { 0 },
+        style: style_of(&case["style"])?,
+    };
+    let mut out = Vec::new();
+    for op in case["ops"].as_array().cloned().unwrap_or_default() {
+        let step = (|| -> Res<Value> {
+            match op["op"].as_str().ok_or("TypeError")? {
+                "extend" => mline.extend(vec3s(&op["vertices"])?).map(|_| Value::Null).map_err(str::to_string),
+                "set_justification" => mline.set_justification(op["value"].as_i64().ok_or("TypeError")?).map(|_| Value::Null).map_err(str::to_string),
+                "set_scale_factor" => mline.set_scale_factor(f(&op["value"])?).map(|_| Value::Null).map_err(str::to_string),
+                "close" => mline.close(op["state"].as_bool().ok_or("TypeError")?).map(|_| Value::Null).map_err(str::to_string),
+                "transform" => {
+                    let values: Vec<f64> = op["m"].as_array().ok_or("TypeError")?.iter().map(f).collect::<Res<_>>()?;
+                    mline.transform(&Matrix44::from_slice(&values).map_err(|_| "ValueError")?).map(|_| Value::Null).map_err(str::to_string)
+                }
+                "set_style" => mline.set_style(style_of(&op["style"])?).map(|_| Value::Null).map_err(str::to_string),
+                "clear" => {
+                    mline.clear();
+                    Ok(Value::Null)
+                }
+                "get_locations" => Ok(json!(mline.get_locations().into_iter().map(jv).collect::<Vec<_>>())),
+                "start_location" => Ok(jv(mline.start_location())),
+                "start_caps" => Ok(json!(mline.start_caps())),
+                "end_caps" => Ok(json!(mline.end_caps())),
+                "set_start_caps" => {
+                    mline.set_start_caps(op["value"].as_bool().ok_or("TypeError")?);
+                    Ok(Value::Null)
+                }
+                "set_end_caps" => {
+                    mline.set_end_caps(op["value"].as_bool().ok_or("TypeError")?);
+                    Ok(Value::Null)
+                }
+                "is_closed" => Ok(json!(mline.is_closed())),
+                "dump" => Ok(dump(&mline)),
+                other => Err(format!("unknown op {other}")),
+            }
+        })();
+        out.push(match step {
+            Ok(v) => json!({"ok": v}),
+            Err(e) => json!({"error": e}),
+        });
+    }
+    Ok(Value::Array(out))
+}
+
 fn run_vertex_new(case: &Value) -> Res<Value> {
     let v = Vertex::new(
         vec3(&case["location"])?,
@@ -113,6 +174,7 @@ fn main() {
         .map(|case| {
             let outcome = match case["kind"].as_str() {
                 Some("mline") => run_mline(case),
+                Some("mline_api") => run_mline_api(case),
                 Some("vertex_new") => run_vertex_new(case),
                 other => Err(format!("unknown kind {other:?}")),
             };

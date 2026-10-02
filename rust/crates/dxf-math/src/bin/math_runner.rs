@@ -1669,8 +1669,228 @@ fn run(case: &Value) -> Value {
             })
         })()),
         "offset_vertices_2d" => geo(cc::offset_vertices_2d(&points(&a[0]), num(&a[1]), flag(a.get(2), false)).map(pts)),
+        "m7_curve" => run_m7_curve(a),
         other => panic!("unknown fn {other}"),
     }
+}
+
+fn run_m7_curve(a: &[Value]) -> Value {
+    use dxf_math::bezier_more as bm;
+    use dxf_math::geom_more as gm;
+    let curve_err = |e: bm::CurveError| match e {
+        bm::CurveError::ZeroDivision => json!({"error": "ZeroDivisionError"}),
+        bm::CurveError::Value => json!({"error": "ValueError"}),
+    };
+    let arr = |v: &[Vec3]| Value::Array(v.iter().map(|p| v3j(*p)).collect());
+    match a[0].as_str().expect("op") {
+        "quadratic_to_cubic" => {
+            let p = vecs(&a[1]);
+            arr(&bm::quadratic_to_cubic_bezier([p[0], p[1], p[2]]))
+        }
+        "g1" => json!(bm::have_bezier_curves_g1_continuity(&vecs(&a[1]), &vecs(&a[2]), num(&a[3]))),
+        "split" => match bm::split_bezier(&vecs(&a[1]), num(&a[2])) {
+            Ok((l, r)) => json!([arr(&l), arr(&r)]),
+            Err(e) => curve_err(e),
+        },
+        "quad_3p" => match bm::quadratic_bezier_from_3p(vec3(&a[1]), vec3(&a[2]), vec3(&a[3])) {
+            Ok(c) => arr(&c),
+            Err(e) => curve_err(e),
+        },
+        "cubic_3p" => match bm::cubic_bezier_from_3p(vec3(&a[1]), vec3(&a[2]), vec3(&a[3])) {
+            Ok(c) => arr(&c),
+            Err(e) => curve_err(e),
+        },
+        "ray_cubic" => json!(bm::intersection_ray_cubic_bezier_2d(vec3(&a[1]), vec3(&a[2]), &vecs(&a[3]))
+            .into_iter()
+            .map(|p| json!([p.0, p.1]))
+            .collect::<Vec<_>>()),
+        "interpolation" => match dxf_math::parametrize::cubic_bezier_curves(&vecs(&a[1])) {
+            Ok(cs) => Value::Array(cs.iter().map(|c| arr(&c.control_points())).collect()),
+            Err(_) => json!({"error": "ValueError"}),
+        },
+        "to_bspline" => {
+            let curves: Result<Vec<Bezier>, _> = a[1]
+                .as_array()
+                .expect("curves")
+                .iter()
+                .map(|c| Bezier::new(&vecs(c), vecs(c).len()))
+                .collect();
+            match curves.map_err(|_| "ValueError").and_then(|c| dxf_math::bspline::bezier_to_bspline(&c).map_err(|_| "ValueError")) {
+                Ok(s) => json!([arr(&s.control_points()), s.order(), s.knot_list()]),
+                Err(n) => json!({"error": n}),
+            }
+        }
+        "ccw3d" => checked(gm::is_vertex_order_ccw_3d(&vecs(&a[1]), vec3(&a[2])).map(|b| json!(b))),
+        "subdivide_face" => checked(
+            gm::subdivide_face(&vecs(&a[1]), flag(a.get(2), true))
+                .map(|fs| Value::Array(fs.iter().map(|f| arr(f)).collect())),
+        ),
+        "arc_chord_length" => json!(dxf_math::ocs::arc_chord_length(num(&a[1]), num(&a[2]))),
+        "norm_deg" => json!(gm::normalize_deg_angle(num(&a[1]))),
+        "norm_rad" => json!(gm::normalize_rad_angle(num(&a[1]))),
+        "mat" => run_m7_mat(&a[1..]),
+        "vec2" => run_m7_vec2(&a[1..]),
+        "vec3" => run_m7_vec3(&a[1..]),
+        "ucs_ctor" => run_m7_ucs(&a[1..]),
+        op => panic!("m7_curve op {op}"),
+    }
+}
+
+fn mat_in(v: &Value) -> dxf_math::Matrix44 {
+    dxf_math::Matrix44::from_slice(&nums(v)).expect("16 values")
+}
+
+fn mat_out(m: dxf_math::Matrix44) -> Value {
+    json!(m.as_array())
+}
+
+fn run_m7_mat(a: &[Value]) -> Value {
+    use dxf_math::geom_more as gm;
+    match a[0].as_str().expect("op") {
+        "x_rotate" => mat_out(gm::x_rotate(num(&a[1]))),
+        "y_rotate" => mat_out(gm::y_rotate(num(&a[1]))),
+        "shear_xy" => mat_out(gm::shear_xy(num(&a[1]), num(&a[2]))),
+        "axis_rotate" => geo(ucs::axis_rotate(vec3(&a[1]), num(&a[2])).map(mat_out)),
+        "from_2d" => checked(gm::from_2d_transformation(&nums(&a[1])).map(mat_out)),
+        "transpose" => mat_out(gm::transpose(&mat_in(&a[1]))),
+        "determinant" => json!(gm::determinant(&mat_in(&a[1]))),
+        "inverse" => checked(gm::inverse(&mat_in(&a[1])).map(mat_out)),
+        "is_cartesian" => json!(gm::is_cartesian(&mat_in(&a[1]))),
+        "is_orthogonal" => checked(gm::is_orthogonal(&mat_in(&a[1])).map(|b| json!(b))),
+        "has_2d" => json!(gm::has_matrix_2d_stretching(&mat_in(&a[1]))),
+        "has_3d" => json!(gm::has_matrix_3d_stretching(&mat_in(&a[1]))),
+        "fast_2d" => json!(gm::fast_2d_transform(&mat_in(&a[1]), &points(&a[2]))
+            .into_iter()
+            .map(pt)
+            .collect::<Vec<_>>()),
+        "chain" => mat_out(dxf_math::Matrix44::chain(
+            &a[1].as_array().expect("ms").iter().map(mat_in).collect::<Vec<_>>(),
+        )),
+        op => panic!("m7 mat op {op}"),
+    }
+}
+
+/// Cython `Vec2/Vec3.__cinit__` argument handling; `args` are the call args.
+fn m7_ctor(args: &[Value], is3: bool) -> Value {
+    let err = |n: &str| json!({"error": n});
+    let items: Vec<Value> = match args.len() {
+        0 => return if is3 { json!([0.0, 0.0, 0.0]) } else { json!([0.0, 0.0]) },
+        1 => match args[0].as_array() {
+            Some(seq) => seq.clone(),
+            None => return err("TypeError"),
+        },
+        _ => args.to_vec(),
+    };
+    let count = items.len();
+    if count > 3 || (is3 && count < 2) {
+        return err("TypeError");
+    }
+    if count < 2 {
+        return err("IndexError");
+    }
+    let z = items.get(2).map_or(0.0, num);
+    if is3 { json!([num(&items[0]), num(&items[1]), z]) } else { json!([num(&items[0]), num(&items[1])]) }
+}
+
+/// `[kind, "getitem"|"lt"|"eq"|"ctor", ...]` shared by Vec2 (n=2) and Vec3 (n=3).
+fn m7_vec_common(op: &str, a: &[Value], n: usize) -> Option<Value> {
+    let comps = |v: &Value| -> Vec<f64> { nums(v) };
+    match op {
+        "ctor" => Some(m7_ctor(a[1].as_array().expect("ctor args"), n == 3)),
+        "getitem" => {
+            // Cython `__getitem__(int index)`: a slice is a TypeError, no negative indexing.
+            let Some(i) = a[2].as_i64() else { return Some(json!({"error": "TypeError"})) };
+            let c = comps(&a[1]);
+            Some(if (0..n as i64).contains(&i) { json!(c[i as usize]) } else { json!({"error": "IndexError"}) })
+        }
+        "lt" => {
+            // Cython `__lt__` compares x, then y only (z is ignored for Vec3).
+            let (p, q) = (comps(&a[1]), comps(&a[2]));
+            Some(json!(if p[0] == q[0] { p[1] < q[1] } else { p[0] < q[0] }))
+        }
+        "eq" => Some(json!(comps(&a[1])[..n] == comps(&a[2])[..n])),
+        _ => None,
+    }
+}
+
+fn run_m7_vec2(a: &[Value]) -> Value {
+    use dxf_math::geom_more as gm;
+    if let Some(r) = m7_vec_common(a[0].as_str().expect("op"), a, 2) {
+        return r;
+    }
+    let p = a.get(1).filter(|v| v.is_array()).map_or((0.0, 0.0), point);
+    match a[0].as_str().expect("op") {
+        "angle" => json!(gm::v2_angle(p)),
+        "angle_deg" => json!(gm::v2_angle_deg(p)),
+        "from_angle" => pt(gm::v2_from_angle(num(&a[1]), num(&a[2]))),
+        "from_deg_angle" => pt(gm::v2_from_deg_angle(num(&a[1]), num(&a[2]))),
+        "det" => json!(gm::v2_det(p, point(&a[2]))),
+        "angle_between" => checked(gm::v2_angle_between(p, point(&a[2])).map(|v| json!(v))),
+        "orthogonal" => pt(gm::v2_orthogonal(p, flag(a.get(2), true))),
+        "rotate" => pt(gm::v2_rotate(p, num(&a[2]))),
+        "rotate_deg" => pt(gm::v2_rotate_deg(p, num(&a[2]))),
+        "lerp" => pt(gm::v2_lerp(p, point(&a[2]), num(&a[3]))),
+        "project" => checked(gm::v2_project(p, point(&a[2])).map(pt)),
+        "normalize" => checked(gm::v2_normalize(p, num(&a[2])).map(pt)),
+        "truediv" => checked(gm::v2_truediv(p, num(&a[2])).map(pt)),
+        "magnitude" => json!(p.0.hypot(p.1)),
+        "is_close" => {
+            let o = point(&a[2]);
+            let close = |x: f64, y: f64| {
+                let d = (y - x).abs();
+                d <= (1e-9 * y).abs() || d <= (1e-9 * x).abs() || d <= 1e-12
+            };
+            json!(close(p.0, o.0) && close(p.1, o.1))
+        }
+        op => panic!("m7 vec2 op {op}"),
+    }
+}
+
+fn run_m7_vec3(a: &[Value]) -> Value {
+    use dxf_math::geom_more as gm;
+    if let Some(r) = m7_vec_common(a[0].as_str().expect("op"), a, 3) {
+        return r;
+    }
+    let v = if a[1].is_array() && a[0].as_str() != Some("sum") { vec3(&a[1]) } else { Vec3::from_xyz(0.0, 0.0, 0.0) };
+    match a[0].as_str().expect("op") {
+        "orthogonal" => v3j(gm::v3_orthogonal(v, flag(a.get(2), true))),
+        "rotate" => v3j(gm::v3_rotate(v, num(&a[2]))),
+        "rotate_deg" => v3j(gm::v3_rotate(v, num(&a[2]) * (std::f64::consts::PI / 180.0))),
+        "spatial_angle" => checked(gm::v3_spatial_angle(v).map(|x| json!(x))),
+        "angle_between" => checked(gm::v3_angle_between(v, vec3(&a[2])).map(|x| json!(x))),
+        "angle_about" => checked(gm::v3_angle_about(v, vec3(&a[2]), vec3(&a[3])).map(|x| json!(x))),
+        "angle" => json!(v.angle()),
+        "angle_deg" => json!(v.y.atan2(v.x) * (180.0 / std::f64::consts::PI)),
+        "magnitude" => json!(v.magnitude()),
+        "lerp" => v3j(v.lerp(vec3(&a[2]), num(&a[3]))),
+        "truediv" => checked(if num(&a[2]) == 0.0 { Err(MathError::ZeroDivision) } else { Ok(v3j(v.div(num(&a[2])))) }),
+        "sum" => v3j(vecs(&a[1]).into_iter().fold(Vec3::from_xyz(0.0, 0.0, 0.0), |s, p| s.add(p))),
+        op => panic!("m7 vec3 op {op}"),
+    }
+}
+
+fn run_m7_ucs(a: &[Value]) -> Value {
+    // [ctor, origin, axis, point, query, arg]
+    geo((|| {
+        let (o, ax, p) = (vec3(&a[1]), vec3(&a[2]), vec3(&a[3]));
+        let d = p.sub(o);
+        let u = match a[0].as_str().expect("ctor") {
+            "x_xy" => Ucs::new(o, Some(ax), None, Some(ax.cross(d)))?,
+            "x_xz" => Ucs::new(o, Some(ax), Some(d.cross(ax)), None)?,
+            "y_xy" => Ucs::new(o, None, Some(ax), Some(d.cross(ax)))?,
+            "y_yz" => Ucs::new(o, Some(d.cross(ax)), Some(ax), None)?,
+            "z_xz" => Ucs::new(o, None, Some(ax.cross(d)), Some(ax))?,
+            "z_yz" => Ucs::new(o, Some(d.cross(ax)), None, Some(ax))?,
+            c => panic!("ucs ctor {c}"),
+        };
+        Ok(match a[4].as_str().expect("query") {
+            "axes" => json!([v3j(u.origin()), v3j(u.ux()), v3j(u.uy()), v3j(u.uz())]),
+            "is_cartesian" => json!(dxf_math::geom_more::is_cartesian(&u.matrix)),
+            "to_ocs_angle_deg" => json!(u.to_ocs_angle_deg(num(&a[5]))?),
+            "direction_to_ocs" => v3j(u.direction_to_ocs(vec3(&a[5]))?),
+            q => panic!("ucs ctor query {q}"),
+        })
+    })())
 }
 
 fn main() {

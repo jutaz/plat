@@ -25,6 +25,8 @@ pub mod mat4;
 pub mod ocs;
 pub mod vec2;
 pub mod vec3;
+pub mod bezier_more;
+pub mod geom_more;
 
 pub use ellipse::ConstructionEllipse;
 pub use mat4::Matrix44;

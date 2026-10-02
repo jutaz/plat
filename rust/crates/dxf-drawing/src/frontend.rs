@@ -11,6 +11,10 @@
 
 use crate::backend::{BackendInterface, BackendProps};
 use dxf_entity::{explode, extents};
+use dxf_fonts::fonts::{plain_text, valid_text_height, Font, FontManager, Measurements, MIN_CAP_HEIGHT};
+use dxf_math::ucs::axis_rotate;
+use dxf_math::Matrix44;
+use dxf_tools::texthelp::{fast_plain_mtext, has_inline_formatting_codes, replace_non_printable_characters};
 use dxf_math::{Ocs, Vec3};
 use dxf_path::shapes::from_vertices as path_from_vertices;
 use dxf_path::{path_from_json, Path};
@@ -168,6 +172,8 @@ pub struct Frontend<'a> {
     exclude: Vec<String>,
     states: Vec<Props>,
     handle: String,
+    font_manager: FontManager,
+    styles: HashMap<String, Value>,
 }
 
 impl<'a> Frontend<'a> {
@@ -195,7 +201,19 @@ impl<'a> Frontend<'a> {
             .collect();
         let cfg = &scene["config"];
         let pdsize = num(cfg, "pdsize", 1.0);
+        let mut font_manager = FontManager::new();
+        for dir in scene["font_dirs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let _ = font_manager.scan_folder(std::path::Path::new(dir));
+        }
+        let styles = scene["styles"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(k, v)| (k.to_lowercase(), v.clone()))
+            .collect();
         Frontend {
+            font_manager,
+            styles,
             backend,
             portal: ClippingPortal::new(),
             layers,
@@ -516,6 +534,9 @@ impl<'a> Frontend<'a> {
             "3DFACE" | "SOLID" | "TRACE" => self.draw_solid_entity(spec, p),
             "POLYLINE" | "LWPOLYLINE" => self.draw_polyline_entity(spec, p),
             "HATCH" => self.draw_hatch_entity(spec, p),
+            "MESH" => self.draw_mesh_entity(spec, p),
+            "TEXT" => self.draw_text_entity(spec, p),
+            "MTEXT" => self.draw_mtext_entity(spec, p),
             "INSERT" => self.draw_insert(spec, p),
             _ => Ok(()),
         }
@@ -709,6 +730,103 @@ impl<'a> Frontend<'a> {
         self.p_path(to_path2d(&path_from_vertices(face, true)), p)
     }
 
+    /// `draw_mesh_entity`: `MeshBuilder.from_mesh` (plain builder: vertices kept,
+    /// faces through `open_faces`) then one closed path per face.
+    fn draw_mesh_entity(&mut self, spec: &Value, p: &Props) -> R<()> {
+        let verts: Vec<Vec3> = spec["vertices"].as_array().into_iter().flatten().map(|v| v3(v).unwrap_or_else(Vec3::new)).collect();
+        let faces: Vec<Vec<usize>> = spec["faces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|f| f.as_array().into_iter().flatten().map(|i| i.as_u64().unwrap_or(0) as usize).collect())
+            .collect();
+        let faces = dxf_render::mesh::open_faces(&faces);
+        for face in faces {
+            let pts: R<Vec<Vec3>> =
+                face.iter().map(|&i| verts.get(i).copied().ok_or_else(|| "IndexError".to_string())).collect();
+            self.draw_face(&pts?, p)?;
+        }
+        Ok(())
+    }
+
+    /// The style's font file resolved through the font manager (`shx_resolve_order`
+    /// "tsl"). Anything the oracle would render with a TrueType font (default face,
+    /// unknown style, `.ttf`) needs fontTools and is reported as not ported.
+    fn font_for(&mut self, spec: &Value) -> R<Font> {
+        let key = text(&spec["attribs"], "style", "Standard").to_lowercase();
+        let file = self.styles.get(&key).map(|s| text(s, "font", "").to_string()).unwrap_or_default();
+        if file.is_empty() {
+            return Err(NOT_PORTED.to_string());
+        }
+        let face = self.font_manager.resolve_font_face(&file, "tsl").map_err(|_| NOT_PORTED.to_string())?;
+        let font = self.font_manager.make_font(&face.filename, 1.0, 1.0).map_err(String::from)?;
+        match font {
+            Font::TrueType(_) => Err(NOT_PORTED.to_string()),
+            f => Ok(f),
+        }
+    }
+
+    fn draw_text_entity(&mut self, spec: &Value, p: &Props) -> R<()> {
+        let a = &spec["attribs"];
+        if num(a, "height", 2.5) < MIN_CAP_HEIGHT || is_spatial_text(vattr(a, "extrusion", z_axis())) {
+            return Ok(());
+        }
+        let font = self.font_for(spec)?;
+        self.draw_chunks(spec, &font, p)
+    }
+
+    fn draw_mtext_entity(&mut self, spec: &Value, p: &Props) -> R<()> {
+        let a = &spec["attribs"];
+        if is_spatial_text(vattr(a, "extrusion", z_axis())) {
+            return Ok(());
+        }
+        let key = text(a, "style", "Standard").to_lowercase();
+        let style = self.styles.get(&key).cloned().unwrap_or(Value::Null);
+        let complex = spec.get("columns").is_some()
+            || has_inline_formatting_codes(text(spec, "text", ""))
+            || num(&style, "width", 1.0) != 1.0
+            || num(&style, "oblique", 0.0) != 0.0;
+        if complex {
+            return Err(NOT_PORTED.to_string());
+        }
+        let font = self.font_for(spec)?;
+        self.draw_chunks(spec, &font, p)
+    }
+
+    fn draw_chunks(&mut self, spec: &Value, font: &Font, p: &Props) -> R<()> {
+        let mtext = text(spec, "type", "") == "MTEXT";
+        for (line, m, cap) in simplified_text_chunks(spec, font)? {
+            self.pipeline_draw_text(&line, &m, p, cap, font, mtext)?;
+        }
+        Ok(())
+    }
+
+    /// `RenderPipeline2d.draw_text` for stroke fonts (one path per glyph).
+    fn pipeline_draw_text(&mut self, line: &str, m: &Matrix44, p: &Props, cap: f64, font: &Font, mtext: bool) -> R<()> {
+        if line.trim_matches(py_isspace).is_empty() {
+            return Ok(());
+        }
+        let s = if mtext {
+            replace_non_printable_characters(line, "\u{25af}").replace('\t', "        ")
+        } else {
+            replace_non_printable_characters(line, "?").replace('\t', "?")
+        };
+        let glyphs = match font {
+            Font::Mono(f) => f.text_glyph_paths(&s, cap, 1.0),
+            Font::Cached(c) => match c.text_glyph_paths(&s, cap, 1.0) {
+                Ok(v) => v,
+                Err("RuntimeError") | Err("ValueError") => return Ok(()),
+                Err(e) => return Err(e.to_string()),
+            },
+            Font::TrueType(_) => return Err(NOT_PORTED.to_string()),
+        };
+        for mut g in glyphs {
+            g.transform_inplace(&m.as_array()).map_err(shape_err)?;
+            self.p_path(g, p)?;
+        }
+        Ok(())
+    }
+
     fn draw_polyface(&mut self, spec: &Value, p: &Props) -> R<()> {
         let mut verts = vec![];
         let mut faces: Vec<Vec<i64>> = vec![];
@@ -829,4 +947,288 @@ impl<'a> Frontend<'a> {
         self.portal.pop();
         Ok(())
     }
+}
+
+// ---- text (`drawing/text.py`) ----
+
+const NOT_PORTED: &str = "NotImplementedError";
+const MIRROR_X: i64 = 2;
+const MIRROR_Y: i64 = 4;
+const DEFAULT_LINE_SPACING: f64 = 5.0 / 3.0;
+
+#[derive(Clone, Copy, PartialEq)]
+enum HAlign {
+    Left,
+    Center,
+    Right,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum VAlign {
+    Top,
+    LowerCaseCenter,
+    Baseline,
+    Bottom,
+    UpperCaseCenter,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Placement {
+    Left,
+    Aligned,
+    Fit,
+    Other,
+}
+
+fn h_of(h: i64) -> HAlign {
+    match h {
+        1 => HAlign::Center,
+        2 => HAlign::Right,
+        _ => HAlign::Left,
+    }
+}
+
+/// `get_align_enum()` mapped through `DXF_TEXT_ALIGNMENT_TO_ALIGNMENT`.
+fn text_alignment(a: &Value) -> (HAlign, VAlign, Placement) {
+    let halign = int(a, "halign", 0);
+    let valign = if halign > 2 { 0 } else { int(a, "valign", 0) };
+    match (halign, valign) {
+        (0, 0) => (HAlign::Left, VAlign::Baseline, Placement::Left),
+        (1, 0) => (HAlign::Center, VAlign::Baseline, Placement::Other),
+        (2, 0) => (HAlign::Right, VAlign::Baseline, Placement::Other),
+        (3, 0) => (HAlign::Center, VAlign::Baseline, Placement::Aligned),
+        (4, 0) => (HAlign::Center, VAlign::LowerCaseCenter, Placement::Other),
+        (5, 0) => (HAlign::Center, VAlign::Baseline, Placement::Fit),
+        (h @ 0..=2, 1) => (h_of(h), VAlign::Bottom, Placement::Other),
+        (h @ 0..=2, 2) => (h_of(h), VAlign::UpperCaseCenter, Placement::Other),
+        (h @ 0..=2, 3) => (h_of(h), VAlign::Top, Placement::Other),
+        _ => (HAlign::Left, VAlign::Baseline, Placement::Left),
+    }
+}
+
+fn mtext_alignment(ap: i64) -> (HAlign, VAlign) {
+    let h = h_of((ap - 1).rem_euclid(3));
+    let v = match (ap - 1).div_euclid(3) {
+        0 => VAlign::Top,
+        1 => VAlign::LowerCaseCenter,
+        _ => VAlign::Bottom,
+    };
+    (h, v)
+}
+
+fn is_spatial_text(ext: Vec3) -> bool {
+    ext.x != 0.0 || ext.y != 0.0
+}
+
+fn py_isspace(c: char) -> bool {
+    c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
+}
+
+fn sign(f: f64) -> f64 {
+    if f < 0.0 {
+        -1.0
+    } else {
+        1.0
+    }
+}
+
+fn font_width(font: &Font, s: &str, cap: f64) -> R<f64> {
+    match font {
+        Font::Mono(m) => Ok(m.text_width_ex(s, cap, 1.0)),
+        Font::Cached(c) => c.text_width_ex(s, cap, 1.0).map_err(String::from),
+        Font::TrueType(_) => Err(NOT_PORTED.to_string()),
+    }
+}
+
+fn font_measurements(font: &Font) -> R<Measurements> {
+    match font {
+        Font::Mono(m) => Ok(m.measurements),
+        Font::Cached(c) => Ok(c.measurements),
+        Font::TrueType(_) => Err(NOT_PORTED.to_string()),
+    }
+}
+
+/// `ezdxf.tools.text.text_wrap`.
+fn text_wrap(s: &str, box_width: Option<f64>, width: &mut dyn FnMut(&str) -> R<f64>) -> R<Vec<String>> {
+    if s.is_empty() || s.chars().all(py_isspace) {
+        return Ok(vec![]);
+    }
+    let mut tokens: Vec<String> = vec![];
+    for (i, line) in s.split('\n').enumerate() {
+        if i > 0 {
+            tokens.push("\n".to_string());
+        }
+        let mut cur = String::new();
+        let mut cur_space = false;
+        for c in line.chars() {
+            let sp = py_isspace(c);
+            if !cur.is_empty() && sp != cur_space {
+                tokens.push(std::mem::take(&mut cur));
+            }
+            cur_space = sp;
+            cur.push(c);
+        }
+        if !cur.is_empty() {
+            tokens.push(cur);
+        }
+    }
+    let mut lines: Vec<String> = vec![];
+    let mut current = String::new();
+    let mut just_wrapped = false;
+    for t in tokens {
+        let on_first_line = lines.is_empty();
+        if t == "\n" && just_wrapped {
+            continue;
+        }
+        just_wrapped = false;
+        if t == "\n" {
+            lines.push(current.trim_end_matches(py_isspace).to_string());
+            current.clear();
+        } else if t.chars().all(py_isspace) {
+            if !current.is_empty() || on_first_line {
+                current.push_str(&t);
+            }
+        } else if box_width.is_some_and(|w| width(&format!("{current}{t}")).map(|x| x > w).unwrap_or(true)) {
+            if width(&format!("{current}{t}")).is_err() {
+                return Err(width(&format!("{current}{t}")).unwrap_err());
+            }
+            if current.is_empty() {
+                current.push_str(&t);
+            } else {
+                lines.push(current.trim_end_matches(py_isspace).to_string());
+                current = t;
+                just_wrapped = true;
+            }
+        } else {
+            current.push_str(&t);
+        }
+    }
+    if !current.is_empty() && !current.chars().all(py_isspace) {
+        lines.push(current.trim_end_matches(py_isspace).to_string());
+    }
+    Ok(lines)
+}
+
+/// `simplified_text_chunks` for TEXT and MTEXT: (line, transform, cap height).
+fn simplified_text_chunks(spec: &Value, font: &Font) -> R<Vec<(String, Matrix44, f64)>> {
+    let a = &spec["attribs"];
+    let mtext = text(spec, "type", "") == "MTEXT";
+    let ext = vattr(a, "extrusion", z_axis());
+    let (halign, valign, placement) = if mtext {
+        let (h, v) = mtext_alignment(int(a, "attachment_point", 1));
+        (h, v, Placement::Other)
+    } else {
+        text_alignment(a)
+    };
+    let box_width = if mtext {
+        let w = num(a, "width", 0.0);
+        if w == 0.0 {
+            None
+        } else {
+            Some(w)
+        }
+    } else {
+        None
+    };
+    let cap = valid_text_height(num(a, if mtext { "char_height" } else { "height" }, 2.5));
+    let lines: Vec<String> = if mtext {
+        let plain = fast_plain_mtext(text(spec, "text", ""), false).join("\n");
+        text_wrap(&plain, box_width, &mut |s| font_width(font, s, cap))?
+    } else {
+        vec![plain_text(text(a, "text", ""))]
+    };
+    let line_spacing = if mtext { cap * DEFAULT_LINE_SPACING * num(a, "line_spacing_factor", 1.0) } else { 0.0 };
+    let mut widths = vec![];
+    for l in &lines {
+        widths.push(font_width(font, l, cap)?);
+    }
+    let fm = font_measurements(font)?.scale(cap);
+    if widths.is_empty() {
+        return Ok(vec![]);
+    }
+    let line_ys: Vec<f64> = (0..widths.len()).map(|i| -fm.baseline - (fm.cap_height + i as f64 * line_spacing)).collect();
+    let bw = box_width.unwrap_or_else(|| widths.iter().cloned().fold(f64::MIN, f64::max));
+    let last_baseline = line_ys[line_ys.len() - 1];
+    let (anchor_x, line_xs): (f64, Vec<f64>) = match halign {
+        HAlign::Left => (0.0, vec![0.0; widths.len()]),
+        HAlign::Center => (bw / 2.0, widths.iter().map(|w| bw / 2.0 - w / 2.0).collect()),
+        HAlign::Right => (bw, widths.iter().map(|w| bw - w).collect()),
+    };
+    let anchor_y = match valign {
+        VAlign::Top => 0.0,
+        VAlign::LowerCaseCenter => ((line_ys[0] + fm.x_height) + last_baseline) / 2.0,
+        VAlign::UpperCaseCenter => ((line_ys[0] + fm.cap_height) + last_baseline) / 2.0,
+        VAlign::Baseline => last_baseline,
+        VAlign::Bottom => last_baseline - fm.descender_height,
+    };
+    let insert_attr = vattr(a, "insert", Vec3::new());
+    let align_point = vattr(a, "align_point", insert_attr);
+    let rotation_rad = if mtext {
+        let deg = match a.get("text_direction").and_then(v3) {
+            Some(d) => d.y.atan2(d.x).to_degrees(),
+            None => num(a, "rotation", 0.0),
+        };
+        axis_rotate(z_axis(), deg.to_radians())
+    } else {
+        let rot = if placement == Placement::Aligned || placement == Placement::Fit {
+            if !insert_attr.isclose(align_point, 1e-9, 1e-12) {
+                align_point.sub(insert_attr).angle()
+            } else {
+                num(a, "rotation", 0.0).to_radians()
+            }
+        } else {
+            num(a, "rotation", 0.0).to_radians()
+        };
+        axis_rotate(ext, rot)
+    }
+    .map_err(geo_err)?;
+    let mut extra = Matrix44::identity();
+    if mtext {
+        let sy = sign(ext.z);
+        if sy != 1.0 {
+            extra = Matrix44::scale(1.0, Some(sy), None);
+        }
+    } else {
+        let mut sx = num(a, "width", 1.0);
+        let mut sy = 1.0;
+        let lw = widths[0].abs();
+        if (placement == Placement::Aligned || placement == Placement::Fit) && lw > 1e-9 {
+            let factor = align_point.sub(insert_attr).magnitude() / lw;
+            sx = factor;
+            if placement == Placement::Aligned {
+                sy = factor;
+            }
+        }
+        let flag = int(a, "text_generation_flag", 0);
+        if flag & MIRROR_X != 0 {
+            sx *= -1.0;
+        }
+        if flag & MIRROR_Y != 0 {
+            sy *= -1.0;
+        }
+        sx *= sign(ext.z);
+        if sx != 1.0 || sy != 1.0 {
+            extra = Matrix44::scale(sx, Some(sy), None);
+        }
+    }
+    let insert = if mtext {
+        insert_attr
+    } else {
+        let loc = match placement {
+            Placement::Left => insert_attr,
+            Placement::Aligned | Placement::Fit => insert_attr.lerp(align_point, 0.5),
+            Placement::Other => align_point,
+        };
+        Ocs::new(ext).to_wcs(loc)
+    };
+    let whole = Matrix44::translate(-anchor_x, -anchor_y, 0.0)
+        .mul(extra)
+        .mul(rotation_rad)
+        .mul(Matrix44::translate(insert.x, insert.y, insert.z));
+    Ok(lines
+        .into_iter()
+        .zip(line_xs)
+        .zip(line_ys)
+        .map(|((l, x), y)| (l, Matrix44::translate(x, y, 0.0).mul(whole), cap))
+        .collect())
 }

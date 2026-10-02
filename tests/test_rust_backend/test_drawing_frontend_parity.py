@@ -8,9 +8,9 @@ CopyNotSupported, virtual entities via the wrapped entity's method / protocol
 or empty.
 
 NOT ported:
-- the TAG_STORAGE proxy-graphic case of test_812 (virtual entities decoded from
-  proxy graphic data): needs `ezdxf.proxygraphic.ProxyGraphic`, which has no
-  Rust implementation anywhere in the workspace (grep of rust/crates finds none).
+- the TAG_STORAGE proxy-graphic case of test_812 IS ported, see
+  test_issue_873_parity.py (dxf_entity::proxygraphic wired in via
+  dxf_drawing::gfxproxy::virtual_entities_from_proxy_graphic).
 - Frontend (811a) is covered by test_drawing_frontend_draw_parity.py, which
   lists its own not-ported entity types. RenderContext (810) is not covered
   by this file.

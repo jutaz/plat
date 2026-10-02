@@ -1,5 +1,6 @@
 //! `ezdxf.select` (543) and friends over explicit entity lists.
 
+pub mod edge_chain;
 pub mod edgesmith;
 pub mod select;
 pub mod zoom;
@@ -13,6 +14,7 @@ pub fn run(case: &Value) -> Value {
         "select" => select::run_inner(case),
         "zoom" => zoom::run_inner(case),
         "edgesmith" => edgesmith::run_inner(case),
+        "edge_chain" => edge_chain::run_inner(case),
         _ => Err("ValueError".to_string()),
     };
     let value = match res {
