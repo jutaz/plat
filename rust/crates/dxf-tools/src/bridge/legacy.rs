@@ -334,10 +334,24 @@ pub fn run(c: &Value) -> Value {
                 a[1].as_bool().unwrap_or(false),
             )?;
             let mut out = vec![];
+            let mut other: Option<crate::handle::HandleGenerator> = None;
             for op in a[2].as_array().expect("ops") {
+                if let Some(pair) = op.as_array() {
+                    // ["reset", value]: `reset = __init__` keeps the class.
+                    let underlay = a[1].as_bool().unwrap_or(false);
+                    gen = crate::handle::HandleGenerator::new(pair[1].as_str().expect("value"), underlay)?;
+                    continue;
+                }
                 out.push(match op.as_str().expect("op") {
                     "next" => json!(gen.next()),
                     "str" => json!(gen.current()),
+                    // `copy()` always builds a plain HandleGenerator from `str(self)`.
+                    "copy" => {
+                        other = Some(crate::handle::HandleGenerator::new(&gen.current(), false)?);
+                        Value::Null
+                    }
+                    "other_next" => json!(other.as_mut().expect("copy first").next()),
+                    "other_str" => json!(other.as_ref().expect("copy first").current()),
                     q => panic!("handle op {q}"),
                 });
             }

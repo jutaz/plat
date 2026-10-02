@@ -57,3 +57,4 @@ pub mod xdict_api;
 pub mod gfx_doc;
 pub mod explode_doc;
 pub mod geodata_xml;
+pub mod misc_doc3;

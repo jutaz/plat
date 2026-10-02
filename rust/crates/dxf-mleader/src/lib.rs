@@ -7,6 +7,7 @@ pub mod doc;
 pub mod mtext_doc;
 pub mod mline;
 pub mod mtext_columns;
+pub mod mtext_size;
 
 use dxf_doc::mleader::{BlockData, Break, Context, LeaderData, LeaderLine, MTextData};
 use dxf_math::ocs::{OcsTransform, WcsTransform};

@@ -68,6 +68,15 @@ case("handle", "1", True, ["next", "next", "str"])
 case("handle", "zz", False, ["next"])
 case("handle", "", False, ["next"])
 case("handle", "1", False, ["str"])
+# 018: reset / copy / independent copies / invalid ints
+case("handle", "200", False, [["reset", "300"], "str"])
+case("handle", "200", False, ["next", ["reset", "0"], "str"])
+case("handle", "200", False, [["reset", "xyz"], "str"])
+case("handle", "XXXX", False, ["str"])
+case("handle", "1", False, ["copy", "next", "other_next", "other_next", "str", "other_str"])
+case("handle", "1", False, ["copy", "other_next", "str", "other_str"])
+case("handle", "5", True, ["next", ["reset", "7"], "str", "copy", "other_str"])
+case("handle", "5", True, ["copy", "other_str"])
 for h in (None, "1A", "1a", "zz", "", "0", 123, "FFFFFF"):
     case("handle", "safe", h)
 
@@ -95,11 +104,21 @@ def python_expected(c: dict):
                 return safe_handle(a[1])
             gen = (UnderlayKeyGenerator if a[1] else HandleGenerator)(a[0])
             out = []
+            other = None
             for op in a[2]:
-                if op == "next":
+                if isinstance(op, list):
+                    gen.reset(op[1])
+                elif op == "next":
                     out.append(gen.next())
                 elif op == "str":
                     out.append(str(gen))
+                elif op == "copy":
+                    other = gen.copy()
+                    out.append(None)
+                elif op == "other_next":
+                    out.append(other.next())
+                elif op == "other_str":
+                    out.append(str(other))
             return out
     except (ValueError, TypeError, IndexError, KeyError, AssertionError) as e:
         return {"error": type(e).__name__}

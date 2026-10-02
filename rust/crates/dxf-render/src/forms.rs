@@ -788,6 +788,11 @@ fn intersect_rays(prev: &[(Vec3, Vec3)], next: &[(Vec3, Vec3)]) -> Result<Vec<Ve
 
 pub fn sweep_profile(profile: &[Vec3], path: &[Vec3]) -> Result<Vec<Vec<Vec3>>, Err> {
     let (starts, ends) = sweep_start_end(profile, path)?;
+    intersection_profiles(&starts, &ends)
+}
+
+/// `forms._intersection_profiles`.
+pub fn intersection_profiles(starts: &[Vec<Vec3>], ends: &[Vec<Vec3>]) -> Result<Vec<Vec<Vec3>>, Err> {
     let mut profiles = vec![starts.first().ok_or(INDEX_ERROR)?.clone()];
     let rays: Vec<Vec<(Vec3, Vec3)>> = starts
         .iter()

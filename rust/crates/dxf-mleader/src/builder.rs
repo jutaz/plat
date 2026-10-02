@@ -8,6 +8,7 @@
 //! `Unsupported` when the metrics are needed. BLOCK content uses the extents
 //! of the block definition (`ezdxf.bbox.extents`).
 
+use crate::mtext_size::{mtext_size, SizeSpec};
 use crate::{block_apply_conversion_factor, mtext_apply_conversion_factor, set_scale};
 use dxf_doc::mleader::{BlockData, Context, MTextData};
 use dxf_fonts::fonts::{MonospaceFont, DESCENDER_FACTOR, X_HEIGHT_FACTOR};
@@ -255,9 +256,7 @@ impl Builder {
 
     fn mtext_extents(&self) -> Res<(f64, f64)> {
         let mtext = self.ctx.mtext.as_ref().ok_or("AssertionError")?;
-        if has_inline_formatting_codes(&mtext.default_content) {
-            return Err("Unsupported".into());
-        }
+        let inline = has_inline_formatting_codes(&mtext.default_content);
         let sf = self
             .style_fonts
             .iter()
@@ -277,6 +276,20 @@ impl Builder {
         }
         let font = MonospaceFont::new(cap_height, sf.width, 0.0, DESCENDER_FACTOR, X_HEIGHT_FACTOR);
         let width = mtext.width * self.ctx.scale;
+        if inline {
+            let spec = SizeSpec {
+                content: mtext.default_content.clone(),
+                char_height: self.ctx.char_height,
+                style_width: sf.width,
+                style_oblique: 0.0,
+                attachment_point: mtext.alignment,
+                width,
+                line_spacing: mtext.line_spacing_factor,
+                style_height: sf.height,
+            };
+            let size = mtext_size(&spec)?;
+            return Ok((size.total_width, size.total_height));
+        }
         Ok(estimate_mtext_content_extents(&mtext.default_content, &font, width, mtext.line_spacing_factor))
     }
 

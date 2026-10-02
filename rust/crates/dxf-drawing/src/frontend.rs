@@ -33,6 +33,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+mod content;
 mod mtext_complex;
 
 pub type R<T> = Result<T, String>;
@@ -252,6 +253,20 @@ fn rendering_paths(paths: &[BPath], hatch_style: i64) -> Vec<&BPath> {
     order.into_iter().filter(|(k, _)| *k < ignore).map(|(_, i)| &paths[i]).collect()
 }
 
+fn pattern_lines(spec: &Value) -> Vec<hatching::PatternLine> {
+    spec["pattern"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|l| hatching::PatternLine {
+            angle: l[0].as_f64().unwrap_or(0.0),
+            base_point: vec2_of(&l[1]),
+            offset: vec2_of(&l[2]),
+            dash_length_items: floats(&l[3]),
+        })
+        .collect()
+}
+
 fn to_hpath(p: &Path) -> HPath {
     let cmds = p
         .elements()
@@ -295,6 +310,7 @@ fn explode_entities(ty: &str, insert: &Value, blocks: &Value) -> R<Vec<Value>> {
 pub struct Frontend<'a> {
     backend: &'a mut dyn BackendInterface,
     portal: ClippingPortal,
+    clip_counts: (usize, usize),
     layers: HashMap<String, Layer>,
     patterns: HashMap<String, Vec<f64>>,
     ltscale: f64,
@@ -311,6 +327,7 @@ pub struct Frontend<'a> {
     handle: String,
     font_manager: FontManager,
     styles: HashMap<String, Value>,
+    content: content::ContentCfg,
 }
 
 impl<'a> Frontend<'a> {
@@ -349,10 +366,12 @@ impl<'a> Frontend<'a> {
             .map(|(k, v)| (k.to_lowercase(), v.clone()))
             .collect();
         Frontend {
+            content: content::ContentCfg::from_scene(scene),
             font_manager,
             styles,
             backend,
             portal: ClippingPortal::new(),
+            clip_counts: (0, 0),
             layers,
             patterns,
             ltscale: num(scene, "ltscale", 1.0),
@@ -380,6 +399,11 @@ impl<'a> Frontend<'a> {
         }
     }
 
+    /// `(push_clipping_shape, pop_clipping_shape)` call counts.
+    pub fn clip_counts(&self) -> (usize, usize) {
+        self.clip_counts
+    }
+
     pub fn stack_depth(&self) -> usize {
         self.portal.stack_depth()
     }
@@ -393,8 +417,13 @@ impl<'a> Frontend<'a> {
     }
 
     pub fn draw_entities(&mut self, entities: &[Value], top: bool, filter: bool) -> R<()> {
+        let mut viewports = vec![];
         for e in entities {
             if filter && self.exclude.iter().any(|l| l == text(&e["attribs"], "layer", "0")) {
+                continue;
+            }
+            if text(e, "type", "") == "VIEWPORT" {
+                viewports.push(e);
                 continue;
             }
             let mut props = self.resolve_all(e);
@@ -402,6 +431,9 @@ impl<'a> Frontend<'a> {
             if props.visible {
                 self.draw_entity(e, &props, top)?;
             }
+        }
+        if !viewports.is_empty() {
+            self.draw_viewports(viewports)?;
         }
         Ok(())
     }
@@ -675,6 +707,10 @@ impl<'a> Frontend<'a> {
             "TEXT" => self.draw_text_entity(spec, p),
             "MTEXT" => self.draw_mtext_entity(spec, p),
             "INSERT" => self.draw_insert(spec, p),
+            "ATTRIB" | "ATTDEF" => self.draw_attrib_entity(spec, p),
+            "WIPEOUT" => self.draw_wipeout_entity(spec, p),
+            "IMAGE" => self.draw_image_entity(spec, p),
+            "MPOLYGON" => self.draw_mpolygon_entity(spec, p),
             _ => Ok(()),
         }
     }
@@ -1026,22 +1062,10 @@ impl<'a> Frontend<'a> {
     /// (the oracle falls through to the solid fill).
     fn draw_hatch_pattern(&mut self, spec: &Value, boundaries: &[BPath], p: &Props) -> R<Option<()>> {
         let a = &spec["attribs"];
-        let lines: Vec<hatching::PatternLine> = spec["pattern"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|l| hatching::PatternLine {
-                angle: l[0].as_f64().unwrap_or(0.0),
-                base_point: vec2_of(&l[1]),
-                offset: vec2_of(&l[2]),
-                dash_length_items: floats(&l[3]),
-            })
-            .collect();
+        let lines = pattern_lines(spec);
         if lines.is_empty() {
             return Ok(Some(()));
         }
-        let ocs = Ocs::new(vattr(a, "extrusion", z_axis()));
-        let elevation = vattr(a, "elevation", Vec3::new()).z;
         let mut paths = vec![];
         for boundary in rendering_paths(boundaries, int(a, "hatch_style", 0)) {
             if bpath_flags(boundary) & BOUNDARY_PATH_TEXTBOX != 0 {
@@ -1055,19 +1079,31 @@ impl<'a> Frontend<'a> {
                 }
             }
         }
+        self.draw_pattern_lines(a, &lines, &paths, p)
+    }
+
+    pub(super) fn draw_pattern_lines(
+        &mut self,
+        a: &Value,
+        lines: &[hatching::PatternLine],
+        paths: &[HPath],
+        p: &Props,
+    ) -> R<Option<()>> {
+        let ocs = Ocs::new(vattr(a, "extrusion", z_axis()));
+        let elevation = vattr(a, "elevation", Vec3::new()).z;
         let offsets: Vec<f64> = lines.iter().map(|l| py_hypot(l.offset.x, l.offset.y)).collect();
         let mean = py_sum(&offsets) / offsets.len() as f64;
         // the oracle draws a random factor, the port the mid value of its range
         let jiggle = Vec2::from_xy(HATCH_JIGGLE_FACTOR * mean, HATCH_JIGGLE_FACTOR * mean);
         let baselines =
-            match hatching::pattern_baselines(&lines, hatching::MIN_HATCH_LINE_DISTANCE, jiggle) {
+            match hatching::pattern_baselines(lines, hatching::MIN_HATCH_LINE_DISTANCE, jiggle) {
                 Ok(b) => b,
                 Err(hatching::HatchError::DenseHatchingLinesError) => return Ok(None),
                 Err(e) => return Err(e.name().to_string()),
             };
         let mut out: Vec<(P2, P2)> = vec![];
         for baseline in &baselines {
-            for line in hatching::hatch_paths(baseline, &paths) {
+            for line in hatching::hatch_paths(baseline, paths) {
                 let renderer = baseline.pattern_renderer(line.distance);
                 for (s, e) in renderer.render(line.start, line.end) {
                     if ocs.transform {
@@ -1130,9 +1166,14 @@ impl<'a> Frontend<'a> {
             return self.draw_entities(&ents, false, false);
         }
         let ents = explode_entities("virtual_block_ref", spec, &blocks)?;
+        self.draw_insert_clipped(spec, p, &ents)?;
+        self.draw_insert_attribs(spec)
+    }
+
+    fn draw_insert_clipped(&mut self, spec: &Value, p: &Props, ents: &[Value]) -> R<()> {
         let clip = spec.get("clip").filter(|c| c["enabled"].as_bool() == Some(true));
         let Some(clip) = clip else {
-            return self.draw_entities(&ents, false, false);
+            return self.draw_entities(ents, false, false);
         };
         let inner: Vec<P2> = clip["inner"].as_array().into_iter().flatten().map(p2_of).collect();
         let shape = if clip["inverted"].as_bool() == Some(true) {
@@ -1144,12 +1185,14 @@ impl<'a> Frontend<'a> {
         }
         .map_err(shape_err)?;
         self.portal.push(shape, None);
-        self.draw_entities(&ents, false, false)?;
+        self.clip_counts.0 += 1;
+        self.draw_entities(ents, false, false)?;
         if self.xclipframe != 0 {
             let verts: Vec<Vec3> = inner.iter().map(|q| v3_of_p2(*q)).collect();
             self.p_path(to_path2d(&path_from_vertices(&verts, true)), p)?;
         }
         self.portal.pop();
+        self.clip_counts.1 += 1;
         Ok(())
     }
 }
@@ -1340,7 +1383,9 @@ fn simplified_text_chunks(spec: &Value, font: &Font) -> R<Vec<(String, Matrix44,
         let plain = fast_plain_mtext(text(spec, "text", ""), false).join("\n");
         text_wrap(&plain, box_width, &mut |s| font_width(font, s, cap))?
     } else {
-        vec![plain_text(text(a, "text", ""))]
+        // ATTDEF outside of an Insert renders the tag rather than the value
+        let key = if text(spec, "type", "") == "ATTDEF" { "tag" } else { "text" };
+        vec![plain_text(text(a, key, ""))]
     };
     let line_spacing = if mtext { cap * DEFAULT_LINE_SPACING * num(a, "line_spacing_factor", 1.0) } else { 0.0 };
     let mut widths = vec![];

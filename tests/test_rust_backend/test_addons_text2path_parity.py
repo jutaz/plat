@@ -18,9 +18,9 @@ counterpart; ``ezdxf.fonts.ttfonts.TTFontRenderer`` imports it):
   hatches and holes: all render TrueType outlines.
 - ``make_hatches_from_str`` for TrueType fonts (hatch creation needs outline
   paths); for stroke fonts it returns ``[]`` and is covered here.
-- the entity based functions of test_814 (``make_path_from_entity`` etc.)
-  use ``fonts.get_font_face`` / ``font_manager.find_font_name``, which depend
-  on the system font scan and ``FontFace`` lookup via fontTools metadata.
+
+The entity based functions of test_814 (``make_path_from_entity`` etc.) for
+stroke fonts are covered by test_text2path_entities_parity.py.
 """
 
 from __future__ import annotations

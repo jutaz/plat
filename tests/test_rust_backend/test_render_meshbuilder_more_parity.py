@@ -5,8 +5,8 @@
 `from_polyface` (POLYFACE / POLYMESH / wrong type), `render_mesh`,
 `render_polyface` (PolyfaceBuilder vertex merging, 1-based face records),
 `render_3dfaces` and `render_normals` are compared as pure data extracted from
-a VirtualLayout. Not ported: `render_3dsolid` (writes ACIS SAT/SAB through the
-DXF entity export; the ACIS body itself is covered by the acis parity tests).
+a VirtualLayout. `render_3dsolid` (writes ACIS SAT/SAB through the DXF entity
+export) is covered by test_render_leftovers_parity.py.
 """
 
 from __future__ import annotations

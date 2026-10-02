@@ -84,6 +84,11 @@ fn run(c: &Value) -> R {
             let dec = a[2].as_i64();
             format_text(a[0].as_f64().unwrap(), rnd, dec, a[3].as_i64().unwrap(), a[4].as_str().unwrap()).map(Value::String)
         }
+        "detect_closer_defpoint" => {
+            let v = |x: &Value| dxf_dimrender::base::V2::new(x[0].as_f64().unwrap(), x[1].as_f64().unwrap());
+            let r = dxf_dimrender::curved::detect_closer_defpoint(v(&a[0]), v(&a[1]), v(&a[2]), v(&a[3]));
+            Ok(json!([r.x, r.y]))
+        }
         "apply_dimpost" => apply_dimpost(a[0].as_str().unwrap(), a[1].as_str().unwrap()).map(Value::String),
         other => panic!("unknown fn {other}"),
     }

@@ -121,3 +121,26 @@ impl World {
         self.place(lay, x + left, y + top)
     }
 }
+
+impl World {
+    /// `list(layout)`: the column ids of a layout.
+    pub fn layout_columns(&self, lay: Id) -> Res<Vec<Id>> {
+        match &self.nodes[lay] {
+            Node::Lay(l) => Ok(l.cols.clone()),
+            _ => fail("AttributeError"),
+        }
+    }
+
+    pub fn cell_total_width(&self, id: Id) -> Res<f64> {
+        self.total_width(id)
+    }
+
+    pub fn cell_total_height(&self, id: Id) -> Res<f64> {
+        self.total_height(id)
+    }
+
+    /// `Column.gutter` (0 for other containers).
+    pub fn cell_gutter(&self, id: Id) -> f64 {
+        self.gutter(id)
+    }
+}

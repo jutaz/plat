@@ -23,18 +23,24 @@ Not ported, evidence: the default text style "Standard" uses the font "txt",
 which `fonts.make_font` resolves via the filesystem font manager to a TrueType
 font (`DejaVuSans.ttf` here); its glyph advance widths are not available to
 Rust, so the runner answers `Unsupported` for any measured MTEXT build with a
-non-monospace style. MTEXT with inline formatting codes uses the layout engine
-(`text_size.mtext_size`: the full `text_layout` engine, ~1700 lines, not yet ported) and is also `Unsupported`.
+non-monospace style. MTEXT with inline formatting codes is measured by `text_size.mtext_size`
+(layout engine, dxf-textlayout), ported in `dxf-mleader/src/mtext_size.rs` and
+covered with the `*monospace` style (the Python side pins `MonospaceFont`, since
+`find_font_file_name("*monospace")` resolves to a TrueType file); with a TrueType
+style it stays `Unsupported` like any other measured TrueType MTEXT.
 `add_leader_line` / leader geometry (`_build_leader`) is not exercised by
 either upstream test and is not ported.
 """
 
 from __future__ import annotations
 
+from unittest import mock
+
 import pytest
 
 import ezdxf
 from ezdxf.entities import MultiLeader
+from ezdxf.fonts import fonts
 from ezdxf.math import Vec2, Vec3
 from ezdxf.render import mleader
 
@@ -155,6 +161,16 @@ def _rgb(c):
 
 
 def py_case(case: dict):
+    # the layout engine measures words with the font found by the font manager;
+    # "*monospace" resolves to a TrueType file here, so pin the MonospaceFont
+    # (same approach as test_mtxpl_parity).
+    with mock.patch.object(fonts, "find_font_file_name", lambda face: fonts.MONOSPACE), mock.patch.object(
+        fonts, "make_font", lambda name, cap_height, width_factor=1.0: fonts.MonospaceFont(cap_height, width_factor)
+    ):
+        return _py_case(case)
+
+
+def _py_case(case: dict):
     try:
         ml = _make_ml()
         cls = mleader.MultiLeaderMTextBuilder if case["kind"] == "mtext" else mleader.MultiLeaderBlockBuilder
@@ -296,6 +312,36 @@ CASES += [
     _case("block_color_rgb", [{"op": "set_block_content", "name": "Box", "color": [1, 2, 3]}, _BUILD0], kind="block"),
     _case("block_unknown", [{"op": "set_block_content", "name": "Nope"}], kind="block"),
     _case("block_build_without_content", [_BUILD0], kind="block"),
+]
+
+_INLINE_TEXTS = (
+    "{\\C1;red}text",
+    "a\\Pb {\\fArial;bold} c",
+    "\\Hx2;big small",
+    "\\S1/2; and 3^4",
+    "\\Lunder\\l line\\Pnext",
+    "tab\\Ttext words wrap around here when long",
+    "\\pxqc;centered\\Pparagraph",
+    "\\C1;",
+)
+for _ti, _text in enumerate(_INLINE_TEXTS):
+    for _al in (1, 2, 3):
+        for _cn in (1, 2, 3, 4, 6):
+            CASES.append(
+                _case(
+                    f"inline_{_ti}_al{_al}_conn{_cn}",
+                    [
+                        _content(_text, alignment=_al, style_name="Mono", char_height=2.0),
+                        {"op": "connection_types", "left": _cn, "right": -1, "top": 0, "bottom": 0},
+                        {"op": "build", "insert": [1.0, 2.0], "rotation": 30.0},
+                    ],
+                )
+            )
+CASES += [
+    _case("inline_wide_style", [_content("\\Cx;a b\\Pc", alignment=3, style_name="MonoWide"), {"op": "connection_types", "left": 2, "right": -1, "top": 0, "bottom": 0}, _BUILD0]),
+    _case("inline_scaled", [_content("{\\C2;hi} there", alignment=2, style_name="Mono", char_height=2.0), {"op": "scaling", "value": 2.5}, {"op": "connection_types", "left": 3, "right": -1, "top": 0, "bottom": 0}, _BUILD0]),
+    _case("inline_bad_tab_stop", [_content("\\pxtcx;a\\Pb", style_name="Mono"), {"op": "connection_types", "left": 2, "right": -1, "top": 0, "bottom": 0}, _BUILD0]),
+    _case("inline_ttf_unsupported_free", [_content("{\\C1;a}", style_name="Mono"), _BUILD0]),
 ]
 
 

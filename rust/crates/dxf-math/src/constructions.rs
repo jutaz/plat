@@ -752,7 +752,7 @@ impl Arc {
         Ok(Arc::new(c.center, c.radius, angle_of(sub(start, c.center)) * RAD2DEG, angle_of(sub(end, c.center)) * RAD2DEG, ccw))
     }
 
-    fn in_range(&self, p: V) -> bool {
+    pub fn in_range(&self, p: V) -> bool {
         let start = crate::ocs::py_mod(self.start_angle, 360.0);
         let end = crate::ocs::py_mod(self.end_angle, 360.0);
         let angle = crate::ocs::py_mod(angle_of(sub(p, self.center)) * RAD2DEG, 360.0);

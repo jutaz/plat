@@ -3,7 +3,8 @@
 """Parity: `ezdxf.render.trace` geometry (test_707) against Rust.
 
 LinearTrace / CurvedTrace / TraceBuilder cross as flat arg lists; entity export
-(`virtual_entities`) is not ported. `TraceBuilder.from_polyline` is driven with
+(`virtual_entities` with a document) is covered by
+test_render_leftovers_parity.py. `TraceBuilder.from_polyline` is driven with
 an LWPOLYLINE created via `factory.new` (no Drawing).
 """
 

@@ -11,6 +11,8 @@ pub mod repair;
 pub mod tags;
 pub mod tags_api;
 pub mod xtags_api;
+pub mod loader_api;
+pub mod tagwriter_api;
 pub mod util;
 pub mod validator;
 
@@ -30,6 +32,8 @@ pub fn run(case: &Value) -> Value {
 fn dispatch(name: &str, a: &[Value]) -> Option<util::R> {
     tags::dispatch(name, a)
         .or_else(|| tags_api::dispatch(name, a))
+        .or_else(|| tagwriter_api::dispatch(name, a))
+        .or_else(|| loader_api::dispatch(name, a))
         .or_else(|| xtags_api::dispatch(name, a))
         .or_else(|| repair::dispatch(name, a))
         .or_else(|| attrs::dispatch(name, a))

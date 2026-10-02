@@ -312,6 +312,7 @@ fn run_inner(fn_: &str, a: &[Value]) -> R {
         "make_next_reference_frame" => {
             forms::make_next_reference_frame(&pframe(&a[0]), pv(&a[1]), pv(&a[2])).map(|u| jframe(&u)).map_err(gerr)
         }
+        "intersection_profiles" => forms::intersection_profiles(&pprofiles(&a[0]), &pprofiles(&a[1])).map(|p| jprofiles(&p)),
         "sweep_profile" => forms::sweep_profile(&pvs(&a[0]), &pvs(&a[1])).map(|p| jprofiles(&p)),
         "debug_sweep_profiles" => forms::debug_sweep_profiles(&pvs(&a[0]), &pvs(&a[1]), b(&a[2])).map(|p| jprofiles(&p)),
         "sweep" => forms::sweep(&pvs(&a[0]), &pvs(&a[1]), b(&a[2]), b(&a[3]), b(&a[4])).map(|m| jmesh(&m)),

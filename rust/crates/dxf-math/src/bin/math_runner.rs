@@ -11,6 +11,7 @@ use dxf_math::construct as c1;
 use dxf_math::construct3d as c3;
 use dxf_math::constructions::{self as cc, Arc, BBox, Circle, GeoError, Line, Ray};
 use dxf_math::bbox::{self, BBox as Box3};
+use dxf_math::misc_more;
 use dxf_math::ucs::{self, Ucs};
 use dxf_math::Vec3;
 use serde_json::{json, Value};
@@ -226,6 +227,7 @@ fn run_arc(a: &[Value]) -> Value {
             "intersect_ray" => pts(arc.intersect_ray(&ray_of(&a[3])?, cc::DEFAULT_TOL)?),
             "intersect_line" => pts(arc.intersect_line(&line_of(&a[3]), cc::DEFAULT_TOL)?),
             "intersect_circle" => pts(arc.intersect_circle(&circle_of(&a[3])?, cc::DEFAULT_TOL)?),
+            "in_range" => json!(arc.in_range(point(&a[3]))),
             "intersect_arc" => {
                 let o = &a[3];
                 let other = Arc::new(point(&o[0]), num(&o[1]), num(&o[2]), num(&o[3]), true);
@@ -288,6 +290,7 @@ fn run_ucs(a: &[Value]) -> Value {
                 "rotate_local_y" => u.rotate_local_y(num(&o[1]))?,
                 "rotate_local_z" => u.rotate_local_z(num(&o[1]))?,
                 "shift" => u.shift(vec3(&o[1])),
+                "moveto" => misc_more::ucs_moveto(&u, vec3(&o[1])),
                 n => panic!("ucs op {n}"),
             };
         }
@@ -301,6 +304,9 @@ fn run_ucs(a: &[Value]) -> Value {
             "direction_to_ocs" => v3j(u.direction_to_ocs(vec3(&a[3]))?),
             "to_ocs_angle_deg" => json!(u.to_ocs_angle_deg(num(&a[3]))?),
             "to_ocs_angle_rad" => json!(u.to_ocs_angle_rad(num(&a[3]))?),
+            "points_to_wcs" => Value::Array(misc_more::ucs_points_to_wcs(&u, &vecs(&a[3])).into_iter().map(v3j).collect()),
+            "points_from_wcs" => Value::Array(misc_more::ucs_points_from_wcs(&u, &vecs(&a[3])).into_iter().map(v3j).collect()),
+            "points_to_ocs" => Value::Array(misc_more::ucs_points_to_ocs(&u, &vecs(&a[3]))?.into_iter().map(v3j).collect()),
             q => panic!("ucs query {q}"),
         })
     })())
@@ -1856,6 +1862,7 @@ fn run_m7_vec3(a: &[Value]) -> Value {
         "orthogonal" => v3j(gm::v3_orthogonal(v, flag(a.get(2), true))),
         "rotate" => v3j(gm::v3_rotate(v, num(&a[2]))),
         "rotate_deg" => v3j(gm::v3_rotate(v, num(&a[2]) * (std::f64::consts::PI / 180.0))),
+        "spatial_angle_deg" => checked(dxf_math::misc_more::v3_spatial_angle_deg(v).map(|x| json!(x))),
         "spatial_angle" => checked(gm::v3_spatial_angle(v).map(|x| json!(x))),
         "angle_between" => checked(gm::v3_angle_between(v, vec3(&a[2])).map(|x| json!(x))),
         "angle_about" => checked(gm::v3_angle_about(v, vec3(&a[2]), vec3(&a[3])).map(|x| json!(x))),

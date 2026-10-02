@@ -7,10 +7,10 @@ operations (reversed, transform, sub_paths) exactly like the oracle. Python's
 by-reference sharing (`clone().user_data is data`) has no JSON equivalent and
 is covered by the value equality of the same cases.
 
-Not ported (oracle evidence only): BoundaryPathState attachment by
-`from_hatch_boundary_path` lives in dxf-doc/dxf-entity (hatch geometry), which
-other lanes own; HATCH polyline/edge-path -> Path conversions are exercised by
-test_addons_geo_parity and the explode/extents parity tests.
+BoundaryPathState attachment by `from_hatch_boundary_path` is covered by
+test_path_hatch_state_parity.py; HATCH polyline/edge-path -> Path conversions
+are also exercised by test_addons_geo_parity and the explode/extents parity
+tests.
 """
 
 from __future__ import annotations

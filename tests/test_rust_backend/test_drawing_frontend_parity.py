@@ -7,8 +7,8 @@ copy (layer changes do not touch the wrapped entity), `copy()` raising
 CopyNotSupported, virtual entities via the wrapped entity's method / protocol
 or empty.
 
-NOT ported:
-- the TAG_STORAGE proxy-graphic case of test_812 IS ported, see
+Also covered elsewhere:
+- the TAG_STORAGE proxy-graphic case of test_812, see
   test_issue_873_parity.py (dxf_entity::proxygraphic wired in via
   dxf_drawing::gfxproxy::virtual_entities_from_proxy_graphic).
 - Frontend (811a) is covered by test_drawing_frontend_draw_parity.py, which

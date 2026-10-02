@@ -39,6 +39,19 @@ EMBEDDED_AFTER_XDATA = (
     "101\nEmbedded Object\n1\nText\n"
 )
 
+def _up015():
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).parent.parent / "test_00_dxf_low_level_structs" / "test_015_entity_structure_validator.py"
+    spec = importlib.util.spec_from_file_location("_up015", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+UP = _up015()
+
 CASES = [
     {"id": "valid", "ty": "validate", "op": "check", "text": VALID_ENTITY},
     {"id": "no-close", "ty": "validate", "op": "check", "text": NO_CLOSE},
@@ -53,6 +66,15 @@ CASES = [
     {"id": "civil3d", "ty": "validate", "op": "check", "text": CIVIL3D},
     {"id": "embedded", "ty": "validate", "op": "check", "text": EMBEDDED_AFTER_XDATA},
 ]
+# remaining test_015 fixtures, imported from the upstream module
+for _name in (
+    "VALID_ENTITY", "INVALID_APPDATA_NO_CLOSING_TAG", "INVALID_APPDATA_NO_OPENING_TAG",
+    "INVALID_APPDATA_STRUCTURE_TAG", "XRECORD_WITH_GROUP_CODE_102",
+    "XRECORD_APP_DATA_LONG_CLOSING_TAG", "INVALID_XDATA_STRUCTURE_TAG",
+    "UNBALANCED_XDATA_LIST_1", "UNBALANCED_XDATA_LIST_2", "INVALID_XDATA_LIST_NESTING",
+    "BLOCKBASEPOINTPARAMETER_CVIL_3D_2018", "ENTITY_W_EMBEDDED_OBJECT",
+):
+    CASES.append({"id": "up015-" + _name, "ty": "validate", "op": "check", "text": getattr(UP, _name)})
 
 PKG = "dxf-codec"
 BIN = "codec_runner"

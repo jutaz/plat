@@ -11,7 +11,7 @@ Rust loads the entity types listed in `entity_defs.json` (3DFACE, ARC, CIRCLE,
 ELLIPSE, LINE, POINT, SEQEND, SHAPE, SOLID, TEXT, TRACE, INSERT, POLYLINE,
 VERTEX, BLOCK, ENDBLK); the corpus test compares only files whose BLOCKS
 section contains nothing else. Scoped out (documented in rust/README.md):
-ATTRIB/ATTDEF, MTEXT, LWPOLYLINE, HATCH, ... (reported `Unsupported`), safe
+proxy graphic data (310) and MTEXT columns (reported `Unsupported`), safe
 block deletion, block audit.
 """
 

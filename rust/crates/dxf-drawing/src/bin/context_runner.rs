@@ -232,6 +232,7 @@ fn run_ctx(st: &mut State, step: &Value, op: &str) -> Res<Value> {
                 "pdsize" => json!(c.pdsize),
                 "pdmode" => json!(c.pdmode),
                 "measurement" => json!(c.measurement),
+                "inside_block_reference" => json!(c.inside_block_reference()),
                 "line_pattern" => json!(c.line_pattern),
                 "fonts" => Value::Object(c.fonts.iter().map(|(k, v)| (k.clone(), dump_font(&Some(v.clone())))).collect()),
                 "layout" => json!([l.name, l.units, l.background_color(), l.default_color(), l.has_dark_background()]),

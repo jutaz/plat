@@ -97,16 +97,19 @@ fn run_case(case: &Value) -> Value {
     let scene = &case["scene"];
     let mut c = Collector { out: vec![], path_backend: scene["path_backend"].as_bool().unwrap_or(false) };
     let ents = case["entities"].as_array().cloned().unwrap_or_default();
-    let (res, depth) = {
+    let (res, depth, counts) = {
         let mut fe = Frontend::new(scene, &mut c);
         let res = if scene["layout"].as_bool().unwrap_or(true) {
             fe.draw_layout(&ents)
         } else {
             fe.draw_entities(&ents, true, true)
         };
-        (res, fe.stack_depth())
+        (res, fe.stack_depth(), fe.clip_counts())
     };
     match res {
+        Ok(()) if scene["count_clips"].as_bool() == Some(true) => {
+            json!({"records": c.out, "depth": depth, "pushes": counts.0, "pops": counts.1})
+        }
         Ok(()) => json!({"records": c.out, "depth": depth}),
         Err(e) => json!({"error": e}),
     }
