@@ -419,30 +419,24 @@ all represented above.)
 
 ## Remaining gaps
 
-Portable work still not compared (from the table above and the heuristic
-audits `.scratch/audit2_00_05.md`, `.scratch/audit2_06_10.md`; audit items are
-unverified per assertion and may be false positives):
+Waves 12-13 verified every item of the earlier gap list against the upstream
+tests: each was either ported (see the parity tests named in the tables above)
+or found already covered. What is left is documented, not open work:
 
-- 404a: `Textstyles` shape-file API (`add_shape_file`, `get_shape_file`,
-  `find_shape_file`, `discard_shape_files`, ~9 tests); getattr sugar unverified.
-- 410 `create_vport_table` / invalid table entry; 414 rotated/stretched curve
-  and `skipped_entities_callback`; 416a/b TEXT/MTEXT, fit-point SPLINE (only
-  the TrueType part is non-portable).
-- 708a `converter.from_hatch_polyline_path` direct cases.
-- 811a/811b: Rust `Unsupported` for IMAGE pixel loading, VIEWPORT status>1
-  content; per-call push/pop counts are covered in render_more, depth in draw.
-- 532 `non_manifold_detection`, `for_partner_coedges`, `from_dxf_entity`;
-  544 `add_entity`/`is_revcloud`; 547 `create_polyline2d`/`create_path`/closed
-  ellipses; 516 VIEWPORT zoom content.
-- 213 minsert `mcount`/spacing/attrib transform; 229c edge-path transform
-  interface; 101 `if_fast_load_*`; 111 `wrapped_mtext_*`; 124 setter helpers.
-- 012 crypt (no dedicated test), 018 `HandleGenerator.copy/reset`,
-  051 loader fixtures.
-- 713/714 and 814 with TrueType styles (blocked by missing TrueType metrics;
-  see non-portable `fontTools`).
-- Low priority: private helpers only reachable through public output
-  (803 `_fmt_*`, 806 `_write_*`), 802 `render_cell_background`,
-  810 `inside_block_reference` property not asserted directly.
+- TrueType-dependent text (fontTools metrics): 515a, 523, 713 `test_set_content`,
+  714 `test_add_mtext_content`, 814 contour-count and LiberationSans tests,
+  811a/b TrueType text; evidence in "Non-portable gaps (evidence)" below.
+  Stroke-font and `*monospace` variants of those tests are compared.
+- 811 IMAGE pixel loading (PIL/numpy `ImageData`): the oracle never opens a
+  file for in-memory documents, so only the in-memory path is compared.
+- 814 `explode` layout lifecycle: dxf-addons5 has no Drawing; the
+  `virtual_entities` result and count are compared (cycle evidence in
+  `test_text2path_align_parity.py`).
+- 532/416 helper-only test functions that call private helpers are compared
+  through the public Rust equivalent where one exists.
+- Heuristic audit items (`.scratch/audit2_*.md`, `.scratch/audit3.md`) are
+  token-level and were re-verified per function in waves 12-13; no further
+  confirmed portable gap is known.
 
 Known divergences (Rust differs from the oracle by design, tests compensate):
 

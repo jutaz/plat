@@ -125,6 +125,92 @@ fn run_class(case: &Value) -> Value {
     json!({"graphic": gfx_api::is_graphic_entity(&class), "object": gfx_api::is_dxf_object(&class)})
 }
 
+/// `DXFTagStorage` views: dxftype/handle/owner, base class head, predicates,
+/// `graphic_properties()` (AcDbEntity group codes via the oracle mapping),
+/// virtual entity count and the verbatim export (R2000+, no appdata).
+fn run_storage(case: &Value) -> Value {
+    use dxf_codec::tag::TagValue;
+    use dxf_codec::text::CompiledItem;
+    let xtags = match case.get("text").and_then(Value::as_str) {
+        Some(text) => match compile_text(text).map_err(|e| e.to_string()).and_then(|i| XTags::split(i).map_err(|e| e.to_string())) {
+            Ok(x) => x,
+            Err(e) => return json!({"error": e}),
+        },
+        None => XTags::empty(),
+    };
+    let class = EntityClass::TagStorage(xtags.clone());
+    let base = xtags.subclasses.first().cloned().unwrap_or_default();
+    let str_tag = |code: i32| -> Value {
+        base.iter()
+            .find_map(|i| match i {
+                CompiledItem::Tag(t) if t.code == code => Some(t.value.to_json()),
+                _ => None,
+            })
+            .unwrap_or(Value::Null)
+    };
+    let mapping = case.get("mapping").and_then(Value::as_object).cloned().unwrap_or_default();
+    let mut props = serde_json::Map::new();
+    let mut has_proxy = false;
+    for sub in &xtags.subclasses {
+        let is_acdb_entity =
+            matches!(sub.first(), Some(CompiledItem::Tag(t)) if matches!(&t.value, TagValue::Str(s) if s == "AcDbEntity"));
+        if !is_acdb_entity {
+            continue;
+        }
+        for item in sub {
+            if let CompiledItem::Tag(t) = item {
+                if let Some(name) = mapping.get(&t.code.to_string()).and_then(Value::as_str) {
+                    props.insert(name.to_string(), t.value.to_json());
+                }
+            }
+            if matches!(item, CompiledItem::Binary(b) if b.code == 310) {
+                has_proxy = true;
+            }
+        }
+        break;
+    }
+    // `TagCollector.write_tag` expands vertices through `dxftags()`.
+    let flat = |items: &[CompiledItem]| -> Vec<Value> {
+        let mut out = vec![];
+        for item in items {
+            match item {
+                CompiledItem::Vertex(v) => {
+                    for (k, c) in v.coords.iter().enumerate() {
+                        out.push(json!(["tag", v.code + 10 * k as i32, c]));
+                    }
+                }
+                other => out.push(other.to_json()),
+            }
+        }
+        out
+    };
+    let mut export: Vec<Value> = vec![];
+    if !xtags.subclasses.is_empty() {
+        export.push(json!(["tag", 0, str_tag(0)]));
+        export.push(json!(["tag", 5, str_tag(5)]));
+        let owner = str_tag(330);
+        export.push(json!(["tag", 330, if owner.is_null() { json!("0") } else { owner }]));
+        for sub in xtags.subclasses.iter().skip(1) {
+            export.extend(flat(sub));
+        }
+        for sub in xtags.embedded.iter().flatten() {
+            export.extend(flat(sub));
+        }
+    }
+    json!({
+        "dxftype": str_tag(0),
+        "handle": str_tag(5),
+        "owner": str_tag(330),
+        "base0": base.first().map(CompiledItem::to_json),
+        "base1": base.get(1).map(CompiledItem::to_json),
+        "graphic": gfx_api::is_graphic_entity(&class),
+        "object": gfx_api::is_dxf_object(&class),
+        "graphic_properties": Value::Object(props),
+        "virtual": if has_proxy { json!({"error": "Unsupported"}) } else { json!(0) },
+        "export": export,
+    })
+}
+
 fn run_matrix(case: &Value) -> Value {
     let args: Vec<f64> = case["args"].as_array().expect("args").iter().filter_map(Value::as_f64).collect();
     match gfx_api::transform_matrix(str_of(case, "op"), &args) {
@@ -148,6 +234,7 @@ fn main() {
             let value = match str_of(case, "ty") {
                 "session" => run_session(case),
                 "class" => run_class(case),
+                "storage" => run_storage(case),
                 "matrix" => run_matrix(case),
                 other => json!({"error": format!("unknown ty {other}")}),
             };

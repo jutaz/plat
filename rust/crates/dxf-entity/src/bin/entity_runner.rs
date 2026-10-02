@@ -2663,9 +2663,14 @@ fn run_dimstyle_step(
                 if let Some(last) = subclasses.last_mut() {
                     last.attrs = attrs;
                 }
+                let write_handles = step.get("write_handles").and_then(|v| v.as_bool()).unwrap_or(true);
                 entity
-                    .export(&subclasses, writer_version, true)
+                    .export(&subclasses, writer_version, write_handles)
                     .map(Value::Array)
+            }
+            "has_code" => {
+                let code = step.get("code").and_then(|v| v.as_i64()).unwrap_or(-1) as i32;
+                Ok(json!(def.mapping.contains_key(&code)))
             }
             _ => Err(format!("unknown dimstyle op: {op}")),
         }

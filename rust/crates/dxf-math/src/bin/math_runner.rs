@@ -1727,6 +1727,17 @@ fn run_m7_curve(a: &[Value]) -> Value {
             }
         }
         "ccw3d" => checked(gm::is_vertex_order_ccw_3d(&vecs(&a[1]), vec3(&a[2])).map(|b| json!(b))),
+        "ccw3d_rot" => {
+            let m = if a[1].as_str() == Some("x") { gm::x_rotate(num(&a[2])) } else { gm::y_rotate(num(&a[2])) };
+            let vs: Vec<Vec3> = vecs(&a[3])
+                .iter()
+                .map(|v| {
+                    let [x, y, z] = m.transform(v.x, v.y, v.z);
+                    Vec3::from_xyz(x, y, z)
+                })
+                .collect();
+            checked(gm::is_vertex_order_ccw_3d(&vs, vec3(&a[4])).map(|b| json!(b)))
+        }
         "subdivide_face" => checked(
             gm::subdivide_face(&vecs(&a[1]), flag(a.get(2), true))
                 .map(|fs| Value::Array(fs.iter().map(|f| arr(f)).collect())),

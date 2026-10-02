@@ -1,6 +1,6 @@
 //! Fixture runner. Cases: `{"id", "fn", "args": [...]}`; errors are `{"error": <PythonExcName>}`.
 
-use dxf_addons5::{dwg, text2path, text2path_entities as t2e};
+use dxf_addons5::{dwg, text2path, text2path_align as t2a, text2path_entities as t2e};
 use dxf_fonts::fonts::Measurements;
 use dxf_fonts::lff::fl;
 use dxf_math::bbox::BBox;
@@ -124,6 +124,8 @@ fn run(c: &Value) -> Value {
         "make_path_from_str" | "make_paths_from_str" | "make_hatches_from_str" => text_fn(f, args),
         "check_entity_type" | "make_path_from_entity" | "make_paths_from_entity" | "make_hatches_from_entity" | "virtual_entities" => entity_fn(f, args),
         "alignment_transformation" => alignment_fn(args),
+        "align_bbox" => t2a::align_bbox(&t2e::TextEntity::from_json(&args[0]), args[1].as_str().unwrap()),
+        "explode_count" => t2a::explode_count(&t2e::TextEntity::from_json(&args[0]), args[1].as_i64().unwrap()),
         "load_commands" => dwg::load_commands(args[0].as_str().unwrap()).map(|c| dwg::commands_json(&c)),
         "header_description" => Ok(json!(dwg::HEADER_DESCRIPTION)),
         "parse_bitstream" => (|| {
