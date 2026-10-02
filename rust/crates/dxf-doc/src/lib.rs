@@ -2,6 +2,7 @@
 //! `Drawing` container, built on `dxf-codec`.
 
 pub mod classes;
+pub mod coll_more;
 pub mod drawing;
 pub mod drawing_new;
 pub mod entitydb;

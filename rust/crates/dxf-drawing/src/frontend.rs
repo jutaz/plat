@@ -35,6 +35,7 @@ use std::sync::OnceLock;
 
 mod content;
 mod mtext_complex;
+mod viewport;
 
 pub type R<T> = Result<T, String>;
 
@@ -328,6 +329,7 @@ pub struct Frontend<'a> {
     font_manager: FontManager,
     styles: HashMap<String, Value>,
     content: content::ContentCfg,
+    vp: viewport::VpState,
 }
 
 impl<'a> Frontend<'a> {
@@ -367,6 +369,7 @@ impl<'a> Frontend<'a> {
             .collect();
         Frontend {
             content: content::ContentCfg::from_scene(scene),
+            vp: viewport::VpState::from_scene(scene),
             font_manager,
             styles,
             backend,
@@ -584,7 +587,9 @@ impl<'a> Frontend<'a> {
     }
 
     fn pattern(&self, p: &Props) -> Vec<f64> {
-        let mut pat: Vec<f64> = p.lt_pattern.iter().map(|e| (e * p.lt_scale).max(MIN_DASH_LENGTH)).collect();
+        let vp_scale = self.vp_ltype_scale();
+        let min_dash = MIN_DASH_LENGTH * vp_scale;
+        let mut pat: Vec<f64> = p.lt_pattern.iter().map(|e| (e * (p.lt_scale * vp_scale)).max(min_dash)).collect();
         if pat.len() % 2 == 1 {
             pat.pop();
         }

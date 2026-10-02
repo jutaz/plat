@@ -63,7 +63,7 @@ fn viewport_status(spec: &Value) -> i64 {
     int(&spec["attribs"], "status", 0)
 }
 
-fn is_top_view(spec: &Value) -> bool {
+pub(super) fn is_top_view(spec: &Value) -> bool {
     let d = vattr(&spec["attribs"], "view_direction_vector", z_axis());
     let mag = d.magnitude();
     let dir = if mag == VIEWPORT_NO_VIEW_DIRECTION { z_axis() } else { d.mul(1.0 / mag) };
@@ -248,10 +248,7 @@ impl<'a> Frontend<'a> {
             viewports.remove(0);
         }
         for vp in viewports {
-            if !is_top_view(vp) {
-                continue; // "Cannot render non top-view viewports"
-            }
-            return Err(NOT_PORTED.to_string());
+            self.draw_viewport(vp)?;
         }
         Ok(())
     }

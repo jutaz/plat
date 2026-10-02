@@ -32,7 +32,54 @@ fn center_op(paperspace: bool, center: (f64, f64), size: (f64, f64)) -> Value {
     }
 }
 
+/// `ViewportPrimitive`: status 0 is an empty primitive, else the clipping rectangle
+/// (`make_path` of a VIEWPORT without extended clipping path) as closed polyline.
+fn viewport_as_polyline(spec: &Value) -> Option<Value> {
+    let a = spec.get("attribs").and_then(|a| a.as_object());
+    let get = |k: &str| a.and_then(|a| a.get(k));
+    let f = |k: &str, d: f64| get(k).and_then(|v| v.as_f64()).unwrap_or(d);
+    if get("status").and_then(|v| v.as_i64()).unwrap_or(0) == 0 {
+        return None;
+    }
+    let c = get("center").and_then(|v| v.as_array());
+    let cx = c.and_then(|c| c.first()).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let cy = c.and_then(|c| c.get(1)).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let (w2, h2) = (f("width", 1.0) / 2.0, f("height", 1.0) / 2.0);
+    Some(json!({
+        "type": "LWPOLYLINE",
+        "attribs": {"flags": 1},
+        "points": [[cx - w2, cy - h2], [cx + w2, cy - h2], [cx + w2, cy + h2], [cx - w2, cy + h2]],
+    }))
+}
+
+/// `Paperspace.main_viewport`: first layout VIEWPORT with explicit status 1 or id 1.
+fn main_viewport_index(specs: &[Value]) -> Option<usize> {
+    specs.iter().position(|s| {
+        if s.get("type").and_then(|t| t.as_str()) != Some("VIEWPORT") {
+            return false;
+        }
+        if !s.get("in_layout").and_then(|b| b.as_bool()).unwrap_or(true) {
+            return false;
+        }
+        let a = s.get("attribs");
+        let get = |k: &str| a.and_then(|a| a.get(k)).and_then(|v| v.as_i64());
+        get("status") == Some(1) || get("id").unwrap_or(2) == 1
+    })
+}
+
 fn entity_extents(spec: &Value, blocks: &Value) -> R<BBox> {
+    let converted;
+    let spec = if spec.get("type").and_then(|t| t.as_str()) == Some("VIEWPORT") {
+        match viewport_as_polyline(spec) {
+            Some(v) => {
+                converted = v;
+                &converted
+            }
+            None => return Ok(BBox::empty(3)),
+        }
+    } else {
+        spec
+    };
     let mut case = json!({"id": 0, "ty": "extents", "fast": true, "entities": [spec]});
     if !blocks.is_null() {
         case["blocks"] = blocks.clone();
@@ -65,7 +112,11 @@ pub fn run_inner(case: &Value) -> R<Value> {
         "extents" | "objects" => {
             let specs = case.get("entities").and_then(|e| e.as_array()).ok_or("TypeError")?;
             let mut acc = BBox::empty(3);
-            for spec in specs {
+            let main_vp = if paperspace { main_viewport_index(specs) } else { None };
+            for (i, spec) in specs.iter().enumerate() {
+                if Some(i) == main_vp {
+                    continue;
+                }
                 let in_layout = spec.get("in_layout").and_then(|b| b.as_bool()).unwrap_or(true);
                 if ty == "objects" && !in_layout {
                     continue;

@@ -16,3 +16,7 @@ dxf-render = { path = "../dxf-render" }
 [[bin]]
 name = "addons3_runner"
 path = "src/bin/addons3_runner.rs"
+
+[[bin]]
+name = "helpers_runner"
+path = "src/bin/helpers_runner.rs"

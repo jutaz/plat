@@ -343,8 +343,35 @@ fn image_prim(spec: &Value, a: &Attribs) -> R<Out> {
     from_path(from_vertices(&wcs, true))
 }
 
+/// SPLINE without control points but with fit points: `Spline.construction_tool` uses
+/// `fit_points_to_cad_cv` (degree 3, start/end tangents only if both are present).
+fn spline_from_fit_points(spec: &Value) -> R<Option<Value>> {
+    let has = |k: &str| spec.get(k).and_then(Value::as_array).map(|a| !a.is_empty()).unwrap_or(false);
+    if spec.get("type").and_then(Value::as_str) != Some("SPLINE") || has("control_points") || !has("fit_points") {
+        return Ok(None);
+    }
+    let pts = spec["fit_points"].as_array().unwrap().iter().map(crate::extents::vec3).collect::<R<Vec<_>>>()?;
+    let attrs = spec.get("attribs").and_then(Value::as_object);
+    let tangent = |k: &str| attrs.and_then(|a| a.get(k)).map(crate::extents::vec3).transpose();
+    let tangents = match (tangent("start_tangent")?, tangent("end_tangent")?) {
+        (Some(a), Some(b)) => Some([a, b]),
+        _ => None,
+    };
+    let b = dxf_math::bspline::fit_points_to_cad_cv(&pts, tangents.as_ref().map(|t| &t[..]))
+        .map_err(|e| e.name().to_string())?;
+    let v = |p: Vec3| json!([p.x, p.y, p.z]);
+    let mut out = spec.clone();
+    out["control_points"] = Value::Array(b.control_points().into_iter().map(v).collect());
+    out["knots"] = json!(b.knot_list());
+    out["weights"] = json!(b.weight_list());
+    out["attribs"] = json!({"degree": b.degree(), "knot_tolerance": 0.0});
+    Ok(Some(out))
+}
+
 fn run_inner(case: &Value) -> R<Value> {
     let spec = case.get("entity").ok_or("TypeError")?;
+    let converted = spline_from_fit_points(spec)?;
+    let spec = converted.as_ref().unwrap_or(spec);
     let ty = spec.get("type").and_then(Value::as_str).ok_or("TypeError")?;
     let attribs = spec.get("attribs").and_then(Value::as_object).cloned().unwrap_or_default();
     let a = Attribs(&attribs);

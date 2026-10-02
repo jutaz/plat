@@ -56,6 +56,14 @@ EVIDENCE: dict[str, tuple[str, list[str]]] = {
             "test_mtext_size_of_2_lines",
         ],
     ),
+    "test_07_render/test_713_mleader_builder.py": (
+        "fontTools",
+        ["TestMultiLeaderMTextBuilder.test_set_content"],
+    ),
+    "test_07_render/test_714_mleader_render_engine.py": (
+        "fontTools",
+        ["TestRenderEngine.test_add_mtext_content"],
+    ),
     "test_07_render/test_708c_matplotlib_path_tools.py": (
         "matplotlib",
         [

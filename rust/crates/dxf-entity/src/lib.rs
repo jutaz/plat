@@ -21,3 +21,4 @@ pub mod polyline_api;
 pub mod gfx_misc;
 pub mod viewport_api;
 pub mod entity_more;
+pub mod entity_more2;
