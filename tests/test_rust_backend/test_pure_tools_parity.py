@@ -258,6 +258,14 @@ def _jsonable(x):
     return x
 
 
+def _attrib_groups(x):
+    # pyparsing < 3.3 returns the attribute query flat, >= 3.3 wrapped in one group
+    items = _jsonable(x)
+    if isinstance(items, list) and len(items) > 1:
+        return [items]
+    return items
+
+
 def _err(e):
     return {"error": type(e).__name__}
 
@@ -269,7 +277,7 @@ def python_expected(c):
             r = EntityQueryParser.parse_string(a[0], parse_all=True)
             return {
                 "entity": _jsonable(r.EntityQuery),
-                "attrib": _jsonable(r.AttribQuery),
+                "attrib": _attrib_groups(r.AttribQuery),
                 "opts": r.AttribQueryOptions,
             }
         if fn == "qnames":
