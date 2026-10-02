@@ -13,8 +13,8 @@ mesh -> body again.
 Python hash values are CPython specific, so ``hash_data`` is compared through its
 equality relation (same hash <=> same key) between data pairs.
 
-Not covered: ``body_from_mesh`` of an empty mesh (Python's bbox has no center),
-cache ``hits``/``misses`` counters, ``from_dxf_entity`` (needs DXF entities).
+Empty-mesh ``body_from_mesh`` and the cache ``hits``/``misses`` counters are covered in
+test_tools_gaps_parity.py. Not covered: ``from_dxf_entity`` (needs DXF entities).
 """
 
 from __future__ import annotations

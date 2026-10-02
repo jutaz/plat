@@ -352,3 +352,658 @@ pub fn text_size(height: f64, width: f64, text: &str) -> (f64, f64, f64) {
     let w = if content.is_empty() { 0.0 } else { font.text_width(&content) };
     (w, cap, font.measurements.total_height())
 }
+
+// ---------------------------------------------------------------------------
+// `ezdxf.fonts.font_manager.FontManager` and the font factory `fonts.make_font()`.
+// Face discovery of TrueType files (fontTools name/OS/2 tables) and TrueType glyph
+// rendering are not portable, shape (.shx/.shp) and LibreCAD (.lff) fonts are.
+// ---------------------------------------------------------------------------
+
+use crate::lff;
+use crate::shapefile::{self, OrderedMap, E};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+pub const FONT_NOT_FOUND: E = "FontNotFoundError";
+pub const UNSUPPORTED_FONT: E = "UnsupportedFont";
+pub const MONOSPACE: &str = "*monospace";
+pub const CURRENT_CACHE_VERSION: i64 = 2;
+pub const DEFAULT_FONTS: [&str; 7] = [
+    "ArialUni.ttf",
+    "Arial Unicode.ttf",
+    "Arial.ttf",
+    "DejaVuSansCondensed.ttf",
+    "DejaVuSans.ttf",
+    "LiberationSans-Regular.ttf",
+    "OpenSans-Regular.ttf",
+];
+pub const FALLBACK_SHAPE_FILES: [&str; 4] = ["txt.shx", "txt.shp", "iso.shx", "iso.shp"];
+pub const SUPPORTED_TTF_TYPES: [&str; 3] = [".ttf", ".ttc", ".otf"];
+pub const SUPPORTED_SHAPE_FILES: [&str; 3] = [".shx", ".shp", ".lff"];
+
+impl Default for FontFace {
+    fn default() -> Self {
+        FontFace { filename: String::new(), family: "sans-serif".into(), style: "Regular".into(), weight: 400, width: 5 }
+    }
+}
+
+/// `pathlib.PurePosixPath(p).name`.
+pub fn path_name(p: &str) -> &str {
+    p.split('/').filter(|s| !s.is_empty() && *s != ".").last().unwrap_or("")
+}
+
+/// `pathlib.PurePosixPath(p).suffix` (Python 3.12).
+pub fn path_suffix(p: &str) -> &str {
+    let name = path_name(p);
+    match name.rfind('.') {
+        Some(i) if i > 0 && i + 1 < name.len() => &name[i..],
+        _ => "",
+    }
+}
+
+fn path_stem(p: &str) -> &str {
+    let name = path_name(p);
+    match name.rfind('.') {
+        Some(i) if i > 0 && i + 1 < name.len() => &name[..i],
+        _ => name,
+    }
+}
+
+/// `str.strip()` emptiness test, Python whitespace includes U+001C..U+001F.
+fn py_is_blank(s: &str) -> bool {
+    s.chars().all(|c| c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c))
+}
+
+#[derive(Debug, Clone)]
+pub struct CacheEntry {
+    pub file_path: String,
+    pub font_face: FontFace,
+}
+
+#[derive(Default)]
+pub struct FontCache {
+    cache: OrderedMap<String, CacheEntry>,
+}
+
+fn generic_family(f: &str) -> &str {
+    match f {
+        "serif" => "DejaVu Serif",
+        "sans-serif" => "DejaVu Sans",
+        "monospace" => "DejaVu Sans Mono",
+        other => other,
+    }
+}
+
+impl FontCache {
+    pub fn key(name: &str) -> String {
+        name.to_lowercase()
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.cache.contains_key(&Self::key(name))
+    }
+
+    pub fn len(&self) -> usize {
+        self.cache.len()
+    }
+
+    pub fn set(&mut self, name: &str, entry: CacheEntry) {
+        self.cache.insert(Self::key(name), entry);
+    }
+
+    pub fn add_entry(&mut self, path: &str, face: FontFace) {
+        self.cache.insert(Self::key(path_name(path)), CacheEntry { file_path: path.to_string(), font_face: face });
+    }
+
+    pub fn get(&self, name: &str, fallback: &str) -> Result<&CacheEntry, E> {
+        if let Some(e) = self.cache.get(&Self::key(name)) {
+            return Ok(e);
+        }
+        self.cache.get(&Self::key(fallback)).ok_or(FONT_NOT_FOUND)
+    }
+
+    pub fn find_best_match(&self, face: &FontFace) -> Option<FontFace> {
+        if let Some(e) = self.cache.get(&Self::key(&face.filename)) {
+            return Some(e.font_face.clone());
+        }
+        self.find_best_match_ex(&face.family, &face.style, face.weight, face.width, Some(face.is_italic()))
+    }
+
+    pub fn find_best_match_ex(&self, family: &str, style: &str, weight: i64, width: i64, italic: Option<bool>) -> Option<FontFace> {
+        let key = generic_family(family).to_lowercase();
+        let mut entries: Vec<&CacheEntry> =
+            self.cache.values().filter(|e| e.font_face.family.to_lowercase().starts_with(&key)).collect();
+        if entries.is_empty() {
+            return None;
+        }
+        if entries.len() == 1 {
+            return Some(entries[0].font_face.clone());
+        }
+        let skey = style.to_lowercase();
+        let by_style: Vec<&CacheEntry> = entries.iter().copied().filter(|e| e.font_face.style.to_lowercase().contains(&skey)).collect();
+        if by_style.len() == 1 {
+            return Some(by_style[0].font_face.clone());
+        }
+        if !by_style.is_empty() {
+            entries = by_style;
+        }
+        // `is_italic is not italic`: with italic None the flag differs always.
+        entries.sort_by_key(|e| {
+            let differs = match italic {
+                None => true,
+                Some(b) => e.font_face.is_italic() != b,
+            };
+            ((e.font_face.weight - weight).abs(), differs, (e.font_face.width - width).abs())
+        });
+        Some(entries[0].font_face.clone())
+    }
+
+    /// `FontCache.loads()`: the cache is only replaced on success.
+    pub fn loads(&mut self, s: &str) -> Result<(), E> {
+        use serde_json::Value;
+        const IO: E = "OSError";
+        const TYPE: E = "TypeError";
+        let content: Value = serde_json::from_str(s).map_err(|_| IO)?;
+        let obj = match &content {
+            Value::Object(o) => o,
+            _ => return Err(TYPE),
+        };
+        let (version, faces) = match (obj.get("version"), obj.get("font-faces")) {
+            (Some(v), Some(f)) => (v, f),
+            _ => return Err(IO),
+        };
+        if version.as_f64() != Some(CURRENT_CACHE_VERSION as f64) {
+            return Err(IO);
+        }
+        let list = match faces {
+            Value::Array(a) => a,
+            Value::String(s) if s.is_empty() => return self.replace(OrderedMap::default()),
+            Value::Object(o) if o.is_empty() => return self.replace(OrderedMap::default()),
+            Value::String(_) | Value::Object(_) => return Err(IO),
+            _ => return Err(TYPE),
+        };
+        let mut cache: OrderedMap<String, CacheEntry> = OrderedMap::default();
+        for entry in list {
+            let a = match entry {
+                Value::Array(a) => a,
+                Value::String(_) | Value::Object(_) => return Err(IO),
+                _ => return Err(TYPE),
+            };
+            if a.len() != 5 {
+                return Err(IO);
+            }
+            let path = a[0].as_str().ok_or(TYPE)?;
+            let (family, style) = (a[1].as_str().ok_or(TYPE)?, a[2].as_str().ok_or(TYPE)?);
+            let (weight, width) = (a[3].as_i64().ok_or(TYPE)?, a[4].as_i64().ok_or(TYPE)?);
+            let name = path_name(path);
+            let face = FontFace { filename: name.to_string(), family: family.into(), style: style.into(), weight, width };
+            cache.insert(Self::key(name), CacheEntry { file_path: path.to_string(), font_face: face });
+        }
+        self.replace(cache)
+    }
+
+    fn replace(&mut self, c: OrderedMap<String, CacheEntry>) -> Result<(), E> {
+        self.cache = c;
+        Ok(())
+    }
+}
+
+pub fn get_shape_file_font_face(path: &str) -> FontFace {
+    let ext = path_suffix(path).to_lowercase();
+    let width = match ext.as_str() {
+        ".shp" => 6,
+        ".lff" => 7,
+        _ => 5,
+    };
+    FontFace {
+        filename: path_name(path).to_string(),
+        family: path_stem(path).to_lowercase(),
+        style: ext,
+        weight: 400,
+        width,
+    }
+}
+
+pub trait Glyphs {
+    fn raw_space_width(&self) -> f64;
+    fn raw_measurements(&self) -> Measurements;
+    fn scaling_factor(&self, cap_height: f64) -> f64;
+    fn text_length(&mut self, text: &str, cap_height: f64, width_factor: f64) -> Result<f64, E>;
+    fn glyph_paths(&mut self, text: &str, cap_height: f64, width_factor: f64) -> Result<Vec<Path2d>, E>;
+    fn text_path(&mut self, text: &str, cap_height: f64, width_factor: f64) -> Result<Path2d, E>;
+}
+
+fn conv(m: shapefile::FontMeasurements) -> Measurements {
+    Measurements { baseline: m.baseline, cap_height: m.cap_height, x_height: m.x_height, descender_height: m.descender_height }
+}
+
+impl Glyphs for shapefile::GlyphCache {
+    fn raw_space_width(&self) -> f64 {
+        self.space_width
+    }
+    fn raw_measurements(&self) -> Measurements {
+        conv(self.font_measurements.expect("initialised"))
+    }
+    fn scaling_factor(&self, c: f64) -> f64 {
+        self.get_scaling_factor(c)
+    }
+    fn text_length(&mut self, t: &str, c: f64, w: f64) -> Result<f64, E> {
+        self.get_text_length(t, c, w)
+    }
+    fn glyph_paths(&mut self, t: &str, c: f64, w: f64) -> Result<Vec<Path2d>, E> {
+        self.get_text_glyph_paths(t, c, w)
+    }
+    fn text_path(&mut self, t: &str, c: f64, w: f64) -> Result<Path2d, E> {
+        self.get_text_path(t, c, w)
+    }
+}
+
+impl Glyphs for lff::GlyphCache {
+    fn raw_space_width(&self) -> f64 {
+        self.space_width
+    }
+    fn raw_measurements(&self) -> Measurements {
+        conv(self.measurements())
+    }
+    fn scaling_factor(&self, c: f64) -> f64 {
+        self.get_scaling_factor(c)
+    }
+    fn text_length(&mut self, t: &str, c: f64, w: f64) -> Result<f64, E> {
+        self.get_text_length(t, c, w)
+    }
+    fn glyph_paths(&mut self, t: &str, c: f64, w: f64) -> Result<Vec<Path2d>, E> {
+        self.get_text_glyph_paths(t, c, w)
+    }
+    fn text_path(&mut self, t: &str, c: f64, w: f64) -> Result<Path2d, E> {
+        self.get_text_path(t, c, w)
+    }
+}
+
+/// `_CachedFont` (ShapeFileFont, LibreCadFont).
+pub struct CachedFont {
+    pub class: &'static str,
+    pub name: String,
+    cache: Rc<RefCell<dyn Glyphs>>,
+    cap_height: f64,
+    width_factor: f64,
+    pub measurements: Measurements,
+    space_width: f64,
+}
+
+impl CachedFont {
+    fn new(class: &'static str, name: &str, cache: Rc<RefCell<dyn Glyphs>>, cap_height: f64, width_factor: f64) -> CachedFont {
+        let (scale, raw, raw_space) = {
+            let c = cache.borrow();
+            (c.scaling_factor(cap_height), c.raw_measurements(), c.raw_space_width())
+        };
+        CachedFont {
+            class,
+            name: name.to_string(),
+            cache,
+            cap_height,
+            width_factor,
+            measurements: raw.scale(scale),
+            space_width: raw_space * scale * width_factor,
+        }
+    }
+
+    pub fn space_width(&self) -> f64 {
+        self.space_width
+    }
+
+    pub fn text_width(&self, text: &str) -> Result<f64, E> {
+        self.text_width_ex(text, self.cap_height, self.width_factor)
+    }
+
+    pub fn text_width_ex(&self, text: &str, cap_height: f64, width_factor: f64) -> Result<f64, E> {
+        if py_is_blank(text) {
+            return Ok(0.0);
+        }
+        self.cache.borrow_mut().text_length(text, cap_height, width_factor)
+    }
+
+    pub fn text_path(&self, text: &str) -> Result<Path2d, E> {
+        self.text_path_ex(text, self.cap_height, self.width_factor)
+    }
+
+    pub fn text_path_ex(&self, text: &str, cap_height: f64, width_factor: f64) -> Result<Path2d, E> {
+        self.cache.borrow_mut().text_path(text, cap_height, width_factor)
+    }
+
+    pub fn text_glyph_paths(&self, text: &str, cap_height: f64, width_factor: f64) -> Result<Vec<Path2d>, E> {
+        self.cache.borrow_mut().glyph_paths(text, cap_height, width_factor)
+    }
+}
+
+pub enum Font {
+    Mono(MonospaceFont),
+    Cached(CachedFont),
+    /// A TrueType font that can be opened, glyph measurement/rendering is not ported.
+    TrueType(String),
+}
+
+impl Font {
+    pub fn class_name(&self) -> &'static str {
+        match self {
+            Font::Mono(_) => "MonospaceFont",
+            Font::Cached(c) => c.class,
+            Font::TrueType(_) => "TrueTypeFont",
+        }
+    }
+
+    pub fn name(&self) -> String {
+        match self {
+            Font::Mono(_) => MONOSPACE.to_string(),
+            Font::Cached(c) => c.name.clone(),
+            Font::TrueType(n) => n.clone(),
+        }
+    }
+}
+
+/// `FontManager` with the state quirks of the oracle (match cache and fallback
+/// names survive `clear()`/`loads()`).
+#[derive(Default)]
+pub struct FontManager {
+    font_cache: FontCache,
+    match_cache: HashMap<(String, String, i64, i64, Option<bool>), Option<FontFace>>,
+    shape_caches: HashMap<String, Rc<RefCell<shapefile::GlyphCache>>>,
+    lff_caches: HashMap<String, Rc<RefCell<lff::GlyphCache>>>,
+    fallback_font_name: String,
+    fallback_shape_file: String,
+    fallback_lff: String,
+}
+
+impl FontManager {
+    pub fn new() -> FontManager {
+        FontManager::default()
+    }
+
+    pub fn has_font(&self, name: &str) -> bool {
+        self.font_cache.contains(name)
+    }
+
+    pub fn len(&self) -> usize {
+        self.font_cache.len()
+    }
+
+    pub fn clear(&mut self) {
+        self.font_cache = FontCache::default();
+        self.fallback_font_name.clear();
+    }
+
+    pub fn loads(&mut self, s: &str) -> Result<(), E> {
+        self.font_cache.loads(s)
+    }
+
+    pub fn fallback_font_name(&mut self) -> String {
+        if !self.fallback_font_name.is_empty() {
+            return self.fallback_font_name.clone();
+        }
+        let mut name = DEFAULT_FONTS[0].to_string();
+        for n in DEFAULT_FONTS {
+            if let Ok(e) = self.font_cache.get(n, &name) {
+                name = path_name(&e.file_path).to_string();
+                break;
+            }
+        }
+        self.fallback_font_name = name.clone();
+        name
+    }
+
+    pub fn fallback_shapefile(&mut self) -> String {
+        if !self.fallback_shape_file.is_empty() {
+            return self.fallback_shape_file.clone();
+        }
+        for n in FALLBACK_SHAPE_FILES {
+            if self.font_cache.contains(n) {
+                self.fallback_shape_file = n.to_string();
+                return n.to_string();
+            }
+        }
+        String::new()
+    }
+
+    /// The oracle iterates FALLBACK_SHAPE_FILES here and stores into the shape file slot.
+    pub fn fallback_lff(&mut self) -> String {
+        if !self.fallback_lff.is_empty() {
+            return self.fallback_lff.clone();
+        }
+        for n in FALLBACK_SHAPE_FILES {
+            if self.font_cache.contains(n) {
+                self.fallback_shape_file = n.to_string();
+                return n.to_string();
+            }
+        }
+        String::new()
+    }
+
+    pub fn get_shapefile_glyph_cache(&mut self, name: &str) -> Result<Rc<RefCell<shapefile::GlyphCache>>, E> {
+        if let Some(c) = self.shape_caches.get(name) {
+            return Ok(c.clone());
+        }
+        let fallback = self.fallback_shapefile();
+        let path = self.font_cache.get(name, &fallback)?.file_path.clone();
+        let file = shapefile::readfile(&path).map_err(|e| match e {
+            "FileNotFoundError" | "PermissionError" | "OSError" => FONT_NOT_FOUND,
+            shapefile::UNSUPPORTED_SHAPE_FILE => UNSUPPORTED_FONT,
+            other => other,
+        })?;
+        let cache = shapefile::GlyphCache::new(file).map_err(|_| UNSUPPORTED_FONT)?;
+        let rc = Rc::new(RefCell::new(cache));
+        self.shape_caches.insert(name.to_string(), rc.clone());
+        Ok(rc)
+    }
+
+    pub fn get_lff_glyph_cache(&mut self, name: &str) -> Result<Rc<RefCell<lff::GlyphCache>>, E> {
+        if let Some(c) = self.lff_caches.get(name) {
+            return Ok(c.clone());
+        }
+        let fallback = self.fallback_lff();
+        let path = self.font_cache.get(name, &fallback)?.file_path.clone();
+        let bytes = std::fs::read(&path).map_err(|_| FONT_NOT_FOUND)?;
+        let text = String::from_utf8(bytes).map_err(|_| "UnicodeDecodeError")?;
+        // `Path.read_text()` uses universal newlines
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let font = lff::loads(&text)?;
+        let cache = lff::GlyphCache::new(font).map_err(|_| UNSUPPORTED_FONT)?;
+        let rc = Rc::new(RefCell::new(cache));
+        self.lff_caches.insert(name.to_string(), rc.clone());
+        Ok(rc)
+    }
+
+    pub fn get_font_face(&mut self, name: &str) -> Result<FontFace, E> {
+        let fallback = self.fallback_font_name();
+        Ok(self.font_cache.get(name, &fallback)?.font_face.clone())
+    }
+
+    pub fn find_best_match(&mut self, family: &str, style: &str, weight: i64, width: i64, italic: Option<bool>) -> Option<FontFace> {
+        let key = (family.to_string(), style.to_string(), weight, width, italic);
+        if let Some(r) = self.match_cache.get(&key) {
+            return r.clone();
+        }
+        let r = self.font_cache.find_best_match_ex(family, style, weight, width, italic);
+        self.match_cache.insert(key, r.clone());
+        r
+    }
+
+    pub fn find_font_name(&mut self, face: &FontFace) -> Result<String, E> {
+        match self.font_cache.find_best_match(face) {
+            Some(f) => Ok(f.filename),
+            None => {
+                let fb = self.fallback_font_name();
+                Ok(self.get_font_face(&fb)?.filename)
+            }
+        }
+    }
+
+    pub fn add_synonyms(&mut self, synonyms: &[(&str, &str)], reverse: bool) {
+        for (name, syn) in synonyms {
+            if !self.font_cache.contains(name) || self.font_cache.contains(syn) {
+                continue;
+            }
+            let entry = self.font_cache.cache.get(&FontCache::key(name)).cloned().expect("contains");
+            self.font_cache.set(syn, entry);
+        }
+        if reverse {
+            let rev: Vec<(&str, &str)> = synonyms.iter().map(|(k, v)| (*v, *k)).collect();
+            self.add_synonyms(&rev, false);
+        }
+    }
+
+    pub fn scan_all(&mut self, folders: &[&str]) -> Result<(), E> {
+        for f in folders {
+            let f = f.trim_matches(|c| c == '\'' || c == '"');
+            if f.is_empty() {
+                continue;
+            }
+            let expanded = match (f.strip_prefix('~'), std::env::var("HOME")) {
+                (Some(rest), Ok(home)) if rest.is_empty() || rest.starts_with('/') => format!("{home}{rest}"),
+                _ => f.to_string(),
+            };
+            self.scan_folder(std::path::Path::new(&expanded))?;
+        }
+        Ok(())
+    }
+
+    /// Only shape files are registered, TrueType faces need fontTools (not ported).
+    pub fn scan_folder(&mut self, folder: &std::path::Path) -> Result<(), E> {
+        if !folder.exists() {
+            return Ok(());
+        }
+        let rd = match std::fs::read_dir(folder) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Ok(()),
+            Err(_) => return Err("NotADirectoryError"),
+        };
+        for item in rd.flatten() {
+            let p = item.path();
+            if p.is_dir() {
+                self.scan_folder(&p)?;
+                continue;
+            }
+            let s = p.to_string_lossy().to_string();
+            let ext = path_suffix(&s).to_lowercase();
+            if SUPPORTED_SHAPE_FILES.contains(&ext.as_str()) {
+                self.font_cache.add_entry(&s, get_shape_file_font_face(&s));
+            }
+        }
+        Ok(())
+    }
+
+    /// `fonts.get_font_face(name, map_shx)`.
+    pub fn fonts_get_font_face(&mut self, name: &str, map_shx: bool) -> Result<FontFace, E> {
+        let name = if map_shx { map_shx_to_ttf(name) } else { name.to_string() };
+        self.get_font_face(&name)
+    }
+
+    /// `fonts.map_shx_to_lff` against this manager.
+    pub fn map_shx_to_lff(&self, name: &str) -> String {
+        map_shx_to_lff(name, &|n| self.has_font(n))
+    }
+
+    pub fn resolve_shx_font_name(&self, name: &str, order: &str) -> String {
+        resolve_shx_font_name(name, order, &|n| self.has_font(n))
+    }
+
+    /// `fonts.resolve_font_face(name, order)`.
+    pub fn resolve_font_face(&mut self, name: &str, order: &str) -> Result<FontFace, E> {
+        let name = if is_shx_font_name(name) { self.resolve_shx_font_name(name, order) } else { name.to_string() };
+        self.get_font_face(&name)
+    }
+
+    /// Opening a TrueType file: IO errors and a bad sfnt header end in `FontNotFoundError`.
+    fn probe_ttf(&mut self, name: &str) -> Result<(), E> {
+        let fallback = self.fallback_font_name();
+        let path = self.font_cache.get(name, &fallback)?.file_path.clone();
+        let data = std::fs::read(&path).map_err(|_| FONT_NOT_FOUND)?;
+        let tag_ok = data.len() >= 12
+            && (data[..4] == [0, 1, 0, 0] || matches!(&data[..4], b"OTTO" | b"true" | b"ttcf" | b"wOFF" | b"wOF2"));
+        if tag_ok {
+            Ok(())
+        } else {
+            Err(FONT_NOT_FOUND)
+        }
+    }
+
+    fn true_type(&mut self, name: &str, last_resort: MonospaceFont) -> Font {
+        match self.probe_ttf(name) {
+            Ok(()) => Font::TrueType(name.to_string()),
+            Err(_) => Font::Mono(last_resort),
+        }
+    }
+
+    /// `fonts.make_font()`.
+    pub fn make_font(&mut self, font_name: &str, cap_height: f64, width_factor: f64) -> Result<Font, E> {
+        let mono = || MonospaceFont::new(cap_height, width_factor, 0.0, DESCENDER_FACTOR, X_HEIGHT_FACTOR);
+        if font_name == MONOSPACE {
+            return Ok(Font::Mono(mono()));
+        }
+        let ext = path_suffix(font_name).to_lowercase();
+        let mut font_name = font_name.to_string();
+        if SUPPORTED_TTF_TYPES.contains(&ext.as_str()) {
+            return Ok(self.true_type(&font_name, mono()));
+        }
+        match ext.as_str() {
+            ".shx" | ".shp" => match self.get_shapefile_glyph_cache(&font_name) {
+                Ok(c) => {
+                    let c: Rc<RefCell<dyn Glyphs>> = c;
+                    return Ok(Font::Cached(CachedFont::new("ShapeFileFont", &font_name, c, cap_height, width_factor)));
+                }
+                Err(FONT_NOT_FOUND) => {}
+                Err(UNSUPPORTED_FONT) => font_name = self.fallback_font_name(),
+                Err(e) => return Err(e),
+            },
+            ".lff" => match self.get_lff_glyph_cache(&font_name) {
+                Ok(c) => {
+                    let c: Rc<RefCell<dyn Glyphs>> = c;
+                    return Ok(Font::Cached(CachedFont::new("LibreCadFont", &font_name, c, cap_height, width_factor)));
+                }
+                Err(FONT_NOT_FOUND) => {}
+                Err(e) => return Err(e),
+            },
+            "" => {
+                if let Some(face) = self.find_best_match(&font_name, ".shx", 400, 5, None) {
+                    return self.make_font(&face.filename, cap_height, width_factor);
+                }
+            }
+            _ => font_name = self.fallback_font_name(),
+        }
+        Ok(self.true_type(&font_name, mono()))
+    }
+}
+
+pub struct StyleData {
+    pub name: String,
+    pub family: String,
+    pub italic: bool,
+    pub bold: bool,
+    pub font: String,
+}
+
+/// `fonts.get_entity_font_face()`: `styles` is the style table of the resolved document
+/// (`None` without document), `style_name` the entity style ("" if unsupported).
+pub fn get_entity_font_face(fm: &mut FontManager, styles: Option<&[StyleData]>, style_name: &str) -> Result<FontFace, E> {
+    let styles = match styles {
+        Some(s) => s,
+        None => return Ok(FontFace::default()),
+    };
+    if style_name.is_empty() {
+        return Ok(FontFace::default());
+    }
+    let key = style_name.to_lowercase();
+    let style = styles.iter().find(|s| s.name.to_lowercase() == key).ok_or("DXFTableEntryError")?;
+    if !style.family.is_empty() {
+        return Ok(FontFace {
+            filename: String::new(),
+            family: style.family.clone(),
+            style: if style.italic { "Italic" } else { "Regular" }.into(),
+            weight: if style.bold { 700 } else { 400 },
+            width: 5,
+        });
+    }
+    if style.font.is_empty() {
+        return Ok(FontFace::default());
+    }
+    fm.fonts_get_font_face(&style.font, true)
+}

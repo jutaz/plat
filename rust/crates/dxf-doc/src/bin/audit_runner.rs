@@ -11,7 +11,11 @@ use dxf_doc::entitydb::{Id, Res};
 use dxf_doc::factories::{self, Args, Attribs};
 use dxf_doc::layout_core;
 use dxf_doc::pyval::{PyErr, PyVal};
-use dxf_doc::tables::BLOCK_RECORD;
+use dxf_doc::tables::{BLOCK_RECORD, STYLE};
+use dxf_doc::entitydb::ns_err;
+
+const DEFAULT_TEXT_FONT: &str = "txt";
+const DEFAULT_TEXT_STYLE: &str = "Standard";
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -113,6 +117,74 @@ fn run_step(st: &mut State, step: &Value) -> Res<Value> {
                 "text_style" => a.check_text_style(t, id)?,
                 other => panic!("unknown check {other}"),
             }
+        }
+        "load_text" => {
+            let tags = dxf_codec::xtags::XTags::from_text(s(step, "text")).map_err(|_| PyErr::DxfStructureError)?;
+            let record = dxf_doc::entities::load_any("AC1027", &tags)?;
+            let id = st.doc.tables.db.push(record);
+            st.names.insert(s(step, "as").to_string(), id);
+        }
+        "export_json" => {
+            let compact = step["compact"].as_bool().unwrap_or(true);
+            let text = st.doc.write_string()?;
+            let items = dxf_codec::text::compile_text(&text).map_err(|_| PyErr::DxfStructureError)?;
+            let mut out = Vec::new();
+            for item in &items {
+                match item {
+                    dxf_codec::text::CompiledItem::Vertex(v) if compact => out.push(json!([v.code, v.coords])),
+                    dxf_codec::text::CompiledItem::Tag(t) if compact => out.push(match &t.value {
+                        dxf_codec::tag::TagValue::Str(x) => json!([t.code, x]),
+                        dxf_codec::tag::TagValue::Int(x) => json!([t.code, x]),
+                        dxf_codec::tag::TagValue::Float(x) => json!([t.code, x]),
+                    }),
+                    dxf_codec::text::CompiledItem::Vertex(v) => {
+                        for t in v.dxftags() {
+                            out.push(json!([t.code, t.value.as_dxf_string()]));
+                        }
+                    }
+                    dxf_codec::text::CompiledItem::Tag(t) => out.push(json!([t.code, t.value.as_dxf_string()])),
+                    dxf_codec::text::CompiledItem::Binary(b) => out.push(json!([b.code, b.to_hex_string()])),
+                }
+            }
+            return Ok(json!(out));
+        }
+        "new_style" => {
+            st.doc.tables.add_style(&PyVal::Str(s(step, "name").to_string()), &PyVal::Str(s(step, "font").to_string()), Vec::new())?;
+        }
+        "new_mtext_styled" => {
+            let record = record_of(st, s(step, "layout"))?;
+            let id = dxf_doc::factories_more::add_mtext(&mut st.doc, record, s(step, "text"), s(step, "style"))?;
+            st.names.insert(s(step, "as").to_string(), id);
+        }
+        "font_name" => {
+            if step.get("nodoc").and_then(Value::as_bool).unwrap_or(false) {
+                return Ok(json!(DEFAULT_TEXT_FONT));
+            }
+            let id = entity(st, step)?;
+            let ns = &st.doc.tables.db.alive(id)?.entity.ns;
+            let Ok(style) = ns.get("style", json!(DEFAULT_TEXT_STYLE)) else { return Ok(json!(DEFAULT_TEXT_FONT)) };
+            let style = style.as_str().unwrap_or(DEFAULT_TEXT_STYLE).to_string();
+            return Ok(match st.doc.tables.get(STYLE, &PyVal::Str(style)) {
+                Ok(ids) => st.doc.tables.db.alive(ids[0])?.entity.ns.attr("font").map_err(ns_err)?,
+                Err(_) => json!(DEFAULT_TEXT_FONT),
+            });
+        }
+        "spline_data" => {
+            let id = entity(st, step)?;
+            let pts = |key: &str| -> Vec<[f64; 3]> {
+                step[key].as_array().map_or_else(Vec::new, |a| a.iter().map(|p| [p[0].as_f64().unwrap_or(0.0), p[1].as_f64().unwrap_or(0.0), p[2].as_f64().unwrap_or(0.0)]).collect())
+            };
+            let nums = |key: &str| -> Vec<f64> { step[key].as_array().map_or_else(Vec::new, |a| a.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect()) };
+            let data = st.doc.tables.db.records[id].extra.spline.get_or_insert_with(Default::default);
+            data.fit_points = pts("fit_points");
+            data.control_points = pts("control_points");
+            data.knots = nums("knots");
+            data.weights = nums("weights");
+        }
+        "spline_counts" => {
+            let id = entity(st, step)?;
+            let d = st.doc.tables.db.records[id].extra.spline.clone().unwrap_or_default();
+            return Ok(json!([d.fit_points.len(), d.control_points.len(), d.knots.len(), d.weights.len()]));
         }
         "audit_entity" => {
             let id = entity(st, step)?;

@@ -2,6 +2,7 @@
 //! 821 hpgl2 polyline encoding, 823 drawing layout).
 
 pub mod binpacking;
+pub mod docexport;
 pub mod genetic;
 pub mod hpgl2;
 pub mod layout;

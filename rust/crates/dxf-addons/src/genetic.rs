@@ -619,3 +619,48 @@ impl Optimizer {
         py_sum(values.iter().copied())
     }
 }
+
+/// `Log.dump` text: `json.dump(list of (runtime, fitness, avg_fitness), indent=4)`.
+pub fn log_dump(entries: &[(f64, f64, f64)]) -> String {
+    fn num(v: f64) -> String {
+        if v.is_nan() {
+            "NaN".to_string()
+        } else if v.is_infinite() {
+            if v > 0.0 { "Infinity" } else { "-Infinity" }.to_string()
+        } else {
+            dxf_codec::pynum::py_float_repr(v)
+        }
+    }
+    if entries.is_empty() {
+        return "[]".to_string();
+    }
+    let rows: Vec<String> = entries
+        .iter()
+        .map(|(a, b, c)| format!("    [\n        {},\n        {},\n        {}\n    ]", num(*a), num(*b), num(*c)))
+        .collect();
+    format!("[\n{}\n]", rows.join(",\n"))
+}
+
+/// `Log.load` text -> entries (`for runtime, fitness, avg_fitness in data`).
+pub fn log_load(text: &str) -> PyResult<Vec<[serde_json::Value; 3]>> {
+    use serde_json::Value;
+    let data: Value = serde_json::from_str(text).map_err(|_| PyErr::JsonDecode)?;
+    let items: Vec<Value> = match data {
+        Value::Array(a) => a,
+        Value::Object(m) => m.keys().map(|k| Value::String(k.clone())).collect(),
+        Value::String(s) => s.chars().map(|c| Value::String(c.to_string())).collect(),
+        _ => return Err(PyErr::Type),
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let parts: Vec<Value> = match item {
+            Value::Array(a) => a,
+            Value::Object(m) => m.keys().map(|k| Value::String(k.clone())).collect(),
+            Value::String(s) => s.chars().map(|c| Value::String(c.to_string())).collect(),
+            _ => return Err(PyErr::Type),
+        };
+        let [a, b, c]: [Value; 3] = parts.try_into().map_err(|_| PyErr::Value)?;
+        out.push([a, b, c]);
+    }
+    Ok(out)
+}

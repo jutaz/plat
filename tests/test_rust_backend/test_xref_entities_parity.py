@@ -10,12 +10,9 @@ target document, a summary and the audit verdict are compared.
 NOT ported (oracle evidence: the Rust `Unsupported` stand-in in xref.rs):
 - MTEXT with columns: the R2000 column MTEXTs are linked through the
   ACAD_MTEXT_COLUMN_INFO XDATA, which the Rust MTEXT loader/model rejects.
-- DIMENSION (+ arrow blocks): the geometry block comes from `dim.render()`,
-  and dxf-doc cannot depend on dxf-dimrender.
-- IMAGE / UNDERLAY: IMAGEDEF, IMAGEDEF_REACTOR and PDFDEFINITION have no
-  object definitions in dxf-doc (`load_object` -> Unsupported).
-- WIPEOUT, MLINE, MULTILEADER, paperspace layouts / viewports: not yet
-  implemented in xref.rs.
+- DIMENSION rendered by `dim.render()`: dxf-doc cannot depend on
+  dxf-dimrender; DIMENSION with an explicit geometry block, IMAGE, UNDERLAY,
+  WIPEOUT, MLINE, MULTILEADER and paperspace are in test_xref_more_parity.py.
 """
 
 from __future__ import annotations

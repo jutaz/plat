@@ -45,6 +45,11 @@ pub const INVALID_LINEWEIGHT: i64 = 205;
 pub const INVALID_EXTRUSION_VECTOR: i64 = 210;
 pub const INVALID_TRANSPARENCY: i64 = 223;
 pub const TAG_ATTRIBUTE_MISSING: i64 = 227;
+pub const INVALID_SPLINE_DEFINITION: i64 = 217;
+pub const INVALID_SPLINE_CONTROL_POINT_COUNT: i64 = 218;
+pub const INVALID_SPLINE_FIT_POINT_COUNT: i64 = 219;
+pub const INVALID_SPLINE_KNOT_VALUE_COUNT: i64 = 220;
+pub const INVALID_SPLINE_WEIGHT_COUNT: i64 = 221;
 
 const INVALID_LAYER_NAME_CHARACTERS: &str = "<>/\\\":;?*=`";
 const VALID_LINEWEIGHTS: [i64; 24] =
@@ -291,7 +296,7 @@ impl Auditor {
     }
 
     /// `DXFGraphic.audit`.
-    fn audit_graphic(&mut self, t: &mut TablesSection, id: Id) -> Res<()> {
+    pub(crate) fn audit_graphic(&mut self, t: &mut TablesSection, id: Id) -> Res<()> {
         if !alive(t, id) {
             return Ok(());
         }
@@ -313,6 +318,73 @@ impl Auditor {
         }
         if has(t, id, "transparency") {
             self.check_transparency(t, id)?;
+        }
+        Ok(())
+    }
+
+    /// `Spline.audit`.
+    fn audit_spline(&mut self, t: &mut TablesSection, id: Id) -> Res<()> {
+        self.audit_graphic(t, id)?;
+        let degree = attr(t, id, "degree")?.as_i64().unwrap_or(0);
+        let name = entity_str(t, id);
+        if degree < 1 {
+            let message = format!("Removed {name} with invalid degree: {degree} < 1.");
+            self.fixed_error(INVALID_SPLINE_DEFINITION, message, None);
+            self.trash(t, id);
+            return Ok(());
+        }
+        let data = t.db.records[id].extra.spline.clone().unwrap_or_default();
+        let (n_control, n_fit) = (data.control_points.len() as i64, data.fit_points.len() as i64);
+        if n_control == 0 && n_fit == 0 {
+            let message = format!("Removed {name} without any points (no geometry).");
+            self.fixed_error(INVALID_SPLINE_DEFINITION, message, None);
+            self.trash(t, id);
+            return Ok(());
+        }
+        let order = degree + 1;
+        if n_control > 0 {
+            let required = order.max(2);
+            if n_control < required {
+                let message = format!("Removed {name} with invalid control point count: {n_control} < {required}");
+                self.fixed_error(INVALID_SPLINE_CONTROL_POINT_COUNT, message, None);
+                self.trash(t, id);
+                return Ok(());
+            }
+            let (n_weights, n_knots) = (data.weights.len() as i64, data.knots.len() as i64);
+            let knots_required = n_control + order;
+            if n_knots < knots_required {
+                let message = format!("Removed {name} with invalid knot value count: {n_knots} < {knots_required}");
+                self.fixed_error(INVALID_SPLINE_KNOT_VALUE_COUNT, message, None);
+                self.trash(t, id);
+                return Ok(());
+            }
+            if n_weights != 0 && n_weights != n_control {
+                let message = format!("Removed {name} with invalid weight count: {n_weights} != {n_control}");
+                self.fixed_error(INVALID_SPLINE_WEIGHT_COUNT, message, None);
+                self.trash(t, id);
+            }
+            return Ok(());
+        }
+        let required = (order - 2).max(2);
+        if n_fit < required {
+            let message = format!("Removed {name} with invalid fit point count: {n_fit} < {required}");
+            self.fixed_error(INVALID_SPLINE_FIT_POINT_COUNT, message, None);
+            self.trash(t, id);
+            return Ok(());
+        }
+        if !data.knots.is_empty() {
+            let message = format!("Removed unused knot values for {name} defined by fit points.");
+            self.fixed_error(INVALID_SPLINE_KNOT_VALUE_COUNT, message, None);
+            if let Some(d) = t.db.records[id].extra.spline.as_mut() {
+                d.knots.clear();
+            }
+        }
+        if !data.weights.is_empty() {
+            let message = format!("Removed unused weights for {name} defined by fit points.");
+            self.fixed_error(INVALID_SPLINE_WEIGHT_COUNT, message, None);
+            if let Some(d) = t.db.records[id].extra.spline.as_mut() {
+                d.weights.clear();
+            }
         }
         Ok(())
     }
@@ -423,6 +495,8 @@ impl Auditor {
                 }
                 Ok(())
             }
+            "SPLINE" | "HELIX" => self.audit_spline(t, id),
+            "MESH" => self.audit_mesh(t, id),
             "DICTIONARY" | "ACDBDICTIONARYWDFLT" => {
                 self.audit_dictionary(t, id);
                 Ok(())

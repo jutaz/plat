@@ -9,11 +9,9 @@ spec). Also the module level functions `pe_encode`, `polyline_encoder`,
 `path_encoder`, `alpha_to_opacity`, `resolve_pen_color`, `make_pc`,
 `map_lineweight_to_stroke_width`, `compile_hpgl2` and `layout.Page` size in mm.
 Bytes cross as hex.
-Not covered: `PlotterBackend.get_bytes/compatible/low|normal|high_quality`
-(Recorder/Player, layout placement matrix and cropping; upstream test_825 uses
-them, e.g. `test_empty_page`, the PE7 line and BR curve asserts are reproduced
-here through `_RenderBackend` with the same settings), `draw_image`,
-NaN/inf (cannot cross JSON).
+`PlotterBackend` (Recorder/Player, placement matrix, cropping, quality modes,
+`draw_image`) is covered in test_backends_more_parity.py. Not covered: NaN/inf
+(cannot cross JSON).
 Oracle quirks mirrored: `resolve_pen_width` caches under the *processed* width
 in ABSOLUTE mode, so a later raw width equal to an earlier processed one hits the
 cache; `configure` never clears that cache.

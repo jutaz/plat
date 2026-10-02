@@ -136,8 +136,84 @@ fn page_op(page: &mut Page, op: &[Value]) -> Result<Value, PyErr> {
     Ok(page_json(page))
 }
 
+fn rec_props(v: &Value) -> Properties {
+    let mut p = Properties::new();
+    p.set_current_pen(v[0].as_i64().unwrap());
+    p.fill_type = super::recorder::fill_type_from(v[1].as_i64().unwrap());
+    p.fill_shading_density = f(&v[2]);
+    if let Some(c) = v[3].as_array() {
+        p.pen_color = Some(Rgb(c[0].as_i64().unwrap(), c[1].as_i64().unwrap(), c[2].as_i64().unwrap()));
+    }
+    p
+}
+
+fn recorder_script(ops: &[Value]) -> Result<Value, PyErr> {
+    use super::recorder::{Data, Recorder};
+    let mut rec = Recorder::default();
+    let mut out = vec![];
+    for op in ops {
+        let a = op.as_array().unwrap();
+        match a[0].as_str().unwrap() {
+            "polyline" => {
+                let pts: Vec<(f64, f64)> =
+                    a[1].as_array().unwrap().iter().map(|p| (f(&p[0]), f(&p[1]))).collect();
+                rec.draw_polyline(&rec_props(&a[2]), &pts);
+            }
+            "paths" => rec.draw_paths(
+                &rec_props(&a[3]),
+                a[1].as_array().unwrap().iter().map(crate::json_bridge::path).collect(),
+                a[2].as_bool().unwrap(),
+            ),
+            "bbox" => {
+                let b = rec.player().bbox()?;
+                out.push(json!([b.min[0], b.min[1], b.max[0], b.max[1]]));
+            }
+            "replay" | "copy_replay" => {
+                let mut p = rec.player();
+                if a[0] == "copy_replay" {
+                    p = p.copy();
+                }
+                let mut seen = vec![];
+                p.replay(|props, pts| seen.push(json!([props.pen_index, pts.iter().map(|q| json!([q.0, q.1])).collect::<Vec<_>>()])))?;
+                out.push(Value::Array(seen));
+            }
+            "transform" => {
+                let m: Vec<f64> = a[1].as_array().unwrap().iter().map(f).collect();
+                let mut p = rec.player();
+                if a[2].as_bool().unwrap() {
+                    p = p.copy();
+                }
+                p.bbox()?;
+                p.transform(&m)?;
+                let b = p.bbox()?;
+                out.push(json!([b.min[0], b.min[1], b.max[0], b.max[1]]));
+            }
+            "sort" => {
+                let mut p = rec.player();
+                p.sort_filled_paths()?;
+                out.push(Value::Array(
+                    p.recordings()
+                        .iter()
+                        .map(|(r, props)| {
+                            let kind = match &r.data {
+                                Data::Polyline(_) => "P",
+                                Data::Paths { filled: true, .. } => "F",
+                                Data::Paths { .. } => "O",
+                            };
+                            json!([kind, props.pen_index])
+                        })
+                        .collect(),
+                ));
+            }
+            other => panic!("unknown recorder op {other}"),
+        }
+    }
+    Ok(Value::Array(out))
+}
+
 pub fn run(fname: &str, a: &[Value]) -> Option<Value> {
     Some(match fname {
+        "hpgl_recorder" => resultj(recorder_script(&a), |v| v),
         "hpgl_commands" => resultj(hpgl2_commands(&hex(&a[0])), |cmds| {
             Value::Array(
                 cmds.iter()

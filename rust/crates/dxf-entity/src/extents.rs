@@ -14,6 +14,7 @@ use dxf_math::ellipse::{ellipse_minor_axis, mid_param, rytz, EllipseGeom};
 use dxf_math::ocs::{arc_angle_span_deg, arc_segment_count, InsertSystem};
 use dxf_math::ucs::axis_rotate;
 use dxf_math::{bulge, Matrix44, Ocs, OcsTransform, Vec3};
+use dxf_tools::render_small::trace::{PolyPoint, TraceBuilder};
 use dxf_path::shapes::from_vertices;
 use dxf_path::spline::add_spline;
 use dxf_path::tools::{add_bezier4p, precise_bbox, reverse_bezier_curves};
@@ -835,12 +836,49 @@ enum Kind {
     Point,
     Curve,
     Converted,
+    Mesh,
 }
 
 struct Prim {
     ent: Ent,
     kind: Kind,
     path: Option<Path>,
+    mesh: Vec<Vec3>,
+}
+
+fn round6_key(v: Vec3) -> [u64; 3] {
+    let r = |x: f64| format!("{:.6}", x).parse::<f64>().unwrap_or(x) + 0.0;
+    [r(v.x).to_bits(), r(v.y).to_bits(), r(v.z).to_bits()]
+}
+
+/// LwPolylinePrimitive for wide polylines: TraceBuilder faces merged by MeshVertexMerger(precision=6).
+fn lw_mesh(e: &Ent) -> R<Vec<Vec3>> {
+    let Ent::Lw { pts, elevation, ext, flags, const_width } = e else { return Err("TypeError".into()) };
+    let points: Vec<PolyPoint> = pts
+        .iter()
+        .map(|p| {
+            let (sw, ew) = if *const_width != 0.0 { (*const_width, *const_width) } else { (p[2], p[3]) };
+            PolyPoint { loc: (p[0], p[1]), start_width: sw, end_width: ew, bulge: p[4] }
+        })
+        .collect();
+    let tb = TraceBuilder::from_points(points, flags & 1 != 0, 64).map_err(ge)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut verts = Vec::new();
+    for face in tb.faces_wcs(&Ocs::new(*ext), *elevation).map_err(ge)? {
+        for v in face {
+            if seen.insert(round6_key(v)) {
+                verts.push(v);
+            }
+        }
+    }
+    Ok(verts)
+}
+
+fn prim_is_empty(p: &Prim) -> bool {
+    if matches!(p.kind, Kind::Mesh) {
+        return p.mesh.is_empty();
+    }
+    p.path.is_none()
 }
 
 fn has_width(e: &Ent) -> bool {
@@ -852,8 +890,8 @@ fn has_width(e: &Ent) -> bool {
 }
 
 fn make_primitive(e: &Ent) -> R<Prim> {
-    let empty = |e: &Ent| Prim { ent: e.clone(), kind: Kind::Empty, path: None };
-    let with = |kind: Kind, path: Path| Prim { ent: e.clone(), kind, path: Some(path) };
+    let empty = |e: &Ent| Prim { ent: e.clone(), kind: Kind::Empty, path: None, mesh: vec![] };
+    let with = |kind: Kind, path: Path| Prim { ent: e.clone(), kind, path: Some(path), mesh: vec![] };
     Ok(match e {
         Ent::Line { .. } => with(Kind::Line, make_path(e)?),
         Ent::Point { location } => with(Kind::Point, Path::new(*location)),
@@ -861,7 +899,7 @@ fn make_primitive(e: &Ent) -> R<Prim> {
         Ent::Solid { .. } | Ent::Face { .. } => with(Kind::Converted, make_path(e)?),
         Ent::Lw { .. } => {
             if has_width(e) {
-                return Err("Unsupported".into());
+                return Ok(Prim { ent: e.clone(), kind: Kind::Mesh, path: None, mesh: lw_mesh(e)? });
             }
             with(Kind::Converted, make_path(e)?)
         }
@@ -888,6 +926,7 @@ fn truthy(p: &Option<Path>) -> Option<&Path> {
 fn vertices(p: &Prim) -> R<Vec<Vec3>> {
     match (&p.kind, &p.ent) {
         (Kind::Empty, _) => Ok(vec![]),
+        (Kind::Mesh, _) => Ok(p.mesh.clone()),
         (Kind::Line, Ent::Line { start, end }) => Ok(vec![*start, *end]),
         (Kind::Point, Ent::Point { location }) => Ok(vec![*location]),
         (Kind::Curve, e) => flatten_entity(e),
@@ -946,6 +985,7 @@ fn prim_bbox(p: &Prim, fast: bool) -> BBox {
     match (&p.kind, &p.ent) {
         (Kind::Line, Ent::Line { start, end }) => bbox_of(&[*start, *end]),
         (Kind::Point, Ent::Point { location }) => bbox_of(&[*location]),
+        (Kind::Mesh, _) => bbox_of(&p.mesh),
         _ => match truthy(&p.path) {
             Some(path) if fast => bbox_of(&path.control_vertices()),
             Some(path) => precise_bbox(path),
@@ -958,7 +998,7 @@ fn multi_recursive(ents: Vec<Ent>, fast: bool, blocks: &Blocks) -> R<Vec<BBox>> 
     let mut out = Vec::new();
     for e in recursive_decompose(ents, blocks)? {
         let p = make_primitive(&e)?;
-        if p.path.is_none() {
+        if prim_is_empty(&p) {
             continue;
         }
         let b = prim_bbox(&p, fast);
@@ -1076,7 +1116,7 @@ fn run_inner(case: &Value) -> R<Value> {
         "primitive" => {
             let p = make_primitive(ents.first().ok_or("IndexError")?)?;
             Ok(json!({
-                "empty": p.path.is_none(),
+                "empty": prim_is_empty(&p),
                 "path": p.path.as_ref().map(path_to_json),
                 "vertices": vecs_json(&vertices(&p)?),
                 "bbox_fast": box_json(&prim_bbox(&p, true)),

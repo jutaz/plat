@@ -1,12 +1,14 @@
 //! Port of the replay side of `ezdxf.addons.drawing.svg`: `Styles`,
 //! `SVGRenderBackend`, the path/polyline string builders and the module level
-//! helpers. `SVGBackend` (Recorder/Player, layout, cropping) is not ported.
+//! helpers, and `SvgBackend` (Recorder/Player, layout, cropping; see `recorder`).
 use std::collections::HashMap;
 
 use dxf_shapes::npshapes::{Path2d, PathCmd, ShapeError, P2};
 
 use crate::plotter_backend::{alpha_to_opacity, page_in_mm, round_int, Config, Policy};
 use crate::pynum::{fmt_g, py_int_f, py_repr, PyErr};
+use crate::recorder::{OutSettings, RecProps, Recorder};
+use dxf_addons::layout::Page;
 
 fn shape(e: ShapeError) -> PyErr {
     e.name()
@@ -474,5 +476,89 @@ impl SvgRenderBackend {
 
     pub fn draw_filled_polygon(&mut self, points: &[P2], p: &Props) {
         self.add_filling(make_polyline_str(points, true), p);
+    }
+}
+
+impl crate::recorder::Sink for SvgRenderBackend {
+    fn set_background(&mut self, color: &str) {
+        SvgRenderBackend::set_background(self, color);
+    }
+    fn draw_point(&mut self, pos: P2, p: &RecProps) -> Result<(), PyErr> {
+        SvgRenderBackend::draw_point(self, pos, &rec_props(p))
+    }
+    fn draw_line(&mut self, a: P2, b: P2, p: &RecProps) -> Result<(), PyErr> {
+        SvgRenderBackend::draw_line(self, a, b, &rec_props(p))
+    }
+    fn draw_solid_lines(&mut self, lines: &[(P2, P2)], p: &RecProps) -> Result<(), PyErr> {
+        SvgRenderBackend::draw_solid_lines(self, lines, &rec_props(p))
+    }
+    fn draw_path(&mut self, path: &Path2d, p: &RecProps) -> Result<(), PyErr> {
+        SvgRenderBackend::draw_path(self, path, &rec_props(p))
+    }
+    fn draw_filled_paths(&mut self, paths: &[Path2d], p: &RecProps) -> Result<(), PyErr> {
+        SvgRenderBackend::draw_filled_paths(self, paths, &rec_props(p))
+    }
+    fn draw_filled_polygon(&mut self, points: &[P2], p: &RecProps) -> Result<(), PyErr> {
+        SvgRenderBackend::draw_filled_polygon(self, points, &rec_props(p));
+        Ok(())
+    }
+    fn draw_image(&mut self, _p: &RecProps) {}
+}
+
+fn rec_props(p: &RecProps) -> Props {
+    Props { color: p.color.clone(), lineweight: p.lineweight }
+}
+
+pub const XML_DECLARATION: &str = "<?xml version='1.0' encoding='utf-8'?>\n";
+
+/// `SVGBackend`: a `Recorder` that renders through `SvgRenderBackend`.
+pub struct SvgBackend {
+    pub recorder: Recorder,
+    init_flip_y: bool,
+}
+
+impl Default for SvgBackend {
+    fn default() -> Self {
+        SvgBackend { recorder: Recorder::default(), init_flip_y: true }
+    }
+}
+
+impl SvgBackend {
+    pub fn get_xml_root_element(
+        &mut self,
+        page: &Page,
+        settings: &OutSettings,
+        render_box: Option<((f64, f64), (f64, f64))>,
+    ) -> Result<El, PyErr> {
+        let prep = match self.recorder.prepare(page, settings, render_box, self.init_flip_y, true, false, 0.0)? {
+            Some(p) => p,
+            None => return Ok(El::new("svg")),
+        };
+        self.init_flip_y = false;
+        let s = &prep.settings;
+        let mut backend = SvgRenderBackend::new(
+            prep.page.width,
+            prep.page.height,
+            4,
+            Settings {
+                output_coordinate_space: s.layout.output_coordinate_space,
+                max_stroke_width: s.max_stroke_width,
+                min_stroke_width: s.min_stroke_width,
+                fixed_stroke_width: s.fixed_stroke_width,
+            },
+        )?;
+        self.recorder.replay_prepared(&prep, &mut backend)?;
+        Ok(backend.get_xml_root_element())
+    }
+
+    pub fn get_string(
+        &mut self,
+        page: &Page,
+        settings: &OutSettings,
+        render_box: Option<((f64, f64), (f64, f64))>,
+        xml_declaration: bool,
+    ) -> Result<String, PyErr> {
+        let xml = self.get_xml_root_element(page, settings, render_box)?.to_xml();
+        Ok(if xml_declaration { format!("{XML_DECLARATION}{xml}") } else { xml })
     }
 }

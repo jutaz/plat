@@ -233,6 +233,29 @@ fn shape_op(s: &ClippingShape, op: &[Value]) -> Value {
     }
 }
 
+/// Named-callable registry for `ClippingPortal.foreach_stage`; every visit is recorded as
+/// `[shape kind, transform | null, probe clip_point result | null]`.
+fn foreach_stage_op(p: &ClippingPortal, spec: &Value) -> Value {
+    let spec = spec.as_array().expect("callable");
+    let name = spec[0].as_str().expect("callable name");
+    let mut visits: Vec<Value> = Vec::new();
+    p.foreach_stage(|shape, tf| {
+        let probe = if name == "probe" { shape.clip_point(pt2(&spec[1])) } else { None };
+        visits.push(json!([
+            shape.kind_name(),
+            tf.map_or(Value::Null, |m| json!(m.as_array())),
+            probe.map_or(Value::Null, j2)
+        ]));
+        match name {
+            "all" => true,
+            "stop_at" => (visits.len() as i64) < spec[1].as_i64().expect("n"),
+            "probe" => probe.is_some(),
+            other => panic!("callable {other}"),
+        }
+    });
+    Value::Array(visits)
+}
+
 fn portal_op(p: &mut ClippingPortal, op: &[Value]) -> Value {
     match op[0].as_str().expect("op") {
         "push" => res((|| {
@@ -256,6 +279,7 @@ fn portal_op(p: &mut ClippingPortal, op: &[Value]) -> Value {
         }
         "clip_paths" => path_list(p.clip_paths(paths_of(&op[1]), num(&op[2]))),
         "clip_filled_paths" => path_list(p.clip_filled_paths(paths_of(&op[1]), num(&op[2]))),
+        "foreach_stage" => foreach_stage_op(p, &op[1]),
         "transform_matrix" => res(matrix44(&matrix(&op[1])).map(|m| json!(p.transform_matrix(&m)))),
         other => panic!("portal op {other}"),
     }

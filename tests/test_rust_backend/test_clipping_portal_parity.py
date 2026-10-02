@@ -13,8 +13,10 @@ object when it is completely inside), the Rust port models that identity.
 
 Paths enter as observable parts of the real `ezdxf.path.Path` (not ported).
 
-NOT covered: `ClippingStage`/`foreach_stage` with arbitrary callables (not
-data), `clip_paths` input aliasing of multi-path sub-path views (numpy views leak
+`foreach_stage` with callables is covered by test_tools_gaps_parity.py through a
+named-callable registry.
+
+NOT covered: `clip_paths` input aliasing of multi-path sub-path views (numpy views leak
 mutations into the parent path in the oracle; Rust returns owned copies).
 Documented oracle quirk: `clipping_portal.__all__` lists `MultiClip`, which does
 not exist, so `from ezdxf.tools.clipping_portal import *` raises AttributeError.

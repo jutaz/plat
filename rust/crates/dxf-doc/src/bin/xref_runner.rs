@@ -7,11 +7,14 @@
 use dxf_codec::tag::{DxfTag, TagValue};
 use dxf_codec::text::CompiledItem;
 use dxf_doc::drawing::Drawing;
-use dxf_doc::entitydb::{Id, Res};
+use dxf_doc::entitydb::{Id, MlineVertex, Obj, Res};
+use dxf_doc::image_doc;
 use dxf_doc::factories::{self, Args, Attribs};
 use dxf_doc::factories_more as fm;
 use dxf_doc::pyval::{PyErr, PyVal};
 use dxf_doc::tables::{DIMSTYLE, LTYPE, STYLE};
+
+const UCS: usize = 5;
 use dxf_doc::xref::{self, ConflictPolicy, Loader};
 use serde_json::{json, Value};
 use std::fs;
@@ -249,10 +252,182 @@ fn build(doc: &mut Drawing, ops: &[Value]) -> Res<()> {
                 let attribs = vec![("material_handle".to_string(), PyVal::Str(handle))];
                 doc.tables.add_layer(&pv(&s(a(0))), None, None, None, None, None, attribs)?;
             }
+            "image_def" => {
+                doc.add_image_def(&s(a(0)), a(1).clone(), None)?;
+            }
+            "image" => {
+                let def = doc.add_image_def(&s(a(0)), a(1).clone(), None)?;
+                let record = model(doc);
+                image_doc::add_image(doc, record, def, &json!([4, 5]), &json!([3.2, 1.8]), 30.0, &[])?;
+                image_doc::add_image(doc, record, def, &json!([10, 5]), &json!([6.4, 3.6]), 0.0, &[])?;
+            }
+            "raster_vars" => {
+                doc.set_raster_variables(a(0).clone(), a(1).clone(), &s(a(2)))?;
+            }
+            "wipeout" => {
+                let record = model(doc);
+                image_doc::add_wipeout(doc, record, &[json!([0, 0]), json!([2, 1]), json!([1, 1])], &[])?;
+            }
+            "wipeout_vars" => {
+                doc.set_wipeout_variables(a(0).as_i64().expect("frame"))?;
+            }
+            "underlay" | "underlay_def" => {
+                let mut counter = 1;
+                let def = doc.add_underlay_def(&s(a(0)), &s(a(1)), Some("1"), &mut counter)?;
+                if name == "underlay" {
+                    let record = model(doc);
+                    image_doc::add_underlay(doc, record, def, &json!([0, 0, 0]), &json!(1.0), 0.0, &[])?;
+                    image_doc::add_underlay(doc, record, def, &json!([10, 0, 0]), &json!(2.0), 0.0, &[])?;
+                }
+            }
+            "mline_entity" => {
+                let style = xref::collection_get(doc, xref::ACAD_MLINESTYLE, &s(a(0)))?.ok_or(PyErr::KeyError)?;
+                let handle = doc.tables.db.handle_of(style)?.expect("handle");
+                let record = model(doc);
+                let attribs = vec![
+                    ("style_name".to_string(), pv(&s(a(0)))),
+                    ("style_handle".to_string(), PyVal::Str(handle)),
+                    ("justification".to_string(), PyVal::Int(2)),
+                ];
+                let id = factories::new_entity(&mut doc.tables.db, record, "MLINE", &attribs)?;
+                let count = match &doc.tables.db.records[style].extra.obj {
+                    Some(Obj::MLine(elements)) => elements.len(),
+                    _ => 0,
+                };
+                doc.tables.db.records[id].extra.mline = (0..3)
+                    .map(|x| MlineVertex {
+                        location: [f64::from(x * 5), 0.0, 0.0],
+                        line_params: vec![vec![0.5, -0.5]; count],
+                        fill_params: vec![vec![]; count],
+                        ..MlineVertex::default()
+                    })
+                    .collect();
+            }
+            "dimension" => {
+                let record = model(doc);
+                let attribs = vec![("dimstyle".to_string(), pv(&s(a(0)))), ("geometry".to_string(), pv(&s(a(1)))), ("text_midpoint".to_string(), PyVal::List(vec![PyVal::Int(0), PyVal::Int(0), PyVal::Int(0)]))];
+                let id = factories::new_entity(&mut doc.tables.db, record, "DIMENSION", &attribs)?;
+                if let Some(name) = a(2).as_str() {
+                    let block = *doc.tables.get(dxf_doc::tables::BLOCK_RECORD, &pv(name))?.first().ok_or(PyErr::KeyError)?;
+                    let handle = doc.tables.db.handle_of(block)?.expect("handle");
+                    let tags = json!([["tag", 1000, "DSTYLE"], ["tag", 1002, "{"], ["tag", 1070, 342], ["tag", 1005, handle], ["tag", 1002, "}"]]);
+                    dxf_doc::docops::set_xdata(doc, id, "ACAD", &tags)?;
+                }
+            }
+            "mleader_entity" => {
+                use dxf_doc::mleader::{Attrib, BlockData, Context, MLeader, MTextData};
+                let handle_in = |doc: &Drawing, table: usize, name: &str| -> Res<String> {
+                    let id = *doc.tables.get(table, &pv(name))?.first().ok_or(PyErr::KeyError)?;
+                    Ok(doc.tables.db.handle_of(id)?.expect("handle"))
+                };
+                let style = xref::collection_get(doc, xref::ACAD_MLEADERSTYLE, &s(a(0)))?.ok_or(PyErr::KeyError)?;
+                let style_handle = doc.tables.db.handle_of(style)?.expect("handle");
+                let text_style = handle_in(doc, STYLE, &s(a(1)))?;
+                let linetype = handle_in(doc, LTYPE, "CONTINUOUS")?;
+                let block_handle = match a(2).as_str() {
+                    Some(name) => Some(handle_in(doc, dxf_doc::tables::BLOCK_RECORD, name)?),
+                    None => None,
+                };
+                let record = model(doc);
+                let attribs = vec![
+                    ("style_handle".to_string(), PyVal::Str(style_handle)),
+                    ("text_style_handle".to_string(), PyVal::Str(text_style.clone())),
+                    ("leader_linetype_handle".to_string(), PyVal::Str(linetype)),
+                ];
+                let id = factories::new_entity(&mut doc.tables.db, record, "MULTILEADER", &attribs)?;
+                let mut context = Context::default();
+                let mut arrow_heads = Vec::new();
+                if let Some(handle) = &block_handle {
+                    set(doc, id, "arrow_head_handle", json!(handle))?;
+                    arrow_heads.push((0, handle.clone()));
+                }
+                if a(3).as_str() == Some("mtext") {
+                    context.mtext = Some(MTextData { style_handle: text_style, default_content: "TEXT".to_string(), ..MTextData::default() });
+                } else {
+                    context.block = Some(BlockData { block_record_handle: block_handle.clone(), ..BlockData::default() });
+                    set(doc, id, "block_record_handle", json!(block_handle))?;
+                }
+                let attribs = vec![Attrib { handle: "FEFE".to_string(), index: 0, width: 1.0, text: "x".to_string() }];
+                doc.tables.db.records[id].extra.mleader = Some(Box::new(MLeader { context, arrow_heads, attribs }));
+            }
+            "layout" => {
+                doc.new_layout(&s(a(0)))?;
+            }
+            "psp_line" => {
+                let record = doc.layouts_get(&s(a(0)))?.block_record;
+                add_line_ends(doc, record, [1, 0])?;
+            }
+            "psp_setup" => {
+                let setup = dxf_doc::layout_api::PageSetup {
+                    size: (297.0, 210.0),
+                    margins: [0.0; 4],
+                    units: "mm".to_string(),
+                    offset: (0.0, 0.0),
+                    rotation: 0.0,
+                    rotation_value: json!(0),
+                    scale: dxf_doc::layout_api::PageScale::Standard(16),
+                    name: "ezdxf".to_string(),
+                    device: "DWG to PDF.pc3".to_string(),
+                };
+                doc.page_setup(&s(a(0)), &setup)?;
+            }
+            "psp_viewport" => {
+                let vp = dxf_doc::layer_ovr::add_viewport(doc, &s(a(0)), &[5.0, 5.0], [4.0, 3.0], &[0.0, 0.0], 10.0, 2)?;
+                // upstream `get_next_viewport_id` also counts the new viewport (default id 2)
+                let mut max = 2;
+                for other in doc.layout_viewports(&s(a(0)))? {
+                    if other != vp {
+                        max = max.max(doc.tables.db.alive(other)?.entity.ns.attr("id").map_err(dxf_doc::entitydb::ns_err)?.as_i64().unwrap_or(0));
+                    }
+                }
+                set(doc, vp, "id", json!(max + 1))?;
+            }
+            "ucs" => {
+                doc.tables.new_op(UCS, &pv(&s(a(0))), Vec::new())?;
+            }
+            "vp_link" => {
+                let layout = doc.layouts_get(&s(a(0)))?;
+                let vp = *doc.layout_viewports(&s(a(0)))?.last().expect("viewport");
+                let handle_of = |doc: &Drawing, id: Id| doc.tables.db.handle_of(id).map(|h| h.expect("handle"));
+                match s(a(1)).as_str() {
+                    "ucs" => {
+                        let entry = doc.tables.get(UCS, &pv(&s(a(2))))?[0];
+                        let handle = handle_of(doc, entry)?;
+                        set(doc, vp, "ucs_handle", json!(handle))?;
+                        set(doc, layout.object, "ucs_handle", json!(handle))?;
+                    }
+                    "visualstyle" => {
+                        dxf_doc::layer_ovr::standards::setup_visual_styles(doc)?;
+                        let dict = dxf_doc::drawing::required_dict_pub(&mut doc.tables.db, doc.rootdict, "ACAD_VISUALSTYLE")?;
+                        let style = doc.dict_getitem(dict, "Basic")?;
+                        let style = handle_of(doc, style)?;
+                        set(doc, vp, "visual_style_handle", json!(style))?;
+                    }
+                    "sun" => {
+                        let owner = handle_of(doc, doc.rootdict)?;
+                        let sun = dxf_doc::layer_ovr::objects_new_entity(doc, "SUN", &[("owner".to_string(), json!(owner))])?;
+                        let handle = handle_of(doc, sun)?;
+                        set(doc, vp, "sun_handle", json!(handle))?;
+                    }
+                    "frozen" => doc.tables.db.records[vp].extra.frozen = vec![s(a(2))],
+                    "clip" => {
+                        let line = add_line_ends(doc, layout.block_record, [2, 2])?;
+                        let handle = handle_of(doc, line)?;
+                        set(doc, vp, "clipping_boundary_handle", json!(handle))?;
+                    }
+                    other => panic!("unknown link {other}"),
+                }
+            }
             _ => panic!("unknown op {name}"),
         }
     }
     Ok(())
+}
+
+fn add_line_ends(doc: &mut Drawing, record: Id, end: [i64; 2]) -> Res<Id> {
+    let pos = vec![PyVal::List(vec![PyVal::Int(0), PyVal::Int(0)]), PyVal::List(vec![PyVal::Int(end[0]), PyVal::Int(end[1])])];
+    let version = doc.version.clone();
+    factories::add(&mut doc.tables.db, &version, record, "add_line", &Args { positional: pos, ..Args::default() }, &Vec::new())
 }
 
 fn add_line_model(doc: &mut Drawing) -> Res<Id> {
@@ -331,6 +506,11 @@ fn run_step(sdoc: &mut Drawing, tdoc: &mut Drawing, policy: ConflictPolicy, file
             }
             "load_block_layout_modelspace" => loader.load_block_layout(sdoc, Some(model(sdoc)))?,
             "load_block_layout_none" => loader.load_block_layout(sdoc, None)?,
+            "load_paperspace" => loader.load_paperspace_layout(sdoc, &s(&cmd[1]))?,
+            "load_paperspace_into" => {
+                let target = tdoc.layouts_get(&s(&cmd[2]))?.block_record;
+                loader.load_paperspace_layout_into(sdoc, tdoc, &s(&cmd[1]), target)?
+            }
             "load_layers" => loader.load_layers(sdoc, &names(&cmd[1])),
             "load_linetypes" => loader.load_linetypes(sdoc, &names(&cmd[1])),
             "load_text_styles" => loader.load_text_styles(sdoc, &names(&cmd[1])),

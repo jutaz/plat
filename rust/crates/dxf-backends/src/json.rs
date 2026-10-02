@@ -254,6 +254,13 @@ pub struct CustomJsonBackend {
 }
 
 impl CustomJsonBackend {
+    /// `draw_image`, `set_background`, `finalize`, `enter_entity`, `exit_entity`: no-ops upstream.
+    pub fn draw_image(&mut self) {}
+    pub fn set_background(&mut self, _color: &str) {}
+    pub fn finalize(&mut self) {}
+    pub fn enter_entity(&mut self) {}
+    pub fn exit_entity(&mut self) {}
+
     pub fn new(orient_paths: bool) -> Self {
         CustomJsonBackend { base: Base::new(), orient_paths }
     }
@@ -450,6 +457,13 @@ pub struct GeoJsonBackend {
 }
 
 impl GeoJsonBackend {
+    /// `draw_image`, `set_background`, `finalize`, `enter_entity`, `exit_entity`: no-ops upstream.
+    pub fn draw_image(&mut self) {}
+    pub fn set_background(&mut self, _color: &str) {}
+    pub fn finalize(&mut self) {}
+    pub fn enter_entity(&mut self) {}
+    pub fn exit_entity(&mut self) {}
+
     pub fn new(maker: PropertiesMaker, tf: Transform) -> Self {
         GeoJsonBackend { base: Base::new(), maker, tf }
     }

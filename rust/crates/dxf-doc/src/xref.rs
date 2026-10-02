@@ -1,20 +1,23 @@
 //! `ezdxf.xref` (Loader, registry, resource mapping, conflict policies) for
-//! the entity types the upstream tests exercise: LAYER, LTYPE, STYLE (incl.
-//! shape files), DIMSTYLE without arrow blocks, MATERIAL, MLINESTYLE,
-//! MLEADERSTYLE and the graphic entities TEXT and LINE.
+//! the entity types the upstream tests exercise: table entries, block layouts,
+//! paperspace layouts with viewports (UCS, VISUALSTYLE, SUN), MATERIAL,
+//! MLINESTYLE, MLEADERSTYLE, IMAGE / WIPEOUT / UNDERLAY (+ definitions and
+//! variables), MLINE, MULTILEADER, DIMENSION (geometry block copied) and the
+//! usual graphic entities.
 //!
-//! Not ported: block layouts / BLOCK_RECORD / UCS entries, paperspace
-//! layouts, user defined dimension arrow blocks, entities carrying an
-//! unresolved extension dictionary handles, VISUALSTYLE / LAYOUT / GROUP objects,
-//! classes, raster / wipeout variables, and sub-entity entities (INSERT,
-//! POLYLINE, ...). Those cases return `Unsupported` instead of guessing.
+//! Not ported (return `Unsupported` instead of guessing): MTEXT with R2000
+//! linked columns (ACAD_MTEXT_COLUMN_INFO XDATA; the MTEXT model in
+//! `entities.rs` rejects it on load), entities carrying an extension
+//! dictionary, GROUP objects, classes, and a DIMENSION whose geometry
+//! content would be transformed (own `insert` or non-WCS extrusion).
 
-use crate::drawing::{required_dict_pub, Drawing};
+use crate::drawing::{required_dict_pub, Drawing, Layout};
 use crate::entities;
 use crate::entitydb::{ns_err, EntityDb, Id, Kind, Obj, Record, Res};
 use crate::layout_core;
 use crate::objects::{dict_add, dict_entries, new_object};
 use crate::pyval::{PyErr, PyVal};
+use crate::xref_more::{copy_settings, create_image_reactor, is_underlay, Mapper, DEFINITIONS, MORE_GRAPHICS};
 use crate::tables::{BLOCK_RECORD, DIMSTYLE, LAYER, LTYPE, STYLE};
 use dxf_codec::tag::TagValue;
 use dxf_codec::text::CompiledItem;
@@ -39,6 +42,8 @@ const MLEADER_STYLE_HANDLE_ATTRIBS: [&str; 4] =
 
 pub const ACAD_MATERIAL: &str = "ACAD_MATERIAL";
 pub const ACAD_MLINESTYLE: &str = "ACAD_MLINESTYLE";
+const MLEADER_HANDLE_ATTRIBS: [&str; 5] =
+    ["style_handle", "leader_linetype_handle", "arrow_head_handle", "text_style_handle", "block_record_handle"];
 pub const ACAD_MLEADERSTYLE: &str = "ACAD_MLEADERSTYLE";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,7 +66,18 @@ enum Command {
     Resources(Vec<Id>),
     Entities(Vec<Id>, Id),
     Block(Id),
+    /// Source LAYOUT object, source block record, source content.
+    Paperspace(Id, Id, Vec<Id>),
 }
+
+const UCS: usize = 5;
+const PAPER_SPACE: &str = "*Paper_Space";
+const LAYOUT_DICT: &str = "ACAD_LAYOUT";
+const VISUALSTYLE_DICT: &str = "ACAD_VISUALSTYLE";
+const VIEWPORT_REGISTERED_HANDLES: [&str; 6] =
+    ["ucs_handle", "base_ucs_handle", "visual_style_handle", "background_handle", "shade_plot_handle", "sun_handle"];
+const VIEWPORT_MAPPED_HANDLES: [&str; 5] =
+    ["clipping_boundary_handle", "ucs_handle", "base_ucs_handle", "visual_style_handle", "sun_handle"];
 
 fn layout_error() -> PyErr {
     PyErr::Named("LayoutError")
@@ -116,6 +132,22 @@ fn is_hard_owned(entity: &dxf_entity::entity::Entity) -> bool {
         Ok(Value::Number(n)) => n.as_i64().is_some_and(|n| n != 0),
         _ => false,
     }
+}
+
+/// Group code 1005 handles of the `DSTYLE` override list in the ACAD XDATA.
+fn dstyle_handles(tags: &[CompiledItem]) -> Vec<String> {
+    let is_dstyle = |item: &CompiledItem| matches!(item, CompiledItem::Tag(t) if t.code == 1000 && matches!(&t.value, TagValue::Str(s) if s == "DSTYLE"));
+    let Some(start) = tags.iter().position(is_dstyle) else { return Vec::new() };
+    tags[start + 1..]
+        .iter()
+        .filter_map(|item| match item {
+            CompiledItem::Tag(t) if t.code == XDATA_HANDLE_CODE => match &t.value {
+                TagValue::Str(s) => Some(s.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
 }
 
 fn upper(name: &str) -> String {
@@ -320,8 +352,69 @@ impl Registry {
         if layout_core::is_graphic_entity(db, id) {
             let text_like = TEXT_LIKE.contains(&dxftype.as_str());
             let dim_styled = DIM_STYLED.contains(&dxftype.as_str());
-            if !(text_like || dim_styled || dxftype == "HATCH" || dxftype == "INSERT" || PLAIN_GRAPHICS.contains(&dxftype.as_str())) {
+            let more = MORE_GRAPHICS.contains(&dxftype.as_str()) || dxftype == "VIEWPORT";
+            let mleader = matches!(dxftype.as_str(), "MULTILEADER" | "MLEADER");
+            let dimension = dxftype == "DIMENSION";
+            if !(text_like || dim_styled || more || mleader || dimension || dxftype == "HATCH" || dxftype == "INSERT" || PLAIN_GRAPHICS.contains(&dxftype.as_str())) {
                 return unsupported();
+            }
+            match dxftype.as_str() {
+                "DIMENSION" => {
+                    self.add_table_entry(sdoc, DIMSTYLE, &attr_str(db, id, "dimstyle")?)?;
+                    let geometry = attr_str(db, id, "geometry")?;
+                    if sdoc.tables.has(BLOCK_RECORD, &PyVal::Str(geometry.clone()))? {
+                        self.add_block_name(sdoc, &geometry)?;
+                    }
+                    let handles: Vec<String> = record
+                        .entity
+                        .xdata
+                        .iter()
+                        .filter(|(appid, _)| upper(appid) == "ACAD")
+                        .flat_map(|(_, tags)| dstyle_handles(tags))
+                        .collect();
+                    if sdoc.version == "AC1009" && !handles.is_empty() {
+                        return unsupported();
+                    }
+                    for handle in handles {
+                        self.add_handle(sdoc, Some(handle))?;
+                    }
+                }
+                "MULTILEADER" | "MLEADER" => {
+                    for key in MLEADER_HANDLE_ATTRIBS {
+                        self.add_handle(sdoc, opt_str(db, id, key)?)?;
+                    }
+                    if let Some(m) = &record.extra.mleader {
+                        for (_, handle) in &m.arrow_heads {
+                            self.add_handle(sdoc, Some(handle.clone()))?;
+                        }
+                        if let Some(mtext) = &m.context.mtext {
+                            self.add_handle(sdoc, Some(mtext.style_handle.clone()))?;
+                        }
+                        if let Some(block) = &m.context.block {
+                            self.add_handle(sdoc, block.block_record_handle.clone())?;
+                        }
+                    }
+                }
+                "IMAGE" => {
+                    let def = opt_str(db, id, "image_def_handle")?;
+                    if def.as_deref().and_then(|h| db.get(h)).is_some_and(|d| db.records[d].entity.dxftype == "IMAGEDEF") {
+                        self.add_handle(sdoc, def)?;
+                    }
+                }
+                "MLINE" => self.add_handle(sdoc, opt_str(db, id, "style_handle")?)?,
+                "VIEWPORT" => {
+                    // the clipping boundary is a graphic entity and must not be registered here
+                    for key in VIEWPORT_REGISTERED_HANDLES {
+                        self.add_handle(sdoc, opt_str(db, id, key)?)?;
+                    }
+                }
+                t if is_underlay(t) => {
+                    let def = opt_str(db, id, "underlay_def_handle")?;
+                    if def.as_deref().and_then(|h| db.get(h)).is_some_and(|d| DEFINITIONS.contains(&db.records[d].entity.dxftype.as_str())) {
+                        self.add_handle(sdoc, def)?;
+                    }
+                }
+                _ => {}
             }
             if dim_styled {
                 self.add_table_entry(sdoc, DIMSTYLE, &attr_str(db, id, "dimstyle")?)?;
@@ -374,7 +467,14 @@ impl Registry {
                 }
                 Ok(())
             }
-            "STYLE" | "MATERIAL" | "XRECORD" => Ok(()),
+            "STYLE" | "MATERIAL" | "XRECORD" | "UCS" | "VISUALSTYLE" | "SUN" => Ok(()),
+            "LAYOUT" => {
+                for key in ["shade_plot_handle", "ucs_handle", "base_ucs_handle"] {
+                    self.add_handle(sdoc, opt_str(db, id, key)?)?;
+                }
+                Ok(())
+            }
+            t if DEFINITIONS.contains(&t) => Ok(()),
             "DIMSTYLE" => {
                 if let Some(name) = opt_str(db, id, "dimtxsty")?.filter(|n| !n.is_empty()) {
                     self.add_table_entry(sdoc, STYLE, &name)?;
@@ -504,6 +604,12 @@ impl Transfer {
             for (handle, id) in entries {
                 let clone = copy_into(&sdoc.tables.db, &mut tdoc.tables.db, *id)?;
                 self.handle_mapping.insert(handle.clone(), handle_str(&tdoc.tables.db, clone)?);
+                if tdoc.tables.db.records[clone].entity.dxftype == "IMAGE" {
+                    create_image_reactor(tdoc, clone)?;
+                }
+                if tdoc.tables.db.records[clone].entity.dxftype == "DIMENSION" {
+                    Self::bind_virtual_geometry(sdoc, tdoc, *id, clone)?;
+                }
                 if tdoc.tables.db.records[clone].kind == Kind::Object {
                     self.copied_objects.push((handle.clone(), clone));
                 } else {
@@ -513,6 +619,35 @@ impl Transfer {
             self.copied_blocks.push((key.clone(), copies));
         }
         Ok(())
+    }
+
+    /// `Dimension.copy_data` + `post_bind_hook`: the copy gets its own anonymous
+    /// geometry block holding copies of the source block content.
+    fn bind_virtual_geometry(sdoc: &Drawing, tdoc: &mut Drawing, src: Id, clone: Id) -> Res<()> {
+        let sdb = &sdoc.tables.db;
+        let geometry = opt_str(sdb, src, "geometry")?.unwrap_or_else(|| "*".to_string());
+        let Some(block) = sdoc.blocks.get(&sdoc.tables, &pystr(&geometry))? else { return Ok(()) };
+        let content = layout_core::entities(sdb, block);
+        if content.is_empty() {
+            return Ok(());
+        }
+        let ns = &sdb.records[src].entity.ns;
+        let extrusion_is_z = matches!(ns.get("extrusion", Value::Null).map_err(ns_err)?, Value::Null)
+            || ns.get("extrusion", Value::Null).map_err(ns_err)? == json!([0.0, 0.0, 1.0]);
+        if ns.hasattr("insert") || !extrusion_is_z {
+            // the virtual content would be transformed into the WCS
+            return unsupported();
+        }
+        let mut copies = Vec::new();
+        for entity in content {
+            copies.push(copy_unbound(sdb, &mut tdoc.tables.db, entity)?);
+        }
+        let record = tdoc.blocks.new_anonymous_block(&mut tdoc.tables, "D", &PyVal::List(vec![PyVal::Int(0), PyVal::Int(0)]))?;
+        for copy in copies {
+            layout_core::add_entity(&mut tdoc.tables.db, record, copy)?;
+        }
+        let name = attr_str(&tdoc.tables.db, record, "name")?;
+        tdoc.tables.db.set_ns(clone, "geometry", json!(name))
     }
 
     fn replace_handle_mapping(&mut self, old: String, new: String) {
@@ -574,6 +709,8 @@ impl Transfer {
                     }
                 }
                 "BLOCK_RECORD" => self.add_block_record_entry(tdoc, clone)?,
+                // name mapping is not supported for UCS table entries
+                "UCS" => self.add_table_entry(tdoc, UCS, clone)?,
                 _ => return unsupported(),
             }
         }
@@ -745,10 +882,60 @@ impl Transfer {
                 "MLINESTYLE" => self.add_collection_entry(tdoc, ACAD_MLINESTYLE, entry, &[STANDARD])?,
                 "MLEADERSTYLE" => self.add_collection_entry(tdoc, ACAD_MLEADERSTYLE, entry, &[STANDARD])?,
                 "XRECORD" | "DICTIONARYVAR" | "DICTIONARY" | "ACDBPLACEHOLDER" => {}
+                t if DEFINITIONS.contains(&t) => {}
+                "SUN" => {}
+                "VISUALSTYLE" => self.add_visualstyle_entry(tdoc, entry)?,
+                "LAYOUT" => self.create_empty_paperspace_layout(tdoc, entry)?,
                 _ => return unsupported(),
             }
         }
         Ok(())
+    }
+
+    fn add_visualstyle_entry(&mut self, tdoc: &mut Drawing, style: Id) -> Res<()> {
+        let dict = required_dict_pub(&mut tdoc.tables.db, tdoc.rootdict, VISUALSTYLE_DICT)?;
+        let name = attr_str(&tdoc.tables.db, style, "description")?;
+        let existing = dict_entries(&mut tdoc.tables.db, dict)?.iter().find(|(k, _)| *k == name).map(|(_, h)| h.clone());
+        if let Some(existing) = existing.and_then(|h| tdoc.tables.db.get(&h)) {
+            return self.destroy_replaced(tdoc, style, existing);
+        }
+        dict_add(&mut tdoc.tables.db, dict, &name, style)?;
+        let owner = handle_str(&tdoc.tables.db, dict)?;
+        tdoc.tables.db.set_ns(style, "owner", json!(owner))
+    }
+
+    /// The layout content is not copied here; the new paperspace is empty.
+    fn create_empty_paperspace_layout(&mut self, tdoc: &mut Drawing, layout: Id) -> Res<()> {
+        let mut count = 0;
+        while tdoc.blocks.contains(&tdoc.tables, &pystr(&format!("{PAPER_SPACE}{count}")))? {
+            count += 1;
+        }
+        let origin = PyVal::Tuple(vec![PyVal::Int(0), PyVal::Int(0)]);
+        let record = tdoc.blocks.new_block(&mut tdoc.tables, &pystr(&format!("{PAPER_SPACE}{count}")), &origin, Vec::new())?;
+        let record_handle = handle_str(&tdoc.tables.db, record)?;
+        tdoc.tables.db.set_ns(layout, "block_record_handle", json!(record_handle))?;
+        let mut paperspace = tdoc.layout_of(layout)?;
+
+        let base = paperspace.name.clone();
+        let mut index = 1;
+        let mut name = base.clone();
+        while tdoc.layouts_contains(&name) {
+            index += 1;
+            name = format!("{base} ({index})");
+        }
+        let taborder = tdoc.layouts.len() as i64 + 1;
+        tdoc.tables.db.set_ns(layout, "taborder", json!(taborder))?;
+        let dict = required_dict_pub(&mut tdoc.tables.db, tdoc.rootdict, LAYOUT_DICT)?;
+        let owner = handle_str(&tdoc.tables.db, dict)?;
+        tdoc.tables.db.set_ns(layout, "name", json!(name))?;
+        tdoc.tables.db.set_ns(layout, "owner", json!(owner))?;
+        paperspace.name = name.clone();
+        let key = name.to_uppercase();
+        match tdoc.layouts.iter_mut().find(|(k, _)| *k == key) {
+            Some(slot) => *slot = (key, paperspace),
+            None => tdoc.layouts.push((key, paperspace)),
+        }
+        dict_add(&mut tdoc.tables.db, dict, &name, layout)
     }
 
     fn add_collection_entry(&mut self, tdoc: &mut Drawing, dict_name: &str, entry: Id, system: &[&str]) -> Res<()> {
@@ -890,7 +1077,70 @@ impl Transfer {
                 self.map_resources(sdoc, tdoc, s, c)?;
             }
         }
+        let mapper = Mapper { policy: self.policy, xref_prefix: &self.xref_prefix, handle_mapping: &self.handle_mapping };
         match dxftype.as_str() {
+            "VIEWPORT" => {
+                for key in VIEWPORT_MAPPED_HANDLES {
+                    self.map_existing_handle(sdoc, tdoc, src, clone, key)?;
+                }
+                if let Some(sun) = opt_str(&tdoc.tables.db, clone, "sun_handle")?.and_then(|h| tdoc.tables.db.get(&h)) {
+                    let owner = handle_str(&tdoc.tables.db, clone)?;
+                    tdoc.tables.db.set_ns(sun, "owner", json!(owner))?;
+                }
+                let frozen: Vec<String> =
+                    sdoc.tables.db.records[src].extra.frozen.iter().map(|n| lookup(&self.layer_mapping, n)).collect();
+                tdoc.tables.db.records[clone].extra.frozen = frozen;
+                for key in ["background_handle", "shade_plot_handle"] {
+                    self.map_existing_handle(sdoc, tdoc, src, clone, key)?;
+                }
+                let ns = &mut tdoc.tables.db.records[clone].entity.ns;
+                for num in 1..=4 {
+                    ns.discard(&format!("ref_vp_object_{num}"));
+                }
+            }
+            "LAYOUT" => {
+                for key in ["ucs_handle", "base_ucs_handle", "viewport_handle"] {
+                    self.map_existing_handle(sdoc, tdoc, src, clone, key)?;
+                }
+                let shade = opt_str(&sdoc.tables.db, src, "shade_plot_handle")?.filter(|h| !h.is_empty() && h != "0");
+                match shade {
+                    Some(handle) => {
+                        let new = self.get_handle(&handle);
+                        tdoc.tables.db.set_ns(clone, "shade_plot_handle", json!(new))?;
+                    }
+                    None => tdoc.tables.db.records[clone].entity.ns.discard("shade_plot_handle"),
+                }
+            }
+            "DIMENSION" => {
+                let style = lookup(&self.dim_style_mapping, &attr_str(&sdoc.tables.db, src, "dimstyle")?);
+                tdoc.tables.db.set_ns(clone, "dimstyle", json!(style))?;
+                let geometry = lookup(&self.block_name_mapping, &attr_str(&sdoc.tables.db, src, "geometry")?);
+                tdoc.tables.db.set_ns(clone, "geometry", json!(geometry))?;
+            }
+            "MULTILEADER" | "MLEADER" => {
+                for key in MLEADER_HANDLE_ATTRIBS {
+                    let handle = self.get_handle(&attr_str(&sdoc.tables.db, src, key)?);
+                    tdoc.tables.db.set_ns(clone, key, json!(handle))?;
+                }
+                if let Some(m) = tdoc.tables.db.records[clone].extra.mleader.as_mut() {
+                    for (_, handle) in m.arrow_heads.iter_mut() {
+                        *handle = self.get_handle(handle);
+                    }
+                    for attrib in m.attribs.iter_mut() {
+                        attrib.handle = self.get_handle(&attrib.handle);
+                    }
+                    if let Some(mtext) = m.context.mtext.as_mut() {
+                        mtext.style_handle = self.get_handle(&mtext.style_handle);
+                    }
+                    if let Some(block) = m.context.block.as_mut() {
+                        let old = block.block_record_handle.clone().unwrap_or_default();
+                        block.block_record_handle = Some(self.get_handle(&old));
+                    }
+                }
+            }
+            "IMAGE" => mapper.map_image(sdoc, tdoc, src, clone)?,
+            "MLINE" => mapper.map_mline(sdoc, tdoc, src, clone)?,
+            t if is_underlay(t) => mapper.map_underlay(sdoc, tdoc, src, clone)?,
             "BLOCK" | "INSERT" => {
                 let name = lookup(&self.block_name_mapping, &attr_str(&sdoc.tables.db, src, "name")?);
                 tdoc.tables.db.set_ns(clone, "name", json!(name))?;
@@ -1064,6 +1314,60 @@ impl Loader {
         Ok(())
     }
 
+    /// `Loader.load_entities(entities, target)`: `target` may be any layout, paperspace included.
+    pub fn load_entities(&mut self, _sdoc: &Drawing, tdoc: &Drawing, entities: Vec<Id>, target: Id) -> Res<()> {
+        if !tdoc.tables.db.records[target].entity.alive {
+            return Err(layout_error());
+        }
+        self.commands.push(Command::Entities(entities, target));
+        Ok(())
+    }
+
+    fn paperspace_of(doc: &Drawing, name: &str) -> Res<Layout> {
+        let layout = doc.layouts_get(name).map_err(|_| PyErr::Named("DXFValueError"))?;
+        if layout.name.to_uppercase() == MODEL {
+            return Err(PyErr::Named("DXFTypeError"));
+        }
+        Ok(layout)
+    }
+
+    /// `Loader.load_paperspace_layout`: loads the layout `name` of `sdoc` as a new layout.
+    pub fn load_paperspace_layout(&mut self, sdoc: &Drawing, name: &str) -> Res<()> {
+        let layout = Self::paperspace_of(sdoc, name)?;
+        let entities = layout_core::entities(&sdoc.tables.db, layout.block_record);
+        self.commands.push(Command::Paperspace(layout.object, layout.block_record, entities));
+        Ok(())
+    }
+
+    /// `Loader.load_paperspace_layout_into`: the content of `name` goes into `target`.
+    pub fn load_paperspace_layout_into(&mut self, sdoc: &Drawing, tdoc: &Drawing, name: &str, target: Id) -> Res<()> {
+        let layout = Self::paperspace_of(sdoc, name)?;
+        let entities = layout_core::entities(&sdoc.tables.db, layout.block_record);
+        self.load_entities(sdoc, tdoc, entities, target)
+    }
+
+    /// `_reorganize_paperspace_viewports` for a paperspace layout of `tdoc`.
+    fn reorganize_viewports(tdoc: &mut Drawing, record: Id) -> Res<()> {
+        let Some(name) = tdoc.layouts.iter().find(|(_, l)| l.block_record == record).map(|(_, l)| l.name.clone()) else {
+            return Ok(());
+        };
+        if name.to_uppercase() == MODEL {
+            return Ok(());
+        }
+        let main = match tdoc.main_viewport(&name)? {
+            Some(vp) => vp,
+            None => tdoc.add_new_main_viewport(&name)?,
+        };
+        for vp in tdoc.layout_viewports(&name)? {
+            let id = tdoc.tables.db.alive(vp)?.entity.ns.attr("id").map_err(ns_err)?.as_i64();
+            if id == Some(1) && vp != main {
+                layout_core::delete_entity(&mut tdoc.tables.db, record, vp)?;
+            }
+        }
+        let handle = handle_str(&tdoc.tables.db, main)?;
+        tdoc.layout_set(&name, "viewport_handle", json!(handle))
+    }
+
     fn load_table(&mut self, sdoc: &Drawing, idx: usize, names: &[String]) {
         let ids = names.iter().filter_map(|n| sdoc.tables.get(idx, &pystr(n)).ok().map(|ids| ids[0])).collect();
         self.commands.push(Command::Resources(ids));
@@ -1123,6 +1427,13 @@ impl Loader {
                     }
                 }
                 Command::Block(record) => registry.add_entity(sdoc, *record, NO_BLOCK)?,
+                Command::Paperspace(layout, record, ids) => {
+                    registry.add_entity(sdoc, *layout, NO_BLOCK)?;
+                    let key = handle_str(&sdoc.tables.db, *record)?;
+                    for &id in ids {
+                        registry.add_entity(sdoc, id, &key)?;
+                    }
+                }
             }
         }
         let prefix = if xref_prefix.is_empty() { xref_name(self.sdoc_filename.as_deref()) } else { xref_prefix.to_string() };
@@ -1150,16 +1461,27 @@ impl Loader {
         transfer.register_object_resources(tdoc)?;
         transfer.redirect_handle_mapping();
         transfer.map_all(sdoc, tdoc)?;
+        copy_settings(sdoc, tdoc)?;
         for command in &self.commands {
-            let Command::Entities(ids, layout) = command else { continue };
+            let (ids, layout) = match command {
+                Command::Entities(ids, layout) => (ids, *layout),
+                Command::Paperspace(layout, _, ids) => {
+                    let handle = handle_str(&sdoc.tables.db, *layout)?;
+                    let copy = tdoc.tables.db.get(&transfer.get_handle(&handle)).ok_or(PyErr::AssertionError)?;
+                    let name = attr_str(&tdoc.tables.db, copy, "name")?;
+                    (ids, tdoc.layouts_get(&name)?.block_record)
+                }
+                _ => continue,
+            };
             for &id in ids {
                 let owner = attr_str(&sdoc.tables.db, id, "owner")?;
                 let handle = handle_str(&sdoc.tables.db, id)?;
                 let Some(clone) = transfer.get_entity_copy(&owner, &handle) else { continue };
                 if layout_core::is_graphic_entity(&tdoc.tables.db, clone) {
-                    layout_core::add_entity(&mut tdoc.tables.db, *layout, clone)?;
+                    layout_core::add_entity(&mut tdoc.tables.db, layout, clone)?;
                 }
             }
+            Self::reorganize_viewports(tdoc, layout)?;
         }
         tdoc.tables.db.purge();
         Ok(())

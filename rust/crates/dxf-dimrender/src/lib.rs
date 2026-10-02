@@ -6,7 +6,9 @@
 //! the DXF attribute names of the oracle.
 
 pub mod base;
+pub mod setup;
 pub mod curved;
+pub mod doc_render;
 pub mod dim_diameter;
 pub mod dim_ordinate;
 pub mod dim_radius;

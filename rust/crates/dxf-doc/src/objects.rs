@@ -566,6 +566,7 @@ pub(crate) fn export_storage(db: &EntityDb, id: Id, version: &str, out: &mut Str
 pub fn export_object(db: &mut EntityDb, id: Id, version: &str, out: &mut String) -> Res<()> {
     match db.records[id].extra.obj {
         Some(Obj::Storage { .. }) => export_storage(db, id, version, out),
+        _ if crate::xref_more::is_local_object(&db.records[id].entity.dxftype) => crate::xref_more::export_local(db, id, version, out),
         _ => export_typed(db, id, version, out),
     }
 }

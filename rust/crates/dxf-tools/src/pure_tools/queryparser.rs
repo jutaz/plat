@@ -2,6 +2,7 @@
 //! the data-only parts of `ezdxf.query` (name matcher, entity matcher).
 
 use serde_json::{json, Map, Value};
+use super::pyre;
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -10,6 +11,8 @@ pub enum Err {
     Value,
     Type,
     Unsupported,
+    /// `re.error` from compiling a `?` / `!?` pattern.
+    Regex,
 }
 
 impl Err {
@@ -19,6 +22,7 @@ impl Err {
             Err::Value => "ValueError",
             Err::Type => "TypeError",
             Err::Unsupported => "Unsupported",
+            Err::Regex => "error",
         }
     }
 }
@@ -459,7 +463,10 @@ fn eval(t: &Tok, attribs: &Map<String, Value>, ic: bool) -> Result<bool, Err> {
                 Attr::V(v) => v,
             };
             if op.contains('?') {
-                return Err(Err::Unsupported);
+                let Val::Str(pattern) = v else { return Err(Err::Type) };
+                let Val::Str(text) = ev else { return Err(Err::Type) };
+                let re = pyre::Regex::new(&format!("{pattern}$"), ic).map_err(|_| Err::Regex)?;
+                return Ok(re.is_match(&text) == (op == "?"));
             }
             let (ev, qv) = if ic { (lower(ev), lower(v.clone())) } else { (ev, v.clone()) };
             compare(&ev, op, &qv)
@@ -489,8 +496,24 @@ fn eval(t: &Tok, attribs: &Map<String, Value>, ic: bool) -> Result<bool, Err> {
     }
 }
 
+/// Python compiles every regex relation when the matcher is built.
+fn precompile(t: &Tok, ic: bool) -> Result<(), Err> {
+    match t {
+        Tok::Op(_) => Ok(()),
+        Tok::Rel(_, op, v) if op.contains('?') => {
+            let Val::Str(pattern) = v else { return Err(Err::Type) };
+            pyre::Regex::new(&format!("{pattern}$"), ic).map(|_| ()).map_err(|_| Err::Regex)
+        }
+        Tok::Rel(..) => Ok(()),
+        Tok::Group(items) => items.iter().try_for_each(|i| precompile(i, ic)),
+    }
+}
+
 pub fn match_entities(query: &str, ents: &[Value]) -> Result<Vec<bool>, Err> {
     let p = parse(query)?;
+    if let Some(t) = &p.attrib {
+        precompile(t, p.opts == "i")?;
+    }
     let names = name_matcher(&p.entity.join(" "));
     let ic = p.opts == "i";
     let empty = Map::new();

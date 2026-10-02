@@ -759,6 +759,21 @@ fn run(c: &Value) -> Value {
         | "page_output_scale_factor" | "layout_matrix" | "layout_full" => layout_case(c, fn_),
         "script" => ga_script(&c["args"][0]),
         "optimizer" => optimizer_case(&c["args"][0]),
+        "bp_export" => docexport_case(&c["args"]),
+        "r12spline_render" => docexport_case_r12(&c["args"]),
+        "log_dump" => {
+            let e: Vec<(f64, f64, f64)> = c["args"][0]
+                .as_array()
+                .expect("entries")
+                .iter()
+                .map(|r| (num(&r[0]), num(&r[1]), num(&r[2])))
+                .collect();
+            json!(genetic::log_dump(&e))
+        }
+        "log_load" => match genetic::log_load(c["args"][0].as_str().expect("text")) {
+            Ok(v) => json!(v),
+            Err(e) => jerr(e),
+        },
         "bspline_point" => bspline_case(c),
         other => panic!("unknown fn {other}"),
     }
@@ -774,4 +789,85 @@ fn main() {
     let cases = doc.get("cases").and_then(Value::as_array).expect("cases");
     let results: Vec<Value> = cases.iter().map(|c| json!({"id": c["id"], "value": run(c)})).collect();
     fs::write(&args[2], serde_json::to_string_pretty(&json!({"results": results})).expect("serialize")).expect("write output");
+}
+
+fn layout_dump(doc: &dxf_doc::drawing::Drawing, record: usize) -> Value {
+    let db = &doc.tables.db;
+    let dump = |id: usize| -> Value {
+        let rec = db.alive(id).expect("alive");
+        let mut attribs = serde_json::Map::new();
+        for (k, v) in rec.entity.ns.ordered_items() {
+            if k != "handle" && k != "owner" {
+                attribs.insert(k, v);
+            }
+        }
+        json!({"type": rec.entity.dxftype, "attribs": attribs})
+    };
+    let items: Vec<Value> = dxf_doc::layout_core::entities(db, record)
+        .into_iter()
+        .map(|id| {
+            let mut v = dump(id);
+            let subs: Vec<Value> = db.records[id].extra.subs.iter().map(|s| dump(*s)).collect();
+            if !subs.is_empty() {
+                v["subs"] = json!(subs);
+            }
+            v
+        })
+        .collect();
+    json!(items)
+}
+
+fn docexport_case(a: &Value) -> Value {
+    use dxf_addons::docexport;
+    let a = a.as_array().expect("args");
+    let flat = a[0].as_bool().expect("flat");
+    let mut packer = Packer::new(flat);
+    for b in a[1].as_array().expect("bins") {
+        match bp_make_bin(flat, b.as_array().expect("bin")).and_then(|b| packer.append_bin(Rc::new(RefCell::new(b)))) {
+            Ok(()) => {}
+            Err(e) => return jerr(e),
+        }
+    }
+    for i in a[2].as_array().expect("items") {
+        let item = bp_make_item(flat, i.as_array().expect("item"));
+        if let Err(e) = packer.append_item(Rc::new(RefCell::new(item))) {
+            return jerr(e);
+        }
+    }
+    let mut rng = Rand::seed(0);
+    if let Err(e) = packer.pack(bp_pick(&a[3]), &mut rng) {
+        return jerr(e);
+    }
+    let off = a[4].as_array().expect("offset");
+    let mut doc = dxf_doc::drawing::Drawing::new(a[5].as_str().expect("version")).expect("new");
+    let run = (|| -> Result<Value, dxf_doc::PyErr> {
+        let msp = docexport::modelspace(&doc)?;
+        docexport::export_dxf(&mut doc, msp, &packer.bins, [num(&off[0]), num(&off[1]), num(&off[2])])?;
+        Ok(layout_dump(&doc, msp))
+    })();
+    run.unwrap_or_else(|e| json!({"error": e.to_string()}))
+}
+
+fn docexport_case_r12(a: &Value) -> Value {
+    use dxf_addons::docexport;
+    let a = a.as_array().expect("args");
+    let pts: Vec<Vec3> = a[0].as_array().expect("pts").iter().map(v3).collect();
+    let ucs = match a[4].as_array() {
+        Some(u) => match dxf_math::ucs::Ucs::new(v3(&u[0]), Some(v3(&u[1])), Some(v3(&u[2])), None) {
+            Ok(u) => Some(u),
+            Err(e) => return json!({"error": e.name()}),
+        },
+        None => None,
+    };
+    let mut attribs: dxf_doc::factories::Attribs = Vec::new();
+    if let Some(l) = a[5].as_str() {
+        attribs.push(("layer".to_string(), dxf_doc::PyVal::Str(l.to_string())));
+    }
+    let mut doc = dxf_doc::drawing::Drawing::new("R12").expect("new");
+    let run = (|| -> Result<Value, dxf_doc::PyErr> {
+        let msp = docexport::modelspace(&doc)?;
+        docexport::r12spline_render(&mut doc, msp, pts, a[1].as_i64().expect("deg"), a[2].as_bool().expect("closed"), a[3].as_i64().expect("seg"), ucs.as_ref(), &attribs)?;
+        Ok(layout_dump(&doc, msp))
+    })();
+    run.unwrap_or_else(|e| json!({"error": e.to_string()}))
 }

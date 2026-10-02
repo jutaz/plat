@@ -13,11 +13,13 @@ document, a summary and the audit verdict are compared.
 MTEXT, ATTDEF with embedded MTEXT, polyface, TOLERANCE, LEADER, associative
 HATCH, empty POLYLINE and layer materials live in test_xref_entities_parity.py.
 
-NOT ported (xref.rs returns `Unsupported`): MTEXT columns, DIMENSION (+ arrow
-blocks, geometry from `dim.render()`), IMAGE / UNDERLAY (no IMAGEDEF /
-PDFDEFINITION object defs), WIPEOUT, MLINE / MULTILEADER entities, paperspace
-layouts and viewports, XREF definition blocks, and the module functions
-`define`, `attach`, `embed`, `detach`, `write_block`.
+IMAGE, WIPEOUT, UNDERLAY, MLINE, MULTILEADER, DIMENSION (plain attribs plus an
+explicit geometry block; `dim.render()` needs dxf-dimrender) and paperspace
+layouts / viewports are covered by test_xref_more_parity.py; the module
+functions by test_xref_ops_parity.py.
+
+NOT ported: MTEXT with R2000 linked columns (the Rust MTEXT loader returns
+`Unsupported` for the ACAD_MTEXT_COLUMN_INFO XDATA).
 """
 
 from __future__ import annotations

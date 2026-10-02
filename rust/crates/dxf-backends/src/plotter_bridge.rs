@@ -3,7 +3,8 @@ use serde_json::{json, Value};
 
 use crate::hpgl2::bridge::{hex, to_hex};
 use crate::json_bridge::{f, lines, p2, path, paths, pts};
-use crate::plotter_backend::{
+use crate::svg_bridge::{layout_page, out_settings, record_op, render_box};
+use crate::plotter_backend::{PlotterBackend, 
     alpha_to_opacity, compile_hpgl2, make_pc, map_lineweight_to_stroke_width, page_in_mm, path_encoder,
     pe_encode, polyline_encoder, resolve_pen_color, Config, Policy, Props, RenderBackend, Rgb, Settings,
 };
@@ -67,8 +68,39 @@ fn script(spec: &Value, ops: &[Value]) -> Result<Value, PyErr> {
     Ok(Value::Array(out))
 }
 
+fn backend_script(spec: &Value, ops: &[Value]) -> Result<Value, PyErr> {
+    let mut b = PlotterBackend::default();
+    let page = layout_page(spec);
+    let settings = out_settings(spec);
+    let mut out = vec![];
+    for op in ops {
+        let a = op.as_array().unwrap();
+        if record_op(&mut b.recorder, a) {
+            continue;
+        }
+        let bytes = match a[0].as_str().unwrap() {
+            "bytes" => b.get_bytes(
+                &page,
+                &settings,
+                render_box(spec),
+                a[1].as_bool().unwrap(),
+                a[2].as_i64().unwrap(),
+                a[3].as_i64().unwrap(),
+            )?,
+            "compatible" => b.compatible(&page, &settings)?,
+            "low" => b.low_quality(&page, &settings)?,
+            "normal" => b.normal_quality(&page, &settings)?,
+            "high" => b.high_quality(&page, &settings)?,
+            other => panic!("unknown plotter backend op {other}"),
+        };
+        out.push(json!(to_hex(&bytes)));
+    }
+    Ok(Value::Array(out))
+}
+
 pub fn run(fname: &str, a: &[Value]) -> Option<Value> {
     Some(match fname {
+        "plt_backend" => resultj(backend_script(&a[0], &a[1..]), |v| v),
         "plt_script" => resultj(script(&a[0], &a[1..]), |v| v),
         "plt_pe_encode" => {
             resultj(pe_encode(f(&a[0]), a[1].as_i64().unwrap(), a[2].as_i64().unwrap()), |b| json!(to_hex(&b)))

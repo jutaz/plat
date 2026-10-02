@@ -6,8 +6,7 @@ Covered: `ConvexClippingPolygon2d`, `ClippingRect2d`,
 `ConcaveClippingPolygon2d` (line/polyline paths), `CohenSutherland`,
 `polygon_line_intersections_2d`, `has_collinear_edge`,
 `find_closest_vertices`, `make_inverted_clipping_polygon`.
-NOT covered: polygon-polygon paths (`clip_polygon` on concave inputs,
-`clip_arbitrary_polygons`, Greiner-Hormann 619) — needs the GH port.
+NOT covered here: see test_clipping_polygons_parity.py (polygon paths).
 Python is the oracle, exceptions by name.
 """
 

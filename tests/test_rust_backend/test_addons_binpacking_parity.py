@@ -4,7 +4,7 @@
 
 Packers are stateful, so cases are op-scripts (first error aborts the script).
 Scripts without an explicit ("seed", n) op run under random.seed(0) on both sides.
-`export_dxf` needs a layout and render.forms: not ported.
+`export_dxf` is covered in test_addons_more_parity.py.
 """
 
 from __future__ import annotations

@@ -6,8 +6,7 @@ Covers tokenizer (`hpgl2_commands`, `pe_encode/pe_decode`), `Page` (op-scripts),
 `Plotter`/`Interpreter` end-to-end on byte streams (recorded polylines and paths,
 pen/page/property state, errors, unimplemented commands), `arc_angles`,
 `sweeping_angle`, `placement_matrix`. Bytes cross as hex. Paths cross as
-{start, commands}. Not covered: Recorder/Player (need NumpyPath2d replay, no
-upstream test), viewer, api.to_dxf/to_svg (Drawing/pymupdf).
+{start, commands}. Recorder/Player is covered in test_backends_more_parity.py. Not covered: viewer, api.to_dxf/to_svg (Drawing/pymupdf).
 Python is the oracle, exceptions by type name.
 """
 

@@ -1778,3 +1778,225 @@ impl Measurement {
         Ok(out)
     }
 }
+
+/// Mirrors `required_fit_points`.
+pub fn required_fit_points(order: i64, tangents: bool) -> i64 {
+    let order = if tangents { order - 2 } else { order };
+    order.max(2)
+}
+
+/// Mirrors `required_control_points`.
+pub fn required_control_points(order: i64) -> i64 {
+    order.max(2)
+}
+
+fn py_isclose_rel(a: f64, b: f64) -> bool {
+    a == b || (a - b).abs() <= 1e-9 * a.abs().max(b.abs())
+}
+
+impl BSpline {
+    /// Mirrors `BSpline.points`.
+    pub fn points(&self, t: &[f64]) -> Result<Vec<Vec3>, GeoError> {
+        t.iter().map(|t| self.point(*t)).collect()
+    }
+
+    /// Mirrors `BSpline.derivatives`.
+    pub fn derivatives(&self, t: &[f64], n: i64) -> Result<Vec<Vec<Vec3>>, GeoError> {
+        t.iter().map(|t| self.derivative(*t, n)).collect()
+    }
+
+    /// Mirrors `BSpline.bezier_decomposition` (NURBS Book A5.6).
+    pub fn bezier_decomposition(&self) -> Result<Vec<Vec<Vec3>>, GeoError> {
+        if self.is_rational() || !self.is_clamped() {
+            return Err(GeoError::Type);
+        }
+        let n = self.count() - 1;
+        let p = self.degree();
+        let knots = self.knot_list();
+        let cps = &self.cps;
+        let mut alphas = vec![0.0; knots.len()];
+        let m = n + p + 1;
+        let mut a = p;
+        let mut b = p + 1;
+        let mut bezier: Vec<Vec3> = cps[..((p + 1) as usize).min(cps.len())].to_vec();
+        let mut out = vec![];
+        let at = |len: usize, i: i64| -> Result<usize, GeoError> {
+            let j = if i < 0 { i + len as i64 } else { i };
+            if j < 0 || j >= len as i64 {
+                Err(GeoError::Index)
+            } else {
+                Ok(j as usize)
+            }
+        };
+        let ku = |i: i64| -> Result<f64, GeoError> { Ok(knots[at(knots.len(), i)?]) };
+
+        while b < m {
+            let mut next = vec![Vec3::new(); (p + 1) as usize];
+            let i = b;
+            while b < m && py_isclose_rel(ku(b + 1)?, ku(b)?) {
+                b += 1;
+            }
+            let mult = b - i + 1;
+            if mult < p {
+                let numer = ku(b)? - ku(a)?;
+                let mut j = p;
+                while j > mult {
+                    let d = ku(a + j)? - ku(a)?;
+                    if d == 0.0 {
+                        return Err(GeoError::ZeroDivision);
+                    }
+                    let ai = at(alphas.len(), j - mult - 1)?;
+                    alphas[ai] = numer / d;
+                    j -= 1;
+                }
+                let r = p - mult;
+                for j in 1..=r {
+                    let save = r - j;
+                    let s = mult + j;
+                    let mut k = p;
+                    while k >= s {
+                        let alpha = alphas[at(alphas.len(), k - s)?];
+                        let (ik, ik1) = (at(bezier.len(), k)?, at(bezier.len(), k - 1)?);
+                        bezier[ik] = bezier[ik].mul(alpha).add(bezier[ik1].mul(1.0 - alpha));
+                        k -= 1;
+                    }
+                    if b < m {
+                        let ns = at(next.len(), save)?;
+                        next[ns] = bezier[at(bezier.len(), p)?];
+                    }
+                }
+            }
+            out.push(bezier.clone());
+            if b < m {
+                for i in (p - mult)..=p {
+                    let ni = at(next.len(), i)?;
+                    next[ni] = cps[at(cps.len(), b - p + i)?];
+                }
+                a = b;
+                b += 1;
+                bezier = next;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Mirrors `BSpline.approximation_params`.
+    pub fn approximation_params(&self, level: i64) -> Result<Vec<f64>, GeoError> {
+        let mut params = crate::parametrize::create_t_vector(&self.cps, "chord")?;
+        if params.is_empty() {
+            return Ok(params);
+        }
+        let max_t = self.max_t()?;
+        if max_t != 1.0 {
+            params = params.iter().map(|p| p * max_t).collect();
+        }
+        for _ in 0..(level - 1).max(0) {
+            params = subdivide_params(&params)?;
+        }
+        Ok(params)
+    }
+
+    /// Mirrors `BSpline.cubic_bezier_approximation`.
+    pub fn cubic_bezier_approximation(
+        &self,
+        level: i64,
+        segments: Option<i64>,
+    ) -> Result<Vec<crate::bezier::Bezier>, GeoError> {
+        let points = match segments {
+            None => self.points(&self.approximation_params(level)?)?,
+            Some(n) => self.approximate(n)?,
+        };
+        crate::parametrize::cubic_bezier_curves(&points)
+    }
+
+    /// Mirrors `BSpline.ellipse_approximation`.
+    pub fn ellipse_approximation(
+        ellipse: &crate::ellipse::EllipseGeom,
+        num: i64,
+    ) -> Result<BSpline, GeoError> {
+        let pts = ellipse.vertices(&ellipse.params(num)?)?;
+        crate::interpolate::global(&pts, 2, None, "chord")
+    }
+
+    /// Mirrors `BSpline.arc_approximation`.
+    pub fn arc_approximation(
+        arc: &crate::constructions::Arc,
+        num: i64,
+    ) -> Result<BSpline, GeoError> {
+        let pts: Vec<Vec3> = arc
+            .vertices(&arc.angles(num)?)
+            .into_iter()
+            .map(|(x, y)| Vec3::from_xyz(x, y, 0.0))
+            .collect();
+        crate::interpolate::global(&pts, 2, None, "chord")
+    }
+}
+
+/// Mirrors `fit_points_to_cad_cv`.
+pub fn fit_points_to_cad_cv(
+    points: &[Vec3],
+    tangents: Option<&[Vec3]>,
+) -> Result<BSpline, GeoError> {
+    if points.len() < 2 {
+        return Err(GeoError::Value);
+    }
+    let Some(t) = tangents else {
+        let (cps, knots) = crate::interpolate::cad_fit_points(points)?;
+        return BSpline::new(cps, 4, Some(knots), None);
+    };
+    let (m1, m2) = crate::parametrize::estimate_end_tangent_magnitude(points, "chord")?;
+    let (first, last) = (t.first().ok_or(GeoError::Index)?, t.last().ok_or(GeoError::Index)?);
+    let norm = |v: &Vec3, length: f64| -> Result<Vec3, GeoError> {
+        let mag = v.magnitude();
+        if mag == 0.0 {
+            return Err(GeoError::ZeroDivision);
+        }
+        Ok(v.normalize(length))
+    };
+    let (s, e) = (norm(first, m1)?, norm(last, m2)?);
+    crate::interpolate::global(points, 3, Some(vec![s, e]), "chord")
+}
+
+/// Mirrors `bezier_to_bspline` (quadratic curves are elevated to cubic).
+pub fn bezier_to_bspline(curves: &[crate::bezier::Bezier]) -> Result<BSpline, GeoError> {
+    let mut all: Vec<Vec<Vec3>> = Vec::with_capacity(curves.len());
+    for c in curves {
+        let pts = c.control_points();
+        if pts.len() >= 4 {
+            all.push(pts);
+            continue;
+        }
+        if pts.len() != 3 {
+            return Err(GeoError::Value);
+        }
+        let (start, control, end) = (pts[0], pts[1], pts[2]);
+        all.push(vec![
+            start,
+            start.add(control.sub(start).mul(2.0).div(3.0)),
+            end.add(control.sub(end).mul(2.0).div(3.0)),
+            end,
+        ]);
+    }
+    if all.is_empty() {
+        return Err(GeoError::Value);
+    }
+    let mut cps = all[0].clone();
+    for c in &all[1..] {
+        cps.extend_from_slice(&c[1..]);
+    }
+    let mut knots = vec![0.0; 4];
+    let n = all.len();
+    for k in 1..n {
+        knots.extend([k as f64; 3]);
+    }
+    knots.extend([n as f64; 4]);
+    BSpline::new(cps, 4, Some(knots), None)
+}
+
+/// Mirrors `fit_points_to_cubic_bezier`.
+pub fn fit_points_to_cubic_bezier(points: &[Vec3]) -> Result<BSpline, GeoError> {
+    if points.len() < 2 {
+        return Err(GeoError::Value);
+    }
+    bezier_to_bspline(&crate::parametrize::cubic_bezier_curves(points)?)
+}

@@ -319,16 +319,21 @@ pub fn has_collinear_edge(polygon: &[P2], start: P2, end: P2) -> bool {
 /// Mirrors `ConcaveClippingPolygon2d` (bbox-gated).
 #[derive(Debug, Clone)]
 pub struct ConcaveClip {
-    poly: Vec<P2>,
-    abs_tol: f64,
+    pub(crate) poly: Vec<P2>,
+    pub(crate) abs_tol: f64,
+    pub(crate) bbox_override: Option<(P2, P2)>,
 }
 
 impl ConcaveClip {
     pub fn new(vertices: Vec<P2>, abs_tol: f64) -> Result<ConcaveClip, GeoError> {
-        Ok(ConcaveClip { poly: normalize_clip(vertices, abs_tol)?, abs_tol })
+        Ok(ConcaveClip { poly: normalize_clip(vertices, abs_tol)?, abs_tol, bbox_override: None })
     }
 
-    fn bbox_of(points: &[P2]) -> (P2, P2) {
+    pub(crate) fn bb(&self) -> (P2, P2) {
+        self.bbox_override.unwrap_or_else(|| Self::bbox_of(&self.poly))
+    }
+
+    pub(crate) fn bbox_of(points: &[P2]) -> (P2, P2) {
         let (mut lo, mut hi) = ((f64::INFINITY, f64::INFINITY), (f64::NEG_INFINITY, f64::NEG_INFINITY));
         for p in points {
             lo = (lo.0.min(p.0), lo.1.min(p.1));
@@ -337,7 +342,7 @@ impl ConcaveClip {
         (lo, hi)
     }
 
-    fn bbox_has_data(b: &(P2, P2)) -> bool {
+    pub(crate) fn bbox_has_data(b: &(P2, P2)) -> bool {
         b.0.0.is_finite()
     }
 
@@ -349,13 +354,13 @@ impl ConcaveClip {
         !(a.0.0 > b.1.0 || a.1.0 < b.0.0 || a.0.1 > b.1.1 || a.1.1 < b.0.1)
     }
 
-    fn bbox_intersects(a: &(P2, P2), b: &(P2, P2)) -> bool {
+    pub(crate) fn bbox_intersects(a: &(P2, P2), b: &(P2, P2)) -> bool {
         !(a.0.0 >= b.1.0 || a.1.0 <= b.0.0 || a.0.1 >= b.1.1 || a.1.1 <= b.0.1)
     }
 
     /// Mirrors `is_inside` (bbox gate + point-in-polygon).
     pub fn is_inside(&self, point: P2) -> bool {
-        let bb = Self::bbox_of(&self.poly);
+        let bb = self.bb();
         if !Self::bbox_inside(&bb, point) {
             return false;
         }
@@ -364,7 +369,7 @@ impl ConcaveClip {
 
     /// Mirrors `clip_line`.
     pub fn clip_line(&self, start: P2, end: P2) -> Vec<(P2, P2)> {
-        let bb = Self::bbox_of(&self.poly);
+        let bb = self.bb();
         if !Self::bbox_overlap(&bb, &Self::bbox_of(&[start, end])) {
             return vec![];
         }
@@ -598,7 +603,7 @@ impl GhPoly {
             Some(f) => {
                 let mut pts: Vec<P2> = arena.iter_from(f).iter().map(|id| arena.nodes[*id].vtx).collect();
                 // Oracle closes the ring when ends are not close.
-                if !pts.is_empty() && !close(pts[0], *pts.last().unwrap(), 1e-9) {
+                if !pts.is_empty() && !(crate::ocs::py_isclose(pts[0].0, pts.last().unwrap().0, 1e-12) && crate::ocs::py_isclose(pts[0].1, pts.last().unwrap().1, 1e-12)) {
                     let first = pts[0];
                     pts.push(first);
                 }
@@ -614,7 +619,7 @@ fn gh_is_inside(vertex: P2, poly: &GhPoly, arena: &GhArena, abs_tol: f64) -> boo
 
 /// Greiner-Hormann boolean op over two polygons.
 /// `s_entry`/`c_entry` select union/intersection/difference like the oracle.
-fn gh_clip(p1: &[P2], p2: &[P2], s_entry: bool, c_entry: bool, abs_tol: f64) -> Vec<Vec<P2>> {
+pub(crate) fn gh_clip(p1: &[P2], p2: &[P2], s_entry: bool, c_entry: bool, abs_tol: f64) -> Vec<Vec<P2>> {
     let mut arena = GhArena { nodes: vec![] };
     let mut subj = GhPoly { first: None, max_x: 1e6 };
     let mut clip = GhPoly { first: None, max_x: 1e6 };

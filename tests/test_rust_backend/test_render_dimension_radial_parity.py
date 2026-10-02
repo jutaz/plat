@@ -11,9 +11,9 @@ exception names.
 
 Not covered: LARGE_RADIAL_DIMENSION has no renderer in the oracle
 (`DimensionRenderer.large_radial` raises NotImplementedError; test_244 only
-covers load/export in dxf-entity); explode()/virtual_entities of rendered
-dimensions (test_715_issue_747) is entity/layout machinery, see
-test_explode_*_parity.
+covers load/export in dxf-entity). explode()/virtual_entities of rendered
+dimensions (test_715_issue_747) is covered by
+`test_render_dimension_doc_parity.py`.
 """
 
 from __future__ import annotations

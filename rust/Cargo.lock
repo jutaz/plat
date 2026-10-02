@@ -68,8 +68,11 @@ name = "dxf-addons"
 version = "0.1.0"
 dependencies = [
  "dxf-codec",
+ "dxf-doc",
+ "dxf-entity",
  "dxf-math",
  "dxf-render",
+ "dxf-tools",
  "serde",
  "serde_json",
 ]
@@ -134,6 +137,7 @@ dependencies = [
 name = "dxf-backends"
 version = "0.1.0"
 dependencies = [
+ "dxf-addons",
  "dxf-codec",
  "dxf-math",
  "dxf-path",
@@ -156,6 +160,9 @@ dependencies = [
 name = "dxf-dimrender"
 version = "0.1.0"
 dependencies = [
+ "dxf-codec",
+ "dxf-doc",
+ "dxf-entity",
  "dxf-math",
  "dxf-tools",
  "serde",
@@ -170,6 +177,8 @@ dependencies = [
  "dxf-codec",
  "dxf-entity",
  "dxf-math",
+ "dxf-path",
+ "dxf-render",
  "dxf-tools",
  "serde",
  "serde_json",

@@ -157,15 +157,8 @@ pub fn find_xref(xref_filename: &str, search_paths: &[PathBuf]) -> PathBuf {
 
 /// `LoadEntities(entities, target)` for entities owned by `record`.
 fn load_entities(loader: &mut Loader, sdoc: &mut Drawing, tdoc: &Drawing, record: Id, entities: &[Id], target: Id) -> Res<()> {
-    let layout_index = sdoc.layouts.iter().position(|(_, l)| l.block_record == record);
-    let hidden = layout_index.map(|i| sdoc.layouts.remove(i));
-    let saved = std::mem::replace(&mut sdoc.tables.db.records[record].extra.space, entities.to_vec());
-    let result = loader.load_block_layout_into(sdoc, tdoc, record, target);
-    sdoc.tables.db.records[record].extra.space = saved;
-    if let (Some(i), Some(layout)) = (layout_index, hidden) {
-        sdoc.layouts.insert(i, layout);
-    }
-    result
+    let _ = record;
+    loader.load_entities(sdoc, tdoc, entities.to_vec(), target)
 }
 
 fn set_base_point(doc: &mut Drawing, block: Id, origin: &Value) -> Res<()> {

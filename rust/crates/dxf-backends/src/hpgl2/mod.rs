@@ -4,4 +4,5 @@ pub mod interpreter;
 pub mod page;
 pub mod plotter;
 pub mod properties;
+pub mod recorder;
 pub mod tokenizer;

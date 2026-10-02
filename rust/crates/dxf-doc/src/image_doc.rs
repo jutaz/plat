@@ -47,7 +47,7 @@ fn schemas() -> &'static HashMap<String, Schema> {
 }
 
 /// A flat OBJECTS entry of a type missing from `object_defs.json`.
-fn new_local(doc: &mut Drawing, dxftype: &str, attribs: &[(&str, Value)]) -> Res<Id> {
+pub(crate) fn new_local(doc: &mut Drawing, dxftype: &str, attribs: &[(&str, Value)]) -> Res<Id> {
     let schema = schemas().get(dxftype).ok_or(PyErr::Unsupported)?;
     let mut ns = Namespace::new(schema.clone());
     for (key, value) in attribs {
@@ -461,7 +461,7 @@ pub fn add_underlay(doc: &mut Drawing, layout: Id, def: Id, insert: &Value, scal
 }
 
 impl Drawing {
-    fn required_dict_local(&mut self, name: &str) -> Res<Id> {
+    pub(crate) fn required_dict_local(&mut self, name: &str) -> Res<Id> {
         let root = self.rootdict;
         let db = &mut self.tables.db;
         if let Some(id) = dict_get(db, root, name)? {

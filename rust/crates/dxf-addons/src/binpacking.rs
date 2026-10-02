@@ -1,4 +1,4 @@
-//! Port of `addons/binpacking.py` (without the DXF exporter and `__str__`).
+//! Port of `addons/binpacking.py` (DXF exporter lives in `docexport.rs`; no `__str__`).
 //!
 //! Items and bins are shared mutable objects in the oracle (a packed item is
 //! visited again for every further bin and mutated there), so they are

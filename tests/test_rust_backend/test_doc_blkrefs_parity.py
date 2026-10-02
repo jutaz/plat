@@ -5,8 +5,9 @@
 Each case is an op-script replayed on a fresh `ezdxf.new(version)` (oracle) and
 on the Rust `Drawing::new`. Every step yields `{ok: value}` or `{error: Name}`.
 
-Not ported: test_count_references_for_anonymous_dimension_block (needs
-`add_linear_dim(...).render()`, dimension rendering is not available in Rust).
+test_count_references_for_anonymous_dimension_block (needs
+`add_linear_dim(...).render()`) is covered by
+`test_render_dimension_doc_parity.py` (case `anonymous_dim_block_refs`).
 """
 
 from __future__ import annotations

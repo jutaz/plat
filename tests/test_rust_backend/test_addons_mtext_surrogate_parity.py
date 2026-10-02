@@ -6,9 +6,9 @@ Each case builds a surrogate, runs a sequence of ops (render / subscript get /
 set / `in`) and compares the TEXT entity attributes created by `render()` in a
 real R12 layout against the attribute sets computed by Rust.
 
-Not ported (oracle evidence only): `ezdxf.addons.mtxpl.MTextExplode` is not
-covered by test_800 and depends on font metrics + the text layout engine
-(`tools.text_layout`, `fonts`) plus live document styles; `__getitem__` of
+Not ported yet: `ezdxf.addons.mtxpl.MTextExplode` (portable with monospace
+fonts, but needs a reusable `tools.text_layout` port that does not exist in
+Rust; the one in dxf-lldxf is a private log-only script port). `__getitem__` of
 method names (`render`) returns a bound method which has no JSON form.
 """
 

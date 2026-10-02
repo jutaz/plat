@@ -2,12 +2,13 @@
 //! `VirtualLayout` entity space on top of the entity database. Entities are
 //! addressed by id; a virtual entity is a record that was never bound.
 //!
-//! The `?` / `!?` regular expression relations are not supported (no regex
-//! engine in the dependency tree): they fail with `Unsupported`.
+//! The `?` / `!?` relations and `EntityQuery.match` run on the Python `re`
+//! subset engine of `dxf_tools::pure_tools::pyre`.
 
 use crate::entitydb::{ns_err, EntityDb, Id, Res};
 use crate::layout_core;
 use crate::pyval::{PyErr, PyVal};
+use dxf_tools::pure_tools::pyre;
 use dxf_tools::pure_tools::queryparser::{self, Err as QueryErr};
 use serde_json::{Map, Value};
 
@@ -75,6 +76,7 @@ fn query_err(e: QueryErr) -> PyErr {
         QueryErr::Value => PyErr::ValueError,
         QueryErr::Type => PyErr::TypeError,
         QueryErr::Unsupported => PyErr::Unsupported,
+        QueryErr::Regex => PyErr::Named("error"),
     }
 }
 
@@ -100,6 +102,8 @@ pub fn build(db: &EntityDb, entities: &[Id], query: &str) -> Res<Vec<Id>> {
         return Ok(entities.to_vec());
     }
     let parsed = queryparser::parse(query).map_err(query_err)?;
+    // Python compiles regex relations when the matcher is built
+    queryparser::match_entities(query, &[]).map_err(query_err)?;
     let names = queryparser::name_matcher(&parsed.entity.join(" "));
     let mut out = Vec::new();
     for &id in entities {
@@ -199,6 +203,30 @@ fn compare(entity: &Value, op: Cmp, value: &Value) -> Res<bool> {
         Cmp::Ne => Ok(true),
         _ => Err(PyErr::TypeError),
     }
+}
+
+/// `EntityQuery.match(pattern)`: `re.match(pattern + "$")` on the selected
+/// string attribute, `TypeError` for non-string values.
+pub fn match_pattern(db: &EntityDb, query: &Query, pattern: &str) -> Res<Query> {
+    let mut source = pattern.to_string();
+    if !source.ends_with('$') {
+        source.push('$');
+    }
+    let re = pyre::Regex::new(&source, query.ignore_case).map_err(|_| PyErr::Named("error"))?;
+    let attribute = query.selected.clone();
+    let mut out = Query::plain(Vec::new());
+    out.selected = attribute.clone();
+    if attribute.is_empty() {
+        return Ok(out);
+    }
+    for &id in &query.entities {
+        let Ok(value) = db.alive(id)?.entity.ns.get_default(&attribute) else { continue };
+        let Value::String(text) = value else { return Err(PyErr::TypeError) };
+        if re.is_match(&text) {
+            out.entities.push(id);
+        }
+    }
+    Ok(out)
 }
 
 /// `EntityQuery._select_by_operator`.

@@ -250,6 +250,8 @@ pub struct Extra {
     pub xdict: Option<Id>,
     /// DICTIONARY copy: the not yet bound copies of the hard owned entries.
     pub children: Vec<(String, Id)>,
+    /// ACDBDICTIONARYWDFLT: `DictionaryWithDefault._default`.
+    pub dict_default: Option<Id>,
 }
 
 #[derive(Debug, Clone, Default)]

@@ -301,3 +301,28 @@ Only these have evidence today:
   strings/ints cannot hold them (README "Known divergences").
 - `matplotlib`/`PySide` path tools (`708c`, `708d`) depend on GUI/plotting
   libraries that have no Rust counterpart in the port.
+
+## Non-portable gaps (evidence)
+
+Executable evidence: `tests/test_rust_backend/test_nonportable_evidence.py`
+(AST scan of the upstream tests and ezdxf sources, existence of every listed
+function). "Depends" was measured by poisoning the dependency (`TTFont` /
+`ezdxf.math.linalg.np` replaced by a raising stub) and running the upstream
+file: exactly the listed functions fail, all others pass and are ported.
+
+| Upstream file | Dependency | Test functions that need it | Rest of the file |
+|---|---|---|---|
+| `test_515a_fonts_truetype.py` | `fontTools.ttLib.TTFont` | `test_get_font_measurement`, `test_get_font_measurement_for_shx_fonts`, `TestTrueTypeFont.*` (5) | font tables / `FontFace` / `FontMeasurements` / `MonospaceFont` pass without it |
+| `test_523_text_size.py` (TTF part) | `fontTools` (`OpenSans-Regular.ttf` via `make_font`) | `test_support_for_text_size`, `test_mtext_size_for_height_0`, `..._of_a_single_char`, `..._of_a_string`, `test_estimate_mtext_extents`, `test_mtext_size_of_2_lines[x2]` | `text_size` with `MonospaceFont` (ported) |
+| `test_708c_matplotlib_path_tools.py` | `matplotlib.path.Path` (`importorskip`, whole file) | all 6 `TestNumpyPath2dToMatplotlibPath.*` | `test_orient_paths` is pure `npshapes.orient_paths` (see `test_backends_json_parity`) |
+| `test_708d_qpainter_path_tools.py` | `PySide6` QPainterPath (`importorskip`, whole file) | all 6 `TestNumpyPath2dToQPainterPath.*` | none |
+| `test_539_npshapes.py` | none | none: the file has no QPainter/matplotlib test (claim "qpainter part" is false); portable, covered by `test_npshapes_parity` | all |
+| `test_604_linalg.py` | `numpy.ndarray` storage of `linalg.Matrix` / `NumpySolver` | 24 tests using `Matrix` (getter/setter/row/col/freeze/transpose/add/sub/diag/identity, matrix solvers, tridiagonal) | `test_gauss_vector_solver`, `test_LU_decomposition_solve_vector`, `test_determinant` pass without numpy; legacy solvers ported by `test_linalg_parity` |
+| `test_815_dxf_browser.py` | `PySide6` (`importorskip`, whole file) | `TestDXFTagsModel.*` (3), `test_setup_dxf_structure_model` (Qt models) | data model, tag compiler, history, search index ported by `test_addons_browser_parity` |
+| `test_803_entities_to_code.py` | `black` | none: upstream tests never call `black()` / `black_code_str()`; only `Code.black_code_str` itself is unported | all ported |
+| `test_818_meshex.py`, `test_820_openscad.py` | `zipfile` / `subprocess` + external OpenSCAD | none: upstream tests never call `export_ifcZIP`, `*_readfile`, `openscad.run/is_installed` | all ported (`test_addons_meshex_openscad_parity`) |
+
+Regex relations (`?`, `!?`, test_308/309) are no longer a gap: Python `re` is
+reimplemented as `dxf_tools::pure_tools::pyre` (backtracking engine, `re.match`
+semantics, `$` appended like ezdxf does) and compared with `re` on ~700 generated
+pattern/text sets in `test_query_regex_parity`. `\d` is ASCII-only in Rust.

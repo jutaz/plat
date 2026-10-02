@@ -7,7 +7,8 @@ Python `random` seeded via ["seed", n]; seeded runs must match the oracle
 exactly (MT19937 from dxf-math). The first error aborts the script and
 crosses as {"error": <ExcName>}. Whole optimizer runs (seeded) are compared
 through generation/fitness/log/hall-of-fame/final candidates.
-Not ported: Log.dump/load (files), `time.perf_counter` runtime/feedback options.
+Log.dump/load is covered in test_addons_more_parity.py (text form).
+Not ported: `time.perf_counter` runtime/feedback options.
 """
 
 from __future__ import annotations

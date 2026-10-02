@@ -18,6 +18,13 @@ pub fn dispatch(fn_: &str, a: &[Value]) -> Option<Value> {
             Ok(v) => json!(v),
             Err(e) => json!({"error": e.name()}),
         },
+        "re_match" => {
+            let ic = a[2].as_bool().unwrap_or(false);
+            match crate::pure_tools::pyre::Regex::new(a[0].as_str().unwrap(), ic) {
+                Ok(re) => json!(strings(&a[1]).iter().map(|t| re.is_match(t)).collect::<Vec<_>>()),
+                Err(_) => json!({"error": "error"}),
+            }
+        }
         "r12" => {
             let mut tr = r12::R12NameTranslator::default();
             let out: Vec<String> = strings(&a[0]).iter().map(|n| tr.translate(n)).collect();

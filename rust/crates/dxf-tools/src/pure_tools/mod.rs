@@ -2,3 +2,4 @@
 pub mod queryparser;
 pub mod r12;
 pub mod reorder;
+pub mod pyre;

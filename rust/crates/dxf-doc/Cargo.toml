@@ -11,4 +11,6 @@ dxf-acis = { path = "../dxf-acis" }
 dxf-codec = { path = "../dxf-codec" }
 dxf-entity = { path = "../dxf-entity" }
 dxf-math = { path = "../dxf-math" }
+dxf-path = { path = "../dxf-path" }
+dxf-render = { path = "../dxf-render" }
 dxf-tools = { path = "../dxf-tools" }

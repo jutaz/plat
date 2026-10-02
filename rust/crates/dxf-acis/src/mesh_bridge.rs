@@ -205,10 +205,40 @@ fn cache_case(spec: &Value) -> R<Value> {
     Ok(json!(out))
 }
 
+/// `AcisCache.hits` / `misses` after replaying `get_bodies` calls (empty data counts as neither).
+fn cache_counters(spec: &Value) -> R<Value> {
+    let mut m = Model::default();
+    let mut entries: Vec<Key> = vec![];
+    let (mut hits, mut misses) = (0, 0);
+    for item in spec["steps"].as_array().unwrap() {
+        let empty = match item["t"].as_str().unwrap() {
+            "list" | "tuple" => item["v"].as_array().unwrap().is_empty(),
+            _ => item["v"].as_str().unwrap().is_empty(),
+        };
+        if empty {
+            continue;
+        }
+        let (key, kind) = typed(item);
+        if entries.contains(&key) {
+            hits += 1;
+            continue;
+        }
+        misses += 1;
+        if kind == Some("sab") {
+            entities::load_sab(&mut m, &unhex(item["v"].as_str().unwrap()), "")?;
+        } else {
+            entities::load_sat(&mut m, &lines_of(&item["v"]), "")?;
+        }
+        entries.push(key);
+    }
+    Ok(json!([hits, misses]))
+}
+
 pub fn run(fn_: &str, a: &[Value]) -> Option<Value> {
     let r = match fn_ {
         "mesh_case" => mesh_case(&a[0]),
         "cache_case" => cache_case(&a[0]),
+        "cache_counters" => cache_counters(&a[0]),
         _ => return None,
     };
     Some(match r {

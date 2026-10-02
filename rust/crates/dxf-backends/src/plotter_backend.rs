@@ -1,9 +1,10 @@
 //! Port of the replay side of `ezdxf.addons.drawing.hpgl2`: `_RenderBackend`,
-//! `PenTable` and the module level encoders. `PlotterBackend` (Recorder/Player,
-//! layout, placement matrix, cropping) is not ported.
+//! `PenTable`, the module level encoders and `PlotterBackend` (see `recorder`).
 use std::collections::HashMap;
 
 use dxf_shapes::npshapes::{Path2d, PathCmd, P2};
+use dxf_addons::layout::Page;
+use crate::recorder::{OutSettings, RecProps, Recorder};
 
 use crate::pynum::{fmt_g, py_repr, py_round_n, PyErr};
 
@@ -573,5 +574,85 @@ impl RenderBackend {
         self.add_polyline_encoded(points, p)?;
         self.data.push(b"PM2;FP;".to_vec());
         Ok(())
+    }
+}
+
+impl crate::recorder::Sink for RenderBackend {
+    fn set_background(&mut self, _color: &str) {}
+    fn draw_point(&mut self, pos: P2, p: &RecProps) -> Result<(), PyErr> {
+        RenderBackend::draw_point(self, pos, &rec_props(p))
+    }
+    fn draw_line(&mut self, a: P2, b: P2, p: &RecProps) -> Result<(), PyErr> {
+        RenderBackend::draw_line(self, a, b, &rec_props(p))
+    }
+    fn draw_solid_lines(&mut self, lines: &[(P2, P2)], p: &RecProps) -> Result<(), PyErr> {
+        RenderBackend::draw_solid_lines(self, lines, &rec_props(p))
+    }
+    fn draw_path(&mut self, path: &Path2d, p: &RecProps) -> Result<(), PyErr> {
+        RenderBackend::draw_path(self, path, &rec_props(p))
+    }
+    fn draw_filled_paths(&mut self, paths: &[Path2d], p: &RecProps) -> Result<(), PyErr> {
+        RenderBackend::draw_filled_paths(self, paths, &rec_props(p))
+    }
+    fn draw_filled_polygon(&mut self, points: &[P2], p: &RecProps) -> Result<(), PyErr> {
+        RenderBackend::draw_filled_polygon(self, points, &rec_props(p))
+    }
+    fn draw_image(&mut self, _p: &RecProps) {}
+}
+
+fn rec_props(p: &RecProps) -> Props {
+    Props { color: p.color.clone(), lineweight: p.lineweight, pen: p.pen }
+}
+
+/// `PlotterBackend`: a `Recorder` that renders HPGL/2 through `RenderBackend`.
+#[derive(Default)]
+pub struct PlotterBackend {
+    pub recorder: Recorder,
+}
+
+impl PlotterBackend {
+    pub fn get_bytes(
+        &mut self,
+        page: &Page,
+        settings: &OutSettings,
+        render_box: Option<((f64, f64), (f64, f64))>,
+        curves: bool,
+        decimal_places: i64,
+        base: i64,
+    ) -> Result<Vec<u8>, PyErr> {
+        let prep = match self.recorder.prepare(page, settings, render_box, false, false, true, 0.1 * MM_TO_PLU)? {
+            Some(p) => p,
+            None => return Ok(vec![]),
+        };
+        let s = &prep.settings;
+        let mut backend = RenderBackend::new(
+            (prep.page.width_in_mm(), prep.page.height_in_mm()),
+            Settings {
+                max_stroke_width: s.max_stroke_width,
+                min_stroke_width: s.min_stroke_width,
+                fixed_stroke_width: s.fixed_stroke_width,
+            },
+            curves,
+            decimal_places,
+            base,
+        )?;
+        self.recorder.replay_prepared(&prep, &mut backend)?;
+        Ok(backend.get_bytes())
+    }
+
+    pub fn compatible(&mut self, page: &Page, settings: &OutSettings) -> Result<Vec<u8>, PyErr> {
+        self.get_bytes(page, settings, None, false, 0, 32)
+    }
+
+    pub fn low_quality(&mut self, page: &Page, settings: &OutSettings) -> Result<Vec<u8>, PyErr> {
+        self.get_bytes(page, settings, None, true, 0, 64)
+    }
+
+    pub fn normal_quality(&mut self, page: &Page, settings: &OutSettings) -> Result<Vec<u8>, PyErr> {
+        self.get_bytes(page, settings, None, true, 1, 64)
+    }
+
+    pub fn high_quality(&mut self, page: &Page, settings: &OutSettings) -> Result<Vec<u8>, PyErr> {
+        self.get_bytes(page, settings, None, true, 2, 64)
     }
 }

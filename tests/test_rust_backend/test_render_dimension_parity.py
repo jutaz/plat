@@ -13,9 +13,10 @@ compared bit-for-bit.
 Also covered: curved dimensions (test_712: angular 2L/3P/CRA, arc length) via
 `dim_curved`, including UCS, R12/R2000, tolerances/limits and error names.
 
-Not covered here (no oracle evidence of non-portability, simply not ported
-yet): radius/diameter/ordinate and explode() (test_715/747, which needs a
-full Drawing/virtual_entities path); `apply_dimpost` only supports plain
+Radius/diameter/ordinate rendering lives in `test_render_dimension_radial_parity.py`;
+the Drawing level path (factory methods, `render()`, `virtual_entities()`,
+`explode()`, DSTYLE override commit, test_715/747) lives in
+`test_render_dimension_doc_parity.py`. `apply_dimpost` only supports plain
 `{}`/`{{`/`}}` format syntax (no `{0}`/`{name}` fields).
 """
 

@@ -8,6 +8,7 @@ use dxf_doc::entitydb::{Id, Res};
 use dxf_doc::factories::{self, Attribs};
 use dxf_doc::hatch::{Gradient, PatternLine, SplineArgs};
 use dxf_doc::hatch_doc::{self, PatternFill};
+use dxf_doc::hatch_geom;
 use dxf_doc::pyval::{PyErr, PyVal};
 use dxf_doc::tables::BLOCK_RECORD;
 use dxf_doc::world::entity_view;
@@ -256,6 +257,20 @@ fn run_step(st: &mut State, step: &Value) -> Res<Value> {
         "remove_association" => {
             let id = target(st, step)?;
             hatch_doc::remove_association(&mut st.doc, id)?;
+        }
+        "triangulate" => {
+            let id = target(st, step)?;
+            let sagitta = opt(step, "sagitta").map_or(0.01, f);
+            let min_segments = opt(step, "min_segments").map_or(16, |v| v.as_i64().expect("min_segments"));
+            let triangles = hatch_geom::triangulate(&mut st.doc, id, sagitta, min_segments)?;
+            return Ok(json!(triangles.iter().map(|t| t.iter().map(|v| json!([v.x, v.y, v.z])).collect::<Vec<_>>()).collect::<Vec<_>>()));
+        }
+        "pattern_lines" => {
+            let id = target(st, step)?;
+            let lines = hatch_geom::render_pattern_lines(&mut st.doc, id)?;
+            let mut z: Vec<f64> = lines.iter().flat_map(|(a, b)| [a.z, b.z]).collect();
+            z.dedup();
+            return Ok(json!({"count": lines.len(), "z": if opt(step, "z").map_or(true, |v| v.as_bool().expect("z")) { json!(z) } else { Value::Null }}));
         }
         "boundary_state" => return Ok(hatch_doc::boundary_state(opt(step, "flags").map(|v| v.as_i64().expect("flags")))),
         _ => return Err(PyErr::Unsupported),

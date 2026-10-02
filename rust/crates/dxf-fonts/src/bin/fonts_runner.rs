@@ -249,6 +249,127 @@ fn mono_op(f: &ft::MonospaceFont, op: &[Value]) -> Result<Value, E> {
     }
 }
 
+fn face_json(f: &ft::FontFace) -> Value {
+    json!([f.filename, f.family, f.style, f.weight, f.width])
+}
+
+fn opt_face(f: Option<ft::FontFace>) -> Value {
+    f.map_or(Value::Null, |f| face_json(&f))
+}
+
+fn cached_op(f: &ft::CachedFont, op: &[Value]) -> Result<Value, E> {
+    let s = |i: usize| op[i].as_str().unwrap();
+    let n = |i: usize| op[i].as_f64().unwrap();
+    match op[0].as_str().expect("op") {
+        "space" => Ok(lff::fl(f.space_width())),
+        "measure" => Ok(meas_json(&f.measurements)),
+        "width" => f.text_width(s(1)).map(lff::fl),
+        "width_ex" => f.text_width_ex(s(1), n(2), n(3)).map(lff::fl),
+        "path" => f.text_path(s(1)).map(|p| path_json(&p)),
+        "path_ex" => f.text_path_ex(s(1), n(2), n(3)).map(|p| path_json(&p)),
+        "glyph_paths" => f.text_glyph_paths(s(1), n(2), n(3)).map(|v| Value::Array(v.iter().map(path_json).collect())),
+        other => panic!("unknown font op {other}"),
+    }
+}
+
+fn font_case(fm: &mut ft::FontManager, op: &[Value]) -> Result<Value, E> {
+    let font = fm.make_font(op[1].as_str().unwrap(), op[2].as_f64().unwrap(), op[3].as_f64().unwrap())?;
+    let subs = op[4].as_array().unwrap();
+    match &font {
+        ft::Font::TrueType(_) => Ok(json!([font.class_name(), font.name()])),
+        ft::Font::Mono(m) => Ok(json!([
+            font.class_name(),
+            font.name(),
+            lff::fl(m.space_width()),
+            meas_json(&m.measurements),
+            subs.iter().map(|o| res(mono_op(m, o.as_array().unwrap()))).collect::<Vec<_>>()
+        ])),
+        ft::Font::Cached(c) => Ok(json!([
+            font.class_name(),
+            font.name(),
+            lff::fl(c.space_width()),
+            meas_json(&c.measurements),
+            subs.iter().map(|o| res(cached_op(c, o.as_array().unwrap()))).collect::<Vec<_>>()
+        ])),
+    }
+}
+
+fn manager_op(fm: &mut ft::FontManager, op: &[Value]) -> Result<Value, E> {
+    let s = |i: usize| op[i].as_str().unwrap();
+    let opt_bool = |v: &Value| v.as_bool();
+    match op[0].as_str().expect("op") {
+        "loads" => fm.loads(s(1)).map(|_| Value::Null),
+        "clear" => {
+            fm.clear();
+            Ok(Value::Null)
+        }
+        "scan" => fm.scan_all(&strs(&op[1]).iter().map(String::as_str).collect::<Vec<_>>()).map(|_| Value::Null),
+        "syn" => {
+            fm.add_synonyms(&ft::FONT_SYNONYMS, op[1].as_bool().unwrap());
+            Ok(Value::Null)
+        }
+        "has" => Ok(json!(fm.has_font(s(1)))),
+        "len" => Ok(json!(fm.len())),
+        "face" => fm.get_font_face(s(1)).map(|f| face_json(&f)),
+        "fonts_face" => fm.fonts_get_font_face(s(1), op[2].as_bool().unwrap()).map(|f| face_json(&f)),
+        "resolve_face" => fm.resolve_font_face(s(1), s(2)).map(|f| face_json(&f)),
+        "best" => Ok(opt_face(fm.find_best_match(
+            s(1),
+            s(2),
+            op[3].as_i64().unwrap(),
+            op[4].as_i64().unwrap(),
+            opt_bool(&op[5]),
+        ))),
+        "find_name" => fm.find_font_name(&face_of(&op[1])).map(|n| json!(n)),
+        "fallbacks" => Ok(json!([fm.fallback_font_name(), fm.fallback_shapefile(), fm.fallback_lff()])),
+        "map_lff" => Ok(json!(fm.map_shx_to_lff(s(1)))),
+        "resolve" => Ok(json!(fm.resolve_shx_font_name(s(1), s(2)))),
+        "font" => font_case(fm, op),
+        "shape_cache" => {
+            let c = fm.get_shapefile_glyph_cache(s(1))?;
+            let mut c = c.borrow_mut();
+            Ok(Value::Array(op[2].as_array().unwrap().iter().map(|o| res(cache_op(&mut c, o.as_array().unwrap()))).collect()))
+        }
+        "lff_cache" => {
+            let c = fm.get_lff_glyph_cache(s(1))?;
+            let mut c = c.borrow_mut();
+            Ok(Value::Array(op[2].as_array().unwrap().iter().map(|o| res(lff_cache_op(&mut c, o.as_array().unwrap()))).collect()))
+        }
+        other => panic!("unknown manager op {other}"),
+    }
+}
+
+fn manager_case(a: &[Value]) -> Value {
+    let mut fm = ft::FontManager::new();
+    Value::Array(a[0].as_array().unwrap().iter().map(|op| res(manager_op(&mut fm, op.as_array().unwrap()))).collect())
+}
+
+fn entity_face_case(a: &[Value]) -> Value {
+    let styles: Vec<ft::StyleData> = a[0]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| {
+            let v = v.as_array().unwrap();
+            ft::StyleData {
+                name: v[0].as_str().unwrap().into(),
+                font: v[1].as_str().unwrap().into(),
+                family: v[2].as_str().unwrap().into(),
+                italic: v[3].as_bool().unwrap(),
+                bold: v[4].as_bool().unwrap(),
+            }
+        })
+        .collect();
+    let mut fm = ft::FontManager::new();
+    let setup = a[4].as_array().unwrap();
+    for op in setup {
+        let _ = manager_op(&mut fm, op.as_array().unwrap());
+    }
+    let with_doc = a[1].as_bool().unwrap();
+    res(ft::get_entity_font_face(&mut fm, if with_doc { Some(&styles) } else { None }, if a[2] == "line" { "" } else { a[3].as_str().unwrap() })
+        .map(|f| face_json(&f)))
+}
+
 fn run(c: &Value) -> Value {
     let fn_ = c["fn"].as_str().expect("fn");
     let a = c["args"].as_array().expect("args");
@@ -299,6 +420,8 @@ fn run(c: &Value) -> Value {
             ),
             Err(e) => err(e),
         },
+        "manager" => manager_case(a),
+        "entity_face" => entity_face_case(a),
         "tables" => json!([
             pairs(ft::shx_fonts()),
             pairs(ft::LFF_FONTS.to_vec()),

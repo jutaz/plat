@@ -8,10 +8,9 @@ line, solid_lines, path, filled_paths, polygon, background, stroke_width, xml
 script too (get_class, len, child, xml; mirrors TestStyles). Also the module
 level `make_view_box`, `scale_page_to_view_box`, `alpha_to_opacity`,
 `map_lineweight_to_stroke_width` and the `make_*_str` helpers.
-Not covered: `SVGBackend.get_xml_root_element/get_string` (Recorder/Player,
-placement matrix, cropping; the upstream empty page / viewBox asserts are
-reproduced through `SVGRenderBackend`), `draw_image`, custom properties makers,
-NaN/inf (cannot cross JSON).
+`SVGBackend` (Recorder/Player, placement matrix, cropping, `draw_image`) is covered
+in test_backends_more_parity.py. Not covered: custom properties makers, NaN/inf
+(cannot cross JSON).
 """
 
 from __future__ import annotations

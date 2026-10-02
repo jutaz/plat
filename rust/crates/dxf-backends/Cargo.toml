@@ -10,3 +10,4 @@ dxf-codec = { path = "../dxf-codec" }
 dxf-math = { path = "../dxf-math" }
 dxf-shapes = { path = "../dxf-shapes" }
 dxf-path = { path = "../dxf-path" }
+dxf-addons = { path = "../dxf-addons" }

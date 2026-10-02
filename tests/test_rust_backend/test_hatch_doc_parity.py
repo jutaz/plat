@@ -18,8 +18,9 @@ database that are not bound to a layout; the Rust runner treats them as
 Not ported:
 - test_hatch_boundary_state / _default_state are pure `const.BoundaryPathState`
   dataclass checks; ported as a tiny op (`boundary_state`).
-- test_triangulate_* / test_render_pattern_lines*: need `dxf-path` / `dxf-render`
-  in `dxf-doc/Cargo.toml` (not owned by this lane), pending.
+- Pattern line coordinates: the oracle jiggles the pattern origin randomly
+  (`hatch_entity(jiggle_origin=True)`), so `pattern_lines` compares the line count
+  and the distinct z values only (z only for non-tilted OCS: WCS z follows the jitter); triangles are compared exactly.
 """
 
 from __future__ import annotations
@@ -62,6 +63,7 @@ PATTERN = [
     [45, [0, 0], [0, 1], []],
     [45, [0, 0.5], [0, 1], [0.2, -0.1]],
 ]
+SQUARE10 = [[0, 0], [10, 0], [10, 10], [0, 10]]
 SPLINE_PTS = [[1, 1], [2, 2], [3, 3], [4, 4]]
 
 
@@ -304,6 +306,74 @@ CASES = {
     "associate_bad_path": [
         add_hatch(), pline(), step("associate", path=0, entities=["p"]), view(),
     ],
+    # -- triangulate / render_pattern_lines (test_229b square_hatch) ---------
+    "b_triangulate_hatch": [
+        new(), step("polyline_path", vertices=SQUARE10), step("set_solid_fill", color=3),
+        step("triangulate", sagitta=0.01), step("pattern_lines"),
+    ],
+    "b_triangulate_with_elevation": [
+        new(), step("polyline_path", vertices=SQUARE10),
+        step("set_attr", name="elevation", value=[0, 0, 10]), step("set_solid_fill", color=3),
+        step("triangulate", sagitta=0.01),
+    ],
+    "b_render_pattern_lines": [
+        new(), step("polyline_path", vertices=SQUARE10),
+        step("set_pattern_fill", name="ANSI31", scale=0.5),
+        step("pattern_lines"), step("triangulate", sagitta=0.01),
+    ],
+    "b_render_pattern_lines_with_elevation": [
+        new(), step("polyline_path", vertices=SQUARE10),
+        step("set_pattern_fill", name="ANSI31", scale=0.5),
+        step("set_attr", name="elevation", value=[0, 0, 10]), step("pattern_lines"),
+    ],
+    "b_render_pattern_extrusion_doc": [
+        add_hatch(), step("polyline_path", vertices=SQUARE10),
+        step("set_pattern_fill", name="ANSI32", scale=0.5),
+        step("set_attr", name="extrusion", value=[0, 0.5, 1]),
+        step("set_attr", name="elevation", value=[0, 0, 3]), step("pattern_lines", z=False),
+    ],
+    "b_triangulate_edges": [
+        add_hatch(), step("edge_path"),
+        step("edge_line", path=0, start=[0, 0], end=[10, 0]),
+        step("edge_arc", path=0, center=[5, 0], radius=5.0, start_angle=0.0, end_angle=180.0),
+        step("edge_line", path=0, start=[0, 0], end=[0, 0]),
+        step("triangulate", sagitta=0.1, min_segments=4),
+    ],
+    "b_triangulate_ellipse_ccw_false": [
+        add_hatch(), step("edge_path"),
+        step("edge_ellipse", path=0, center=[0, 0], major_axis=[4, 0], ratio=0.5,
+             start_angle=0.0, end_angle=180.0),
+        step("edge_ellipse", path=0, center=[0, 0], major_axis=[4, 0], ratio=0.5,
+             start_angle=180.0, end_angle=360.0, ccw=False),
+        step("triangulate", sagitta=0.05),
+    ],
+    "b_triangulate_spline_edges": [
+        text("spline"), step("triangulate", sagitta=0.05),
+    ],
+    "b_triangulate_bulge": [
+        new(), step("polyline_path", vertices=[[0, 0, 0.5], [4, 0, 0], [4, 4, -0.3], [0, 4]]),
+        step("triangulate", sagitta=0.05, min_segments=8),
+    ],
+    "b_pattern_lines_edges": [
+        text("edge"), step("set_pattern_fill", name="ANSI31", scale=0.5), step("pattern_lines"),
+    ],
+    "b_pattern_lines_textbox_and_style": [
+        add_hatch(), step("polyline_path", vertices=SQUARE10, flags=1),
+        step("polyline_path", vertices=[[2, 2], [4, 2], [4, 4], [2, 4]], flags=8),
+        step("polyline_path", vertices=[[5, 5], [8, 5], [8, 8], [5, 8]], flags=16),
+        step("set_pattern_fill", name="ANSI31", scale=0.5), step("pattern_lines"),
+        step("set_attr", name="hatch_style", value=1), step("pattern_lines"),
+        step("set_attr", name="hatch_style", value=2), step("pattern_lines"),
+    ],
+    "b_pattern_lines_empty_pattern": [
+        new(), step("polyline_path", vertices=SQUARE10),
+        step("set_pattern_fill", name="X", definition=[]), step("pattern_lines"),
+    ],
+    "b_pattern_lines_dense_error": [
+        new(), step("polyline_path", vertices=SQUARE10),
+        step("set_pattern_fill", name="X", definition=[[0, [0, 0], [0, 1e-6], []]]),
+        step("pattern_lines"),
+    ],
     "remove_association_none": [add_hatch(), solid_path(), step("remove_association"), view()],
 }
 
@@ -434,6 +504,16 @@ def do_step(doc, names, s):
         ent.associate(path(), [names[n] for n in s["entities"]])
     elif op == "remove_association":
         ent.remove_association()
+    elif op == "triangulate":
+        return [[[float(c) for c in v] for v in t] for t in ent.triangulate(s.get("sagitta", 0.01), s.get("min_segments", 16))]
+    elif op == "pattern_lines":
+        lines = list(ent.render_pattern_lines())
+        z = []
+        for a, b in lines:
+            for v in (a, b):
+                if not z or z[-1] != v.z:
+                    z.append(float(v.z))
+        return {"count": len(lines), "z": z if s.get("z", True) else None}
     elif op == "boundary_state":
         state = const.BoundaryPathState() if s["flags"] is None else const.BoundaryPathState.from_flags(s["flags"])
         return {"external": state.external, "derived": state.derived, "textbox": state.textbox,

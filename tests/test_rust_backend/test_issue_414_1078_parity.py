@@ -38,10 +38,6 @@ def make(attribs, points, closed):
     return e
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="Rust extents_runner returns Unsupported for wide LWPOLYLINE (TraceBuilder not ported in dxf-entity)",
-)
 @pytest.mark.parametrize("key", SPECS)
 @pytest.mark.parametrize("fast", [False, True])
 def test_wide_lwpolyline_bbox(key, fast, tmp_path):

@@ -2,8 +2,8 @@
 # License: MIT License
 """Parity: `R12Spline.approximate` (pure part of test_801_r12spline).
 
-The upstream tests call `render()` into an R12 modelspace (Drawing needed,
-not ported); the vertex math behind it is `approximate()`.
+The vertex math behind `render()` is `approximate()`; `render()` itself is
+covered in test_addons_more_parity.py.
 """
 
 from __future__ import annotations

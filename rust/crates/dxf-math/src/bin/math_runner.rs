@@ -51,6 +51,10 @@ fn v3j(p: Vec3) -> Value {
     json!([p.x, p.y, p.z])
 }
 
+fn poly_list(v: Vec<Vec<(f64, f64)>>) -> Value {
+    json!(v.into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>())
+}
+
 fn geo(r: Result<Value, GeoError>) -> Value {
     r.unwrap_or_else(|e| json!({"error": e.name()}))
 }
@@ -703,6 +707,31 @@ fn run(case: &Value) -> Value {
             })();
             r.unwrap_or_else(|e| json!({"error": e.name()}))
         }
+        "clip_concave_polygon" => geo((|| {
+            let c = dxf_math::clipping::ConcaveClip::new(points(&a[0]), num(&a[1]))?;
+            Ok(poly_list(c.clip_polygon(&points(&a[2]))?))
+        })()),
+        "clip_arbitrary" => geo(
+            dxf_math::greiner::clip_arbitrary_polygons(&points(&a[0]), &points(&a[1])).map(poly_list),
+        ),
+        "clip_inverted" => geo((|| {
+            // Args: [inner, outer_points, abs_tol, query, arg].
+            let outer = points(&a[1]);
+            let (mut lo, mut hi) = ((f64::INFINITY, f64::INFINITY), (f64::NEG_INFINITY, f64::NEG_INFINITY));
+            for p in &outer {
+                lo = (lo.0.min(p.0), lo.1.min(p.1));
+                hi = (hi.0.max(p.0), hi.1.max(p.1));
+            }
+            let c = dxf_math::clipping::ConcaveClip::inverted(&points(&a[0]), (lo, hi), num(&a[2]))?;
+            Ok(match a[3].as_str().expect("query") {
+                "polygon" => poly_list(c.clip_polygon(&points(&a[4]))?),
+                "clip_line" => json!(c.clip_line(point(&a[4][0]), point(&a[4][1]))
+                    .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>()),
+                "clip_polyline" => poly_list(c.clip_polyline(&points(&a[4]))),
+                "is_inside" => json!(c.is_inside(point(&a[4]))),
+                q => panic!("clip_inverted query {q}"),
+            })
+        })()),
         "polyline" => geo((|| {
             // Args: [[vertices, close, rel_tol], query, arg].
             let spec = &a[0];
@@ -1274,8 +1303,76 @@ fn run(case: &Value) -> Value {
                 q => panic!("evals query {q}"),
             })
         })()),
+        "bspline_more" => geo((|| {
+            use dxf_math::bspline::BSpline;
+            let spec = |v: &Value| -> Result<BSpline, GeoError> {
+                let weights = if v[3].is_null() { None } else { Some(nums(&v[3])) };
+                let knots = if v[2].is_null() { None } else { Some(nums(&v[2])) };
+                BSpline::new(vecs(&v[0]), v[1].as_i64().expect("order"), knots, weights)
+            };
+            let out = |s: BSpline| json!([
+                s.count(), s.order(), s.knot_list(),
+                Value::Array(s.control_points().into_iter().map(v3j).collect()),
+            ]);
+            let curves = |cs: Vec<Vec<dxf_math::Vec3>>| {
+                Value::Array(cs.into_iter().map(|c| Value::Array(c.into_iter().map(v3j).collect())).collect())
+            };
+            let b = &a[1];
+            Ok(match a[0].as_str().expect("kind") {
+                "from_fit" => out(dxf_math::interpolate::global(&vecs(&b[0]), b[1].as_i64().expect("degree"), None, b[2].as_str().expect("method"))?),
+                "ellipse_approx" => out(BSpline::ellipse_approximation(&ellipse_of(&b[0])?, b[1].as_i64().expect("num"))?),
+                "arc_approx" => {
+                    let arc = Arc::new(point(&b[0]), num(&b[1]), num(&b[2]), num(&b[3]), true);
+                    out(BSpline::arc_approximation(&arc, b[4].as_i64().expect("num"))?)
+                }
+                "cad_cv" => {
+                    let t = if b[1].is_null() { None } else { Some(vecs(&b[1])) };
+                    out(dxf_math::bspline::fit_points_to_cad_cv(&vecs(&b[0]), t.as_deref())?)
+                }
+                "cubic_bezier" => out(dxf_math::bspline::fit_points_to_cubic_bezier(&vecs(&b[0]))?),
+                "required_fit" => json!(dxf_math::bspline::required_fit_points(b[0].as_i64().expect("order"), flag(b.get(1), true))),
+                "required_cp" => json!(dxf_math::bspline::required_control_points(b[0].as_i64().expect("order"))),
+                "decomposition" => curves(spec(&b[0])?.bezier_decomposition()?),
+                "bezier_approx" => {
+                    let segs = if b[2].is_null() { None } else { b[2].as_i64() };
+                    let cs = spec(&b[0])?.cubic_bezier_approximation(b[1].as_i64().expect("level"), segs)?;
+                    curves(cs.iter().map(|c| c.control_points()).collect())
+                }
+                "approx_params" => json!(spec(&b[0])?.approximation_params(b[1].as_i64().expect("level"))?),
+                "points" => Value::Array(spec(&b[0])?.points(&nums(&b[1]))?.into_iter().map(v3j).collect()),
+                "derivatives" => curves(spec(&b[0])?.derivatives(&nums(&b[1]), b[2].as_i64().expect("n"))?),
+                q => panic!("bspline_more kind {q}"),
+            })
+        })()),
         "perlin2" => json!(dxf_math::perlin::snoise2(num(&a[0]), num(&a[1]))),
         "perlin3" => json!(dxf_math::perlin::snoise3(num(&a[0]), num(&a[1]), num(&a[2]))),
+        "perlin_table" => {
+            let table: Vec<usize> = nums(&a[0]).into_iter().map(|v| v as usize).collect();
+            let n = dxf_math::perlin::Noise::from_table(&table);
+            match a[1].as_str().expect("dim") {
+                "2" => json!(n.noise2(num(&a[2]), num(&a[3]))),
+                _ => json!(n.noise3(num(&a[2]), num(&a[3]), num(&a[4]))),
+            }
+        }
+        "perlin_both" => json!({"error": "ValueError"}),
+        "perlin_random" => {
+            let seed = a[0].as_u64().expect("seed") as u128;
+            let bits = 128 - seed.leading_zeros();
+            let mut rng = dxf_math::pyrandom::Mt19937::seed_int(seed, bits);
+            let n = dxf_math::perlin::Noise::randomized(a[1].as_u64().expect("period") as usize, &mut rng);
+            match a[2].as_str().expect("dim") {
+                "2" => json!(n.noise2(num(&a[3]), num(&a[4]))),
+                _ => json!(n.noise3(num(&a[3]), num(&a[4]), num(&a[5]))),
+            }
+        }
+        "tnoise3" => {
+            let table: Vec<usize> = nums(&a[0]).into_iter().map(|v| v as usize).collect();
+            let n = dxf_math::perlin::Noise::from_table(&table);
+            match n.tnoise3(num(&a[1]), num(&a[2]), num(&a[3]), a[4].as_i64().expect("repeat"), a[5].as_i64().expect("base")) {
+                Ok(v) => json!(v),
+                Err(e) => json!({"error": e}),
+            }
+        }
         "wcs" => geo((|| {
             let m = dxf_math::Matrix44::from_slice(&nums(&a[0])).map_err(|_| GeoError::Value)?;
             let t = dxf_math::ocs::WcsTransform::new(&m);

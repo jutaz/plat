@@ -7,6 +7,7 @@ pub enum PyErr {
     Index,
     ZeroDivision,
     Assertion,
+    JsonDecode,
 }
 
 impl PyErr {
@@ -17,6 +18,7 @@ impl PyErr {
             PyErr::Index => "IndexError",
             PyErr::ZeroDivision => "ZeroDivisionError",
             PyErr::Assertion => "AssertionError",
+            PyErr::JsonDecode => "JSONDecodeError",
         }
     }
 }

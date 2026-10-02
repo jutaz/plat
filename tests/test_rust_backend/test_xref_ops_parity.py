@@ -17,12 +17,9 @@ test_xref_basic_parity.py / xref.rs (lane R2). `load_paperspace_layout(_into)` n
 paperspace sources, see below.
 
 NOT ported:
-- `write_block` with entities owned by a paperspace layout and
-  `Loader.load_paperspace_layout(_into)`: `xref.rs` exposes no public
-  `LoadEntities(entities, layout)` command, `xref_ops.rs` emulates it through
-  `load_block_layout_into`, which rejects paperspace records (LayoutError).
 - `embed(load_fn=...)`: a Python callable; the default `ezdxf.readfile` is covered.
-- `xref.load_paperspace` / paperspace viewport re-organisation: see above.
+- Paperspace loading (`load_paperspace_layout(_into)`, viewport re-organisation)
+  is covered by test_xref_more_parity.py.
 """
 
 from __future__ import annotations

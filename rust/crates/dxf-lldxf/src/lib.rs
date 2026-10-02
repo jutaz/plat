@@ -35,6 +35,8 @@ fn dispatch(name: &str, a: &[Value]) -> Option<util::R> {
         .or_else(|| layout::dispatch(name, a))
         .or_else(|| encoding::dispatch(name, a))
         .or_else(|| acds::dispatch(name, a))
+        .or_else(|| recover::dispatch(name, a))
+        .or_else(|| smallmods::dispatch(name, a))
 }
 pub mod recover;
 pub mod smallmods;

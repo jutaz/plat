@@ -4,13 +4,98 @@ use serde_json::{json, Value};
 use crate::json_bridge::{f, lines, p2, path, paths, pts};
 use crate::plotter_backend::{alpha_to_opacity, Config, Policy};
 use crate::pynum::PyErr;
+use crate::recorder::{OutSettings, RecProps, Recorder};
+use dxf_addons::layout::{Margins, Page, Settings as LayoutSettings};
 use crate::svg::{
     make_multi_line_str, make_path_str, make_polyline_str, make_view_box, map_lineweight_to_stroke_width,
-    scale_page_to_view_box, El, Props, Settings, StrokeWidth, Styles, SvgRenderBackend,
+    scale_page_to_view_box, El, Props, Settings, StrokeWidth, Styles, SvgBackend, SvgRenderBackend,
 };
 
 fn props(v: &Value) -> Props {
     Props { color: v[0].as_str().unwrap().to_string(), lineweight: f(&v[1]) }
+}
+
+pub(crate) fn out_settings(spec: &Value) -> OutSettings {
+    let s = &spec["settings"];
+    OutSettings {
+        layout: LayoutSettings {
+            content_rotation: s["rotation"].as_i64().unwrap(),
+            fit_page: s["fit_page"].as_bool().unwrap(),
+            scale: f(&s["scale"]),
+            page_alignment: s["alignment"].as_i64().unwrap(),
+            output_coordinate_space: f(&s["ocs"]),
+        },
+        crop_at_margins: s["crop"].as_bool().unwrap(),
+        max_stroke_width: f(&s["max_sw"]),
+        min_stroke_width: f(&s["min_sw"]),
+        fixed_stroke_width: f(&s["fixed_sw"]),
+    }
+}
+
+pub(crate) fn layout_page(spec: &Value) -> Page {
+    let p = &spec["page"];
+    let m = &p[3];
+    Page {
+        width: f(&p[0]),
+        height: f(&p[1]),
+        units: p[2].as_i64().unwrap(),
+        margins: Margins { top: f(&m[0]), right: f(&m[1]), bottom: f(&m[2]), left: f(&m[3]) },
+        max_width: f(&p[4]),
+        max_height: f(&p[5]),
+    }
+}
+
+pub(crate) fn render_box(spec: &Value) -> Option<((f64, f64), (f64, f64))> {
+    let b = spec.get("render_box")?;
+    if b.is_null() {
+        return None;
+    }
+    Some((p2(&b[0]), p2(&b[1])))
+}
+
+/// Records one drawing op on a `Recorder`; `false` if `name` is not a draw op.
+pub(crate) fn record_op(r: &mut Recorder, a: &[Value]) -> bool {
+    let rp = |v: &Value| RecProps {
+        color: v[0].as_str().unwrap().to_string(),
+        lineweight: f(&v[1]),
+        layer: v[2].as_str().unwrap().to_string(),
+        pen: v[3].as_i64().unwrap(),
+    };
+    match a[0].as_str().unwrap() {
+        "point" => r.draw_point(p2(&a[1]), &rp(&a[2])),
+        "line" => r.draw_line(p2(&a[1]), p2(&a[2]), &rp(&a[3])),
+        "solid_lines" => r.draw_solid_lines(&lines(&a[1]), &rp(&a[2])),
+        "path" => r.draw_path(&path(&a[1]), &rp(&a[2])),
+        "filled_paths" => r.draw_filled_paths(&paths(&a[1]), &rp(&a[2])),
+        "polygon" => r.draw_filled_polygon(&pts(&a[1]), &rp(&a[2])),
+        "image" => r.draw_image(&pts(&a[1]), &rp(&a[2])),
+        _ => return false,
+    }
+    true
+}
+
+fn backend_script(spec: &Value, ops: &[Value]) -> Result<Value, PyErr> {
+    let mut b = SvgBackend::default();
+    let page = layout_page(spec);
+    let settings = out_settings(spec);
+    let mut out = vec![];
+    for op in ops {
+        let a = op.as_array().unwrap();
+        if record_op(&mut b.recorder, a) {
+            continue;
+        }
+        match a[0].as_str().unwrap() {
+            "xml" => out.push(json!(b.get_xml_root_element(&page, &settings, render_box(spec))?.to_xml())),
+            "string" => out.push(json!(b.get_string(
+                &page,
+                &settings,
+                render_box(spec),
+                a[1].as_bool().unwrap()
+            )?)),
+            other => panic!("unknown svg backend op {other}"),
+        }
+    }
+    Ok(Value::Array(out))
 }
 
 fn resultj<T>(r: Result<T, PyErr>, ok: impl Fn(T) -> Value) -> Value {
@@ -96,6 +181,7 @@ fn styles(ops: &[Value]) -> Value {
 pub fn run(fname: &str, a: &[Value]) -> Option<Value> {
     Some(match fname {
         "svg_script" => resultj(script(&a[0], &a[1..]), |v| v),
+        "svg_backend" => resultj(backend_script(&a[0], &a[1..]), |v| v),
         "svg_styles" => styles(a),
         "svg_polyline" => json!(make_polyline_str(&pts(&a[0]), a[1].as_bool().unwrap())),
         "svg_multi" => resultj(make_multi_line_str(&lines(&a[0])), |s| json!(s)),

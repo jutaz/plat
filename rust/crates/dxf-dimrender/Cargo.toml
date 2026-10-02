@@ -8,3 +8,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 dxf-math = { path = "../dxf-math" }
 dxf-tools = { path = "../dxf-tools" }
+dxf-doc = { path = "../dxf-doc" }
+dxf-entity = { path = "../dxf-entity" }
+dxf-codec = { path = "../dxf-codec" }

@@ -9,8 +9,8 @@ string(indent). Inputs are built identically on both sides: a path is
 `ezdxf.path.Path` and converted with `BkPath2d(path)`. Also `orient_paths`,
 `geojson_ring`, `geojson_polygons` directly. Dict key order is part of the
 result (the string form is compared byte for byte). Tuples compare as lists.
-Not covered: draw_image/set_background/finalize/enter_entity/exit_entity
-(no-ops needing ImageData/entities), NaN/inf coordinates (cannot cross JSON),
+draw_image/set_background/finalize/enter_entity/exit_entity (no-ops) are covered in
+test_backends_more_parity.py. Not covered: NaN/inf coordinates (cannot cross JSON),
 a custom Python `properties_maker`/`transform_func` (only the two used by the
 upstream tests plus the world-mercator factory cross the bridge).
 Python is the oracle, exceptions by type name.

@@ -50,3 +50,4 @@ pub mod dict_api;
 pub mod entity_doc;
 pub mod xref_more;
 pub mod hatch_geom;
+pub mod entity_audit;

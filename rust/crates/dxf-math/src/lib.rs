@@ -15,6 +15,7 @@ pub mod parametrize;
 pub mod interpolate;
 pub mod perlin;
 pub mod clipping;
+pub mod greiner;
 pub mod rtree;
 pub mod clustering;
 pub mod pyrandom;
