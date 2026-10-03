@@ -1,10 +1,9 @@
 //! Pure parts of `ezdxf.fonts.fonts`, `font_face`, `font_measurements`, `font_synonyms`
 //! and `MonospaceFont`.
 //!
-//! TrueType fonts are measured/rendered by `crate::ttf` from font *bytes*. There is no system
-//! font scan (unported): a caller supplies a font either as bytes (`sideload_ttf`), or by
-//! registering a file in the manager (`FontManager::add_font_entry`, or `FontManager::loads`
-//! with a cache JSON) and resolving it through `make_font` / `make_ttf_font`.
+//! TrueType files are scanned by `crate::font_scan`. TrueType fonts are measured/rendered by `crate::ttf` from font *bytes*. There is no system
+//! Fonts are supplied as bytes (`sideload_ttf`), registered in the manager
+//! (`add_font_entry`, `loads`) or found by `scan_all`/`build`; resolve through `make_font`.
 
 use crate::shapefile::to_glyph_path;
 use dxf_math::Vec3;
@@ -883,7 +882,15 @@ impl FontManager {
         Ok(())
     }
 
-    /// Only shape files are registered, TrueType faces need fontTools (not ported).
+    /// `FontManager.build()`: the platform font directories (or `folders`) plus `support_dirs`.
+    pub fn build(&mut self, folders: &[&str], support_dirs: &[&str]) -> Result<(), E> {
+        let mut dirs: Vec<String> =
+            if folders.is_empty() { crate::font_scan::platform_font_dirs() } else { folders.iter().map(|s| s.to_string()).collect() };
+        dirs.extend(support_dirs.iter().map(|s| s.to_string()));
+        self.scan_all(&dirs.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    /// TrueType files that cannot be read or parsed are skipped (the oracle logs a warning).
     pub fn scan_folder(&mut self, folder: &std::path::Path) -> Result<(), E> {
         if !folder.exists() {
             return Ok(());
@@ -901,7 +908,12 @@ impl FontManager {
             }
             let s = p.to_string_lossy().to_string();
             let ext = path_suffix(&s).to_lowercase();
-            if SUPPORTED_SHAPE_FILES.contains(&ext.as_str()) {
+            if SUPPORTED_TTF_TYPES.contains(&ext.as_str()) {
+                let face = std::fs::read(&p).ok().and_then(|d| crate::font_scan::get_ttf_font_face(path_name(&s), &d));
+                if let Some(face) = face {
+                    self.font_cache.add_entry(&s, face);
+                }
+            } else if SUPPORTED_SHAPE_FILES.contains(&ext.as_str()) {
                 self.font_cache.add_entry(&s, get_shape_file_font_face(&s));
             }
         }

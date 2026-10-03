@@ -9,6 +9,7 @@ use crate::tables::{py_err, TablesSection, APPID, STYLE};
 use dxf_codec::pynum::{py_float_parse, py_int_parse, py_strip};
 use dxf_codec::tag::{DxfTag, TagValue};
 use dxf_codec::text::CompiledItem;
+use dxf_fonts::fonts::{Font, FontFace, FontManager};
 use serde_json::{json, Value};
 
 const ACAEC_LAYER_STANDARD: &str = "AcAecLayerStandard";
@@ -144,6 +145,58 @@ pub fn set_extended_font_data(section: &mut TablesSection, id: Id, family: &str,
 
 pub fn discard_extended_font_data(section: &mut TablesSection, id: Id) -> Res<()> {
     discard_xdata(section, id, ACAD)
+}
+
+const DEFAULT_TTF: &str = "DejaVuSans.ttf";
+const BOLD_WEIGHT: i64 = 700;
+const REGULAR_WEIGHT: i64 = 400;
+
+/// `Textstyle.make_font(cap_height, width_factor)`: extended font data (family, italic,
+/// bold) resolves to a font file through the best match, else the `font` attribute;
+/// `big_font` is ignored. `None`/0 heights fall back to the style height (auto height 1)
+/// and width.
+pub fn make_font(
+    section: &TablesSection,
+    fm: &mut FontManager,
+    id: Id,
+    cap_height: Option<f64>,
+    width_factor: Option<f64>,
+) -> Res<Font> {
+    let mut ttf = String::new();
+    if has_extended_font_data(section, id)? {
+        let (family, italic, bold) = get_extended_font_data(section, id)?;
+        if !family.is_empty() {
+            let face = FontFace {
+                filename: String::new(),
+                family,
+                style: if italic { "Italic" } else { "Regular" }.to_string(),
+                weight: if bold { BOLD_WEIGHT } else { REGULAR_WEIGHT },
+                width: 5,
+            };
+            ttf = fm.find_font_name(&face).map_err(PyErr::Named)?;
+        }
+    } else {
+        let ns = &section.db.alive(id)?.entity.ns;
+        let font = ns.get("font", json!(DEFAULT_TTF)).map_err(ns_err)?;
+        ttf = font.as_str().ok_or(PyErr::TypeError)?.to_string();
+    }
+    if ttf.is_empty() {
+        ttf = DEFAULT_TTF.to_string();
+    }
+    let ns = &section.db.alive(id)?.entity.ns;
+    let num = |key: &str| ns.attr(key).map_err(ns_err).and_then(|v| v.as_f64().ok_or(PyErr::TypeError));
+    let mut cap = cap_height.unwrap_or(0.0);
+    if cap == 0.0 {
+        cap = num("height")?;
+    }
+    if cap == 0.0 {
+        cap = 1.0;
+    }
+    let mut width = width_factor.unwrap_or(0.0);
+    if width == 0.0 {
+        width = num("width")?;
+    }
+    fm.make_font(&ttf, cap, width).map_err(PyErr::Named)
 }
 
 /// `get_textstyle(entity)`: the style entry, or a detached default `Textstyle`

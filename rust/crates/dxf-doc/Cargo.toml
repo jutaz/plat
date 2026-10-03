@@ -10,6 +10,7 @@ sha2 = "0.10"
 dxf-acis = { path = "../dxf-acis" }
 dxf-codec = { path = "../dxf-codec" }
 dxf-entity = { path = "../dxf-entity" }
+dxf-fonts = { path = "../dxf-fonts" }
 dxf-math = { path = "../dxf-math" }
 dxf-path = { path = "../dxf-path" }
 dxf-render = { path = "../dxf-render" }

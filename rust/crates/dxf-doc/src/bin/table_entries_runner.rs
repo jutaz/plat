@@ -18,6 +18,7 @@ use std::fs;
 struct State {
     doc: Drawing,
     names: HashMap<String, Id>,
+    fm: dxf_fonts::fonts::FontManager,
 }
 
 fn s<'a>(step: &'a Value, key: &str) -> &'a str {
@@ -152,6 +153,16 @@ fn run_step(st: &mut State, step: &Value) -> Res<Value> {
             let total = step["total"].as_f64();
             Ok(floats_json(&te::compile_line_pattern(total, &float_list(&step["elements"]))?))
         }
+        "fm_scan" => {
+            let folders: Vec<&str> = step["folders"].as_array().expect("folders").iter().map(|v| v.as_str().expect("str")).collect();
+            st.fm.scan_all(&folders).map_err(PyErr::Named)?;
+            Ok(Value::Null)
+        }
+        "make_font" => {
+            let id = named(st, step)?;
+            let font = te::make_font(&st.doc.tables, &mut st.fm, id, step["cap"].as_f64(), step["width"].as_f64())?;
+            Ok(json!([font.class_name(), font.name()]))
+        }
         "ltype_count" => Ok(json!(st.doc.tables.len(LTYPE))),
         _ => Err(PyErr::Unsupported),
     }
@@ -161,7 +172,7 @@ fn run_case(case: &Value) -> Value {
     let value = match Drawing::new(s(case, "version")) {
         Err(e) => json!({"error": e.to_string()}),
         Ok(doc) => {
-            let mut st = State { doc, names: HashMap::new() };
+            let mut st = State { doc, names: HashMap::new(), fm: dxf_fonts::fonts::FontManager::new() };
             let out: Vec<Value> = case["steps"]
                 .as_array()
                 .expect("steps")

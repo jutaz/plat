@@ -3,18 +3,22 @@
 //!
 //! The target layout is a plain list of entity records (JSON objects holding
 //! the DXF attributes the oracle entities carry after `transform(m)`).
-//! Font measurement uses `MonospaceFont` (the `*monospace` font); the font
-//! face of the MTEXT style is an input because resolving it needs the font
-//! manager.
+//! Font measurement uses `MonospaceFont` (the `*monospace` font) unless the spec
+//! carries a `"ttf"` object: `{"word": file name, "style": file name, "paths":
+//! {file name: absolute path}}`. Then words/spaces are measured with the TrueType
+//! font `word` (what `fonts.find_font_file_name(ctx.font_face)` resolved to) and
+//! the width estimate with `style` (`Textstyle.make_font`). The font face of the
+//! MTEXT style and these file names are inputs because resolving them needs the
+//! system font scan (not part of this port).
 
 use dxf_entity::graphic::{
     transform_line, transform_lwpolyline, transform_solid, transform_text, LineState, LwPoint, SolidState, TextState,
 };
-use dxf_fonts::fonts::{valid_text_height, MonospaceFont, DESCENDER_FACTOR, X_HEIGHT_FACTOR};
+use dxf_fonts::fonts::{sideload_ttf, valid_text_height, CachedFont, MonospaceFont, DESCENDER_FACTOR, X_HEIGHT_FACTOR};
 use dxf_math::ucs::Ucs;
 use dxf_math::{Matrix44, Ocs, Vec3};
 use dxf_textlayout::api::GlueKind;
-use dxf_textlayout::estimate::estimate_mtext_content_extents;
+use dxf_textlayout::estimate::{estimate_mtext_content_extents, estimate_mtext_content_extents_cached};
 use dxf_textlayout::{
     ContentRenderer, Id, Renderer, Res, World, STACK_LINE, STACK_OVER, STACK_SLANTED, STROKE_CONTINUE,
     TAB_CENTER, TAB_LEFT, TAB_RIGHT,
@@ -26,6 +30,7 @@ use dxf_tools::mtext::{
 };
 use serde_json::{json, Map, Value};
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 
 const MTEXT_BG_COLOR: i64 = 1;
@@ -261,6 +266,13 @@ fn font_for(cap_height: f64, width_factor: f64) -> MonospaceFont {
     MonospaceFont::new(cap_height, width_factor, 0.0, DESCENDER_FACTOR, X_HEIGHT_FACTOR)
 }
 
+#[derive(Default)]
+struct TtfSpec {
+    word: String,
+    style: String,
+    paths: HashMap<String, String>,
+}
+
 struct Columns {
     count: i64,
     width: f64,
@@ -289,6 +301,7 @@ struct Spec {
     bg_fill_color: Option<i64>,
     bg_fill_true_color: Option<i64>,
     box_fill_scale: Option<f64>,
+    ttf: Option<TtfSpec>,
 }
 
 impl Spec {
@@ -335,6 +348,14 @@ impl Spec {
             bg_fill_color: opt_i("bg_fill_color"),
             bg_fill_true_color: opt_i("bg_fill_true_color"),
             box_fill_scale: v.get("box_fill_scale").and_then(Value::as_f64),
+            ttf: v.get("ttf").filter(|t| !t.is_null()).map(|t| TtfSpec {
+                word: t["word"].as_str().unwrap_or("").to_string(),
+                style: t["style"].as_str().unwrap_or("").to_string(),
+                paths: t["paths"]
+                    .as_object()
+                    .map(|o| o.iter().filter_map(|(k, v)| v.as_str().map(|p| (k.clone(), p.to_string()))).collect())
+                    .unwrap_or_default(),
+            }),
         }
     }
 }
@@ -343,14 +364,51 @@ pub struct MTextExplode {
     sink: Sink,
     required_styles: Vec<(String, FontFace)>,
     base: Attribs,
+    ttf: Option<TtfSpec>,
+    fonts: HashMap<(String, u64, u64), Rc<CachedFont>>,
 }
 
 impl MTextExplode {
     fn new() -> Self {
         MTextExplode {
+            ttf: None,
+            fonts: HashMap::new(),
             sink: Rc::new(RefCell::new(Vec::new())),
             required_styles: Vec::new(),
             base: Attribs { layer: "0".into(), color: BYLAYER, true_color: None },
+        }
+    }
+
+    /// `get_font()`: `None` selects the monospace font.
+    fn ttf_font(&mut self, name: &str, cap_height: f64, width_factor: f64) -> Res<Option<Rc<CachedFont>>> {
+        let Some(ttf) = &self.ttf else { return Ok(None) };
+        let key = (name.to_string(), cap_height.to_bits(), width_factor.to_bits());
+        if let Some(f) = self.fonts.get(&key) {
+            return Ok(Some(f.clone()));
+        }
+        let path = ttf.paths.get(name).ok_or_else(|| "FontNotFoundError".to_string())?;
+        let data = std::fs::read(path).map_err(|_| "FontNotFoundError".to_string())?;
+        let font = Rc::new(sideload_ttf(data, cap_height, width_factor).map_err(String::from)?);
+        self.fonts.insert(key, font.clone());
+        Ok(Some(font))
+    }
+
+    fn word_font(&mut self, ctx: &MTextContext) -> Res<Option<Rc<CachedFont>>> {
+        let name = self.ttf.as_ref().map(|t| t.word.clone()).unwrap_or_default();
+        self.ttf_font(&name, ctx.cap_height, ctx.width_factor)
+    }
+
+    fn text_width(&mut self, text: &str, ctx: &MTextContext) -> Res<f64> {
+        match self.word_font(ctx)? {
+            Some(f) => f.text_width(text).map_err(String::from),
+            None => Ok(font_for(ctx.cap_height, ctx.width_factor).text_width(text)),
+        }
+    }
+
+    fn space_width(&mut self, ctx: &MTextContext) -> Res<f64> {
+        match self.word_font(ctx)? {
+            Some(f) => Ok(f.space_width()),
+            None => Ok(font_for(ctx.cap_height, ctx.width_factor).space_width()),
         }
     }
 
@@ -417,7 +475,7 @@ impl MTextExplode {
         }
     }
 
-    fn word(&mut self, w: &mut World, text: &str, ctx: &MTextContext) -> Id {
+    fn word(&mut self, w: &mut World, text: &str, ctx: &MTextContext) -> Res<Id> {
         let line_attribs = self.color_attribs(ctx);
         let style = self.exploded_style(&ctx.font_face);
         let width = (!is_close(ctx.width_factor, 1.0)).then_some(ctx.width_factor);
@@ -432,17 +490,17 @@ impl MTextExplode {
             oblique,
         };
         let r: Renderer = Rc::new(RefCell::new(renderer));
-        let font = font_for(ctx.cap_height, ctx.width_factor);
-        w.new_text(font.text_width(text), ctx.cap_height, ctx.align, stroke_of(ctx), Some(r))
+        let width_of_text = self.text_width(text, ctx)?;
+        Ok(w.new_text(width_of_text, ctx.cap_height, ctx.align, stroke_of(ctx), Some(r)))
     }
 
     fn fraction(&mut self, w: &mut World, data: &(String, String, String), ctx: &MTextContext) -> Res<Id> {
         let (upr, lwr, kind) = data;
         if kind.is_empty() {
-            return Ok(self.word(w, upr, ctx));
+            return self.word(w, upr, ctx);
         }
-        let top = self.word(w, upr, ctx);
-        let bottom = self.word(w, lwr, ctx);
+        let top = self.word(w, upr, ctx)?;
+        let bottom = self.word(w, lwr, ctx)?;
         let stacking = match kind.as_str() {
             "^" => STACK_OVER,
             "#" => STACK_SLANTED,
@@ -454,9 +512,10 @@ impl MTextExplode {
 
     fn layout_engine(&mut self, w: &mut World, spec: &Spec) -> Res<Id> {
         self.base = Attribs { true_color: None, ..spec.base.clone() };
+        self.ttf = spec.ttf.as_ref().map(|t| TtfSpec { word: t.word.clone(), style: t.style.clone(), paths: t.paths.clone() });
         let initial_cap_height = valid_text_height(spec.char_height);
         let bg: Renderer = Rc::new(RefCell::new(self.bg_renderer(spec)));
-        let width = self.defined_width(spec);
+        let width = self.defined_width(spec)?;
         let default_stops = make_default_tab_stops(initial_cap_height, width);
         let layout = w.new_layout(Some(width));
         match &spec.columns {
@@ -494,15 +553,15 @@ impl MTextExplode {
                     w.layout_next_column(layout)?;
                 }
                 T_SPACE => {
-                    let sw = font_for(ctx.cap_height, ctx.width_factor).space_width();
+                    let sw = self.space_width(&ctx)?;
                     cells.push(w.new_glue_cell(GlueKind::Space, sw, None, None));
                 }
                 T_NBSP => {
-                    let sw = font_for(ctx.cap_height, ctx.width_factor).space_width();
+                    let sw = self.space_width(&ctx)?;
                     cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, sw, None, None));
                 }
                 T_TABULATOR => {
-                    let sw = font_for(ctx.cap_height, ctx.width_factor).space_width();
+                    let sw = self.space_width(&ctx)?;
                     cells.push(w.new_glue_cell(GlueKind::Tabulator, sw, None, None));
                 }
                 T_WORD => {
@@ -510,7 +569,7 @@ impl MTextExplode {
                         cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0)));
                     }
                     if let Some(TokData::Str(s)) = &data {
-                        cells.push(self.word(w, s, &ctx));
+                        cells.push(self.word(w, s, &ctx)?);
                     }
                 }
                 T_STACK => {
@@ -550,15 +609,21 @@ impl MTextExplode {
         ctx
     }
 
-    fn defined_width(&self, spec: &Spec) -> f64 {
+    fn defined_width(&mut self, spec: &Spec) -> Res<f64> {
         let width = spec.width.unwrap_or(0.0);
         if width >= 1e-6 {
-            return width;
+            return Ok(width);
         }
         // an invalid (0) char_height reads back as the DXF default 2.5
         let cap = if spec.char_height == 0.0 { DEFAULT_CHAR_HEIGHT } else { spec.char_height };
+        let style_font = self.ttf.as_ref().map(|t| t.style.clone()).unwrap_or_default();
+        if let Some(f) = self.ttf_font(&style_font, cap, spec.style_width)? {
+            return Ok(estimate_mtext_content_extents_cached(&spec.content, &f, width, spec.line_spacing)
+                .map_err(String::from)?
+                .0);
+        }
         let font = font_for(cap, spec.style_width);
-        estimate_mtext_content_extents(&spec.content, &font, width, spec.line_spacing).0
+        Ok(estimate_mtext_content_extents(&spec.content, &font, width, spec.line_spacing).0)
     }
 
     #[allow(clippy::too_many_arguments)]

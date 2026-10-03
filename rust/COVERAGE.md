@@ -413,7 +413,7 @@ all represented above.)
 | issue_557_reload_dimension_text_style | issue_557 | covered | |
 | issue_574_flattening_error | issue_574 | covered | |
 | issue_589_incorrect_virtual_face3d | issue_589 | covered | |
-| issue_749_text_layout | issue_749, mtxpl | partial | MTEXT token stream and `*monospace` explode compared; the 7-entity TTF-width count not yet wired into mtxpl (TTF reader exists in `dxf-fonts`) |
+| issue_749_text_layout | issue_749, mtxpl | covered | token stream, `*monospace` explode and the 7-entity TTF count (explicit font paths; name resolution in fonts_scan) |
 | issue_873_circle_inverted_normal | issue_873 | covered | |
 | issue_1284_spline_knot_imprecision | addons_bspline_1284 | covered | |
 
@@ -425,10 +425,14 @@ or found already covered. What is left is documented, not open work:
 
 - TrueType is ported (`ttf-parser` in `dxf-fonts`, `DejaVuSans.ttf` pinned in
   `dxf-fonts/data/`): 515a, 523, 713 `test_set_content`,
-  714 `test_add_mtext_content`, 814 outlines/hatches, 811a/b TrueType text.
-  Remaining TrueType limits: no system font scan (font bytes or a registered
-  file are required), 749 explode count not yet wired to TTF widths, CJK test
-  uses the system `wqy-zenhei.ttc` if present.
+  714 `test_add_mtext_content`, 814 outlines/hatches, 811a/b TrueType text,
+  749 explode count, system font scan (`FontManager.build`, hand-rolled walk of
+  the oracle's dir list), `Textstyle.make_font`.
+  Remaining TrueType limits: CJK test uses the system `wqy-zenhei.ttc` if
+  present (16.8 MB, GPL-2, too heavy to pin); variable-font `gvar` needs no
+  port (oracle draws the default outline); composite point-matching raises in
+  the oracle and is untested (0 occurrences in all installed fonts); CJK
+  multi-byte name decoding is ASCII-only.
 - 811 IMAGE pixel loading (PIL/numpy `ImageData`): the oracle never opens a
   file for in-memory documents, so only the in-memory path is compared.
 - 814 `explode` layout lifecycle: dxf-addons5 has no Drawing; the
@@ -480,8 +484,6 @@ Non-portable items with docstring evidence only (no executable check):
 | Lone-surrogate `surrogateescape`, integers beyond `i64`, CJK code pages via `encoding_rs` | `test_lldxf_group_encoding_parity`, `test_lldxf_recover_parity`, `test_acis_sab_parity`, README "Known divergences" |
 | Python object identity (`is`, `copy.sat is SAT`), user subclasses (`post_bind_hook`), `__getitem__` bound methods | `test_dxfgfx_api_parity`, `test_acis_doc_parity`, `test_doc_misc_leftovers_parity`, `test_addons_mtext_surrogate_parity` |
 | `test_423_read_proe_r2004` external file | `test_doc_misc_leftovers_parity` (`EZDXF_TEST_FILES` empty) |
-| System font scan (`FontManager` using OS fonts) | `test_fonts_manager_parity` (scan not ported; pinned/registered files only) |
-| 749 explode count with TTF widths | `test_issue_749_parity` |
 | `BSpline.from_nurbs_python_curve` (optional `geomdl`) | `test_bspline_more_parity` |
 | `time.perf_counter` options of the genetic optimizer | `test_addons_genetic_parity` |
 | `DXFTagsModel`/Qt models of 815 | executable evidence above + `test_addons_browser_parity` |

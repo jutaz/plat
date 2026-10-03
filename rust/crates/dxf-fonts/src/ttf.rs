@@ -21,7 +21,11 @@
 //! `glyf` outlines are decoded here (not through ttf-parser's outline builder) because
 //! ttf-parser starts contours at synthetic midpoints; fontTools starts at the first on-curve
 //! point. CFF/OTF outlines (`OTTO`) come from ttf-parser's builder. Deviations: variable fonts
-//! (`gvar`) are not applied, cubic `glyf` points and component point matching are ignored.
+//! (`gvar`) are not applied: `TTFont.getGlyphSet()` is called without a location, so the oracle
+//! draws the default instance too (verified, see test_fonts_ttf_parity). Cubic `glyf` points
+//! (flag 0x80) are ported. Component point matching (`ARGS_ARE_XY_VALUES` unset) stops the glyph:
+//! the oracle raises `AttributeError` there after drawing the earlier components; no system font
+//! has such a component, and `outline` has no error channel.
 
 use crate::fonts::{Glyphs, Measurements};
 use crate::shapefile::{to_glyph_path, E};
@@ -123,6 +127,7 @@ const MORE_COMPONENTS: u16 = 0x20;
 const WE_HAVE_AN_X_AND_Y_SCALE: u16 = 0x40;
 const WE_HAVE_A_TWO_BY_TWO: u16 = 0x80;
 const FLAG_ON_CURVE: u8 = 0x1;
+const FLAG_CUBIC: u8 = 0x80;
 const FLAG_X_SHORT: u8 = 0x2;
 const FLAG_Y_SHORT: u8 = 0x4;
 const FLAG_REPEAT: u8 = 0x8;
@@ -186,15 +191,31 @@ fn q_curve_to(path: &mut Path, points: &[P2], implied_start: bool) {
     path.curve3_to(v3(pts[n]), v3(pts[n - 1]));
 }
 
-/// `Glyph.draw()` of a simple glyph: contours of `(point, on_curve)`.
-fn draw_contour(path: &mut Path, contour: &[(P2, bool)]) {
+/// Glyph point: position, on-curve flag, cubic flag (`flagCubic`, OpenType glyf cubic proposal).
+type GlyphPoint = (P2, bool, bool);
+
+fn curve_to(path: &mut Path, p1: P2, p2: P2, p3: P2) {
+    path.curve4_to(v3(p3), v3(p1), v3(p2));
+}
+
+/// `Glyph.draw()` of a simple glyph: one contour.
+fn draw_contour(path: &mut Path, contour: &[GlyphPoint]) {
     let Some(first_on) = contour.iter().position(|c| c.1) else {
         let pts: Vec<P2> = contour.iter().map(|c| c.0).collect();
-        q_curve_to(path, &pts, true);
+        if contour.iter().all(|c| c.2) && pts.len() % 2 == 0 {
+            let count = pts.len();
+            path.move_to(v3(mid(pts[count - 1], pts[0])));
+            for i in (0..count).step_by(2) {
+                let (p1, p2, p4) = (pts[i], pts[i + 1], pts[if i + 2 < count { i + 2 } else { 0 }]);
+                curve_to(path, p1, p2, mid(p2, p4));
+            }
+        } else {
+            q_curve_to(path, &pts, true);
+        }
         path.close_sub_path();
         return;
     };
-    let mut rest: Vec<(P2, bool)> = contour[first_on + 1..].iter().chain(&contour[..=first_on]).copied().collect();
+    let mut rest: Vec<GlyphPoint> = contour[first_on + 1..].iter().chain(&contour[..=first_on]).copied().collect();
     path.move_to(v3(rest[rest.len() - 1].0));
     while !rest.is_empty() {
         let next_on = rest.iter().position(|c| c.1).expect("contour ends in an on-curve point") + 1;
@@ -204,7 +225,14 @@ fn draw_contour(path: &mut Path, contour: &[(P2, bool)]) {
             }
         } else {
             let pts: Vec<P2> = rest[..next_on].iter().map(|c| c.0).collect();
-            q_curve_to(path, &pts, false);
+            if rest[..next_on - 1].iter().any(|c| c.2) && next_on >= 3 && (next_on - 1) % 2 == 0 {
+                for i in (0..next_on - 3).step_by(2) {
+                    curve_to(path, pts[i], pts[i + 1], mid(pts[i + 1], pts[i + 2]));
+                }
+                curve_to(path, pts[next_on - 3], pts[next_on - 2], pts[next_on - 1]);
+            } else {
+                q_curve_to(path, &pts, false);
+            }
         }
         rest.drain(..next_on);
     }
@@ -431,11 +459,11 @@ impl TtfFont {
         };
         let xs = coords(FLAG_X_SHORT, FLAG_X_SAME)?;
         let ys = coords(FLAG_Y_SHORT, FLAG_Y_SAME)?;
-        let pts: Vec<(P2, bool)> = (0..total)
+        let pts: Vec<GlyphPoint> = (0..total)
             .map(|i| {
                 let (x, y) = (xs[i] + offset, ys[i]);
                 let (xx, xy, yx, yy, dx, dy) = t;
-                (((xx * x + yx * y + dx, xy * x + yy * y + dy)), flags[i] & FLAG_ON_CURVE != 0)
+                (((xx * x + yx * y + dx, xy * x + yy * y + dy)), flags[i] & FLAG_ON_CURVE != 0, flags[i] & FLAG_CUBIC != 0)
             })
             .collect();
         let mut start = 0;
@@ -458,7 +486,7 @@ impl TtfFont {
             if flags & ARGS_ARE_XY_VALUES == 0 {
                 return None;
             }
-            let mut f14 = |r: &mut Rd| r.i16().map(|v| f64::from(v) / 16384.0);
+            let f14 = |r: &mut Rd| r.i16().map(|v| f64::from(v) / 16384.0);
             let (xx, xy, yx, yy) = if flags & WE_HAVE_A_SCALE != 0 {
                 let s = f14(r)?;
                 (s, 0.0, 0.0, s)

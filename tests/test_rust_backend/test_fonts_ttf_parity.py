@@ -16,6 +16,8 @@ test_text_path_ex, test_get_font_measurement (TrueType part), test_estimate_mtex
 from __future__ import annotations
 
 import math
+import pathlib
+import tempfile
 
 import pytest
 
@@ -176,6 +178,74 @@ for _kern in (False, True):
     ops += [["scale", 1.0], ["scale", 2.5], ["scale", 0.0]]
     case(str(FONT), _kern, ops)
 
+# Synthetic fonts derived from the pinned DejaVuSans: cubic glyf points and a gvar variable font.
+SYN_DIR = pathlib.Path(tempfile.mkdtemp(prefix="ttf_parity_"))
+
+
+def _synthetic_cubic() -> str:
+    from fontTools.ttLib.tables._g_l_y_f import Glyph, GlyphCoordinates, flagCubic, flagOnCurve
+
+    font = TTFont(str(FONT))
+    glyf = font["glyf"]
+    on, off = flagOnCurve, flagCubic
+    # "A": mixed contour (on, cubic pair, on, cubic pair, line back), all-cubic contour, quad+cubic.
+    pts = [(0, 0), (100, 300), (400, 300), (500, 0), (600, 100), (700, 200), (800, 0), (400, -100)]
+    flags = [on, off, off, on, off, off, on, on]
+    pts2 = [(100, 500), (200, 900), (400, 900), (500, 500), (400, 400), (200, 400)]
+    flags2 = [off] * 6
+    pts3 = [(0, 1000), (50, 1100), (150, 1100), (200, 1000), (100, 950)]
+    flags3 = [on, on, on, on, on]
+    for char, (p, f, ends) in {
+        "A": (pts + pts2 + pts3, flags + flags2 + flags3, [7, 13, 18]),
+        "x": (pts, flags, [7]),
+        "p": (pts2 + pts3, flags2 + flags3, [5, 10]),
+    }.items():
+        g = Glyph()
+        g.numberOfContours = len(ends)
+        g.coordinates = GlyphCoordinates(p)
+        g.flags = bytearray(f)
+        g.endPtsOfContours = ends
+        g.program = __import__("fontTools.ttLib.tables.ttProgram", fromlist=["Program"]).Program()
+        g.program.fromBytecode(b"")
+        glyf[font.getBestCmap()[ord(char)]] = g
+    path = SYN_DIR / "cubic.ttf"
+    font.save(str(path))
+    return str(path)
+
+
+def _synthetic_variable() -> str:
+    from fontTools.ttLib import newTable
+    from fontTools.ttLib.tables._g_l_y_f import GlyphCoordinates
+    from fontTools.ttLib.tables._f_v_a_r import Axis, NamedInstance
+    from fontTools.ttLib.tables.TupleVariation import TupleVariation
+
+    font = TTFont(str(FONT))
+    fvar = newTable("fvar")
+    axis = Axis()
+    axis.axisTag, axis.minValue, axis.defaultValue, axis.maxValue, axis.axisNameID = "wght", 100, 400, 900, 256
+    fvar.axes = [axis]
+    fvar.instances = []
+    font["fvar"] = fvar
+    gvar = newTable("gvar")
+    gvar.version, gvar.reserved = 1, 0
+    gvar.variations = {n: [] for n in font.getGlyphOrder()}
+    for char in "xAp":
+        name = font.getBestCmap()[ord(char)]
+        n = len(font["glyf"][name].coordinates) + 4
+        gvar.variations[name] = [TupleVariation({"wght": (0.0, 1.0, 1.0)}, [(50, 70)] * n)]
+    font["gvar"] = gvar
+    path = SYN_DIR / "variable.ttf"
+    font.save(str(path))
+    return str(path)
+
+
+SYNTHETIC = {"cubic": _synthetic_cubic(), "variable": _synthetic_variable()}
+for _path in SYNTHETIC.values():
+    ops = [["name"], ["measure"], ["has_kern"]] + [["glyph", c] for c in "xAp1gÄ"]
+    ops += [["width", c] for c in "xAp1"]
+    ops += [["glyph_paths", "xAp", 2.0, 1.0], ["path", "A x", 2.5, 0.75], ["length", "xAp", 2.0, 1.0]]
+    case(_path, False, ops)
+
 # missing file
 case(str(FONT) + ".missing", False, [["name"]])
 
@@ -183,6 +253,22 @@ case(str(FONT) + ".missing", False, [["name"]])
 def test_pinned_font_exists():
     assert FONT.is_file()
     assert (FONT.parent / "LICENSE-DejaVu.txt").is_file()
+
+
+def test_synthetic_fonts_exercise_the_gaps():
+    from fontTools.ttLib.tables._g_l_y_f import flagCubic
+
+    cubic = TTFont(SYNTHETIC["cubic"])
+    a = cubic["glyf"][cubic.getBestCmap()[ord("A")]]
+    assert any(f & flagCubic for f in a.flags)
+    r = renderer(False, SYNTHETIC["cubic"])
+    assert any(c.type.name == "CURVE4_TO" for c in r.get_glyph_path("A").commands())
+    var = TTFont(SYNTHETIC["variable"])
+    assert "fvar" in var and "gvar" in var
+    # Oracle draws the default instance: gvar deltas do not change the outline.
+    assert path_json(renderer(False, SYNTHETIC["variable"]).get_glyph_path("A")) == path_json(
+        renderer(False).get_glyph_path("A")
+    )
 
 
 def test_ttf_parity(tmp_path):

@@ -178,6 +178,7 @@ dependencies = [
  "dxf-acis",
  "dxf-codec",
  "dxf-entity",
+ "dxf-fonts",
  "dxf-math",
  "dxf-path",
  "dxf-render",

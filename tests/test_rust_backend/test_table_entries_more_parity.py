@@ -13,6 +13,7 @@ Not ported: `Textstyle.make_font` (font file lookup depends on the host).
 from __future__ import annotations
 
 import ezdxf
+from ezdxf.fonts import fonts
 from ezdxf.entities.layer import Layer
 from ezdxf.entities.ltype import Linetype, compile_line_pattern
 from ezdxf.entities.textstyle import Textstyle, get_textstyle
@@ -262,6 +263,12 @@ def oracle_step(doc, names, s):
         else:
             style = get_textstyle(DXFEntity())
         return [typed(getattr(style.dxf, k)) for k in ("name", "width", "oblique", "height")]
+    if op == "fm_scan":
+        fonts.font_manager.scan_all(s["folders"])
+        return None
+    if op == "make_font":
+        f = names[s["ref"]].make_font(s.get("cap"), s.get("width"))
+        return [type(f).__name__, f.name]
     if op == "load_text":
         cls = Layer if s["kind"] == "LAYER" else Textstyle
         e = cls.from_text(s["text"])
@@ -310,3 +317,60 @@ def cases_for(versions):
 
 def test_table_entries_more(tmp_path):
     assert_parity(cases_for(["AC1027", "AC1015"]), expected, tmp_path, PKG, BIN)
+
+
+def make_font_cases(scan_dirs):
+    def scan(key):
+        return [st("fm_scan", folders=[str(scan_dirs[key])])] if key else []
+
+    def mk(**kw):
+        return st("make_font", ref="S", **kw)
+
+    sets = {
+        "plain": [],
+        "ext_family": [st("set_ext_font", ref="S", family="Open Sans", italic=True)],
+        "ext_bold": [st("set_ext_font", ref="S", family="DejaVu Sans", bold=True)],
+        "ext_both": [st("set_ext_font", ref="S", family="Liberation Sans", italic=True, bold=True)],
+        "ext_unknown": [st("set_ext_font", ref="S", family="No Such Family")],
+        "ext_empty": [st("set_ext_font", ref="S", family="")],
+        "ext_generic": [st("set_ext_font", ref="S", family="monospace")],
+        "font_attr": [st("style_set_attr", ref="S", key="font", value="OpenSans-Light.ttf")],
+        "font_missing": [st("style_set_attr", ref="S", key="font", value="gone.ttf")],
+        "font_empty": [st("style_set_attr", ref="S", key="font", value="")],
+        "font_shx": [st("style_set_attr", ref="S", key="font", value="txt.shx")],
+        "font_lff": [st("style_set_attr", ref="S", key="font", value="standard.lff")],
+        "font_noext": [st("style_set_attr", ref="S", key="font", value="txt")],
+        "font_bad": [st("style_set_attr", ref="S", key="font", value="bad.ttf")],
+        "bigfont": [st("style_set_attr", ref="S", key="font", value="OpenSans-Light.ttf"),
+                    st("style_set_attr", ref="S", key="bigfont", value="txt.shx")],
+        "auto_height": [st("style_set_attr", ref="S", key="height", value=0.0)],
+        "fixed_height": [st("style_set_attr", ref="S", key="height", value=3.5),
+                         st("style_set_attr", ref="S", key="width", value=0.5)],
+    }
+    cases = []
+    for scan_key in (None, "full", "single", "no_default", "shapes"):
+        for name, setup in sets.items():
+            for cap, width in ((None, None), (0.0, 0.0), (2.5, 1.5)):
+                steps = [style()] + scan(scan_key) + setup + [mk(cap=cap, width=width)]
+                cases.append({"id": f"mkfont/{scan_key}/{name}/{cap}/{width}", "version": "AC1027", "steps": steps})
+    return cases
+
+
+def test_textstyle_make_font(tmp_path):
+    from ezdxf.fonts.font_manager import FontManager
+
+    from .test_fonts_scan_parity import scenarios
+
+    cases = make_font_cases(scenarios(tmp_path))
+
+    def expected_font(case):
+        old = fonts.font_manager
+        fonts.font_manager = FontManager()
+        fonts._CachedFont._glyph_caches.clear()
+        try:
+            return expected(case)
+        finally:
+            fonts.font_manager = old
+            fonts._CachedFont._glyph_caches.clear()
+
+    assert_parity(cases, expected_font, tmp_path, PKG, BIN)
