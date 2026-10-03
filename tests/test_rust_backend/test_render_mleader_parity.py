@@ -19,15 +19,19 @@ Ported: block extents (`bbox.extents` of the block layout, ATTDEF ignored,
 dxf-entity extents port, and `estimate_mtext_extents` for all alignments and
 connection types with the `*monospace` text style (`ezdxf.fonts.MonospaceFont`).
 
-Not ported, evidence: the default text style "Standard" uses the font "txt",
-which `fonts.make_font` resolves via the filesystem font manager to a TrueType
-font (`DejaVuSans.ttf` here); its glyph advance widths are not available to
-Rust, so the runner answers `Unsupported` for any measured MTEXT build with a
-non-monospace style. MTEXT with inline formatting codes is measured by `text_size.mtext_size`
-(layout engine, dxf-textlayout), ported in `dxf-mleader/src/mtext_size.rs` and
-covered with the `*monospace` style (the Python side pins `MonospaceFont`, since
-`find_font_file_name("*monospace")` resolves to a TrueType file); with a TrueType
-style it stays `Unsupported` like any other measured TrueType MTEXT.
+Ported (TrueType): the default text style "Standard" (font "txt") and explicit
+TrueType styles resolve to a TrueType font. Both sides use the SAME pinned font file
+``rust/crates/dxf-fonts/data/DejaVuSans.ttf``: the oracle's ``find_font_file_name`` /
+``make_font`` / ``font_manager.get_ttf_font`` are patched to it (no system font scan, which
+stays unported), the runner receives it as ``font_files``. Covers measured MTEXT builds
+(`estimate_mtext_extents` with `TrueTypeFont` metrics) and inline-code MTEXT
+(`text_size.mtext_size` layout engine with TrueType word widths). Inline ``\\f`` font changes
+resolve to the same pinned file on the oracle side and to the style font in Rust.
+
+Not ported: a non-monospace style without any registered font file (a real user must pass
+font bytes/paths explicitly) answers `Unsupported`. MTEXT inline codes with a
+`*monospace` style pin `MonospaceFont` in the oracle, since
+`find_font_file_name("*monospace")` resolves to a TrueType file.
 `add_leader_line` / leader geometry (`_build_leader`) is not exercised by
 either upstream test and is not ported.
 """
@@ -44,8 +48,9 @@ from ezdxf.fonts import fonts
 from ezdxf.math import Vec2, Vec3
 from ezdxf.render import mleader
 
-from ._bridge import assert_parity
+from ._bridge import REPO_ROOT, assert_parity
 
+FONT = REPO_ROOT / "rust" / "crates" / "dxf-fonts" / "data" / "DejaVuSans.ttf"
 PKG = "dxf-mleader"
 BIN = "mleader_build_runner"
 
@@ -53,6 +58,8 @@ _DOC = ezdxf.new()
 _STYLE = _DOC.mleader_styles.get("Standard")
 _DOC.styles.new("Mono", dxfattribs={"font": "*monospace"})
 _DOC.styles.new("MonoWide", dxfattribs={"font": "*monospace", "width": 0.5})
+_DOC.styles.new("Ttf", dxfattribs={"font": "DejaVuSans.ttf"})
+_DOC.styles.new("TtfWide", dxfattribs={"font": "DejaVuSans.ttf", "width": 0.8})
 _TEXT_STYLES = [[s.dxf.handle, s.dxf.name] for s in _DOC.styles]
 _STYLE_FONTS = [[s.dxf.handle, s.dxf.name, s.dxf.font, s.dxf.height, s.dxf.width] for s in _DOC.styles]
 
@@ -161,11 +168,32 @@ def _rgb(c):
 
 
 def py_case(case: dict):
+    if case.get("font_files"):
+        return _py_case_ttf(case)
     # the layout engine measures words with the font found by the font manager;
     # "*monospace" resolves to a TrueType file here, so pin the MonospaceFont
     # (same approach as test_mtxpl_parity).
     with mock.patch.object(fonts, "find_font_file_name", lambda face: fonts.MONOSPACE), mock.patch.object(
         fonts, "make_font", lambda name, cap_height, width_factor=1.0: fonts.MonospaceFont(cap_height, width_factor)
+    ):
+        return _py_case(case)
+
+
+def _py_case_ttf(case: dict):
+    from fontTools.ttLib import TTFont
+
+    real_make_font = fonts.make_font
+
+    def make_font(name, cap_height, width_factor=1.0):
+        if name == fonts.MONOSPACE:
+            return fonts.MonospaceFont(cap_height, width_factor)
+        return real_make_font("DejaVuSans.ttf", cap_height, width_factor)
+
+    # every TrueType request resolves to the pinned file, see module docstring
+    with mock.patch.object(fonts, "find_font_file_name", lambda face: "DejaVuSans.ttf"), mock.patch.object(
+        fonts, "make_font", make_font
+    ), mock.patch.object(fonts.font_manager, "get_ttf_font", lambda name: TTFont(str(FONT), fontNumber=0)), mock.patch.dict(
+        fonts.TrueTypeFont._glyph_caches, clear=True
     ):
         return _py_case(case)
 
@@ -212,11 +240,14 @@ def _py_case(case: dict):
         return {"error": type(e).__name__}
 
 
-def _case(cid, ops, kind="mtext") -> dict:
-    return {
+def _case(cid, ops, kind="mtext", ttf=False) -> dict:
+    d = {
         "id": cid, "kind": kind, "style": _style_dict(), "text_styles": _TEXT_STYLES,
         "style_fonts": _STYLE_FONTS, "blocks": _BLOCKS, "ops": ops,
     }
+    if ttf:
+        d["font_files"] = [str(FONT)]
+    return d
 
 
 def _content(content="line1", **kw) -> dict:
@@ -342,6 +373,48 @@ CASES += [
     _case("inline_scaled", [_content("{\\C2;hi} there", alignment=2, style_name="Mono", char_height=2.0), {"op": "scaling", "value": 2.5}, {"op": "connection_types", "left": 3, "right": -1, "top": 0, "bottom": 0}, _BUILD0]),
     _case("inline_bad_tab_stop", [_content("\\pxtcx;a\\Pb", style_name="Mono"), {"op": "connection_types", "left": 2, "right": -1, "top": 0, "bottom": 0}, _BUILD0]),
     _case("inline_ttf_unsupported_free", [_content("{\\C1;a}", style_name="Mono"), _BUILD0]),
+]
+
+# TrueType: the default "Standard" style (font "txt") and explicit TrueType styles
+_TTF_TEXTS = ("line1", "a longer line\\Pshort", "WAVE iii", "x\\P\\Pyy", "   ", "w" * 30)
+for _ti, _text in enumerate(_TTF_TEXTS):
+    for _al in (1, 2, 3):
+        for _cn in (1, 2, 3, 4, 6):
+            for _sty in ("Standard", "Ttf"):
+                CASES.append(
+                    _case(
+                        f"ttf_{_sty}_{_ti}_al{_al}_conn{_cn}",
+                        [
+                            _content(_text, alignment=_al, style_name=_sty),
+                            {"op": "connection_types", "left": _cn, "right": -1, "top": 0, "bottom": 0},
+                            {"op": "build", "insert": [1.0, 2.0], "rotation": 30.0},
+                        ],
+                        ttf=True,
+                    )
+                )
+for _ti, _text in enumerate(_INLINE_TEXTS):
+    for _al in (1, 3):
+        for _cn in (1, 2, 4):
+            CASES.append(
+                _case(
+                    f"ttf_inline_{_ti}_al{_al}_conn{_cn}",
+                    [
+                        _content(_text, alignment=_al, style_name="Ttf", char_height=2.0),
+                        {"op": "connection_types", "left": _cn, "right": -1, "top": 0, "bottom": 0},
+                        {"op": "build", "insert": [1.0, 2.0], "rotation": 30.0},
+                    ],
+                    ttf=True,
+                )
+            )
+CASES += [
+    # test_713 test_set_content / test_714 test_add_mtext_content with the default (TrueType) style
+    _case("ttf_default_set_content", [_content(), _BUILD0], ttf=True),
+    _case("ttf_default_render", [_content("line"), _BUILD0, _RENDER], ttf=True),
+    _case("ttf_wide_style", [_content("hello\\Pworld!", alignment=3, style_name="TtfWide"), {"op": "connection_types", "left": 2, "right": -1, "top": 0, "bottom": 0}, _BUILD0], ttf=True),
+    _case("ttf_inline_wide_style", [_content("\\Cx;a b\\Pc", alignment=3, style_name="TtfWide"), {"op": "connection_types", "left": 2, "right": -1, "top": 0, "bottom": 0}, _BUILD0], ttf=True),
+    _case("ttf_scaled", [_content("hello", alignment=2, style_name="Ttf", char_height=2.0), {"op": "scaling", "value": 2.5}, {"op": "connection_types", "left": 3, "right": -1, "top": 0, "bottom": 0}, _BUILD0], ttf=True),
+    _case("ttf_inline_scaled", [_content("{\\C2;hi} there", alignment=2, style_name="Ttf", char_height=2.0), {"op": "scaling", "value": 2.5}, {"op": "connection_types", "left": 3, "right": -1, "top": 0, "bottom": 0}, _BUILD0], ttf=True),
+    _case("ttf_unicode", [_content("Äöü€ \u4e2d", alignment=3, style_name="Ttf"), {"op": "connection_types", "left": 2, "right": -1, "top": 0, "bottom": 0}, _BUILD0], ttf=True),
 ]
 
 

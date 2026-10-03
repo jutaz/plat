@@ -245,7 +245,7 @@ closed and are listed as covered here.
 | 412_rename_layer | doc_layer_rename | covered | |
 | 413_dxfgroups, 415_layout_management | doc_layouts_groups | covered | |
 | 414_block_reference_content | explode_doc, explode_insert, issue_414_1078 | partial | rotated/stretched curves, `skipped_entities_callback`, `virtual_entities_from_block_ref_*` unverified |
-| 416a_disassemble, 416b_recursive_decompose | extents_all, primitives_more, extents_polyline_more | partial | TEXT/MTEXT TrueType metrics, fit-point SPLINE not covered (extents_all docstring) |
+| 416a_disassemble, 416b_recursive_decompose | extents_all, primitives_more, extents_polyline_more, primitives_spline_fit | partial | fit-point SPLINE covered (primitives_spline_fit); TEXT/MTEXT with TrueType metrics in disassemble not covered |
 | 417_bbox | bbox_cache, extents_all | covered | |
 | 418_copy_entities | doc_misc3, layout_core_xdict | covered | |
 | 420_load_dxf_file, 421_new_drawings | drawing, doc_misc_leftovers, drawing_new_write | covered | |
@@ -269,15 +269,15 @@ closed and are listed as covered here.
 | 508_read_zip | readzip | covered | |
 | 510_byte_stream, 511_bit_stream | binstream | covered | |
 | 513_reorder_entities | pure_tools | covered | |
-| 514_text | text_helpers, textline, mtext_tools | partial | only the `MonospaceFont` path; TrueType metrics are non-portable |
-| 515a_fonts_truetype | fonts_tables | covered (np subset) | 7 `fontTools` tests non-portable ([evidence](#non-portable-gaps-evidence)) |
+| 514_text | text_helpers, textline, mtext_tools | covered | `MonospaceFont` and TrueType (`estimate_cached`) paths compared |
+| 515a_fonts_truetype | fonts_tables, fonts_ttf | covered | `DejaVuSans.ttf` pinned in `dxf-fonts/data/`; widths/paths/kerning/measurements in fonts_ttf |
 | 515b_fonts_shapefiles, 515c_fonts_lff | fonts_manager, fonts_shapefile, fonts_lff | covered | |
 | 516_zoom | zoom | partial | VIEWPORT as zoom content and stateful zoom sequences not covered (zoom docstring) |
 | 517_text_layout | text_layout, lldxf_layout | covered | |
 | 518_header_guid | wgs84_guid, calendar | covered | GUID is OS-random: pattern asserted both sides |
 | 519_mtext_editor, 520_mtext_context, 521_mtext_parser | mtext_tools, scanner | covered | |
 | 522_text_scanner | scanner | covered | |
-| 523_text_size | fonts_tables, textline | covered (np subset) | TTF `OpenSans` tests non-portable |
+| 523_text_size | fonts_tables, textline, fonts_ttf | covered | TTF path compared on pinned DejaVuSans (upstream fixture is OpenSans, not vendored) |
 | 524_block_reference_manager | doc_blkrefs, render_dimension_doc | covered | |
 | 526_explode | explode_insert, render_dimension_doc | covered | |
 | 527_gfxattribs | misc_tools, tools_leftovers2 | covered | |
@@ -362,7 +362,7 @@ all represented above.)
 | 708f_path_nesting | path_nesting | covered | |
 | 711_points | render_small_point | covered | |
 | 712_render_curved_dimension | render_dimension, render_more | covered | `detect_closer_defpoint` in render_more |
-| 713_mleader_builder, 714_mleader_render_engine | render_mleader | partial | MTEXT builds with a non-monospace (TrueType) style answer `Unsupported`; only the `*monospace` style is compared; `add_leader_line` not exercised upstream |
+| 713_mleader_builder, 714_mleader_render_engine | render_mleader | covered | TrueType styles incl. `test_set_content` / `test_add_mtext_content` equivalents; needs a registered font file (no system scan) |
 | 715_hatching | render_hatching, render_more | covered | random `jiggle_origin` and `terminate` callback not ported |
 | 715_issue_747_explode_3d_dim | render_dimension_doc | covered | |
 
@@ -379,12 +379,12 @@ all represented above.)
 | 806_acadctb | addons2_acadctb | covered | Rust CTB/STB writer uses stored deflate: compared by header + decompressed body |
 | 807_dwg_loader_basics | addons_dwg_loader, backends_crc | covered | `skip_next_if` `eval()` supports a subset only |
 | 810_drawing_properties | addons2_properties, drawing_context | covered | |
-| 811a_drawing_frontend | drawing_frontend_draw, drawing_frontend_draw2, drawing_frontend | partial | TrueType TEXT/MTEXT, IMAGE pixel loading, VIEWPORT status>1 content raise `NotImplementedError`/`Unsupported` in Rust |
-| 811b_drawing_recorder | drawing_recorder | partial | `test_2d_text_as_filled_paths` (TrueType) non-portable; `is` asserts excluded |
+| 811a_drawing_frontend | drawing_frontend_draw, drawing_frontend_draw2, drawing_frontend_ttf, drawing_frontend | partial | TrueType TEXT/MTEXT in drawing_frontend_ttf; IMAGE pixel loading `Unsupported` |
+| 811b_drawing_recorder | drawing_recorder, drawing_frontend_ttf | covered | `test_2d_text_as_filled_paths` (TrueType) in drawing_frontend_ttf; `is` asserts excluded |
 | 811c_viewport_processing | drawing_recorder | covered | |
 | 812_drawing_graphic_proxy | drawing_frontend, proxygraphic, issue_873 | covered | |
 | 813_geo_interface | addons_geo | covered | edge-path hatch branch and SPLINE fit points not in the spec format |
-| 814_text2path | addons_text2path, text2path_entities | partial | stroke fonts and `*monospace` only; TrueType outlines and TrueType hatches non-portable |
+| 814_text2path | addons_text2path, text2path_entities, text2path_ttf, text2path_align | covered | stroke fonts, `*monospace` and TrueType (pinned DejaVuSans; CJK via system `wqy-zenhei.ttc` if present, else skipped) |
 | 815_dxf_browser | addons_browser | covered (np subset) | Qt models non-portable ([evidence](#non-portable-gaps-evidence)) |
 | 816_bin_packing | addons_binpacking, addons_more | covered | |
 | 817_genetic_algorithm | addons_genetic, addons_more | covered | `time.perf_counter` options not ported |
@@ -413,7 +413,7 @@ all represented above.)
 | issue_557_reload_dimension_text_style | issue_557 | covered | |
 | issue_574_flattening_error | issue_574 | covered | |
 | issue_589_incorrect_virtual_face3d | issue_589 | covered | |
-| issue_749_text_layout | issue_749, mtxpl | partial | MTEXT token stream and `*monospace` explode compared; the 7-entity count needs TrueType widths |
+| issue_749_text_layout | issue_749, mtxpl | partial | MTEXT token stream and `*monospace` explode compared; the 7-entity TTF-width count not yet wired into mtxpl (TTF reader exists in `dxf-fonts`) |
 | issue_873_circle_inverted_normal | issue_873 | covered | |
 | issue_1284_spline_knot_imprecision | addons_bspline_1284 | covered | |
 
@@ -423,10 +423,12 @@ Waves 12-13 verified every item of the earlier gap list against the upstream
 tests: each was either ported (see the parity tests named in the tables above)
 or found already covered. What is left is documented, not open work:
 
-- TrueType-dependent text (fontTools metrics): 515a, 523, 713 `test_set_content`,
-  714 `test_add_mtext_content`, 814 contour-count and LiberationSans tests,
-  811a/b TrueType text; evidence in "Non-portable gaps (evidence)" below.
-  Stroke-font and `*monospace` variants of those tests are compared.
+- TrueType is ported (`ttf-parser` in `dxf-fonts`, `DejaVuSans.ttf` pinned in
+  `dxf-fonts/data/`): 515a, 523, 713 `test_set_content`,
+  714 `test_add_mtext_content`, 814 outlines/hatches, 811a/b TrueType text.
+  Remaining TrueType limits: no system font scan (font bytes or a registered
+  file are required), 749 explode count not yet wired to TTF widths, CJK test
+  uses the system `wqy-zenhei.ttc` if present.
 - 811 IMAGE pixel loading (PIL/numpy `ImageData`): the oracle never opens a
   file for in-memory documents, so only the in-memory path is compared.
 - 814 `explode` layout lifecycle: dxf-addons5 has no Drawing; the
@@ -454,14 +456,13 @@ Known divergences (Rust differs from the oracle by design, tests compensate):
 Executable evidence: `tests/test_rust_backend/test_nonportable_evidence.py`
 (AST scan of the upstream tests and ezdxf sources, existence of every listed
 function; both files verified to exist). "Depends" was measured by poisoning
-the dependency (`TTFont` / `ezdxf.math.linalg.np` replaced by a raising stub)
+the dependency (`ezdxf.math.linalg.np` replaced by a raising stub)
 and running the upstream file: exactly the listed functions fail, all others
-pass and are ported.
+pass and are ported. (TrueType/fontTools was removed from this table: it is
+ported via `ttf-parser`, see above.)
 
 | Upstream file | Dependency | Test functions that need it | Rest of the file |
 |---|---|---|---|
-| `test_515a_fonts_truetype.py` | `fontTools.ttLib.TTFont` | `test_get_font_measurement`, `test_get_font_measurement_for_shx_fonts`, `TestTrueTypeFont.*` (5) | font tables / `FontFace` / `FontMeasurements` / `MonospaceFont` pass without it |
-| `test_523_text_size.py` (TTF part) | `fontTools` (`OpenSans-Regular.ttf` via `make_font`) | `test_support_for_text_size`, `test_mtext_size_for_height_0`, `..._of_a_single_char`, `..._of_a_string`, `test_estimate_mtext_extents`, `test_mtext_size_of_2_lines[x2]` | `text_size` with `MonospaceFont` (ported) |
 | `test_708c_matplotlib_path_tools.py` | `matplotlib.path.Path` (`importorskip`, whole file) | all 6 `TestNumpyPath2dToMatplotlibPath.*` | `test_orient_paths` is pure `npshapes.orient_paths` (see `test_backends_json_parity`) |
 | `test_708d_qpainter_path_tools.py` | `PySide6` QPainterPath (`importorskip`, whole file) | all 6 `TestNumpyPath2dToQPainterPath.*` | none |
 | `test_539_npshapes.py` | none | none: the file has no QPainter/matplotlib test; portable, covered by `test_npshapes_parity` | all |
@@ -479,7 +480,8 @@ Non-portable items with docstring evidence only (no executable check):
 | Lone-surrogate `surrogateescape`, integers beyond `i64`, CJK code pages via `encoding_rs` | `test_lldxf_group_encoding_parity`, `test_lldxf_recover_parity`, `test_acis_sab_parity`, README "Known divergences" |
 | Python object identity (`is`, `copy.sat is SAT`), user subclasses (`post_bind_hook`), `__getitem__` bound methods | `test_dxfgfx_api_parity`, `test_acis_doc_parity`, `test_doc_misc_leftovers_parity`, `test_addons_mtext_surrogate_parity` |
 | `test_423_read_proe_r2004` external file | `test_doc_misc_leftovers_parity` (`EZDXF_TEST_FILES` empty) |
-| TrueType metrics beyond 515a/523 (TEXT/MTEXT extents, text2path outlines, `Textstyle.make_font`, 749 count, 811b text-as-paths) | `test_fonts_tables_parity`, `test_textline_parity`, `test_addons_text2path_parity`, `test_issue_749_parity`, `test_drawing_frontend_draw_parity`, `test_table_entries_more_parity` |
+| System font scan (`FontManager` using OS fonts) | `test_fonts_manager_parity` (scan not ported; pinned/registered files only) |
+| 749 explode count with TTF widths | `test_issue_749_parity` |
 | `BSpline.from_nurbs_python_curve` (optional `geomdl`) | `test_bspline_more_parity` |
 | `time.perf_counter` options of the genetic optimizer | `test_addons_genetic_parity` |
 | `DXFTagsModel`/Qt models of 815 | executable evidence above + `test_addons_browser_parity` |

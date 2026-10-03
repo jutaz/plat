@@ -12,9 +12,14 @@ Each claim is checked against the Python sources (no Rust involved):
 * where the dependency is installed, a live probe shows the data type that ties
   the upstream test to it (`numpy.ndarray`).
 
-Measured with the dependency poisoned (`TTFont` / `linalg.np` replaced by a
-raising stub): exactly the listed functions fail, every other test of those
-files passes and is covered by the ordinary parity tests.
+Measured with the dependency poisoned (`linalg.np` replaced by a raising stub):
+exactly the listed functions fail, every other test of those files passes and is
+covered by the ordinary parity tests.
+
+TrueType (fontTools) used to be listed here; it is now ported via the
+`ttf-parser` crate (`dxf-fonts/src/ttf.rs`, `test_fonts_ttf_parity.py`,
+`test_drawing_frontend_ttf_parity.py`, `test_text2path_ttf_parity.py`,
+extended `test_render_mleader_parity.py`).
 
 Verified NOT non-portable: test_539_npshapes.py has no QPainter/matplotlib test
 (it only imports ezdxf.npshapes, numpy based, ported by test_npshapes_parity).
@@ -33,37 +38,6 @@ SRC = ROOT / "src" / "ezdxf"
 
 # upstream test file -> (dependency, test functions that need it)
 EVIDENCE: dict[str, tuple[str, list[str]]] = {
-    "test_05_tools/test_515a_fonts_truetype.py": (
-        "fontTools",
-        [
-            "test_get_font_measurement",
-            "test_get_font_measurement_for_shx_fonts",
-            "TestTrueTypeFont.test_space_width",
-            "TestTrueTypeFont.test_text_width",
-            "TestTrueTypeFont.test_text_width_ex",
-            "TestTrueTypeFont.test_text_path",
-            "TestTrueTypeFont.test_text_path_ex",
-        ],
-    ),
-    "test_05_tools/test_523_text_size.py": (
-        "fontTools",
-        [
-            "test_support_for_text_size",
-            "test_mtext_size_for_height_0",
-            "test_mtext_size_of_a_single_char",
-            "test_mtext_size_of_a_string",
-            "test_estimate_mtext_extents",
-            "test_mtext_size_of_2_lines",
-        ],
-    ),
-    "test_07_render/test_713_mleader_builder.py": (
-        "fontTools",
-        ["TestMultiLeaderMTextBuilder.test_set_content"],
-    ),
-    "test_07_render/test_714_mleader_render_engine.py": (
-        "fontTools",
-        ["TestRenderEngine.test_add_mtext_content"],
-    ),
     "test_07_render/test_708c_matplotlib_path_tools.py": (
         "matplotlib",
         [
@@ -128,7 +102,6 @@ EVIDENCE: dict[str, tuple[str, list[str]]] = {
 
 # ezdxf module under test -> (file, text that proves the dependency)
 SOURCE_IMPORTS = {
-    "fontTools": [("fonts/ttfonts.py", "from fontTools.ttLib import TTFont")],
     "matplotlib": [("npshapes.py", "from matplotlib.path import Path")],
     "PySide6": [
         ("npshapes.py", "from ezdxf.addons.xqt import QPainterPath"),
@@ -198,16 +171,6 @@ def test_upstream_file_is_skipped_without_library(rel):
 def test_code_under_test_uses_library(dep):
     for rel, needle in SOURCE_IMPORTS[dep]:
         assert needle in _text(SRC / rel), (rel, needle)
-
-
-def test_fonttools_is_what_515a_and_523_measure():
-    assert "fontTools" in _imports(SRC / "fonts" / "ttfonts.py")
-    assert 'make_font("DejaVuSans.ttf"' in _text(
-        TESTS / "test_05_tools/test_515a_fonts_truetype.py"
-    )
-    assert 'font="OpenSans-Regular.ttf"' in _text(
-        TESTS / "test_05_tools/test_523_text_size.py"
-    )
 
 
 def test_numpy_matrix_storage_is_ndarray():

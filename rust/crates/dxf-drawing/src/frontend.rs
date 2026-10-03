@@ -358,6 +358,9 @@ impl<'a> Frontend<'a> {
         let cfg = &scene["config"];
         let pdsize = num(cfg, "pdsize", 1.0);
         let mut font_manager = FontManager::new();
+        if let Some(cache) = scene["font_cache"].as_str() {
+            let _ = font_manager.loads(cache);
+        }
         for dir in scene["font_dirs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             let _ = font_manager.scan_folder(std::path::Path::new(dir));
         }
@@ -928,8 +931,8 @@ impl<'a> Frontend<'a> {
     }
 
     /// The style's font file resolved through the font manager (`shx_resolve_order`
-    /// "tsl"). Anything the oracle would render with a TrueType font (default face,
-    /// unknown style, `.ttf`) needs fontTools and is reported as not ported.
+    /// "tsl"); TrueType files go through the TTF reader (`Font::TrueType`). A style
+    /// without a font file (extended font data) is reported as not ported.
     fn font_for(&mut self, spec: &Value) -> R<Font> {
         let key = text(&spec["attribs"], "style", "Standard").to_lowercase();
         let file = self.styles.get(&key).map(|s| text(s, "font", "").to_string()).unwrap_or_default();
@@ -937,11 +940,7 @@ impl<'a> Frontend<'a> {
             return Err(NOT_PORTED.to_string());
         }
         let face = self.font_manager.resolve_font_face(&file, "tsl").map_err(|_| NOT_PORTED.to_string())?;
-        let font = self.font_manager.make_font(&face.filename, 1.0, 1.0).map_err(String::from)?;
-        match font {
-            Font::TrueType(_) => Err(NOT_PORTED.to_string()),
-            f => Ok(f),
-        }
+        self.font_manager.make_font(&face.filename, 1.0, 1.0).map_err(String::from)
     }
 
     fn draw_text_entity(&mut self, spec: &Value, p: &Props) -> R<()> {
@@ -991,15 +990,21 @@ impl<'a> Frontend<'a> {
         };
         let glyphs = match font {
             Font::Mono(f) => f.text_glyph_paths(&s, cap, 1.0),
-            Font::Cached(c) => match c.text_glyph_paths(&s, cap, 1.0) {
+            Font::Cached(c) | Font::TrueType(c) => match c.text_glyph_paths(&s, cap, 1.0) {
                 Ok(v) => v,
                 Err("RuntimeError") | Err("ValueError") => return Ok(()),
                 Err(e) => return Err(e.to_string()),
             },
-            Font::TrueType(_) => return Err(NOT_PORTED.to_string()),
         };
-        for mut g in glyphs {
+        let mut paths = glyphs;
+        for g in paths.iter_mut() {
             g.transform_inplace(&m.as_array()).map_err(shape_err)?;
+        }
+        // `is_stroke_font()`: outline (TrueType) fonts are drawn as one filled multi-path
+        if matches!(font, Font::TrueType(_)) {
+            return self.p_filled_paths(paths, p);
+        }
+        for g in paths {
             self.p_path(g, p)?;
         }
         Ok(())
@@ -1288,16 +1293,14 @@ fn sign(f: f64) -> f64 {
 fn font_width(font: &Font, s: &str, cap: f64) -> R<f64> {
     match font {
         Font::Mono(m) => Ok(m.text_width_ex(s, cap, 1.0)),
-        Font::Cached(c) => c.text_width_ex(s, cap, 1.0).map_err(String::from),
-        Font::TrueType(_) => Err(NOT_PORTED.to_string()),
+        Font::Cached(c) | Font::TrueType(c) => c.text_width_ex(s, cap, 1.0).map_err(String::from),
     }
 }
 
 fn font_measurements(font: &Font) -> R<Measurements> {
     match font {
         Font::Mono(m) => Ok(m.measurements),
-        Font::Cached(c) => Ok(c.measurements),
-        Font::TrueType(_) => Err(NOT_PORTED.to_string()),
+        Font::Cached(c) | Font::TrueType(c) => Ok(c.measurements),
     }
 }
 

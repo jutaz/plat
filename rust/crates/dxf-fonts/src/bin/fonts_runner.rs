@@ -294,6 +294,58 @@ fn font_case(fm: &mut ft::FontManager, op: &[Value]) -> Result<Value, E> {
     }
 }
 
+fn ttf_op(f: &mut dxf_fonts::ttf::TtfFont, op: &[Value]) -> Result<Value, E> {
+    let s = |i: usize| op[i].as_str().unwrap();
+    let n = |i: usize| op[i].as_f64().unwrap();
+    let ch = |i: usize| s(i).chars().next().unwrap();
+    match op[0].as_str().expect("op") {
+        "width" => Ok(lff::fl(f.glyph_width(ch(1)))),
+        "gid" => Ok(json!(f.glyph_id(ch(1)))),
+        "kern" => Ok(lff::fl(f.kerning(op[1].as_str().unwrap().chars().next(), ch(2)))),
+        "name" => Ok(json!(f.font_name())),
+        "space" => Ok(lff::fl(f.space_width())),
+        "measure" => Ok(meas_json(&f.measurements())),
+        "scale" => f.scaling_factor(n(1)).map(lff::fl),
+        "has_kern" => Ok(json!(f.has_kerning_table())),
+        "glyph" => Ok(path_json(&f.glyph_path(ch(1)))),
+        "length" => f.text_length(s(1), n(2), n(3)).map(lff::fl),
+        "glyph_paths" => f.text_glyph_paths(s(1), n(2), n(3)).map(|v| Value::Array(v.iter().map(path_json).collect())),
+        "path" => f.text_path(s(1), n(2), n(3)).map(|p| path_json(&p)),
+        other => panic!("unknown ttf op {other}"),
+    }
+}
+
+/// `["ttf", font_path, kerning, ops]`; `sideload` ops: `["font", cap, wf, subops]` use `cached_op`.
+fn ttf_case(a: &[Value]) -> Value {
+    let data = match fs::read(a[0].as_str().unwrap()) {
+        Ok(d) => d,
+        Err(_) => return err("FileNotFoundError"),
+    };
+    let ops = a[2].as_array().unwrap();
+    let kerning = a[1].as_bool().unwrap();
+    match dxf_fonts::ttf::TtfFont::from_bytes(data.clone(), kerning) {
+        Ok(mut f) => Value::Array(
+            ops.iter()
+                .map(|op| {
+                    let op = op.as_array().unwrap();
+                    if op[0] == "font" {
+                        let r = ft::sideload_ttf(data.clone(), op[1].as_f64().unwrap(), op[2].as_f64().unwrap());
+                        return res(r.and_then(|c| {
+                            Ok(json!([
+                                lff::fl(c.space_width()),
+                                meas_json(&c.measurements),
+                                op[3].as_array().unwrap().iter().map(|o| res(cached_op(&c, o.as_array().unwrap()))).collect::<Vec<_>>()
+                            ]))
+                        }));
+                    }
+                    res(ttf_op(&mut f, op))
+                })
+                .collect(),
+        ),
+        Err(e) => err(e),
+    }
+}
+
 fn manager_op(fm: &mut ft::FontManager, op: &[Value]) -> Result<Value, E> {
     let s = |i: usize| op[i].as_str().unwrap();
     let opt_bool = |v: &Value| v.as_bool();
@@ -420,6 +472,7 @@ fn run(c: &Value) -> Value {
             ),
             Err(e) => err(e),
         },
+        "ttf" => ttf_case(a),
         "manager" => manager_case(a),
         "entity_face" => entity_face_case(a),
         "tables" => json!([

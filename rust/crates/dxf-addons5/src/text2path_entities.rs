@@ -1,6 +1,6 @@
 //! Port of the entity based part of `ezdxf.addons.text2path`
 //! (`check_entity_type`, `make_path(s)_from_entity`, `make_hatches_from_entity`,
-//! `virtual_entities`, `explode`) for stroke fonts and `*monospace`.
+//! `virtual_entities`, `explode`) for stroke fonts, TrueType files and `*monospace`.
 //!
 //! `dxf-addons5` cannot build live entities, so the TEXT/ATTRIB source is a
 //! JSON spec of the DXF attributes the oracle reads and the created entities

@@ -81,12 +81,13 @@ fn path_json(p: &Path) -> Value {
 
 fn text_fn(name: &str, a: &[Value]) -> Result<Value, &'static str> {
     let font = a[1].as_str().unwrap();
-    if name == "make_hatches_from_str" {
-        return text2path::make_hatches_from_str(font).map(|n| json!(n));
-    }
     let s = a[0].as_str().unwrap();
     let (size, align, length) = (a[2].as_f64().unwrap(), a[3].as_str().unwrap(), a[4].as_f64().unwrap());
     let m = opt_matrix(&a[5]);
+    if name == "make_hatches_from_str" || name == "make_hatch_dumps_from_str" {
+        let h = text2path::make_hatches_from_str(s, font, size, align, length, m.as_ref())?;
+        return Ok(if name == "make_hatches_from_str" { json!(h.len()) } else { Value::Array(h) });
+    }
     if name == "make_path_from_str" {
         return text2path::make_path_from_str(s, font, size, align, length, m.as_ref()).map(|p| path_json(&p));
     }
@@ -121,7 +122,7 @@ fn run(c: &Value) -> Value {
     let f = c["fn"].as_str().expect("fn");
     let r: Result<Value, &str> = match f {
         "file_header" | "header_vars" | "classes" | "load" => file_fn(f, args),
-        "make_path_from_str" | "make_paths_from_str" | "make_hatches_from_str" => text_fn(f, args),
+        "make_path_from_str" | "make_paths_from_str" | "make_hatches_from_str" | "make_hatch_dumps_from_str" => text_fn(f, args),
         "check_entity_type" | "make_path_from_entity" | "make_paths_from_entity" | "make_hatches_from_entity" | "virtual_entities" => entity_fn(f, args),
         "alignment_transformation" => alignment_fn(args),
         "align_bbox" => t2a::align_bbox(&t2e::TextEntity::from_json(&args[0]), args[1].as_str().unwrap()),

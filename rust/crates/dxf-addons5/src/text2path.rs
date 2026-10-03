@@ -1,9 +1,10 @@
-//! Port of the stroke-font / monospace part of `ezdxf.addons.text2path`.
+//! Port of the string based part of `ezdxf.addons.text2path`.
 //!
-//! TrueType rendering (fontTools) is not portable, so fonts are resolved by
-//! file name: `.lff`, `.shp`, `.shx` or the special name `*monospace`.
+//! Fonts are resolved by file name: `.lff`, `.shp`, `.shx`, TrueType
+//! (`.ttf`, `.ttc`, `.otf`, loaded like `fonts.sideload_ttf()`, first face)
+//! or the special name `*monospace`.
 
-use dxf_fonts::fonts::{Measurements, MonospaceFont, DESCENDER_FACTOR, X_HEIGHT_FACTOR};
+use dxf_fonts::fonts::{sideload_ttf, CachedFont, Measurements, MonospaceFont, DESCENDER_FACTOR, X_HEIGHT_FACTOR};
 use dxf_fonts::lff;
 use dxf_fonts::shapefile::{self, FontMeasurements};
 use dxf_math::bbox::BBox;
@@ -24,18 +25,23 @@ pub enum Font {
     Mono(MonospaceFont),
     Lff(lff::GlyphCache, Measurements),
     Shape(shapefile::GlyphCache, Measurements),
+    Ttf(CachedFont),
 }
 
 fn convert(m: FontMeasurements) -> Measurements {
     Measurements { baseline: m.baseline, cap_height: m.cap_height, x_height: m.x_height, descender_height: m.descender_height }
 }
 
-/// `fonts.make_font(name, cap_height=1.0)` for stroke fonts.
+/// `fonts.make_font(name, cap_height=1.0)`.
 pub fn get_font(name: &str) -> Result<Font, E> {
     if name == MONOSPACE {
         return Ok(Font::Mono(MonospaceFont::new(1.0, 1.0, 0.0, DESCENDER_FACTOR, X_HEIGHT_FACTOR)));
     }
     let lower = name.to_lowercase();
+    if lower.ends_with(".ttf") || lower.ends_with(".ttc") || lower.ends_with(".otf") {
+        let data = std::fs::read(name).map_err(|_| "FileNotFoundError")?;
+        return Ok(Font::Ttf(sideload_ttf(data, 1.0, 1.0)?));
+    }
     if lower.ends_with(".lff") {
         let text = std::fs::read_to_string(name).map_err(|_| "FileNotFoundError")?;
         let cache = lff::GlyphCache::new(lff::loads(&text)?)?;
@@ -52,6 +58,7 @@ impl Font {
         match self {
             Font::Mono(f) => f.measurements,
             Font::Lff(_, m) | Font::Shape(_, m) => *m,
+            Font::Ttf(f) => f.measurements,
         }
     }
 
@@ -60,6 +67,7 @@ impl Font {
             Font::Mono(f) => Ok(f.text_path_ex(s, cap_height, 1.0)),
             Font::Lff(c, _) => c.get_text_path(s, cap_height, 1.0),
             Font::Shape(c, _) => c.get_text_path(s, cap_height, 1.0),
+            Font::Ttf(f) => f.text_path_ex(s, cap_height, 1.0),
         }
     }
 }
@@ -179,13 +187,36 @@ pub fn make_paths_from_str(
     Ok(make_path_from_str(s, font, size, align, length, m)?.sub_paths())
 }
 
-/// Stroke fonts (and the monospace font) never produce hatches.
-pub fn make_hatches_from_str(font: &str) -> Result<usize, E> {
-    FONTS.with(|cache| {
+/// `make_hatches_from_str` as HATCH dumps; `[]` for stroke fonts. A
+/// transformation `m` is not supported (the oracle transforms the HATCH
+/// entities as a unit, which has no dump counterpart here).
+pub fn make_hatches_from_str(
+    s: &str,
+    font: &str,
+    size: f64,
+    align: &str,
+    length: f64,
+    m: Option<&Matrix44>,
+) -> Result<Vec<serde_json::Value>, E> {
+    let outline = FONTS.with(|cache| -> Result<bool, E> {
         let mut cache = cache.borrow_mut();
         if !cache.contains_key(font) {
             cache.insert(font.to_string(), get_font(font)?);
         }
-        Ok(0)
-    })
+        Ok(matches!(cache.get(font), Some(Font::Ttf(_))))
+    })?;
+    if !outline {
+        return Ok(vec![]);
+    }
+    let paths = make_paths_from_str(s, font, size, align, length, None)?;
+    if m.is_some() {
+        return Err("NotImplementedError");
+    }
+    use dxf_path::entity_convert::{self, G1_TOL, MAX_DISTANCE, MIN_SEGMENTS};
+    let mut dumps = entity_convert::to_hatches(&paths, true, MAX_DISTANCE, MIN_SEGMENTS, G1_TOL, Vec3::from_xyz(0.0, 0.0, 1.0))?;
+    for d in dumps.iter_mut() {
+        let attribs = d["attribs"].as_object_mut().expect("attribs");
+        attribs.entry("layer").or_insert(serde_json::json!("0"));
+    }
+    Ok(dumps)
 }

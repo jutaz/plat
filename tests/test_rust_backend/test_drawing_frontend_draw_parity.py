@@ -19,11 +19,12 @@ polyline/edge paths, pattern and gradient HATCH, TEXT and MTEXT (simple and
 complex: columns, inline codes, style width/oblique) with stroke fonts (LFF/SHX
 from fonts/strokefonts, one path per glyph), linetypes, property override stack,
 layer/BYBLOCK property resolving, INSERT/MINSERT, XCLIP (frame policy, nested,
-inverted, disabled), proxy graphic (test_issue_873_parity.py).
-Not ported: TEXT/MTEXT with TrueType fonts (fontTools metrics; this includes
-811b `test_2d_text_as_filled_paths` and upstream `test_mtext`/`test_2d_text` with
-DejaVuSans), ATTRIB, IMAGE, MPOLYGON, WIPEOUT, VIEWPORT content (ordering is covered by
-`select_viewports` in test_drawing_recorder_parity.py).
+inverted, disabled), proxy graphic (test_issue_873_parity.py). TrueType TEXT/MTEXT (including 811b
+`test_2d_text_as_filled_paths`) is compared in test_drawing_frontend_ttf_parity.py;
+ATTRIB, IMAGE, MPOLYGON, WIPEOUT and VIEWPORT content in
+test_drawing_frontend_draw2_parity.py / test_drawing_frontend_draw3_parity.py.
+Not ported: IMAGE pixel loading (PIL/numpy `ImageData`; the oracle never opens a
+file for in-memory documents).
 """
 
 from __future__ import annotations

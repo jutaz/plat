@@ -2,18 +2,17 @@
 //! `RenderEngine.add_mtext_content` of `src/ezdxf/render/mleader.py`
 //! (upstream test_713 / test_714).
 //!
-//! The connection box of MTEXT content uses `estimate_mtext_extents` for the
-//! `*monospace` font (the only font ezdxf measures without font files); other
-//! fonts and inline formatting codes (`mtext_size` layout engine) return
-//! `Unsupported` when the metrics are needed. BLOCK content uses the extents
-//! of the block definition (`ezdxf.bbox.extents`).
+//! The connection box of MTEXT content uses `estimate_mtext_extents` (or the `mtext_size`
+//! layout engine for inline formatting codes) with the style font: `*monospace`, or a
+//! TrueType font read from `Builder::font_files` (font file paths registered by file name
+//! in a `FontManager`; there is no system font scan). A non-monospace style without any
+//! registered font file returns `Unsupported` when the metrics are needed. BLOCK content
+//! uses the extents of the block definition (`ezdxf.bbox.extents`).
 
-use crate::mtext_size::{mtext_size, SizeSpec};
+use crate::mtext_size::{mtext_size, FontSource, SizeSpec};
 use crate::{block_apply_conversion_factor, mtext_apply_conversion_factor, set_scale};
 use dxf_doc::mleader::{BlockData, Context, MTextData};
-use dxf_fonts::fonts::{MonospaceFont, DESCENDER_FACTOR, X_HEIGHT_FACTOR};
 use dxf_math::{Matrix44, Vec3};
-use dxf_textlayout::estimate::estimate_mtext_content_extents;
 use dxf_tools::texthelp::{escape_dxf_line_endings, has_inline_formatting_codes};
 use serde_json::{json, Value};
 
@@ -29,7 +28,6 @@ const COLOR_TYPE_WINDOW_BG: i64 = 0xC8;
 const BYLAYER: i64 = 256;
 const UNDERLINE_DISTANCE_FACTOR: f64 = 0.20;
 const DEFAULT_TEXT_ATTACHMENT_POINT: i64 = 1;
-const MONOSPACE: &str = "*monospace";
 const DEFAULT_TTF: &str = "DejaVuSans.ttf";
 const BLOCK_ALIGN_CENTER_EXTENTS: i64 = 0;
 const BLOCK_ALIGN_INSERTION_POINT: i64 = 1;
@@ -125,6 +123,8 @@ fn rotate_z(v: [f64; 3], angle: f64) -> [f64; 3] {
 #[derive(Clone, Debug)]
 pub struct Builder {
     pub style_fonts: Vec<StyleFont>,
+    /// TrueType font file paths available to the font lookup (no system scan).
+    pub font_files: Vec<String>,
     pub blocks: Vec<BlockDef>,
     pub block_record_handle: Option<String>,
     pub block_color: i64,
@@ -149,6 +149,7 @@ impl Builder {
         ctx.landing_gap_size = style.landing_gap_size;
         let mut b = Builder {
             style_fonts: Vec::new(),
+            font_files: Vec::new(),
             blocks: Vec::new(),
             block_record_handle: style.block_record_handle.clone(),
             block_color: style.block_color,
@@ -264,9 +265,7 @@ impl Builder {
             .or_else(|| self.style_fonts.iter().find(|s| s.name == "Standard"))
             .ok_or("Unsupported")?;
         let font_name = if sf.font.is_empty() { DEFAULT_TTF } else { sf.font.as_str() };
-        if font_name != MONOSPACE {
-            return Err("Unsupported".into());
-        }
+        let src = FontSource::new(font_name, &self.font_files);
         let mut cap_height = self.ctx.char_height;
         if cap_height == 0.0 {
             cap_height = sf.height;
@@ -274,7 +273,6 @@ impl Builder {
         if cap_height == 0.0 {
             cap_height = 1.0;
         }
-        let font = MonospaceFont::new(cap_height, sf.width, 0.0, DESCENDER_FACTOR, X_HEIGHT_FACTOR);
         let width = mtext.width * self.ctx.scale;
         if inline {
             let spec = SizeSpec {
@@ -287,10 +285,10 @@ impl Builder {
                 line_spacing: mtext.line_spacing_factor,
                 style_height: sf.height,
             };
-            let size = mtext_size(&spec)?;
+            let size = mtext_size(&spec, &src)?;
             return Ok((size.total_width, size.total_height));
         }
-        Ok(estimate_mtext_content_extents(&mtext.default_content, &font, width, mtext.line_spacing_factor))
+        src.estimate(&mtext.default_content, cap_height, sf.width, width, mtext.line_spacing_factor)
     }
 
     /// Left connection point in build UCS (`_build_connection_box().left`).

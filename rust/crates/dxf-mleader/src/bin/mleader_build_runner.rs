@@ -1,7 +1,7 @@
 //! Fixture runner for the MULTILEADER builders and `RenderEngine.add_mtext_content`
 //! (upstream test_713 / test_714).
 //!
-//! Case: `{"id", "kind": "mtext"|"block", "style", "text_styles", "ops"}`; the
+//! Case: `{"id", "kind": "mtext"|"block", "style", "text_styles", "ops", "font_files"?}`; the
 //! result is a dump of the context content or `{"error": <PythonExcName>}`.
 //!
 //! Usage: mleader_build_runner <input.json> <output.json>
@@ -75,6 +75,11 @@ fn run_case(case: &Value) -> Res<Value> {
                 })
                 .collect::<Res<Vec<_>>>()
         })
+        .transpose()?
+        .unwrap_or_default();
+    b.font_files = case["font_files"]
+        .as_array()
+        .map(|a| a.iter().map(s).collect::<Res<Vec<_>>>())
         .transpose()?
         .unwrap_or_default();
     b.blocks = case["blocks"]

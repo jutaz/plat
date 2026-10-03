@@ -207,16 +207,14 @@ fn from_ctx_face(f: &CtxFace) -> FontFace {
 fn font_text_width(font: &Font, s: &str) -> R<f64> {
     match font {
         Font::Mono(m) => Ok(m.text_width(s)),
-        Font::Cached(c) => c.text_width(s).map_err(String::from),
-        Font::TrueType(_) => Err(NOT_PORTED.to_string()),
+        Font::Cached(c) | Font::TrueType(c) => c.text_width(s).map_err(String::from),
     }
 }
 
 fn font_space_width(font: &Font) -> R<f64> {
     match font {
         Font::Mono(m) => Ok(m.space_width()),
-        Font::Cached(c) => Ok(c.space_width()),
-        Font::TrueType(_) => Err(NOT_PORTED.to_string()),
+        Font::Cached(c) | Font::TrueType(c) => Ok(c.space_width()),
     }
 }
 

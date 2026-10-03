@@ -1,5 +1,10 @@
 //! Pure parts of `ezdxf.fonts.fonts`, `font_face`, `font_measurements`, `font_synonyms`
-//! and `MonospaceFont`. TrueType measurement (fontTools) is not portable.
+//! and `MonospaceFont`.
+//!
+//! TrueType fonts are measured/rendered by `crate::ttf` from font *bytes*. There is no system
+//! font scan (unported): a caller supplies a font either as bytes (`sideload_ttf`), or by
+//! registering a file in the manager (`FontManager::add_font_entry`, or `FontManager::loads`
+//! with a cache JSON) and resolving it through `make_font` / `make_ttf_font`.
 
 use crate::shapefile::to_glyph_path;
 use dxf_math::Vec3;
@@ -676,11 +681,23 @@ impl CachedFont {
     }
 }
 
+/// `sideload_ttf()` from font bytes: `_UnmanagedTrueTypeFont`, no fallback font.
+pub fn sideload_ttf(data: Vec<u8>, cap_height: f64, width_factor: f64) -> Result<CachedFont, E> {
+    sideload_ttf_class("_UnmanagedTrueTypeFont", "", data, cap_height, width_factor)
+}
+
+fn sideload_ttf_class(class: &'static str, name: &str, data: Vec<u8>, cap_height: f64, width_factor: f64) -> Result<CachedFont, E> {
+    let font = crate::ttf::TtfFont::from_bytes(data, false)?;
+    font.scaling_factor(cap_height)?;
+    let cache: Rc<RefCell<dyn Glyphs>> = Rc::new(RefCell::new(font));
+    Ok(CachedFont::new(class, name, cache, cap_height, width_factor))
+}
+
 pub enum Font {
     Mono(MonospaceFont),
     Cached(CachedFont),
-    /// A TrueType font that can be opened, glyph measurement/rendering is not ported.
-    TrueType(String),
+    /// `TrueTypeFont` (class `TrueTypeFont`, resolved through the font cache).
+    TrueType(CachedFont),
 }
 
 impl Font {
@@ -696,7 +713,7 @@ impl Font {
         match self {
             Font::Mono(_) => MONOSPACE.to_string(),
             Font::Cached(c) => c.name.clone(),
-            Font::TrueType(n) => n.clone(),
+            Font::TrueType(c) => c.name.clone(),
         }
     }
 }
@@ -912,24 +929,41 @@ impl FontManager {
         self.get_font_face(&name)
     }
 
-    /// Opening a TrueType file: IO errors and a bad sfnt header end in `FontNotFoundError`.
-    fn probe_ttf(&mut self, name: &str) -> Result<(), E> {
-        let fallback = self.fallback_font_name();
-        let path = self.font_cache.get(name, &fallback)?.file_path.clone();
-        let data = std::fs::read(&path).map_err(|_| FONT_NOT_FOUND)?;
-        let tag_ok = data.len() >= 12
-            && (data[..4] == [0, 1, 0, 0] || matches!(&data[..4], b"OTTO" | b"true" | b"ttcf" | b"wOFF" | b"wOF2"));
-        if tag_ok {
-            Ok(())
-        } else {
-            Err(FONT_NOT_FOUND)
+    /// `TrueTypeFont(name, ..)` inside `make_font()`: `FontNotFoundError` ends in the last resort
+    /// font, `UnsupportedFont` is replaced by the fallback font (`TrueTypeFont.create_cache`).
+    fn true_type(&mut self, name: &str, cap_height: f64, width_factor: f64, last_resort: MonospaceFont) -> Result<Font, E> {
+        match self.make_ttf_font(name, cap_height, width_factor) {
+            Ok(f) => Ok(Font::TrueType(f)),
+            Err(FONT_NOT_FOUND) => Ok(Font::Mono(last_resort)),
+            Err(UNSUPPORTED_FONT) => {
+                let fallback = self.fallback_font_name();
+                match self.make_ttf_font(&fallback, cap_height, width_factor) {
+                    Ok(mut f) => {
+                        f.name = name.to_string();
+                        Ok(Font::TrueType(f))
+                    }
+                    Err(FONT_NOT_FOUND) => Ok(Font::Mono(last_resort)),
+                    Err(e) => Err(e),
+                }
+            }
+            Err(e) => Err(e),
         }
     }
 
-    fn true_type(&mut self, name: &str, last_resort: MonospaceFont) -> Font {
-        match self.probe_ttf(name) {
-            Ok(()) => Font::TrueType(name.to_string()),
-            Err(_) => Font::Mono(last_resort),
+    /// Registers a font file (no scan): `path` is read by `make_ttf_font` on demand.
+    pub fn add_font_entry(&mut self, path: &str, face: FontFace) {
+        self.font_cache.add_entry(path, face);
+    }
+
+    /// `TrueTypeFont(name, ..)` through the font cache (file path lookup, fallback font on a
+    /// missing key); sfnt parsing errors end in `FontNotFoundError` like `get_ttf_font`.
+    pub fn make_ttf_font(&mut self, name: &str, cap_height: f64, width_factor: f64) -> Result<CachedFont, E> {
+        let fallback = self.fallback_font_name();
+        let path = self.font_cache.get(name, &fallback)?.file_path.clone();
+        let data = std::fs::read(&path).map_err(|_| FONT_NOT_FOUND)?;
+        match sideload_ttf_class("TrueTypeFont", name, data, cap_height, width_factor) {
+            Err(crate::ttf::TTLIB_ERROR) => Err(FONT_NOT_FOUND),
+            r => r,
         }
     }
 
@@ -942,7 +976,7 @@ impl FontManager {
         let ext = path_suffix(font_name).to_lowercase();
         let mut font_name = font_name.to_string();
         if SUPPORTED_TTF_TYPES.contains(&ext.as_str()) {
-            return Ok(self.true_type(&font_name, mono()));
+            return self.true_type(&font_name, cap_height, width_factor, mono());
         }
         match ext.as_str() {
             ".shx" | ".shp" => match self.get_shapefile_glyph_cache(&font_name) {
@@ -969,7 +1003,7 @@ impl FontManager {
             }
             _ => font_name = self.fallback_font_name(),
         }
-        Ok(self.true_type(&font_name, mono()))
+        self.true_type(&font_name, cap_height, width_factor, mono())
     }
 }
 

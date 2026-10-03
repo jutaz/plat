@@ -94,14 +94,11 @@ impl<'a> Frontend<'a> {
 
     pub(super) fn font_from_file(&mut self, file: &str) -> R<Font> {
         let face = self.font_manager.resolve_font_face(file, "tsl").map_err(|_| NOT_PORTED.to_string())?;
-        match self.font_manager.make_font(&face.filename, 1.0, 1.0).map_err(String::from)? {
-            Font::TrueType(_) => Err(NOT_PORTED.to_string()),
-            f => Ok(f),
-        }
+        self.font_manager.make_font(&face.filename, 1.0, 1.0).map_err(String::from)
     }
 
     /// `pipeline.default_font_face`: only a stroke font handed over by the scene is
-    /// supported, the oracle's default is a TrueType font.
+    /// supported (the oracle default face is a TrueType font looked up by name).
     fn default_font(&mut self) -> R<Font> {
         let file = self.content.default_font.clone().ok_or_else(|| NOT_PORTED.to_string())?;
         self.font_from_file(&file)

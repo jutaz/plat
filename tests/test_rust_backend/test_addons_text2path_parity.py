@@ -11,13 +11,10 @@ The oracle bypasses the font manager (system font scan) by wrapping the
 glyph caches of the stroke font files in ``fonts/strokefonts`` directly;
 ``text2path.get_font`` is patched accordingly.
 
-Not ported (TrueType rendering needs ``fontTools``, which has no Rust
-counterpart; ``ezdxf.fonts.ttfonts.TTFontRenderer`` imports it):
-
-- test_814 ``CHAR_TO_PATH`` / Chinese characters / LiberationSans ``ff``
-  hatches and holes: all render TrueType outlines.
-- ``make_hatches_from_str`` for TrueType fonts (hatch creation needs outline
-  paths); for stroke fonts it returns ``[]`` and is covered here.
+TrueType rendering (``ttf-parser`` in ``dxf-fonts``) is compared in
+test_text2path_ttf_parity.py: test_814 ``CHAR_TO_PATH`` / Chinese characters /
+LiberationSans ``ff`` hatches and holes, and ``make_hatches_from_str`` for
+TrueType fonts.
 
 The entity based functions of test_814 (``make_path_from_entity`` etc.) for
 stroke fonts are covered by test_text2path_entities_parity.py.
