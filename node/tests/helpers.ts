@@ -29,6 +29,7 @@ export const expected = JSON.parse(readFileSync(here("expected.json"), "utf8")) 
   linetype: { name: string; description: string };
   style: { name: string; font: string };
   fixture_sha256: string;
+  roundtrip_sha256: string;
 };
 
 export const loadFixture = () => addon.loadDxf(fixtureBytes);

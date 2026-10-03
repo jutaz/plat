@@ -685,5 +685,6 @@
   "name": "Arial",
   "font": "Arial.ttf"
  },
- "fixture_sha256": "0a1303e6c27b3b11f8f769fba7e16245bb8a853acbe16e60b5f4f6e16fa89973"
+ "roundtrip_sha256": "e0288df7004678a123c4936b598a52923059d50d9f79cafdec815b9e0d838e20",
+ "fixture_sha256": "26c8515da478c0969f4b7078581ed16b49ab4ee67ff6d900721f5143fd74dde2"
 }

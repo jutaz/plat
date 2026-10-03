@@ -6,6 +6,7 @@ Run from the repo root (ezdxf comes from ./src):
 Both outputs are checked in; the Node suite never talks to Python.
 """
 import hashlib
+import io
 import json
 import sys
 from pathlib import Path
@@ -70,12 +71,26 @@ def box(b):
     return {"min": list(b.extmin), "max": list(b.extmax)}
 
 
+def fixed_meta_roundtrip():
+    """Oracle bytes of fixture.dxf loaded and written again, with the constant
+    timestamps/GUIDs of `write_fixed_meta_data_for_testing` (real saves stamp
+    wall-clock times, so only this form can be compared byte for byte)."""
+    ezdxf.options.write_fixed_meta_data_for_testing = True
+    try:
+        out = io.StringIO()
+        ezdxf.readfile(HERE / "fixture.dxf").write(out)
+    finally:
+        ezdxf.options.write_fixed_meta_data_for_testing = False
+    return out.getvalue()
+
+
 def main():
     doc = build()
     text_io = __import__("io").StringIO()
     doc.write(text_io)
     text = text_io.getvalue()
     (HERE / "fixture.dxf").write_text(text, encoding="utf-8", newline="")
+    (HERE / "roundtrip.dxf").write_text(fixed_meta_roundtrip(), encoding="utf-8", newline="")
 
     msp, paper = doc.modelspace(), doc.layout("Layout1")
     types = lambda layout: [e.dxftype() for e in layout]
@@ -97,6 +112,7 @@ def main():
         "layer_names": [l.dxf.name for l in doc.layers],
         "linetype": {"name": "DASHED", "description": doc.linetypes.get("DASHED").dxf.description},
         "style": {"name": "Arial", "font": doc.styles.get("Arial").dxf.font},
+        "roundtrip_sha256": hashlib.sha256(fixed_meta_roundtrip().encode("utf-8")).hexdigest(),
         "fixture_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
     }
     (HERE / "expected.json").write_text(json.dumps(plain(expected), indent=1) + "\n")

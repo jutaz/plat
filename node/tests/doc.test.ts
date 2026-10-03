@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { addon, expected, fixtureBytes, loadFixture, reload } from "./helpers.ts";
 
@@ -69,4 +70,11 @@ test("layout lookup, addLayout and addBlock", () => {
   assert.throws(() => doc.addLayout("Sheet2"), /^Error: DXFValueError:/);
   assert.equal(doc.addBlock("B", [1, 2]).name, "B");
   assert.throws(() => doc.addBlock("B"), /^Error: DXFTableEntryError:/);
+});
+
+test("load -> writeString is byte-identical to the oracle with fixed metadata", () => {
+  const want = readFileSync(new URL("roundtrip.dxf", import.meta.url), "utf8");
+  const got = loadFixture().writeString();
+  assert.equal(createHash("sha256").update(got).digest("hex"), expected.roundtrip_sha256);
+  assert.equal(got, want);
 });
