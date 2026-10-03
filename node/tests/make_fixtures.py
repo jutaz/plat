@@ -1,0 +1,107 @@
+"""Builds the oracle fixture for the Node tests: fixture.dxf + expected.json.
+
+Run from the repo root (ezdxf comes from ./src):
+    uv run --with numpy --with pyparsing --with typing_extensions \
+        --with fonttools --with pyparsing python node/tests/make_fixtures.py
+Both outputs are checked in; the Node suite never talks to Python.
+"""
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+
+import ezdxf
+from ezdxf import bbox
+
+HERE = Path(__file__).parent
+SELECTORS = ['LINE', '*[layer=="Walls"]', 'CIRCLE ARC[layer=="Doors"]']
+
+
+def build():
+    doc = ezdxf.new("R2018")
+    doc.layers.add("Walls", color=3, linetype="Continuous", lineweight=25)
+    doc.layers.add("Doors", color=5)
+    doc.linetypes.add("DASHED", [0.75, 0.5, -0.25], description="Dashed")
+    doc.styles.add("Arial", font="Arial.ttf")
+    doc.styles.get("Standard").dxf.font = "*monospace"  # portable text metrics
+    doc.header["$INSUNITS"] = 4
+
+    blk = doc.blocks.new("BOX", base_point=(0, 0, 0))
+    blk.add_line((0, 0), (1, 0))
+
+    msp = doc.modelspace()
+    msp.add_line((0, 0), (10, 0), dxfattribs={"layer": "Walls"})
+    msp.add_line((10, 0), (10, 5), dxfattribs={"layer": "Walls", "color": 1})
+    msp.add_circle((5, 5), 2, dxfattribs={"layer": "Doors"})
+    msp.add_arc((0, 0), 3, 10, 90, dxfattribs={"layer": "Doors"})
+    msp.add_point((4, 5), dxfattribs={"layer": "Walls"})
+    msp.add_ellipse((0, 10), (4, 0, 0), 0.5)
+    msp.add_text("hello", height=2.5, dxfattribs={"insert": (1, 2), "layer": "Walls"})
+    msp.add_mtext("multi", dxfattribs={"insert": (3, 4), "char_height": 1.5, "layer": "Walls"})
+    msp.add_lwpolyline([(0, 0), (4, 0), (4, 3)], close=True, dxfattribs={"layer": "Doors"})
+    msp.add_spline(fit_points=[(0, 0, 0), (1, 1, 0), (2, 0, 0)])
+    msp.add_blockref("BOX", (20, 20))
+    msp.add_solid([(0, 0), (1, 0), (0, 1), (1, 1)])
+    msp.add_trace([(0, 0), (1, 0), (0, 1), (1, 1)])
+    msp.add_3dface([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)])
+
+    paper = doc.layout("Layout1")
+    paper.add_line((0, 0), (5, 5), dxfattribs={"layer": "Walls"})
+    paper.add_circle((1, 1), 1)
+    return doc
+
+
+def view(e):
+    attribs = {k: v for k, v in e.dxf.all_existing_dxf_attribs().items() if k != "handle"}
+    if e.dxftype() == "LWPOLYLINE":
+        attribs["points"] = [list(p) for p in e.get_points("xyseb")]
+    if e.dxftype() == "MTEXT":
+        attribs["text"] = e.text
+    return {"dxftype": e.dxftype(), "handle": e.dxf.handle, "attribs": attribs}
+
+
+def plain(v):
+    return json.loads(json.dumps(v, default=lambda o: list(o) if hasattr(o, "__iter__") else str(o)))
+
+
+def box(b):
+    return {"min": list(b.extmin), "max": list(b.extmax)}
+
+
+def main():
+    doc = build()
+    text_io = __import__("io").StringIO()
+    doc.write(text_io)
+    text = text_io.getvalue()
+    (HERE / "fixture.dxf").write_text(text, encoding="utf-8", newline="")
+
+    msp, paper = doc.modelspace(), doc.layout("Layout1")
+    types = lambda layout: [e.dxftype() for e in layout]
+    expected = {
+        "layouts": [l.name for l in doc.layouts],
+        "modelspace": [view(e) for e in msp],
+        "paper": [view(e) for e in paper],
+        "block_box_types": types(doc.blocks.get("BOX")),
+        "query": {s: [view(e) for e in msp.query(s)] for s in SELECTORS},
+        "extents": {
+            "Model": box(bbox.extents(msp)),
+            "Layout1": box(bbox.extents(paper)),
+        },
+        "extents_per_type": {
+            e.dxftype(): box(bbox.extents([e])) for e in msp
+        },
+        "header": {k: plain(doc.header[k]) for k in ["$ACADVER", "$INSUNITS"]},
+        "layers": {n: {k: v for k, v in doc.layers.get(n).dxf.all_existing_dxf_attribs().items() if k in ("name", "color", "linetype", "lineweight")} for n in ("Walls", "Doors")},
+        "layer_names": [l.dxf.name for l in doc.layers],
+        "linetype": {"name": "DASHED", "description": doc.linetypes.get("DASHED").dxf.description},
+        "style": {"name": "Arial", "font": doc.styles.get("Arial").dxf.font},
+        "fixture_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+    }
+    (HERE / "expected.json").write_text(json.dumps(plain(expected), indent=1) + "\n")
+    print("wrote", len(text), "bytes;", {k: len(v) for k, v in expected["query"].items()})
+
+
+if __name__ == "__main__":
+    main()

@@ -7,9 +7,9 @@ edition = "2021"
 crate-type = ["cdylib"]
 
 [dependencies]
-napi = "3"
+napi = { version = "3", features = ["serde-json"] }
 napi-derive = "3"
-dxf-doc = { path = "../dxf-doc" }
+dxf-facade = { path = "../dxf-facade" }
 serde_json = "1"
 
 [build-dependencies]

@@ -255,6 +255,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dxf-facade"
+version = "0.1.0"
+dependencies = [
+ "dxf-doc",
+ "dxf-entity",
+ "dxf-math",
+ "serde_json",
+]
+
+[[package]]
 name = "dxf-fonts"
 version = "0.1.0"
 dependencies = [
@@ -304,7 +314,7 @@ dependencies = [
 name = "dxf-node"
 version = "0.1.0"
 dependencies = [
- "dxf-doc",
+ "dxf-facade",
  "napi",
  "napi-build",
  "napi-derive",
@@ -537,6 +547,8 @@ dependencies = [
  "napi-sys",
  "nohash-hasher",
  "rustc-hash",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
