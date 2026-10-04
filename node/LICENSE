@@ -1,6 +1,8 @@
 MIT License
 
-Copyright (c) 2020 Manfred Moitzi
+Copyright (c) 2020 Manfred Moitzi (ezdxf)
+Copyright (c) 2026 plat contributors (Rust port in rust/, bindings in node/,
+parity suite in tests/test_rust_backend/)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

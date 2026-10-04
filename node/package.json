@@ -31,7 +31,7 @@
     "build:debug": "napi build --platform --manifest-path ../rust/crates/dxf-node/Cargo.toml --output-dir . --dts .napi/index.d.ts",
     "dts": "zsh build.sh",
     "test": "node --test tests/*.test.mts spike/*.test.mts",
-    "prepack": "npm run build",
+    "prepack": "npm run build && node -e \"require('fs').copyFileSync('../LICENSE','LICENSE')\"",
     "artifacts": "napi artifacts --output-dir ./artifacts"
   },
   "devDependencies": {
