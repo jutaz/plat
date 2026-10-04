@@ -254,6 +254,48 @@ pub struct Extra {
     pub dict_default: Option<Id>,
 }
 
+/// `Extra` allocated on first write: most records (LINE, table entries) carry
+/// none of it, and `Extra` is over a kilobyte inline.
+#[derive(Debug, Clone, Default)]
+pub struct ExtraBox(Option<Box<Extra>>);
+
+struct EmptyExtra(Extra);
+
+// SAFETY: the shared instance is empty and only ever read.
+unsafe impl Sync for EmptyExtra {}
+unsafe impl Send for EmptyExtra {}
+
+static EMPTY_EXTRA: std::sync::OnceLock<EmptyExtra> = std::sync::OnceLock::new();
+
+impl ExtraBox {
+    pub fn into_inner(self) -> Extra {
+        self.0.map(|extra| *extra).unwrap_or_default()
+    }
+}
+
+impl From<Extra> for ExtraBox {
+    fn from(extra: Extra) -> Self {
+        Self(Some(Box::new(extra)))
+    }
+}
+
+impl std::ops::Deref for ExtraBox {
+    type Target = Extra;
+
+    fn deref(&self) -> &Extra {
+        match &self.0 {
+            Some(extra) => extra,
+            None => &EMPTY_EXTRA.get_or_init(|| EmptyExtra(Extra::default())).0,
+        }
+    }
+}
+
+impl std::ops::DerefMut for ExtraBox {
+    fn deref_mut(&mut self) -> &mut Extra {
+        self.0.get_or_insert_with(Default::default)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SplineData {
     pub fit_points: Vec<[f64; 3]>,
@@ -336,7 +378,7 @@ pub struct Record {
     pub xdict: Option<String>,
     /// Base class tags, kept for `SECTION` heads.
     pub base: Vec<CompiledItem>,
-    pub extra: Extra,
+    pub extra: ExtraBox,
 }
 
 #[derive(Debug, Clone)]

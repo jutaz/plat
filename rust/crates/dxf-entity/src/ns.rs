@@ -10,7 +10,9 @@ use crate::attr::{FixerKind, Schema};
 use dxf_codec::tag::cast_tag_value;
 use dxf_codec::validate::fix_lineweight;
 use serde_json::{Map, Value};
+use std::cell::RefCell;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// Error with the Python exception type name the oracle would raise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,35 +44,47 @@ pub fn default_excludes() -> HashSet<String> {
 #[derive(Debug, Clone)]
 pub struct Namespace {
     schema: Schema,
-    values: Map<String, Value>,
-    /// Python dict insertion order of `values`.
-    order: Vec<String>,
+    /// Python dict: insertion ordered, keys interned (few attributes per entity).
+    values: Vec<(Arc<str>, Value)>,
+}
+
+thread_local! {
+    static KEYS: RefCell<HashSet<Arc<str>>> = RefCell::new(HashSet::new());
+}
+
+fn intern(key: &str) -> Arc<str> {
+    KEYS.with(|keys| {
+        let mut keys = keys.borrow_mut();
+        if let Some(existing) = keys.get(key) {
+            return existing.clone();
+        }
+        let new: Arc<str> = Arc::from(key);
+        keys.insert(new.clone());
+        new
+    })
 }
 
 impl Namespace {
     pub fn new(schema: Schema) -> Self {
         // Mirrors construction: reset_handles() always seeds both keys.
-        let mut values = Map::new();
-        values.insert("handle".to_string(), Value::Null);
-        values.insert("owner".to_string(), Value::Null);
-        Self { schema, values, order: vec!["handle".to_string(), "owner".to_string()] }
+        let values = vec![(intern("handle"), Value::Null), (intern("owner"), Value::Null)];
+        Self { schema, values }
     }
 
     /// Existing attributes in Python dict insertion order.
     pub fn ordered_items(&self) -> Vec<(String, Value)> {
-        self.order.iter().filter_map(|k| self.values.get(k).map(|v| (k.clone(), v.clone()))).collect()
+        self.values.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
     }
 
     fn store(&mut self, key: &str, value: Value) {
-        if self.values.insert(key.to_string(), value).is_none() {
-            self.order.push(key.to_string());
+        match self.values.iter_mut().find(|(k, _)| &**k == key) {
+            Some(slot) => slot.1 = value,
+            None => self.values.push((intern(key), value)),
         }
     }
 
     fn drop_key(&mut self, key: &str) {
-        if self.values.remove(key).is_some() {
-            self.order.retain(|k| k != key);
-        }
+        self.values.retain(|(k, _)| &**k != key);
     }
 
     /// Mirrors `unprotected_set`: stores without any checks (loading path).
@@ -81,7 +95,6 @@ impl Namespace {
     /// Clears all values (destroy path).
     pub fn clear(&mut self) {
         self.values.clear();
-        self.order.clear();
     }
 
     pub fn schema_clone(&self) -> Schema {
@@ -89,11 +102,20 @@ impl Namespace {
     }
 
     pub fn values_clone(&self) -> Map<String, Value> {
-        self.values.clone()
+        self.values.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+    }
+
+    fn get_value(&self, key: &str) -> Option<&Value> {
+        self.values.iter().find(|(k, _)| &**k == key).map(|(_, v)| v)
+    }
+
+    /// Drops the growth slack of the attribute store (after loading).
+    pub fn shrink(&mut self) {
+        self.values.shrink_to_fit();
     }
 
     pub fn hasattr(&self, key: &str) -> bool {
-        self.values.contains_key(key)
+        self.get_value(key).is_some()
     }
 
     pub fn is_supported(&self, key: &str) -> bool {
@@ -106,7 +128,7 @@ impl Namespace {
 
     /// Mirrors attribute access: existing value, else the DXF default.
     pub fn attr(&self, key: &str) -> Result<Value, NsError> {
-        if let Some(value) = self.values.get(key) {
+        if let Some(value) = self.get_value(key) {
             return Ok(value.clone());
         }
         let def = self.def(key)?;
@@ -115,7 +137,7 @@ impl Namespace {
 
     /// Mirrors `get(key, default)`: existing value, else the given default.
     pub fn get(&self, key: &str, default: Value) -> Result<Value, NsError> {
-        if let Some(value) = self.values.get(key) {
+        if let Some(value) = self.get_value(key) {
             return Ok(value.clone());
         }
         self.def(key)?;
@@ -124,7 +146,7 @@ impl Namespace {
 
     /// Mirrors `get_default(key)`: existing value, else the DXF default.
     pub fn get_default(&self, key: &str) -> Result<Value, NsError> {
-        if let Some(value) = self.values.get(key) {
+        if let Some(value) = self.get_value(key) {
             return Ok(value.clone());
         }
         let def = self.def(key)?;

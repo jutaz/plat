@@ -1,0 +1,31 @@
+{
+  "name": "@jutaz/plat-linux-arm64-gnu",
+  "version": "0.1.0",
+  "cpu": [
+    "arm64"
+  ],
+  "main": "dxf-node.linux-arm64-gnu.node",
+  "files": [
+    "dxf-node.linux-arm64-gnu.node"
+  ],
+  "description": "Node.js binding for a Rust port of ezdxf: read, create and write DXF documents",
+  "license": "MIT",
+  "engines": {
+    "node": ">= 18"
+  },
+  "os": [
+    "linux"
+  ],
+  "libc": [
+    "glibc"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jutaz/ezdxf.git",
+    "directory": "node"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

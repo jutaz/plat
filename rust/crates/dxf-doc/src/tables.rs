@@ -231,7 +231,7 @@ pub fn load_record(version: &str, tags: &XTags) -> Res<Record> {
     };
     finish_appdata(&mut entity);
     let base = if kind == Kind::Foreign { tags.subclasses[0].clone() } else { Vec::new() };
-    Ok(Record { kind, entity, pattern, xdict, base, extra: Extra::default() })
+    Ok(Record { kind, entity, pattern, xdict, base, extra: Default::default() })
 }
 
 #[derive(Debug, Clone)]
@@ -361,7 +361,7 @@ impl TablesSection {
             reactors: HashSet::new(),
             alive: true,
         };
-        Ok(self.db.push(Record { kind: Kind::Head, entity, pattern: None, xdict: None, base: Vec::new(), extra: Extra::default() }))
+        Ok(self.db.push(Record { kind: Kind::Head, entity, pattern: None, xdict: None, base: Vec::new(), extra: Default::default() }))
     }
 
     fn reset_not_loaded(&mut self) -> Res<()> {
@@ -513,7 +513,7 @@ impl TablesSection {
             pattern: if idx == LTYPE { Some(Vec::new()) } else { None },
             xdict: None,
             base: Vec::new(),
-            extra: Extra::default(),
+            extra: Default::default(),
         };
         let id = self.db.push(record);
         self.db.add(id)?;

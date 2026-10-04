@@ -474,7 +474,7 @@ fn load_typed(def: &ObjDef, dxftype: &str, version: &str, tags: &XTags, xdict: O
         }
     }
     let extra = Extra { obj, ..Extra::default() };
-    Ok(Record { kind: Kind::Object, entity, pattern: None, xdict, base: Vec::new(), extra })
+    Ok(Record { kind: Kind::Object, entity, pattern: None, xdict, base: Vec::new(), extra: extra.into() })
 }
 
 /// `DXFTagStorage.load`: the tags stay as they are.
@@ -499,7 +499,7 @@ fn load_storage(dxftype: &str, tags: &XTags, xdict: Option<String>) -> Res<Recor
         pattern: None,
         xdict,
         base,
-        extra: Extra { obj: Some(obj), ..Extra::default() },
+        extra: Extra { obj: Some(obj), ..Extra::default() }.into(),
     })
 }
 
@@ -835,7 +835,7 @@ pub(crate) fn new_object(db: &mut EntityDb, section: &mut ObjectsSection, dxftyp
         ObjKind::Geodata => Some(Obj::Geo { csd: String::new(), source: Vec::new(), target: Vec::new(), faces: Vec::new() }),
         _ => None,
     };
-    let id = db.push(Record { kind: Kind::Object, entity, pattern: None, xdict: None, base: Vec::new(), extra: Extra { obj, ..Extra::default() } });
+    let id = db.push(Record { kind: Kind::Object, entity, pattern: None, xdict: None, base: Vec::new(), extra: Extra { obj, ..Extra::default() }.into() });
     db.add(id)?;
     section.ids.push(id);
     Ok(id)

@@ -54,7 +54,7 @@ fn entity_dump(doc: &mut Drawing, id: Id) -> Res<Value> {
     let dxftype = doc.tables.db.alive(id)?.entity.dxftype.clone();
     let mut out = attr_dump(doc, id, &ENTITY_ATTRS)?;
     out["type"] = json!(dxftype);
-    let extra = doc.tables.db.records[id].extra.clone();
+    let extra = doc.tables.db.records[id].extra.clone().into_inner();
     if dxftype == "LWPOLYLINE" {
         out["lw"] = json!(extra.lw);
     }

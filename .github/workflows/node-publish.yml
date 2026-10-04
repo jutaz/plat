@@ -1,0 +1,141 @@
+name: node-publish
+
+# Manual only. Publishes @jutaz/plat plus the five @jutaz/plat-<platform> packages
+# via npm trusted publishing (GitHub OIDC): no NPM_TOKEN anywhere. Defaults to a dry run.
+# One-time npmjs.com setup is described in node/README.md ("Publishing").
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "patch | minor | major, or a literal version (e.g. 0.2.0)"
+        required: true
+        default: patch
+      dry-run:
+        description: "Dry run: build, test and `npm publish --dry-run`, no registry writes"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: version sync + bump
+    runs-on: ubuntu-22.04
+    outputs:
+      version: ${{ steps.bump.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: node/package.json must equal dxf-node Cargo.toml
+        run: |
+          pkg=$(node -p "require('./node/package.json').version")
+          crate=$(sed -n 's/^version *= *"\(.*\)"/\1/p' rust/crates/dxf-node/Cargo.toml | head -1)
+          if [ "$pkg" != "$crate" ]; then
+            echo "::error::version mismatch: node/package.json=$pkg, rust/crates/dxf-node/Cargo.toml=$crate. Fix on the branch before releasing."
+            exit 1
+          fi
+      - name: compute release version
+        id: bump
+        working-directory: node
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          npm version "$INPUT_VERSION" --no-git-tag-version --allow-same-version >/dev/null
+          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+
+  # Copy of the build job in node-ci.yml (not a workflow_call refactor, to leave the CI
+  # workflow alone). Keep the matrix in sync with it. Each leg also runs the full test suite.
+  build:
+    name: build + test (${{ matrix.os }})
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: true
+      matrix:
+        os:
+          - ubuntu-22.04
+          - ubuntu-22.04-arm
+          - macos-14
+          - macos-15-intel
+          - windows-latest
+    defaults:
+      run:
+        working-directory: node
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: node/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
+      - run: npm run artifacts
+      - uses: actions/upload-artifact@v4
+        with:
+          name: node-binding-${{ matrix.os }}
+          path: node/artifacts
+          if-no-files-found: error
+
+  publish:
+    needs: [version, build]
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: node
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      DRY_RUN: ${{ inputs.dry-run }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: https://registry.npmjs.org
+      - name: npm with trusted publishing support (>= 11.5.1)
+        run: npm install -g npm@latest
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: node-binding-*
+          path: node/artifacts
+          merge-multiple: true
+      - name: stage binaries into npm/<platform>/
+        run: npx napi artifacts --output-dir ./artifacts
+      - name: apply version to every package + wire optionalDependencies
+        run: |
+          npm version "$VERSION" --no-git-tag-version --allow-same-version
+          npx napi version
+          npx napi pre-publish --skip-optional-publish
+          cp ../LICENSE LICENSE
+      - name: publish platform packages
+        run: |
+          flags=(--provenance --access public)
+          if [ "$DRY_RUN" = "true" ]; then flags+=(--dry-run); fi
+          for dir in npm/*/; do
+            ls "$dir"*.node >/dev/null
+            (cd "$dir" && npm publish "${flags[@]}")
+          done
+      - name: publish @jutaz/plat
+        # --ignore-scripts: tests already ran in the build matrix; prepublishOnly needs a local dxf_node.node.
+        run: |
+          flags=(--provenance --access public --ignore-scripts)
+          if [ "$DRY_RUN" = "true" ]; then flags+=(--dry-run); fi
+          npm publish "${flags[@]}"
+      - name: summary
+        run: |
+          {
+            echo "### node-publish: $VERSION (dry-run: $DRY_RUN)"
+            echo "The bump was applied in the runner only. Commit \`$VERSION\` to node/package.json and"
+            echo "rust/crates/dxf-node/Cargo.toml so the version-sync check passes next time."
+          } >> "$GITHUB_STEP_SUMMARY"

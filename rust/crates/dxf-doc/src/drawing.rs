@@ -88,6 +88,10 @@ pub fn section(sections: &Sections, name: &str) -> Option<Vec<Vec<CompiledItem>>
     sections.iter().find(|(n, _)| n == name).map(|(_, e)| e.clone())
 }
 
+fn take_section(sections: &mut Sections, name: &str) -> Option<Vec<Vec<CompiledItem>>> {
+    sections.iter_mut().find(|(n, _)| n == name).map(|(_, e)| std::mem::take(e))
+}
+
 pub fn bind_tables(version: &str, db: &mut EntityDb, raw: Vec<Vec<CompiledItem>>) -> Res<Vec<Id>> {
     let mut ids = Vec::new();
     for t in &split_all(raw)? {
@@ -100,7 +104,8 @@ pub fn bind_tables(version: &str, db: &mut EntityDb, raw: Vec<Vec<CompiledItem>>
 
 pub fn bind_entities(version: &str, db: &mut EntityDb, raw: Vec<Vec<CompiledItem>>) -> Res<Vec<Id>> {
     let mut ids = Vec::new();
-    for t in &split_all(raw)? {
+    for items in raw {
+        let t = &XTags::split(items)?;
         let id = db.push(load_any(version, t)?);
         bind(db, id)?;
         ids.push(id);
@@ -204,11 +209,18 @@ impl Drawing {
     /// `ezdxf.readfile` for the bytes of a DXF file.
     pub fn load(data: &[u8]) -> Res<Drawing> {
         let sections = read_structure(data)?;
-        Self::load_sections(&sections)
+        Self::load_owned(sections)
     }
 
     pub fn load_sections(sections: &Sections) -> Res<Drawing> {
-        let header_entities = section(sections, "HEADER").unwrap_or_default();
+        Self::load_owned(sections.clone())
+    }
+
+    /// Consumes the raw sections as they are bound, so the raw tags and the
+    /// records never coexist.
+    fn load_owned(mut sections: Sections) -> Res<Drawing> {
+        let sections = &mut sections;
+        let header_entities = take_section(sections, "HEADER").unwrap_or_default();
         let header = HeaderSection::load(header_entities.first().map(Vec::as_slice))?;
         let version = match header.get("$ACADVER", PyVal::Str(DXF12.into())) {
             PyVal::Str(s) => s,
@@ -220,14 +232,14 @@ impl Drawing {
         };
         let mut db = EntityDb::new(&seed)?;
 
-        let table_ids = section(sections, "TABLES").map(|raw| bind_tables(&version, &mut db, raw)).transpose()?;
-        let entity_ids = section(sections, "ENTITIES").map(|raw| bind_entities(&version, &mut db, raw)).transpose()?;
-        let block_ids = section(sections, "BLOCKS").map(|raw| bind_entities(&version, &mut db, raw)).transpose()?;
-        let object_ids = section(sections, "OBJECTS").map(|raw| bind_objects(&version, &mut db, raw)).transpose()?;
+        let table_ids = take_section(sections, "TABLES").map(|raw| bind_tables(&version, &mut db, raw)).transpose()?;
+        let entity_ids = take_section(sections, "ENTITIES").map(|raw| bind_entities(&version, &mut db, raw)).transpose()?;
+        let block_ids = take_section(sections, "BLOCKS").map(|raw| bind_entities(&version, &mut db, raw)).transpose()?;
+        let object_ids = take_section(sections, "OBJECTS").map(|raw| bind_objects(&version, &mut db, raw)).transpose()?;
 
         let entity_types = db.items().map(|(_, id)| db.records[id].entity.dxftype.clone()).collect();
         let doc = DocInfo { dxfversion: version.clone(), entity_types };
-        let classes = match section(sections, "CLASSES") {
+        let classes = match take_section(sections, "CLASSES") {
             Some(raw) => ClassesSection::load(Some(doc), raw.into_iter().map(EntitySource::Items))?,
             None => ClassesSection::new(Some(doc)),
         };
@@ -270,7 +282,7 @@ impl Drawing {
             objects,
             rootdict,
             layouts: Vec::new(),
-            acdsdata: section(sections, "ACDSDATA").unwrap_or_default().into_iter().collect(),
+            acdsdata: take_section(sections, "ACDSDATA").unwrap_or_default().into_iter().collect(),
             stored_sections: sections.iter().filter(|(name, _)| !MANAGED_SECTIONS.contains(&name.as_str()) && name != "THUMBNAILIMAGE").map(|(_, e)| e.clone()).collect(),
         };
         drawing.load_layouts()?;

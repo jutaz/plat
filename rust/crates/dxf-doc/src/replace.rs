@@ -158,7 +158,8 @@ fn spline_from_arc(db: &mut EntityDb, id: Id) -> Res<Id> {
             weights: spline.weight_list(),
         }),
         ..Extra::default()
-    };
+    }
+    .into();
     Ok(db.push(record))
 }
 

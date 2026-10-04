@@ -337,7 +337,8 @@ pub fn load_any(version: &str, tags: &XTags) -> Res<Record> {
             fix_block_name(&mut entity.ns)?;
         }
     }
-    Ok(Record { kind: Kind::Gfx, entity, pattern: None, xdict, base: Vec::new(), extra })
+    entity.ns.shrink();
+    Ok(Record { kind: Kind::Gfx, entity, pattern: None, xdict, base: Vec::new(), extra: extra.into() })
 }
 
 fn is_entity_marker(item: &CompiledItem) -> bool {
@@ -1297,7 +1298,10 @@ fn load_graphic(def: &EntityDef, version: &str, tags: &XTags, entity: &mut Entit
                 }
             }
             parts.push(tail);
-            extra.text = Some(parts.concat().replace('\r', "").replace('\n', "\\P"));
+            let text = parts.concat();
+            if def.dxftype == "MTEXT" || !text.is_empty() {
+                extra.text = Some(text.replace('\r', "").replace('\n', "\\P"));
+            }
             rest
         }
     };
@@ -1564,7 +1568,7 @@ pub fn new_gfx(dxftype: &str, attribs: Vec<(String, Value)>) -> Res<Record> {
         reactors: HashSet::new(),
         alive: true,
     };
-    Ok(Record { kind: Kind::Gfx, entity, pattern: None, xdict: None, base: Vec::new(), extra: Extra::default() })
+    Ok(Record { kind: Kind::Gfx, entity, pattern: None, xdict: None, base: Vec::new(), extra: Default::default() })
 }
 
 /// `DXFTagStorage.from_text(text)` of any entity text, or `DXFTagStorage()`

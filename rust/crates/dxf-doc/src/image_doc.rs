@@ -55,7 +55,7 @@ pub(crate) fn new_local(doc: &mut Drawing, dxftype: &str, attribs: &[(&str, Valu
     }
     let entity = Entity { dxftype: dxftype.to_string(), ns, appdata: Vec::new(), xdata: Vec::new(), reactors: HashSet::new(), alive: true };
     let db = &mut doc.tables.db;
-    let id = db.push(Record { kind: Kind::Object, entity, pattern: None, xdict: None, base: Vec::new(), extra: Extra::default() });
+    let id = db.push(Record { kind: Kind::Object, entity, pattern: None, xdict: None, base: Vec::new(), extra: Default::default() });
     db.add(id)?;
     doc.objects.add_object(id);
     Ok(id)

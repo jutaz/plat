@@ -1,0 +1,28 @@
+{
+  "name": "@jutaz/plat-win32-x64-msvc",
+  "version": "0.1.0",
+  "cpu": [
+    "x64"
+  ],
+  "main": "dxf-node.win32-x64-msvc.node",
+  "files": [
+    "dxf-node.win32-x64-msvc.node"
+  ],
+  "description": "Node.js binding for a Rust port of ezdxf: read, create and write DXF documents",
+  "license": "MIT",
+  "engines": {
+    "node": ">= 18"
+  },
+  "os": [
+    "win32"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jutaz/ezdxf.git",
+    "directory": "node"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

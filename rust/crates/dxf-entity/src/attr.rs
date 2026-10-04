@@ -315,7 +315,7 @@ impl DxfAttrDef {
 
 #[derive(Debug, Clone, Default)]
 pub struct Schema {
-    pub attrs: HashMap<String, DxfAttrDef>,
+    pub attrs: std::sync::Arc<HashMap<String, DxfAttrDef>>,
 }
 
 impl Schema {
@@ -325,7 +325,7 @@ impl Schema {
         for (name, def) in map {
             attrs.insert(name.clone(), DxfAttrDef::from_json(def)?);
         }
-        Ok(Self { attrs })
+        Ok(Self { attrs: std::sync::Arc::new(attrs) })
     }
 
     pub fn get(&self, name: &str) -> Option<&DxfAttrDef> {
