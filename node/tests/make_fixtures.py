@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 import ezdxf
 from ezdxf import bbox
+from ezdxf.math import Vec2
 
 HERE = Path(__file__).parent
 SELECTORS = ['LINE', '*[layer=="Walls"]', 'CIRCLE ARC[layer=="Doors"]']
@@ -51,6 +52,17 @@ def build():
     paper = doc.layout("Layout1")
     paper.add_line((0, 0), (5, 5), dxfattribs={"layer": "Walls"})
     paper.add_circle((1, 1), 1)
+
+    # builders live in their own layout so the extents expectations above stay untouched
+    bl = doc.layouts.new("Builders")
+    d1 = bl.add_linear_dim(base=(3, 2), p1=(0, 0), p2=(6, 0), dxfattribs={"layer": "Walls"})
+    d1.render()
+    d2 = bl.add_radius_dim(center=(0, 0), mpoint=(3, 4))
+    d2.render()
+    h = bl.add_hatch(color=2, dxfattribs={"layer": "Doors"})
+    h.paths.add_polyline_path([(0, 0), (4, 0), (4, 3), (0, 3)], is_closed=True)
+    ml = bl.add_multileader_mtext("Standard")
+    ml.quick_leader("note", target=Vec2(5, 5), segment1=Vec2(4, 3))
     return doc
 
 
@@ -109,6 +121,7 @@ def main():
         },
         "header": {k: plain(doc.header[k]) for k in ["$ACADVER", "$INSUNITS"]},
         "layers": {n: {k: v for k, v in doc.layers.get(n).dxf.all_existing_dxf_attribs().items() if k in ("name", "color", "linetype", "lineweight")} for n in ("Walls", "Doors")},
+        "builders": {"layout": "Builders", "entities": [view(e) for e in doc.layout("Builders")]},
         "layer_names": [l.dxf.name for l in doc.layers],
         "linetype": {"name": "DASHED", "description": doc.linetypes.get("DASHED").dxf.description},
         "style": {"name": "Arial", "font": doc.styles.get("Arial").dxf.font},

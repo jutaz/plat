@@ -77,6 +77,160 @@ export interface InsertOptions {
   rotation?: number
 }
 
+/** Options shared by every dimension builder. */
+export interface DimOpts {
+  layer?: string
+  color?: number
+  linetype?: string
+  /** Unknown names silently fall back to `"Standard"`; default depends on the builder. */
+  dimstyle?: string
+  /** `"<>"` (measurement, default), `" "` (none) or literal text. */
+  text?: string
+  /** Degrees. */
+  textRotation?: number
+  /** User defined text midpoint. */
+  location?: Array<number>
+  /** `DimStyleOverride` attributes, e.g. `{ dimtxt: 0.5 }`. */
+  overrideAttribs?: Record<string, any>
+}
+
+/** `addLinearDim` options: `angle` (degrees, default 0) plus the shared ones. */
+export interface LinearDimOptions {
+  layer?: string
+  color?: number
+  linetype?: string
+  dimstyle?: string
+  text?: string
+  textRotation?: number
+  location?: Array<number>
+  overrideAttribs?: Record<string, any>
+  angle?: number
+}
+
+/** Radius / diameter dimension: give `mpoint`, or `radius` + `angle` (degrees), or `location` + `radius`. */
+export interface RadialDimOptions {
+  layer?: string
+  color?: number
+  linetype?: string
+  dimstyle?: string
+  text?: string
+  textRotation?: number
+  location?: Array<number>
+  overrideAttribs?: Record<string, any>
+  mpoint?: Array<number>
+  radius?: number
+  angle?: number
+}
+
+export interface OrdinateDimOptions {
+  layer?: string
+  color?: number
+  linetype?: string
+  dimstyle?: string
+  text?: string
+  textRotation?: number
+  location?: Array<number>
+  overrideAttribs?: Record<string, any>
+  /** Origin of the ordinate coordinate system; default `[0, 0, 0]`. */
+  origin?: Array<number>
+  /** Degrees. */
+  rotation?: number
+}
+
+/** Solid, pattern or gradient fill; `kind` is `"solid"` (default), `"pattern"` or `"gradient"`. */
+export interface HatchFillOptions {
+  kind?: 'solid' | 'pattern' | 'gradient'
+  /** Pattern name (default `"ANSI31"`) or gradient type (default `"LINEAR"`). */
+  name?: string
+  /** Pattern angle, degrees. */
+  angle?: number
+  /** Pattern scale, default 1. */
+  scale?: number
+  /** Gradient RGB triples. */
+  color1?: Array<number>
+  color2?: Array<number>
+  /** Gradient rotation, degrees. */
+  rotation?: number
+  centered?: number
+  oneColor?: number
+  tint?: number
+}
+
+/** Boundary edge; `kind` is `"line"`, `"arc"`, `"ellipse"` or `"spline"`. Angles in degrees. */
+export interface HatchEdgeOptions {
+  kind: 'line' | 'arc' | 'ellipse' | 'spline'
+  /** line */
+  start?: Array<number>
+  end?: Array<number>
+  /** arc / ellipse */
+  center?: Array<number>
+  radius?: number
+  major?: Array<number>
+  ratio?: number
+  startAngle?: number
+  endAngle?: number
+  counterClockwise?: boolean
+  /** spline */
+  fitPoints?: Array<Array<number>>
+  controlPoints?: Array<Array<number>>
+  knots?: Array<number>
+  degree?: number
+}
+
+/** Boundary path; `kind` is `"polyline"` (`points`, `bulges`, `closed`) or `"edge"` (`edges`). */
+export interface HatchPathOptions {
+  kind: 'polyline' | 'edge'
+  points?: Array<Array<number>>
+  bulges?: Array<number>
+  closed?: boolean
+  /** Path type flags; default 1 (external). */
+  flags?: number
+  edges?: Array<HatchEdgeOptions>
+}
+
+export interface HatchOptions {
+  layer?: string
+  /** Fill / pattern ACI; default 7. */
+  color?: number
+  linetype?: string
+  elevation?: number
+  fill?: HatchFillOptions
+  paths?: Array<HatchPathOptions>
+}
+
+/** MULTILEADER content; `kind` is `"mtext"` (default), `"block"` or `"none"`. */
+export interface MLeaderContentOptions {
+  kind?: 'mtext' | 'block' | 'none'
+  /** mtext */
+  text?: string
+  color?: number
+  /** Unscaled; 0 / omitted = style value. */
+  charHeight?: number
+  /** Text style name; omitted = style value. */
+  style?: string
+  /** block: block name, `scale` (default 1), `alignment` 0 = extents center (default), 1 = insertion point. */
+  name?: string
+  scale?: number
+  alignment?: number
+}
+
+export interface MLeaderOptions {
+  layer?: string
+  color?: number
+  linetype?: string
+  /** MLEADERSTYLE name; default `"Standard"`. */
+  style?: string
+  content?: MLeaderContentOptions
+  /** Horizontal connection type 0-8 / -1; default 1. */
+  connection?: number
+  scale?: number
+  /** 0 = no dogleg. */
+  doglegLength?: number
+  landingGap?: number
+  /** Font files for text measuring (default: bundled DejaVu). */
+  fontFiles?: Array<string>
+}
+
 /** Axis-aligned bounding box in WCS. An empty layout yields `Infinity` corners. */
 export interface BBox {
   min: Array<number>
@@ -159,6 +313,28 @@ export declare class DxfLayout {
   addSolid(vertices: Array<Array<number>>, attribs?: EntityAttribs | undefined | null): DxfEntity
   addTrace(vertices: Array<Array<number>>, attribs?: EntityAttribs | undefined | null): DxfEntity
   add3dFace(vertices: Array<Array<number>>, attribs?: EntityAttribs | undefined | null): DxfEntity
+  /** Horizontal/vertical/rotated dimension (`options.angle`, degrees). Returns the DIMENSION. */
+  addLinearDim(base: Array<number>, p1: Array<number>, p2: Array<number>, options?: LinearDimOptions | undefined | null): DxfEntity
+  /** Dimension line parallel to `p1`-`p2` at `distance`. */
+  addAlignedDim(p1: Array<number>, p2: Array<number>, distance: number, options?: DimOpts | undefined | null): DxfEntity
+  /** Angle between two lines, each `[[x,y],[x,y]]`. */
+  addAngularDim2L(base: Array<number>, line1: Array<Array<number>>, line2: Array<Array<number>>, options?: DimOpts | undefined | null): DxfEntity
+  addAngularDim3P(base: Array<number>, center: Array<number>, p1: Array<number>, p2: Array<number>, options?: DimOpts | undefined | null): DxfEntity
+  /** Center, radius and angles (degrees); `distance` is the dimension line offset from the arc. */
+  addAngularDimCra(center: Array<number>, radius: number, startAngle: number, endAngle: number, distance: number, options?: DimOpts | undefined | null): DxfEntity
+  addArcDim3P(base: Array<number>, center: Array<number>, p1: Array<number>, p2: Array<number>, options?: DimOpts | undefined | null): DxfEntity
+  addArcDimCra(center: Array<number>, radius: number, startAngle: number, endAngle: number, distance: number, options?: DimOpts | undefined | null): DxfEntity
+  /** Throws `ValueError` unless `mpoint`, `radius` + `angle`, or `location` + `radius` is given. */
+  addRadiusDim(center: Array<number>, options?: RadialDimOptions | undefined | null): DxfEntity
+  addDiameterDim(center: Array<number>, options?: RadialDimOptions | undefined | null): DxfEntity
+  /** Diameter dimension through two points on opposite sides of the circle. */
+  addDiameterDim2P(p1: Array<number>, p2: Array<number>, options?: DimOpts | undefined | null): DxfEntity
+  /** `dtype` 1 = x-type, 0 = y-type (`DXFValueError` otherwise). */
+  addOrdinateDim(featureLocation: Array<number>, offset: Array<number>, dtype: number, options?: OrdinateDimOptions | undefined | null): DxfEntity
+  /** Solid by default; `fill` selects pattern/gradient, `paths` the boundary. Requires R2000+. */
+  addHatch(options?: HatchOptions | undefined | null): DxfEntity
+  /** `leaderPoints`: first = arrow target, last = end of the leader (dogleg start); at least 2. */
+  addMultileader(leaderPoints: Array<Array<number>>, options?: MLeaderOptions | undefined | null): DxfEntity
 }
 
 /** One entity, addressed by handle. Reads are live; `attribs` is a fresh snapshot. */
@@ -170,6 +346,30 @@ export declare class DxfEntity {
   get attribs(): Record<string, any>
   /** `entity.set_dxf_attrib(name, value)`; throws `DXFAttributeError` / `ValueError` on misuse. */
   setAttrib(name: string, value: any): void
+  /** Layer name. */
+  get layer(): string
+  set layer(layer: string)
+  /** ACI colour index: 0 = BYBLOCK, 256 = BYLAYER (default). Invalid values throw `DXFValueError`. */
+  get color(): number
+  set color(color: number)
+  /** Default `"BYLAYER"`. */
+  get linetype(): string
+  set linetype(linetype: string)
+  /** 24-bit RGB as `0xRRGGBB`; `null` when unset. Assign `null` to clear. */
+  get trueColor(): number | null
+  set trueColor(rgb: number | undefined | null)
+  /** 1/100 mm; -1 = BYLAYER (default), -2 = BYBLOCK, -3 = default. Invalid weights snap to the nearest valid one. */
+  get lineweight(): number
+  set lineweight(lineweight: number)
+  /** Default 1; non-positive values throw `DXFValueError`. */
+  get linetypeScale(): number
+  set linetypeScale(scale: number)
+  /** 0.0 (opaque, also when unset) .. 1.0 (fully transparent). */
+  get transparency(): number
+  set transparency(transparency: number)
+  /** Entity-level only (`invisible == 0`); layer state is not consulted. */
+  get isVisible(): boolean
+  set isVisible(visible: boolean)
   /** Remove from the owning layout; later reads throw `AttributeError`. */
   delete(): void
 }

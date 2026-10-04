@@ -937,6 +937,18 @@ fn add_dim(doc: &mut Drawing, method: &str, args: &Value) -> Res<Ov> {
     }
 }
 
+/// Facade entry: `add_*_dim` followed by `DimStyleOverride.render()`. `attribs`
+/// (layer, color, ...) are applied like oracle `dxfattribs`, before rendering.
+/// The DIMENSION is created in model space; the caller moves it.
+pub fn add_and_render(doc: &mut Drawing, method: &str, args: &Value, attribs: Vec<(String, Value)>) -> Res<Id> {
+    let mut ov = add_dim(doc, method, args)?;
+    for (k, v) in attribs {
+        set(doc, ov.dim, &k, v)?;
+    }
+    render(doc, &mut ov, None)?;
+    Ok(ov.dim)
+}
+
 // ---------------------------------------------------------------------
 // op-script runner
 // ---------------------------------------------------------------------

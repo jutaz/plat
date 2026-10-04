@@ -5,9 +5,13 @@
 //! exception-type name the oracle would raise for the same misuse.
 
 pub mod core;
+pub mod dim_entities;
 pub mod entities;
+pub mod hatch_entities;
+pub mod mleader_entities;
 pub mod query;
 pub mod tables;
+pub mod typed_attribs;
 
 use serde_json::Value as Json;
 

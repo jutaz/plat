@@ -258,9 +258,11 @@ dependencies = [
 name = "dxf-facade"
 version = "0.1.0"
 dependencies = [
+ "dxf-dimrender",
  "dxf-doc",
  "dxf-entity",
  "dxf-math",
+ "dxf-mleader",
  "serde_json",
 ]
 

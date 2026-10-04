@@ -1,7 +1,8 @@
 {
  "layouts": [
   "Model",
-  "Layout1"
+  "Layout1",
+  "Builders"
  ],
  "modelspace": [
   {
@@ -671,6 +672,128 @@
    "lineweight": -3
   }
  },
+ "builders": {
+  "layout": "Builders",
+  "entities": [
+   {
+    "dxftype": "DIMENSION",
+    "handle": "4C",
+    "attribs": {
+     "owner": "48",
+     "layer": "Walls",
+     "dimtype": 32,
+     "paperspace": 1,
+     "dimstyle": "Standard",
+     "defpoint": [
+      0.0,
+      2.0,
+      0.0
+     ],
+     "text": "<>",
+     "defpoint2": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "defpoint3": [
+      6.0,
+      0.0,
+      0.0
+     ],
+     "angle": 0.0,
+     "text_midpoint": [
+      3.0,
+      2.0,
+      0.0
+     ],
+     "geometry": "*D1"
+    }
+   },
+   {
+    "dxftype": "DIMENSION",
+    "handle": "60",
+    "attribs": {
+     "owner": "48",
+     "layer": "0",
+     "dimtype": 36,
+     "paperspace": 1,
+     "dimstyle": "Standard",
+     "defpoint4": [
+      3.0,
+      4.0,
+      0.0
+     ],
+     "defpoint": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "text": "<>",
+     "text_midpoint": [
+      4.125,
+      5.5,
+      0.0
+     ],
+     "geometry": "*D2"
+    }
+   },
+   {
+    "dxftype": "HATCH",
+    "handle": "6B",
+    "attribs": {
+     "owner": "48",
+     "layer": "Doors",
+     "solid_fill": 1,
+     "color": 2,
+     "pattern_name": "SOLID",
+     "paperspace": 1
+    }
+   },
+   {
+    "dxftype": "MULTILEADER",
+    "handle": "6C",
+    "attribs": {
+     "owner": "48",
+     "layer": "0",
+     "style_handle": "2C",
+     "paperspace": 1,
+     "content_type": 2,
+     "leader_type": 1,
+     "leader_line_color": -1056964608,
+     "leader_linetype_handle": "25",
+     "leader_lineweight": -2,
+     "has_landing": 1,
+     "has_dogleg": 1,
+     "dogleg_length": 8.0,
+     "arrow_head_handle": null,
+     "arrow_head_size": 4.0,
+     "text_style_handle": "29",
+     "text_left_attachment_type": 1,
+     "text_angle_type": 1,
+     "text_alignment_type": 0,
+     "text_right_attachment_type": 1,
+     "text_color": -1056964608,
+     "has_text_frame": 0,
+     "block_record_handle": null,
+     "block_color": -1056964608,
+     "block_rotation": 0.0,
+     "block_connection_type": 0,
+     "scale": 1.0,
+     "is_annotative": 0,
+     "text_attachment_direction": 0,
+     "text_bottom_attachment_type": 9,
+     "text_top_attachment_type": 9,
+     "block_scale_vector": [
+      1.0,
+      1.0,
+      1.0
+     ],
+     "text_attachment_point": 1,
+     "property_override_flags": 2147483647
+    }
+   }
+  ]
+ },
  "layer_names": [
   "0",
   "Defpoints",
@@ -685,6 +808,6 @@
   "name": "Arial",
   "font": "Arial.ttf"
  },
- "roundtrip_sha256": "e0288df7004678a123c4936b598a52923059d50d9f79cafdec815b9e0d838e20",
- "fixture_sha256": "26c8515da478c0969f4b7078581ed16b49ab4ee67ff6d900721f5143fd74dde2"
+ "roundtrip_sha256": "ea3a77903cfbb4f72f4738a0ea301842bceffab18d0eebd659f627b2314e6b09",
+ "fixture_sha256": "8e577554fa6f05e755396c8072ad63f0b9be0918ff89a4bf149a87008ad52a4e"
 }

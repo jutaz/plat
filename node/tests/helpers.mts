@@ -25,6 +25,7 @@ export const expected = JSON.parse(readFileSync(here("expected.json"), "utf8")) 
   extents_per_type: Record<string, { min: number[]; max: number[] }>;
   header: Record<string, unknown>;
   layers: Record<string, Record<string, unknown>>;
+  builders: { layout: string; entities: View[] };
   layer_names: string[];
   linetype: { name: string; description: string };
   style: { name: string; font: string };

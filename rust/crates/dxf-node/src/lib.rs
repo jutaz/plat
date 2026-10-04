@@ -8,6 +8,12 @@
 //! `"<kind>: <message>"`, where `kind` is the Python exception-type name the
 //! oracle raises (`KeyError`, `DXFValueError`, ...). Match with `/^KeyError:/`.
 
+use dxf_facade::dim_entities::{
+    AlignedDimParams, Angular2LParams, Curved3PParams, CurvedCraParams, DimOptions, LinearDimParams, OrdinateDimParams,
+    RadialDimParams,
+};
+use dxf_facade::hatch_entities::{HatchEdge, HatchFill, HatchGradient, HatchParams, HatchPath};
+use dxf_facade::mleader_entities::{MLeaderContent, MLeaderParams};
 use dxf_facade::entities::{
     ArcParams, CircleParams, CommonAttribs, EllipseParams, Face3dParams, InsertParams, LineParams,
     LwPolylineParams, MTextParams, PointParams, QuadParams, SolidParams, SplineParams, TextParams,
@@ -148,6 +154,331 @@ pub struct InsertOptions {
     pub zscale: Option<f64>,
     pub rotation: Option<f64>,
 }
+
+/// Options shared by every dimension builder.
+#[napi(object)]
+#[derive(Default)]
+pub struct DimOpts {
+    pub layer: Option<String>,
+    pub color: Option<i64>,
+    pub linetype: Option<String>,
+    /// Unknown names silently fall back to `"Standard"`; default depends on the builder.
+    pub dimstyle: Option<String>,
+    /// `"<>"` (measurement, default), `" "` (none) or literal text.
+    pub text: Option<String>,
+    /// Degrees.
+    pub text_rotation: Option<f64>,
+    /// User defined text midpoint.
+    pub location: Option<Vec<f64>>,
+    /// `DimStyleOverride` attributes, e.g. `{ dimtxt: 0.5 }`.
+    #[napi(ts_type = "Record<string, any>")]
+    pub override_attribs: Option<Value>,
+}
+
+/// `addLinearDim` options: `angle` (degrees, default 0) plus the shared ones.
+#[napi(object)]
+#[derive(Default)]
+pub struct LinearDimOptions {
+    pub layer: Option<String>,
+    pub color: Option<i64>,
+    pub linetype: Option<String>,
+    pub dimstyle: Option<String>,
+    pub text: Option<String>,
+    pub text_rotation: Option<f64>,
+    pub location: Option<Vec<f64>>,
+    #[napi(ts_type = "Record<string, any>")]
+    pub override_attribs: Option<Value>,
+    pub angle: Option<f64>,
+}
+
+/// Radius / diameter dimension: give `mpoint`, or `radius` + `angle` (degrees), or `location` + `radius`.
+#[napi(object)]
+#[derive(Default)]
+pub struct RadialDimOptions {
+    pub layer: Option<String>,
+    pub color: Option<i64>,
+    pub linetype: Option<String>,
+    pub dimstyle: Option<String>,
+    pub text: Option<String>,
+    pub text_rotation: Option<f64>,
+    pub location: Option<Vec<f64>>,
+    #[napi(ts_type = "Record<string, any>")]
+    pub override_attribs: Option<Value>,
+    pub mpoint: Option<Vec<f64>>,
+    pub radius: Option<f64>,
+    pub angle: Option<f64>,
+}
+
+#[napi(object)]
+#[derive(Default)]
+pub struct OrdinateDimOptions {
+    pub layer: Option<String>,
+    pub color: Option<i64>,
+    pub linetype: Option<String>,
+    pub dimstyle: Option<String>,
+    pub text: Option<String>,
+    pub text_rotation: Option<f64>,
+    pub location: Option<Vec<f64>>,
+    #[napi(ts_type = "Record<string, any>")]
+    pub override_attribs: Option<Value>,
+    /// Origin of the ordinate coordinate system; default `[0, 0, 0]`.
+    pub origin: Option<Vec<f64>>,
+    /// Degrees.
+    pub rotation: Option<f64>,
+}
+
+fn dim_opts(
+    (layer, color, linetype): (Option<String>, Option<i64>, Option<String>),
+    dimstyle: Option<String>,
+    text: Option<String>,
+    text_rotation: Option<f64>,
+    location: Option<Vec<f64>>,
+    override_attribs: Option<Value>,
+) -> napi::Result<DimOptions> {
+    let mut o = DimOptions { common: common_of(layer, color, linetype), dimstyle, text_rotation, ..DimOptions::default() };
+    if let Some(t) = text {
+        o.text = t;
+    }
+    if let Some(l) = location {
+        o.location = Some(point("location", &l)?);
+    }
+    match override_attribs {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(map)) => o.override_attribs = map.into_iter().collect(),
+        Some(_) => return Err(value_error("overrideAttribs must be an object".to_string())),
+    }
+    Ok(o)
+}
+
+impl DimOpts {
+    fn build(self) -> napi::Result<DimOptions> {
+        dim_opts((self.layer, self.color, self.linetype), self.dimstyle, self.text, self.text_rotation, self.location, self.override_attribs)
+    }
+}
+
+/// Solid, pattern or gradient fill; `kind` is `"solid"` (default), `"pattern"` or `"gradient"`.
+#[napi(object)]
+pub struct HatchFillOptions {
+    #[napi(ts_type = "'solid' | 'pattern' | 'gradient'")]
+    pub kind: Option<String>,
+    /// Pattern name (default `"ANSI31"`) or gradient type (default `"LINEAR"`).
+    pub name: Option<String>,
+    /// Pattern angle, degrees.
+    pub angle: Option<f64>,
+    /// Pattern scale, default 1.
+    pub scale: Option<f64>,
+    /// Gradient RGB triples.
+    pub color1: Option<Vec<i64>>,
+    pub color2: Option<Vec<i64>>,
+    /// Gradient rotation, degrees.
+    pub rotation: Option<f64>,
+    pub centered: Option<f64>,
+    pub one_color: Option<i64>,
+    pub tint: Option<f64>,
+}
+
+/// Boundary edge; `kind` is `"line"`, `"arc"`, `"ellipse"` or `"spline"`. Angles in degrees.
+#[napi(object)]
+pub struct HatchEdgeOptions {
+    #[napi(ts_type = "'line' | 'arc' | 'ellipse' | 'spline'")]
+    pub kind: String,
+    /// line
+    pub start: Option<Vec<f64>>,
+    pub end: Option<Vec<f64>>,
+    /// arc / ellipse
+    pub center: Option<Vec<f64>>,
+    pub radius: Option<f64>,
+    pub major: Option<Vec<f64>>,
+    pub ratio: Option<f64>,
+    pub start_angle: Option<f64>,
+    pub end_angle: Option<f64>,
+    pub counter_clockwise: Option<bool>,
+    /// spline
+    pub fit_points: Option<Vec<Vec<f64>>>,
+    pub control_points: Option<Vec<Vec<f64>>>,
+    pub knots: Option<Vec<f64>>,
+    pub degree: Option<i64>,
+}
+
+/// Boundary path; `kind` is `"polyline"` (`points`, `bulges`, `closed`) or `"edge"` (`edges`).
+#[napi(object)]
+pub struct HatchPathOptions {
+    #[napi(ts_type = "'polyline' | 'edge'")]
+    pub kind: String,
+    pub points: Option<Vec<Vec<f64>>>,
+    pub bulges: Option<Vec<f64>>,
+    pub closed: Option<bool>,
+    /// Path type flags; default 1 (external).
+    pub flags: Option<i64>,
+    pub edges: Option<Vec<HatchEdgeOptions>>,
+}
+
+#[napi(object)]
+#[derive(Default)]
+pub struct HatchOptions {
+    pub layer: Option<String>,
+    /// Fill / pattern ACI; default 7.
+    pub color: Option<i64>,
+    pub linetype: Option<String>,
+    pub elevation: Option<f64>,
+    pub fill: Option<HatchFillOptions>,
+    pub paths: Option<Vec<HatchPathOptions>>,
+}
+
+/// MULTILEADER content; `kind` is `"mtext"` (default), `"block"` or `"none"`.
+#[napi(object)]
+pub struct MLeaderContentOptions {
+    #[napi(ts_type = "'mtext' | 'block' | 'none'")]
+    pub kind: Option<String>,
+    /// mtext
+    pub text: Option<String>,
+    pub color: Option<i64>,
+    /// Unscaled; 0 / omitted = style value.
+    pub char_height: Option<f64>,
+    /// Text style name; omitted = style value.
+    pub style: Option<String>,
+    /// block: block name, `scale` (default 1), `alignment` 0 = extents center (default), 1 = insertion point.
+    pub name: Option<String>,
+    pub scale: Option<f64>,
+    pub alignment: Option<i64>,
+}
+
+#[napi(object)]
+#[derive(Default)]
+pub struct MLeaderOptions {
+    pub layer: Option<String>,
+    pub color: Option<i64>,
+    pub linetype: Option<String>,
+    /// MLEADERSTYLE name; default `"Standard"`.
+    pub style: Option<String>,
+    pub content: Option<MLeaderContentOptions>,
+    /// Horizontal connection type 0-8 / -1; default 1.
+    pub connection: Option<i64>,
+    pub scale: Option<f64>,
+    /// 0 = no dogleg.
+    pub dogleg_length: Option<f64>,
+    pub landing_gap: Option<f64>,
+    /// Font files for text measuring (default: bundled DejaVu).
+    pub font_files: Option<Vec<String>>,
+}
+
+fn point2(name: &str, v: &[f64]) -> napi::Result<[f64; 2]> {
+    match v {
+        [x, y] | [x, y, _] => Ok([*x, *y]),
+        _ => Err(value_error(format!("{name} needs 2 or 3 numbers"))),
+    }
+}
+
+fn points2(name: &str, v: &[Vec<f64>]) -> napi::Result<Vec<[f64; 2]>> {
+    v.iter().map(|p| point2(name, p)).collect()
+}
+
+fn required<T>(v: Option<T>, what: &str) -> napi::Result<T> {
+    v.ok_or_else(|| value_error(format!("{what} is required")))
+}
+
+fn rgb(name: &str, v: Option<Vec<i64>>, default: [i64; 3]) -> napi::Result<[i64; 3]> {
+    match v {
+        None => Ok(default),
+        Some(v) => <[i64; 3]>::try_from(v).map_err(|_| value_error(format!("{name} needs 3 numbers"))),
+    }
+}
+
+fn hatch_fill(f: Option<HatchFillOptions>) -> napi::Result<HatchFill> {
+    let Some(f) = f else { return Ok(HatchFill::Solid) };
+    match f.kind.as_deref().unwrap_or("solid") {
+        "solid" => Ok(HatchFill::Solid),
+        "pattern" => Ok(HatchFill::Pattern {
+            name: f.name.unwrap_or_else(|| DEFAULT_PATTERN.to_string()),
+            angle: f.angle.unwrap_or(0.0),
+            scale: f.scale.unwrap_or(1.0),
+        }),
+        "gradient" => {
+            let d = HatchGradient::default();
+            Ok(HatchFill::Gradient(HatchGradient {
+                color1: rgb("color1", f.color1, d.color1)?,
+                color2: rgb("color2", f.color2, d.color2)?,
+                rotation: f.rotation.unwrap_or(d.rotation),
+                centered: f.centered.unwrap_or(d.centered),
+                one_color: f.one_color.unwrap_or(d.one_color),
+                tint: f.tint.unwrap_or(d.tint),
+                name: f.name.unwrap_or(d.name),
+            }))
+        }
+        other => Err(value_error(format!("unknown fill kind '{other}'"))),
+    }
+}
+
+fn hatch_edge(e: HatchEdgeOptions) -> napi::Result<HatchEdge> {
+    let (start, end) = (e.start_angle.unwrap_or(0.0), e.end_angle.unwrap_or(FULL_CIRCLE_DEG));
+    match e.kind.as_str() {
+        "line" => Ok(HatchEdge::Line {
+            start: point2("start", &required(e.start, "edge.start")?)?,
+            end: point2("end", &required(e.end, "edge.end")?)?,
+        }),
+        "arc" => Ok(HatchEdge::Arc {
+            center: point2("center", &required(e.center, "edge.center")?)?,
+            radius: required(e.radius, "edge.radius")?,
+            start,
+            end,
+            counter_clockwise: e.counter_clockwise,
+        }),
+        "ellipse" => Ok(HatchEdge::Ellipse {
+            center: point2("center", &required(e.center, "edge.center")?)?,
+            major: point2("major", &required(e.major, "edge.major")?)?,
+            ratio: e.ratio.unwrap_or(1.0),
+            start,
+            end,
+            counter_clockwise: e.counter_clockwise,
+        }),
+        "spline" => Ok(HatchEdge::Spline {
+            fit_points: e.fit_points.map(|p| points2("fitPoints", &p)).transpose()?,
+            control_points: e.control_points.map(|p| points2("controlPoints", &p)).transpose()?,
+            knots: e.knots,
+            degree: e.degree,
+        }),
+        other => Err(value_error(format!("unknown edge kind '{other}'"))),
+    }
+}
+
+fn hatch_path(p: HatchPathOptions) -> napi::Result<HatchPath> {
+    match p.kind.as_str() {
+        "polyline" => Ok(HatchPath::Polyline {
+            points: points2("points", &required(p.points, "path.points")?)?,
+            bulges: p.bulges,
+            closed: p.closed.unwrap_or(true),
+            flags: p.flags,
+        }),
+        "edge" => Ok(HatchPath::Edge {
+            edges: required(p.edges, "path.edges")?.into_iter().map(hatch_edge).collect::<napi::Result<_>>()?,
+            flags: p.flags,
+        }),
+        other => Err(value_error(format!("unknown path kind '{other}'"))),
+    }
+}
+
+fn mleader_content(c: Option<MLeaderContentOptions>) -> napi::Result<MLeaderContent> {
+    let Some(c) = c else { return Ok(MLeaderContent::None) };
+    match c.kind.as_deref().unwrap_or("mtext") {
+        "mtext" => Ok(MLeaderContent::MText {
+            text: required(c.text, "content.text")?,
+            color: c.color,
+            char_height: c.char_height.unwrap_or(0.0),
+            style: c.style,
+        }),
+        "block" => Ok(MLeaderContent::Block {
+            name: required(c.name, "content.name")?,
+            color: c.color,
+            scale: c.scale.unwrap_or(1.0),
+            alignment: c.alignment.unwrap_or(0),
+        }),
+        "none" => Ok(MLeaderContent::None),
+        other => Err(value_error(format!("unknown content kind '{other}'"))),
+    }
+}
+
+const DEFAULT_PATTERN: &str = "ANSI31";
+const FULL_CIRCLE_DEG: f64 = 360.0;
 
 /// Axis-aligned bounding box in WCS. An empty layout yields `Infinity` corners.
 #[napi(object)]
@@ -331,6 +662,27 @@ impl DxfDocument {
     pub fn table_entry(&self, table: String, name: String) -> napi::Result<Value> {
         lock(&self.inner)?.get_table_entry(&table, &name).map_err(to_napi)
     }
+}
+
+fn curved_3p(base: Vec<f64>, center: Vec<f64>, p1: Vec<f64>, p2: Vec<f64>, options: Option<DimOpts>) -> napi::Result<Curved3PParams> {
+    Ok(Curved3PParams {
+        opts: options.unwrap_or_default().build()?,
+        base: point("base", &base)?,
+        center: point("center", &center)?,
+        p1: point("p1", &p1)?,
+        p2: point("p2", &p2)?,
+    })
+}
+
+fn curved_cra(center: Vec<f64>, radius: f64, start_angle: f64, end_angle: f64, distance: f64, options: Option<DimOpts>) -> napi::Result<CurvedCraParams> {
+    Ok(CurvedCraParams { opts: options.unwrap_or_default().build()?, center: point("center", &center)?, radius, start_angle, end_angle, distance })
+}
+
+fn radial(center: Vec<f64>, options: Option<RadialDimOptions>) -> napi::Result<RadialDimParams> {
+    let o = options.unwrap_or_default();
+    let opts = dim_opts((o.layer, o.color, o.linetype), o.dimstyle, o.text, o.text_rotation, o.location, o.override_attribs)?;
+    let mpoint = o.mpoint.map(|m| point("mpoint", &m)).transpose()?;
+    Ok(RadialDimParams { opts, center: point("center", &center)?, mpoint, radius: o.radius, angle: o.angle })
 }
 
 /// Modelspace, a paper-space layout or a block, addressed by name.
@@ -553,6 +905,140 @@ impl DxfLayout {
         let h = lock(&self.inner)?.add_face3d(&self.name, p).map_err(to_napi)?;
         Ok(self.entity(h))
     }
+
+    // ---- dimensions / hatch / multileader -------------------------------
+
+    fn add_with<F>(&self, build: F) -> napi::Result<DxfEntity>
+    where
+        F: FnOnce(&mut Facade, &str) -> Result<String, FacadeError>,
+    {
+        let h = build(&mut *lock(&self.inner)?, &self.name).map_err(to_napi)?;
+        Ok(self.entity(h))
+    }
+
+    /// Horizontal/vertical/rotated dimension (`options.angle`, degrees). Returns the DIMENSION.
+    #[napi]
+    pub fn add_linear_dim(&self, base: Vec<f64>, p1: Vec<f64>, p2: Vec<f64>, options: Option<LinearDimOptions>) -> napi::Result<DxfEntity> {
+        let o = options.unwrap_or_default();
+        let opts = dim_opts((o.layer, o.color, o.linetype), o.dimstyle, o.text, o.text_rotation, o.location, o.override_attribs)?;
+        let p = LinearDimParams { opts, base: point("base", &base)?, p1: point("p1", &p1)?, p2: point("p2", &p2)?, angle: o.angle.unwrap_or(0.0) };
+        self.add_with(|f, l| f.add_linear_dim(l, p))
+    }
+
+    /// Dimension line parallel to `p1`-`p2` at `distance`.
+    #[napi]
+    pub fn add_aligned_dim(&self, p1: Vec<f64>, p2: Vec<f64>, distance: f64, options: Option<DimOpts>) -> napi::Result<DxfEntity> {
+        let opts = options.unwrap_or_default().build()?;
+        let p = AlignedDimParams { opts, p1: point("p1", &p1)?, p2: point("p2", &p2)?, distance };
+        self.add_with(|f, l| f.add_aligned_dim(l, p))
+    }
+
+    /// Angle between two lines, each `[[x,y],[x,y]]`.
+    #[napi(js_name = "addAngularDim2L")]
+    pub fn add_angular_dim_2l(&self, base: Vec<f64>, line1: Vec<Vec<f64>>, line2: Vec<Vec<f64>>, options: Option<DimOpts>) -> napi::Result<DxfEntity> {
+        let line = |name: &str, l: &[Vec<f64>]| -> napi::Result<([f64; 3], [f64; 3])> {
+            match l {
+                [a, b] => Ok((point(name, a)?, point(name, b)?)),
+                _ => Err(value_error(format!("{name} needs exactly 2 points"))),
+            }
+        };
+        let opts = options.unwrap_or_default().build()?;
+        let p = Angular2LParams { opts, base: point("base", &base)?, line1: line("line1", &line1)?, line2: line("line2", &line2)? };
+        self.add_with(|f, l| f.add_angular_dim_2l(l, p))
+    }
+
+    #[napi(js_name = "addAngularDim3P")]
+    pub fn add_angular_dim_3p(&self, base: Vec<f64>, center: Vec<f64>, p1: Vec<f64>, p2: Vec<f64>, options: Option<DimOpts>) -> napi::Result<DxfEntity> {
+        let p = curved_3p(base, center, p1, p2, options)?;
+        self.add_with(|f, l| f.add_angular_dim_3p(l, p))
+    }
+
+    /// Center, radius and angles (degrees); `distance` is the dimension line offset from the arc.
+    #[napi]
+    pub fn add_angular_dim_cra(&self, center: Vec<f64>, radius: f64, start_angle: f64, end_angle: f64, distance: f64, options: Option<DimOpts>) -> napi::Result<DxfEntity> {
+        let p = curved_cra(center, radius, start_angle, end_angle, distance, options)?;
+        self.add_with(|f, l| f.add_angular_dim_cra(l, p))
+    }
+
+    #[napi(js_name = "addArcDim3P")]
+    pub fn add_arc_dim_3p(&self, base: Vec<f64>, center: Vec<f64>, p1: Vec<f64>, p2: Vec<f64>, options: Option<DimOpts>) -> napi::Result<DxfEntity> {
+        let p = curved_3p(base, center, p1, p2, options)?;
+        self.add_with(|f, l| f.add_arc_dim_3p(l, p))
+    }
+
+    #[napi]
+    pub fn add_arc_dim_cra(&self, center: Vec<f64>, radius: f64, start_angle: f64, end_angle: f64, distance: f64, options: Option<DimOpts>) -> napi::Result<DxfEntity> {
+        let p = curved_cra(center, radius, start_angle, end_angle, distance, options)?;
+        self.add_with(|f, l| f.add_arc_dim_cra(l, p))
+    }
+
+    /// Throws `ValueError` unless `mpoint`, `radius` + `angle`, or `location` + `radius` is given.
+    #[napi]
+    pub fn add_radius_dim(&self, center: Vec<f64>, options: Option<RadialDimOptions>) -> napi::Result<DxfEntity> {
+        let p = radial(center, options)?;
+        self.add_with(|f, l| f.add_radius_dim(l, p))
+    }
+
+    #[napi]
+    pub fn add_diameter_dim(&self, center: Vec<f64>, options: Option<RadialDimOptions>) -> napi::Result<DxfEntity> {
+        let p = radial(center, options)?;
+        self.add_with(|f, l| f.add_diameter_dim(l, p))
+    }
+
+    /// Diameter dimension through two points on opposite sides of the circle.
+    #[napi(js_name = "addDiameterDim2P")]
+    pub fn add_diameter_dim_2p(&self, p1: Vec<f64>, p2: Vec<f64>, options: Option<DimOpts>) -> napi::Result<DxfEntity> {
+        let opts = options.unwrap_or_default().build()?;
+        let (p1, p2) = (point("p1", &p1)?, point("p2", &p2)?);
+        self.add_with(|f, l| f.add_diameter_dim_2p(l, p1, p2, opts))
+    }
+
+    /// `dtype` 1 = x-type, 0 = y-type (`DXFValueError` otherwise).
+    #[napi]
+    pub fn add_ordinate_dim(&self, feature_location: Vec<f64>, offset: Vec<f64>, dtype: i64, options: Option<OrdinateDimOptions>) -> napi::Result<DxfEntity> {
+        let o = options.unwrap_or_default();
+        let opts = dim_opts((o.layer, o.color, o.linetype), o.dimstyle, o.text, o.text_rotation, o.location, o.override_attribs)?;
+        let origin = match o.origin {
+            Some(v) => point("origin", &v)?,
+            None => [0.0; 3],
+        };
+        let p = OrdinateDimParams {
+            opts,
+            feature_location: point("featureLocation", &feature_location)?,
+            offset: point("offset", &offset)?,
+            dtype,
+            origin,
+            rotation: o.rotation.unwrap_or(0.0),
+        };
+        self.add_with(|f, l| f.add_ordinate_dim(l, p))
+    }
+
+    /// Solid by default; `fill` selects pattern/gradient, `paths` the boundary. Requires R2000+.
+    #[napi]
+    pub fn add_hatch(&self, options: Option<HatchOptions>) -> napi::Result<DxfEntity> {
+        let o = options.unwrap_or_default();
+        let paths = o.paths.unwrap_or_default().into_iter().map(hatch_path).collect::<napi::Result<Vec<_>>>()?;
+        let p = HatchParams { common: common_of(o.layer, o.color, o.linetype), elevation: o.elevation, fill: hatch_fill(o.fill)?, paths };
+        self.add_with(|f, l| f.add_hatch(l, p))
+    }
+
+    /// `leaderPoints`: first = arrow target, last = end of the leader (dogleg start); at least 2.
+    #[napi]
+    pub fn add_multileader(&self, leader_points: Vec<Vec<f64>>, options: Option<MLeaderOptions>) -> napi::Result<DxfEntity> {
+        let o = options.unwrap_or_default();
+        let p = MLeaderParams {
+            common: common_of(o.layer, o.color, o.linetype),
+            style: o.style.unwrap_or_else(|| DEFAULT_STYLE.to_string()),
+            leader_points: points("leaderPoints", &leader_points)?,
+            content: mleader_content(o.content)?,
+            connection: o.connection,
+            scale: o.scale,
+            dogleg_length: o.dogleg_length,
+            landing_gap: o.landing_gap,
+            font_files: o.font_files.unwrap_or_default(),
+        };
+        self.add_with(|f, l| f.add_multileader(l, p))
+    }
 }
 
 /// One entity, addressed by handle. Reads are live; `attribs` is a fresh snapshot.
@@ -585,6 +1071,102 @@ impl DxfEntity {
     #[napi(ts_args_type = "name: string, value: any")]
     pub fn set_attrib(&self, name: String, value: Value) -> napi::Result<()> {
         lock(&self.inner)?.set_attrib(&self.handle, &name, value).map_err(to_napi)
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&mut Facade, &str) -> Result<T, FacadeError>) -> napi::Result<T> {
+        f(&mut *lock(&self.inner)?, &self.handle).map_err(to_napi)
+    }
+
+    /// Layer name.
+    #[napi(getter)]
+    pub fn layer(&self) -> napi::Result<String> {
+        self.with(|f, h| f.entity_layer(h))
+    }
+
+    #[napi(setter)]
+    pub fn set_layer(&self, layer: String) -> napi::Result<()> {
+        self.with(|f, h| f.set_layer(h, &layer))
+    }
+
+    /// ACI colour index: 0 = BYBLOCK, 256 = BYLAYER (default). Invalid values throw `DXFValueError`.
+    #[napi(getter)]
+    pub fn color(&self) -> napi::Result<i32> {
+        self.with(|f, h| f.color(h))
+    }
+
+    #[napi(setter)]
+    pub fn set_color(&self, color: i32) -> napi::Result<()> {
+        self.with(|f, h| f.set_color(h, color))
+    }
+
+    /// Default `"BYLAYER"`.
+    #[napi(getter)]
+    pub fn linetype(&self) -> napi::Result<String> {
+        self.with(|f, h| f.entity_linetype(h))
+    }
+
+    #[napi(setter)]
+    pub fn set_linetype(&self, linetype: String) -> napi::Result<()> {
+        self.with(|f, h| f.set_linetype(h, &linetype))
+    }
+
+    /// 24-bit RGB as `0xRRGGBB`; `null` when unset. Assign `null` to clear.
+    #[napi(getter)]
+    pub fn true_color(&self) -> napi::Result<Option<i64>> {
+        let text = self.with(|f, h| f.true_color(h))?;
+        Ok(text.and_then(|t| i64::from_str_radix(t.trim_start_matches("0x"), 16).ok()))
+    }
+
+    #[napi(setter)]
+    pub fn set_true_color(&self, rgb: Option<i64>) -> napi::Result<()> {
+        match rgb {
+            Some(v) => self.with(|f, h| f.set_true_color(h, &v.to_string())),
+            None => self.with(|f, h| f.clear_true_color(h)),
+        }
+    }
+
+    /// 1/100 mm; -1 = BYLAYER (default), -2 = BYBLOCK, -3 = default. Invalid weights snap to the nearest valid one.
+    #[napi(getter)]
+    pub fn lineweight(&self) -> napi::Result<i32> {
+        self.with(|f, h| f.lineweight(h))
+    }
+
+    #[napi(setter)]
+    pub fn set_lineweight(&self, lineweight: i32) -> napi::Result<()> {
+        self.with(|f, h| f.set_lineweight(h, lineweight))
+    }
+
+    /// Default 1; non-positive values throw `DXFValueError`.
+    #[napi(getter)]
+    pub fn linetype_scale(&self) -> napi::Result<f64> {
+        self.with(|f, h| f.linetype_scale(h))
+    }
+
+    #[napi(setter)]
+    pub fn set_linetype_scale(&self, scale: f64) -> napi::Result<()> {
+        self.with(|f, h| f.set_linetype_scale(h, scale))
+    }
+
+    /// 0.0 (opaque, also when unset) .. 1.0 (fully transparent).
+    #[napi(getter)]
+    pub fn transparency(&self) -> napi::Result<f64> {
+        self.with(|f, h| f.transparency(h))
+    }
+
+    #[napi(setter)]
+    pub fn set_transparency(&self, transparency: f64) -> napi::Result<()> {
+        self.with(|f, h| f.set_transparency(h, transparency))
+    }
+
+    /// Entity-level only (`invisible == 0`); layer state is not consulted.
+    #[napi(getter)]
+    pub fn is_visible(&self) -> napi::Result<bool> {
+        self.with(|f, h| f.is_visible(h))
+    }
+
+    #[napi(setter)]
+    pub fn set_is_visible(&self, visible: bool) -> napi::Result<()> {
+        self.with(|f, h| f.set_visible(h, visible))
     }
 
     /// Remove from the owning layout; later reads throw `AttributeError`.
