@@ -16,9 +16,9 @@ keeps that claim honest.
 ## Staying synced with ezdxf
 
 Upstream is the `upstream` remote (`mozman/ezdxf`, fetch-only). ezdxf keeps
-evolving, so syncing is a standing task, not a one-off:
+evolving; pulls are manual and selective, never blind syncs:
 
-1. `git fetch upstream` and merge (or rebase) the new upstream state.
+1. `git fetch upstream` and merge or cherry-pick what you want.
 2. Run the enforcers and fix what reddens:
    - full Python suite: `pytest tests`
    - parity gate: the command in `.github/workflows/rust-parity.yml`
