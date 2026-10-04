@@ -1,6 +1,11 @@
 
 # ezdxf
 
+> **plat (this fork, branch `jutaz/tunicate`):** a Rust port of ezdxf with
+> TypeScript bindings lives in `rust/` + `node/`. ezdxf itself (documented
+> below) is the library and source of truth — see [PLAT.md](PLAT.md) for the
+> relationship, the binding scheme, and how the fork stays synced with upstream.
+
 ## Abstract
 
 This Python package is designed to facilitate the creation and manipulation of DXF 

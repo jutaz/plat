@@ -1,5 +1,5 @@
 {
-  "name": "@jutaz/dxf",
+  "name": "@jutaz/plat",
   "version": "0.1.0",
   "description": "Node.js binding for a Rust port of ezdxf: read, create and write DXF documents",
   "license": "MIT",

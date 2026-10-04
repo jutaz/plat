@@ -1,6 +1,6 @@
-# DXF for Node (Rust port of ezdxf)
+# plat for Node.js (`@jutaz/plat`)
 
-A native Node addon (napi v3) over the Rust port of the Python
+A native Node addon (napi v3) over plat, the Rust port of the Python
 [ezdxf](https://github.com/mozman/ezdxf) library in `rust/`. Python ezdxf
 (`src/ezdxf`) is the oracle. The TypeScript interface is `index.d.ts`.
 
