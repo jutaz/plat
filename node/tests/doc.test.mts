@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { addon, expected, fixtureBytes, loadFixture, reload } from "./helpers.ts";
+import { addon, expected, fixtureBytes, loadFixture, reload } from "./helpers.mts";
 
 test("fixture file matches the oracle digest", () => {
   assert.equal(createHash("sha256").update(fixtureBytes).digest("hex"), expected.fixture_sha256);

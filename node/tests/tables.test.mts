@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addon, assertAttribsCover, expected, loadFixture, reload } from "./helpers.ts";
+import { addon, assertAttribsCover, expected, loadFixture, reload } from "./helpers.mts";
 
 test("fixture layers match the oracle", () => {
   const doc = loadFixture();

@@ -11,9 +11,9 @@ Minimal Node.js binding over the Rust `dxf_doc::Drawing` (crate `rust/crates/dxf
 ## Build and test (from repo root, no npm)
 ```sh
 node/spike/build.sh                  # cargo build -p dxf-node + index.d.ts + copy .so -> node/spike/dxf_node.node
-node --test node/spike/spike.test.ts
+node --test node/spike/spike.test.mts
 ```
-`index.d.ts`: `napi-build` does not emit it. `napi-derive` writes JSON type fragments when `NAPI_TYPE_DEF_TMP_FOLDER` is set; `gen-dts.ts` (30 lines) assembles them, standing in for `@napi-rs/cli`. `dxf_node.node` is git-ignored.
+`index.d.ts`: `napi-build` does not emit it. `napi-derive` writes JSON type fragments when `NAPI_TYPE_DEF_TMP_FOLDER` is set; `gen-dts.mts` (30 lines) assembles them, standing in for `@napi-rs/cli`. `dxf_node.node` is git-ignored.
 
 ## MVP still needs
 - Owned object model: entity handles/proxies (`doc.modelspace().addLine(...)`, entity getters/setters) instead of a document-level `addLine`; today entities are looked up by handle only and the `Drawing` is owned by one JS object (no `Send` problem hit, as methods run on the JS thread).

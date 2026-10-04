@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addon, assertBox, expected, loadFixture, reload } from "./helpers.ts";
+import { addon, assertBox, expected, loadFixture, reload } from "./helpers.mts";
 
 test("per-entity extents match the oracle", () => {
   const checked = new Set<string>();

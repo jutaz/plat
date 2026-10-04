@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addon, expected, loadFixture, reload } from "./helpers.ts";
+import { addon, expected, loadFixture, reload } from "./helpers.mts";
 
 const handles = (ents: { handle: string }[]) => ents.map((e) => e.handle);
 

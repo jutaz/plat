@@ -1,1 +1,6 @@
 dxf_node.node
+node_modules/
+artifacts/
+*.tgz
+*.node
+.napi/

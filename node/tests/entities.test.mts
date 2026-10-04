@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { addon, assertAttribsCover, expected, loadFixture, reload } from "./helpers.ts";
+import { addon, assertAttribsCover, expected, loadFixture, reload } from "./helpers.mts";
 
 test("fixture modelspace matches the oracle entity by entity", () => {
   const ents = loadFixture().modelspace().entities();
