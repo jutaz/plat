@@ -765,14 +765,6 @@ CMTEXTS = [
 case("mtext_complex", text=True, entities=CMTEXTS)
 
 
-@pytest.mark.skip(
-    reason=(
-        "Rust dxf-drawing/dxf-path predates ezdxf v1.5.0b1 path/frontend/hatching "
-        "changes (path flattening precision, HatchBaseLine normal-distance "
-        "rounding, zero-area polyline hairlines, stroke text extents): 22/86 scenes "
-        "mismatch. Re-enable after syncing dxf-path/dxf-drawing."
-    )
-)
 def test_frontend_draw(tmp_path):
     assert_parity(CASES, expected, tmp_path, PKG, BIN)
 

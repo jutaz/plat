@@ -75,14 +75,6 @@ def python_expected(case: dict):
         return {"error": type(e).__name__}
 
 
-@pytest.mark.skip(
-    reason=(
-        "Rust dxf-math bulge predates ezdxf v1.5.0b1 (src/ezdxf/math/bulge.py): "
-        "zero bulge raises ZeroDivisionError instead of ValueError, collinear "
-        "bulge_3_points returns a huge value instead of 0, and formulas differ; "
-        "42/128 parity cases mismatch. Re-enable after porting bulge.rs."
-    )
-)
 def test_bulge_matches_python(tmp_path):
     assert_parity(CASES, python_expected, tmp_path, "dxf-math", "math_runner")
 

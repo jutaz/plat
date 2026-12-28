@@ -127,13 +127,6 @@ def python_expected(c: dict):
         return {"error": type(e).__name__}
 
 
-@pytest.mark.skip(
-    reason=(
-        "Rust dxf-math OCSTransform predates ezdxf v1.5.0b1 transformtools rewrite: "
-        "degenerate axes raise TransformError instead of ZeroDivisionError and "
-        "1853/4416 numeric cases differ by 1 ULP. Re-enable after porting ocs.rs."
-    )
-)
 def test_ocstransform_matches_python(tmp_path):
     assert_parity(CASES, python_expected, tmp_path, "dxf-math", "math_runner")
 

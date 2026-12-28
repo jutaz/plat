@@ -96,13 +96,6 @@ def python_expected(c: dict):
         return {"error": type(e).__name__}
 
 
-@pytest.mark.skip(
-    reason=(
-        "Rust dxf-math perlin predates ezdxf v1.5.0b1 (commit 3595fd402): gradient "
-        "tables/rounding, randomized() shuffle and TileableNoise validation differ "
-        "(302/410 cases mismatch). Re-enable after porting perlin.rs."
-    )
-)
 def test_perlin_more_matches_python(tmp_path):
     assert_parity(CASES, python_expected, tmp_path, "dxf-math", "math_runner")
 

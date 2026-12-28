@@ -422,13 +422,6 @@ case("viewport_non_top", entities=[vport(2, view_direction_vector=V(1, 0, 0)), v
 case("viewport_mixed_skipped", entities=[vport(0), vport(1), vport(-1), vport(2, view_direction_vector=V(1, 0, 0)), line((0, 0), (1, 1))])
 
 
-@pytest.mark.skip(
-    reason=(
-        "Rust dxf-drawing hatching predates ezdxf v1.5.0b1 HatchBaseLine."
-        "normal_distance formula: mpolygon_pattern differs by 1 ULP (2/72 scenes "
-        "mismatch). Re-enable after syncing dxf-render/dxf-drawing hatching."
-    )
-)
 def test_frontend_draw2(tmp_path):
     assert_parity(CASES, expected, tmp_path, PKG, BIN)
 
