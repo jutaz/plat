@@ -100,7 +100,7 @@ pub fn decode_mif_to_unicode(s: &str) -> String {
     map_parts(s, is_mif_at, |part| Ok(decode_mif(part).unwrap_or_else(|| part.to_string()))).expect("infallible")
 }
 
-/// `MIF_CODE_PAGE`; page 4 (`cp1391`) has no Python codec, so it never decodes.
+/// `MIF_CODE_PAGE`; page 4 (`cp1361`) Johab.
 fn mif_codec(page: u8) -> Option<&'static str> {
     match page {
         b'1' => Some("cp932"),
@@ -114,7 +114,6 @@ fn mif_codec(page: u8) -> Option<&'static str> {
 fn decode_mif(part: &str) -> Option<String> {
     let rest = part.strip_prefix("\\M+")?;
     let page = *rest.as_bytes().first()?;
-    mif_codec(page)?;
     let hex = &rest[1..];
     if hex.len() % 2 != 0 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         return None;
@@ -125,7 +124,10 @@ fn decode_mif(part: &str) -> Option<String> {
         .collect();
     match override_for(page, &bytes) {
         Some(over) => over,
-        None => raw_decode(page, &bytes),
+        None => match mif_codec(page) {
+            Some(_) => raw_decode(page, &bytes),
+            None => None,
+        },
     }
 }
 
