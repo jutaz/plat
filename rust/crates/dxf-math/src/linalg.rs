@@ -625,8 +625,7 @@ pub fn cubic_equation(a: f64, b: f64, c: f64, d: f64) -> Vec<f64> {
 }
 
 /// C `pow` with a fractional exponent (mirrors `math.pow`).
-#[cfg(not(target_os = "windows"))]
-#[link(name = "m")]
+#[cfg_attr(not(target_os = "windows"), link(name = "m"))]
 extern "C" {
     fn pow(x: f64, y: f64) -> f64;
 }

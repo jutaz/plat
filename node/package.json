@@ -31,7 +31,7 @@
     "dts": "sh build.sh",
     "test": "node --test tests/*.test.mts",
     "prepack": "node -e \"require('fs').copyFileSync('../LICENSE','LICENSE')\"",
-    "artifacts": "napi artifacts --output-dir ./artifacts",
+    "artifacts": "mkdir -p ./artifacts && napi artifacts --output-dir ./artifacts",
     "prepublishOnly": "npm test && npm pack --dry-run"
   },
   "devDependencies": {
