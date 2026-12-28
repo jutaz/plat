@@ -72,6 +72,9 @@ pub fn open_uniform_knot_vector(
     if !(2..=12).contains(&order) {
         return Err(GeoError::Value);
     }
+    if count < order {
+        return Err(GeoError::Value);
+    }
     let k = count - order;
     let (max, tail) = if normalize {
         (k as f64 + 1.0, 1.0)
@@ -248,56 +251,42 @@ impl Basis {
             }
             n[j] = saved;
         }
-        // Oracle BUG (Cython): `if self.is_rational:` tests the bound
-        // METHOD, not the property — always truthy! So `span_weighting`
-        // runs even for non-rational bases (with `weights_ == ()` the
-        // slice is short and `nbasis` comes back unchanged).
-        Ok(self.apply_weights(&n, span))
+        if self.is_rational() {
+            return self.span_weighting(&n, span);
+        }
+        Ok(n)
     }
 
-    fn apply_weights(&self, n: &[f64], span: i64) -> Vec<f64> {
+    pub fn span_weighting(&self, nbasis: &[f64], span: i64) -> Result<Vec<f64>, GeoError> {
+        let degree = self.order - 1;
+        if span < degree || span >= self.count {
+            return Err(GeoError::Value);
+        }
         if self.weights.is_empty() {
-            return n.to_vec();
+            return Err(GeoError::Value);
         }
-        self.span_weighting(n, span)
-    }
-
-    pub fn span_weighting(&self, nbasis: &[f64], span: i64) -> Vec<f64> {
-        // Oracle: `weights[span - order + 1 : span + 1]` with Python slice
-        // semantics (negative start wraps once; over-long end truncates;
-        // a short slice returns `nbasis` unchanged).
-        let size = nbasis.len();
-        let len = self.weights.len() as i64;
-        let mut start = span - self.order + 1;
-        let mut end = span + 1;
-        if start < 0 {
-            start += len;
+        let start = span - self.order + 1;
+        let end = span + 1;
+        if start < 0 || end > self.weights.len() as i64 || start > end {
+            return Err(GeoError::Value);
         }
-        if end > len {
-            end = len;
+        let weights = &self.weights[start as usize..end as usize];
+        if weights.len() != nbasis.len() {
+            return Err(GeoError::Value);
         }
-        let weights: Vec<f64> = if start < 0 || start >= end {
-            vec![]
-        } else {
-            self.weights[start as usize..end as usize].to_vec()
-        };
-        let products: Vec<f64> =
-            nbasis.iter().zip(weights.iter()).map(|(a, b)| a * b).collect();
-        // Oracle: short slice returns `nbasis` UNCHANGED (not the short
-        // products).
-        if products.len() != size {
-            return nbasis.to_vec();
+        let products: Vec<f64> = nbasis
+            .iter()
+            .zip(weights.iter())
+            .map(|(nb, w)| nb * w)
+            .collect();
+        let mut s = 0.0;
+        for product in &products {
+            s += *product;
         }
-        // Oracle: C `sum()` on the products list. Empirically the
-        // oracle matches Neumaier-compensated summation bit-for-bit
-        // while left-to-right `+` differs by 1 ulp (verified on 627
-        // weights and two independent inputs: fsum==oracle, l2r!=oracle).
-        let s: f64 = fsum(&products);
-        if s != 0.0 {
-            products.iter().map(|p| p / s).collect()
-        } else {
-            products
+        if s == 0.0 {
+            return Err(GeoError::Value);
         }
+        Ok(products.iter().map(|p| p / s).collect())
     }
 
     pub fn basis_funcs_derivatives(
@@ -306,25 +295,24 @@ impl Basis {
         u: f64,
         n: i64,
     ) -> Result<Vec<Vec<f64>>, GeoError> {
-        // Oracle: `n = min(n, p)` up front; the triangle below always
-        // executes (and can raise) even when the final slice is empty.
-        // NOTE: `derivatives[:n + 1]` slices with the ORIGINAL `n`.
-        let order = self.order.max(0) as usize;
-        let p = self.degree().max(0) as i64;
+        let order = self.order as usize;
+        let p = self.order - 1;
         if span < p || span >= self.count {
             return Err(GeoError::Value);
         }
-        let nn = n.min(p);
+        if n < 0 {
+            return Err(GeoError::Value);
+        }
+        let nn = n.min(p) as usize;
         let mut ndu = vec![vec![1.0; order]; order];
         let (mut left, mut right) = (vec![1.0; order], vec![1.0; order]);
         for j in 1..order {
-            // Oracle: `max(0, ...)` clamps (no negative wraparound here).
-            left[j] = u - self.knot((span + 1 - j as i64).max(0))?;
+            let i1 = (span + 1 - j as i64).max(0);
+            left[j] = u - self.knot(i1)?;
             right[j] = self.knot(span + j as i64)? - u;
             let mut saved = 0.0;
             for r in 0..j {
                 ndu[j][r] = right[r + 1] + left[j - r];
-                // Oracle: float division raises on a zero denominator.
                 if ndu[j][r] == 0.0 {
                     return Err(GeoError::ZeroDivision);
                 }
@@ -334,21 +322,20 @@ impl Basis {
             }
             ndu[j][j] = saved;
         }
-        let p = p as usize;
+        let pu = p as usize;
         let mut der = vec![vec![0.0; order]; order];
         for j in 0..order {
-            der[0][j] = ndu[j][p.min(order.saturating_sub(1))];
+            der[0][j] = ndu[j][pu];
         }
         let mut a = vec![vec![1.0; order]; 2];
         for r in 0..order {
             let (mut s1, mut s2) = (0usize, 1usize);
             a[0][0] = 1.0;
-            // Signed range: empty when `nn < 1`, exactly like the oracle.
             for k in 1..=nn {
-                let rk = r as i64 - k;
-                let pk = p as i64 - k;
+                let rk = r as i64 - k as i64;
+                let pk = p - k as i64;
                 let mut d = 0.0;
-                if r as i64 >= k {
+                if r as i64 >= k as i64 {
                     let denom = ndu[(pk + 1) as usize][rk as usize];
                     if denom == 0.0 {
                         return Err(GeoError::ZeroDivision);
@@ -358,9 +345,9 @@ impl Basis {
                 }
                 let j1 = if rk >= -1 { 1 } else { -rk };
                 let j2 = if (r as i64 - 1) <= pk {
-                    k - 1
+                    k as i64 - 1
                 } else {
-                    p as i64 - r as i64
+                    p - r as i64
                 };
                 for j in j1..=j2 {
                     let denom = ndu[(pk + 1) as usize][(rk + j) as usize];
@@ -376,24 +363,22 @@ impl Basis {
                     if denom == 0.0 {
                         return Err(GeoError::ZeroDivision);
                     }
-                    a[s2][k as usize] = -a[s1][k as usize - 1] / denom;
-                    d += a[s2][k as usize] * ndu[r][pk as usize];
+                    a[s2][k] = -a[s1][k - 1] / denom;
+                    d += a[s2][k] * ndu[r][pk as usize];
                 }
-                der[k as usize][r] = d;
+                der[k][r] = d;
                 std::mem::swap(&mut s1, &mut s2);
             }
         }
-        let mut r = p as f64;
-        for k in 1..=nn.max(0) {
-            for row in der[k as usize].iter_mut() {
-                *row *= r;
+        let mut factor = p as f64;
+        for k in 1..=nn {
+            for j in 0..order {
+                der[k][j] *= factor;
             }
-            r *= p as f64 - k as f64;
+            factor *= p as f64 - k as f64;
         }
-        // Oracle: `derivatives[:n + 1]` with the ORIGINAL `n` (not the
-        // clamped `nn`); negative clamps to empty via Python slicing.
-        let take = if n + 1 < 0 { 0 } else { (n + 1) as usize };
-        Ok(der.into_iter().take(take).collect())
+        der.truncate(nn + 1);
+        Ok(der)
     }
 
     pub fn basis_vector(&self, t: f64) -> Result<Vec<f64>, GeoError> {
@@ -408,9 +393,7 @@ impl Basis {
     }
 }
 
-/// Recursive `bspline_basis` with memoization. Knot indexing mirrors Python
-/// (negative wraps, out-of-range raises); negative degree cannot terminate
-/// in the oracle either and surfaces as `RecursionError` here.
+/// Recursive `bspline_basis` with memoization.
 pub fn bspline_basis(
     u: f64,
     index: i64,
@@ -423,11 +406,13 @@ pub fn bspline_basis(
     if degree < 0 {
         return Err(GeoError::Value);
     }
-    if knots.len() < (index + degree + 2) as usize {
+    if (knots.len() as i64) < index + degree + 2 {
         return Err(GeoError::Value);
     }
-    fn at(knots: &[f64], i: i64) -> Result<f64, GeoError> {
-        knots.get(py_idx(knots.len(), i)?).copied().ok_or(GeoError::Value)
+    for pair in knots.windows(2) {
+        if pair[1] < pair[0] {
+            return Err(GeoError::Value);
+        }
     }
     fn n(
         u: f64,
@@ -435,56 +420,56 @@ pub fn bspline_basis(
         p: i64,
         knots: &[f64],
         cache: &mut HashMap<(i64, i64), f64>,
-        depth: i64,
-    ) -> Result<f64, GeoError> {
-        if depth > 1000 {
-            return Err(GeoError::Recursion);
-        }
+    ) -> f64 {
         if let Some(v) = cache.get(&(i, p)) {
-            return Ok(*v);
+            return *v;
         }
-        if p < 0 {
-            return Err(GeoError::Recursion);
-        }
-        let v = if p == 0 {
-            if at(knots, i)? <= u && u < at(knots, i + 1)? {
+        let retval = if p == 0 {
+            if knots[i as usize] <= u && u < knots[(i + 1) as usize] {
                 1.0
             } else {
                 0.0
             }
         } else {
-            let d1 = at(knots, i + p)? - at(knots, i)?;
-            let f1 = if d1 != 0.0 {
-                (u - at(knots, i)?) / d1 * n(u, i, p - 1, knots, cache, depth + 1)?
+            let dominator = knots[(i + p) as usize] - knots[i as usize];
+            let f1 = if dominator != 0.0 {
+                (u - knots[i as usize]) / dominator * n(u, i, p - 1, knots, cache)
             } else {
                 0.0
             };
-            let d2 = at(knots, i + p + 1)? - at(knots, i + 1)?;
-            let f2 = if d2 != 0.0 {
-                (at(knots, i + p + 1)? - u) / d2 * n(u, i + 1, p - 1, knots, cache, depth + 1)?
+            let dominator = knots[(i + p + 1) as usize] - knots[(i + 1) as usize];
+            let f2 = if dominator != 0.0 {
+                (knots[(i + p + 1) as usize] - u) / dominator
+                    * n(u, i + 1, p - 1, knots, cache)
             } else {
                 0.0
             };
             f1 + f2
         };
-        cache.insert((i, p), v);
-        Ok(v)
+        cache.insert((i, p), retval);
+        retval
     }
-    n(u, index, degree, knots, &mut HashMap::new(), 0)
+    Ok(n(u, index, degree, knots, &mut HashMap::new()))
 }
 
-/// Mirrors `bspline_basis_vector` (the `assert` becomes `AssertionError`).
+/// Mirrors `bspline_basis_vector`.
 pub fn bspline_basis_vector(
     u: f64,
     count: i64,
     degree: i64,
     knots: &[f64],
 ) -> Result<Vec<f64>, GeoError> {
-    if knots.len() as i64 != count + degree + 1 {
-        return Err(GeoError::Assertion);
+    if count < 1 {
+        return Err(GeoError::Value);
     }
-    let mut basis: Vec<f64> = Vec::with_capacity(count.max(0) as usize);
-    for i in 0..count.max(0) {
+    if degree < 0 {
+        return Err(GeoError::Value);
+    }
+    if knots.len() as i64 != count + degree + 1 {
+        return Err(GeoError::Value);
+    }
+    let mut basis: Vec<f64> = Vec::with_capacity(count as usize);
+    for i in 0..count {
         basis.push(bspline_basis(u, i, degree, knots)?);
     }
     if crate::ocs::py_isclose(u, knots.last().copied().ok_or(GeoError::Index)?, 0.0) {
@@ -517,86 +502,86 @@ impl Evaluator {
     }
 
     pub fn point(&self, u: f64) -> Result<Vec3, GeoError> {
-        let u = if crate::ocs::py_isclose(u, self.basis.max_t()?, 0.0) {
-            self.basis.max_t()?
-        } else {
-            u
-        };
-        let p = self.basis.degree().max(0);
+        let max_t = self.basis.max_t()?;
+        let u = if crate::ocs::py_isclose(u, max_t, 1e-12) { max_t } else { u };
+        let p = self.basis.degree();
         let span = self.basis.find_span(u)?;
         let n = self.basis.basis_funcs(span, u)?;
-        if (p + 1) as usize > n.len() {
-            self.at(span - p + n.len() as i64)?;
-        }
         let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
-        for (i, b) in n.iter().enumerate().take((p + 1) as usize) {
-            let cp = self.at(span - p + i as i64)?;
-            x += cp.x * b;
-            y += cp.y * b;
-            z += cp.z * b;
+        for i in 0..=p {
+            let factor = n.get(i as usize).copied().ok_or(GeoError::Index)?;
+            let cpoint = self.at(span - p + i)?;
+            x += cpoint.x * factor;
+            y += cpoint.y * factor;
+            z += cpoint.z * factor;
         }
         Ok(Vec3::from_xyz(x, y, z))
     }
 
     pub fn derivative(&self, u: f64, n: i64) -> Result<Vec<Vec3>, GeoError> {
-        let u = if crate::ocs::py_isclose(u, self.basis.max_t()?, 0.0) {
-            self.basis.max_t()?
-        } else {
-            u
-        };
-        let p = self.basis.degree().max(0);
+        if n < 0 {
+            return Err(GeoError::Value);
+        }
+        let p = self.basis.degree();
+        let n = n.min(p);
+        self.derivative_clamped(u, n)
+    }
+
+    fn derivative_clamped(&self, u: f64, n: i64) -> Result<Vec<Vec3>, GeoError> {
+        let max_t = self.basis.max_t()?;
+        let u = if crate::ocs::py_isclose(u, max_t, 1e-12) { max_t } else { u };
+        let p = self.basis.degree();
         let span = self.basis.find_span(u)?;
         let ders = self.basis.basis_funcs_derivatives(span, u, n)?;
-        // Oracle loops `for k in range(n + 1)` over the *original* `n`
-        // (not the `min(n, p)` used inside), so `n > degree` raises
-        // IndexError here instead of truncating.
-        if n < 0 {
-            return Ok(vec![]);
-        }
-        let row = |k: usize| ders.get(k).ok_or(GeoError::Index);
-        if !self.basis.weights.is_empty() {
-            let mut ck = vec![];
+        if self.basis.is_rational() {
+            let weights = &self.basis.weights;
+            let mut ckw = vec![];
             let mut wders = vec![];
-            for k in 0..=(n as usize) {
-                let rk = row(k)?;
-                // Oracle (Cython): `v3_sum = v3_add(v3_sum, v3_mul(cpoint,
-                // bas_func_weight))` — the add and the mul each round once,
-                // like here; `wder += bas_func_weight` likewise.
-                let (mut acc, mut wder) = (Vec3::new(), 0.0);
-                for j in 0..=(p as usize) {
-                    let index = span - p + j as i64;
-                    let bw = rk.get(j).copied().ok_or(GeoError::Index)?
-                        * self.basis.weights[py_idx(self.basis.weights.len(), index)?];
-                    acc = acc.add(self.at(index)?.mul(bw));
+            for k in 0..=n as usize {
+                let row = ders.get(k).ok_or(GeoError::Index)?;
+                let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
+                let mut wder = 0.0;
+                for j in 0..=p {
+                    let index = span - p + j;
+                    let w = weights[py_idx(weights.len(), index)?];
+                    let bw = row.get(j as usize).copied().ok_or(GeoError::Index)? * w;
+                    let cpoint = self.at(index)?;
+                    x += cpoint.x * bw;
+                    y += cpoint.y * bw;
+                    z += cpoint.z * bw;
                     wder += bw;
                 }
-                ck.push(acc);
+                ckw.push(Vec3::from_xyz(x, y, z));
                 wders.push(wder);
             }
+            if wders[0] == 0.0 {
+                return Err(GeoError::Value);
+            }
             let mut out: Vec<Vec3> = vec![];
-            for (k, v) in ck.into_iter().enumerate() {
-                let mut v = v;
-                for i in 1..=k {
-                    v = v.sub(out[k - i].mul(binom_float(k, i) * wders[i]));
+            for k in 0..=n as usize {
+                let mut v = ckw[k];
+                for j in 1..=k {
+                    let coefficient = binom_float(k, j) * wders[j];
+                    v = v.sub(out[k - j].mul(coefficient));
                 }
-                // Oracle (Cython): `v3_sum / wders[0]` is reciprocal
-                // multiply (`v3_mul(self, 1.0 / factor)`), NOT true
-                // division — 1-ulp difference on rational curves.
-                out.push(v.div(wders[0]));
+                if wders[0] == 0.0 {
+                    return Err(GeoError::ZeroDivision);
+                }
+                v = Vec3::from_xyz(v.x / wders[0], v.y / wders[0], v.z / wders[0]);
+                out.push(v);
             }
             return Ok(out);
         }
         let mut out = vec![];
-        for k in 0..=(n as usize) {
-            let rk = row(k)?;
-            // Oracle (Cython): per-axis `v3_sum.x += cpoint.x * bas_func`.
+        for k in 0..=n as usize {
+            let row = ders.get(k).ok_or(GeoError::Index)?;
             let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
-            for j in 0..=(p as usize) {
-                let cp = self.at(span - p + j as i64)?;
-                let f = rk.get(j).copied().ok_or(GeoError::Index)?;
-                x += cp.x * f;
-                y += cp.y * f;
-                z += cp.z * f;
+            for j in 0..=p {
+                let cpoint = self.at(span - p + j)?;
+                let factor = row.get(j as usize).copied().ok_or(GeoError::Index)?;
+                x += cpoint.x * factor;
+                y += cpoint.y * factor;
+                z += cpoint.z * factor;
             }
             out.push(Vec3::from_xyz(x, y, z));
         }
@@ -606,13 +591,21 @@ impl Evaluator {
 
 /// Mirrors `normalize_knots`.
 pub fn normalize_knots(knots: &[f64]) -> Result<Vec<f64>, GeoError> {
-    let min = knots.first().copied().ok_or(GeoError::Index)?;
-    let max = knots.last().copied().ok_or(GeoError::Index)? - min;
-    // Oracle: float division, zero divisor raises ZeroDivisionError.
-    if max == 0.0 {
-        return Err(GeoError::ZeroDivision);
+    if knots.len() < 2 {
+        return Err(GeoError::Value);
     }
-    Ok(knots.iter().map(|v| (v - min) / max).collect())
+    for pair in knots.windows(2) {
+        if pair[1] < pair[0] {
+            return Err(GeoError::Value);
+        }
+    }
+    let min_val = knots[0];
+    let max_val = knots[knots.len() - 1];
+    let span = max_val - min_val;
+    if span <= 0.0 {
+        return Err(GeoError::Value);
+    }
+    Ok(knots.iter().map(|v| (v - min_val) / span).collect())
 }
 
 /// Mirrors `round_knots`. The same-object identity for invalid `t` is a

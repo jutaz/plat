@@ -1286,7 +1286,7 @@ fn run(case: &Value) -> Value {
                 "basis_funcs" => json!(b.basis_funcs(a[2].as_i64().expect("span"), num(&a[3]))?),
                 "basis_vector" => json!(b.basis_vector(num(&a[2]))?),
                 "derivatives" => json!(b.basis_funcs_derivatives(a[2].as_i64().expect("span"), num(&a[3]), a[4].as_i64().expect("n"))?),
-                "span_weighting" => json!(b.span_weighting(&nums(&a[2]), a[3].as_i64().expect("span"))),
+                "span_weighting" => json!(b.span_weighting(&nums(&a[2]), a[3].as_i64().expect("span"))?),
                 q => panic!("basis query {q}"),
             })
         })()),
