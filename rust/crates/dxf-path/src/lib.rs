@@ -169,7 +169,7 @@ impl Path {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.vertices.len() > 1 && self.vertices[0].isclose(*self.vertices.last().unwrap(), 1e-9, 1e-12)
+        self.vertices.len() > 1 && self.vertices[0].distance(*self.vertices.last().unwrap()) <= 1e-12
     }
 
     pub fn has_lines(&self) -> bool {
@@ -252,7 +252,7 @@ impl Path {
             return;
         }
         let start_point = self.start_of_last_sub_path().expect("internal error: required MOVE_TO command not found");
-        if !self.end().isclose(start_point, 1e-9, 1e-12) {
+        if self.end().distance(start_point) > 1e-12 {
             self.line_to(start_point);
         }
     }
@@ -375,7 +375,7 @@ impl Path {
             return;
         }
         if !self.commands.is_empty() {
-            if !self.end().isclose(path.start(), 1e-9, 1e-12) {
+            if self.end().distance(path.start()) > 1e-12 {
                 self.line_to(path.start());
             }
         } else {
