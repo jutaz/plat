@@ -54,6 +54,7 @@ fn get_ocs(extrusion: Vec3, reference: Vec3) -> Res<f64> {
 /// Shared prologue of the OCS aware converters: returns (paths, attribs).
 fn prepare(paths: &[Path], extrusion: Vec3, elevation_as_vec: bool) -> Res<(Vec<Path>, Map<String, Value>)> {
     let mut attribs = Map::new();
+    attribs.insert("flags".into(), json!(0));
     let reference = paths[0].start();
     let mut paths = paths.to_vec();
     if !is_z_axis(extrusion) {
@@ -260,7 +261,11 @@ pub fn to_splines_and_polylines(paths: &[Path], g1_tol: f64) -> Res<Vec<Value>> 
                         "weights": s.weight_list(),
                     }));
                 }
-                PathParts::Vertices(v) => out.push(polyline(&Map::new(), &v, 0)),
+                PathParts::Vertices(v) => {
+                    let mut a = Map::new();
+                    a.insert("flags".into(), json!(0));
+                    out.push(polyline(&a, &v, 0));
+                }
             }
         }
     }
