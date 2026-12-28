@@ -21,8 +21,15 @@ TrueType (fontTools) used to be listed here; it is now ported via the
 `test_drawing_frontend_ttf_parity.py`, `test_text2path_ttf_parity.py`,
 extended `test_render_mleader_parity.py`).
 
-Verified NOT non-portable: test_539_npshapes.py has no QPainter/matplotlib test
-(it only imports ezdxf.npshapes, numpy based, ported by test_npshapes_parity).
+`test_539_npshapes.py` gained `TestPathConverters` matplotlib/PySide6 cases
+(each calls `pytest.importorskip`); the portable npshapes core is covered by
+`test_npshapes_parity`, the two converter wrappers are non-portable Python-only
+helpers.
+
+`test_818_meshex.py` now exercises the filesystem wrapper `stl_readfile` (3
+tests); `stl_readfile` itself is a thin file read on top of the ported
+`stl_loadb`/`stl_loads`. The zip/subprocess/OpenSCAD-process entry points are
+still not called by upstream tests.
 """
 
 from __future__ import annotations
@@ -63,30 +70,69 @@ EVIDENCE: dict[str, tuple[str, list[str]]] = {
     "test_06_math/test_604_linalg.py": (
         "numpy",
         [
-            "test_matrix_getter",
-            "test_matrix_setter",
-            "test_row",
-            "test_set_row",
-            "test_set_row_error",
+            "test_add",
+            "test_build_matrix_by_cols",
+            "test_build_matrix_by_rows",
             "test_col",
+            "test_diag",
+            "test_freeze_matrix",
+            "test_iadd",
+            "test_identity",
+            "test_imul",
+            "test_matrix_getter",
+            "TestMatrixIscloseAndArithmetic.test_abs_tol_validates_assignment",
+            "TestMatrixIscloseAndArithmetic.test_determinant_validation",
+            "TestMatrixIscloseAndArithmetic.test_inverse_validation",
+            "TestMatrixIscloseAndArithmetic.test_isclose_uses_absolute_tolerance_only",
+            "TestMatrixIscloseAndArithmetic.test_rejects_invalid_scalar_operands",
+            "TestMatrixIscloseAndArithmetic.test_rejects_shape_mismatch",
+            "TestMatrixMutationValidation.test_append_col_validates_item_count_for_empty_matrix",
+            "TestMatrixMutationValidation.test_append_row_validates_item_count_for_empty_matrix",
+            "TestMatrixMutationValidation.test_append_to_default_matrix",
+            "TestMatrixMutationValidation.test_set_col_accepts_scalar_and_generator",
+            "TestMatrixMutationValidation.test_set_col_rejects_wrong_length_scalar",
+            "TestMatrixMutationValidation.test_set_diag_ignores_extra_items",
+            "TestMatrixMutationValidation.test_set_diag_is_noop_outside_matrix",
+            "TestMatrixMutationValidation.test_set_diag_validates_before_mutation",
+            "TestMatrixMutationValidation.test_setitem_validates_value",
+            "TestMatrixMutationValidation.test_set_row_accepts_scalar_and_generator",
+            "TestMatrixMutationValidation.test_set_row_rejects_invalid_values_without_mutation",
+            "test_matrix_setter",
+            "TestMatrixValidation.test_accepts_flat_items_with_shape",
+            "TestMatrixValidation.test_accepts_ndarray_items",
+            "TestMatrixValidation.test_default_matrix_is_empty_2d",
+            "TestMatrixValidation.test_empty_matrix_with_shape",
+            "TestMatrixValidation.test_matrix_argument_reshapes_to_shape",
+            "TestMatrixValidation.test_matrix_argument_validates_items",
+            "TestMatrixValidation.test_rejects_1d_ndarray_without_shape",
+            "TestMatrixValidation.test_rejects_invalid_items",
+            "TestMatrixValidation.test_rejects_invalid_ndarray_items",
+            "TestMatrixValidation.test_rejects_invalid_shapes",
+            "TestMatrixValidation.test_reshape_validates_items_and_shape",
+            "test_mul",
+            "TestNumpySolvers.test_singular_matrix_raises_lin_alg_error",
+            "TestNumpySolvers.test_solve_vector_and_matrix",
+            "TestNumpySolvers.test_validates_matrix_a",
+            "TestNumpySolvers.test_validates_matrix_b",
+            "TestNumpySolvers.test_validates_vector_b",
+            "test_row",
             "test_set_col",
             "test_set_col_error",
-            "test_freeze_matrix",
-            "test_transpose",
-            "test_add",
-            "test_iadd",
-            "test_sub",
+            "test_set_diag_above",
             "test_set_diag_below",
+            "test_set_diag_float",
             "test_set_diag_iterable",
-            "test_identity",
-            "test_gauss_matrix_solver",
-            "test_gauss_jordan_vector_solver",
-            "test_gauss_jordan_matrix_solver",
-            "test_gauss_jordan_inverse",
-            "test_LU_decomposition_solve_matrix",
-            "test_LU_decomposition_inverse",
-            "test_tridiagonal_vector_solver",
+            "test_set_row",
+            "test_set_row_error",
+            "test_sub",
+            "test_transpose",
             "test_tridiagonal_matrix_solver",
+            "TestTridiagonalValidation.test_accepts_c_with_n_minus_1_and_n_items",
+            "TestTridiagonalValidation.test_empty_system",
+            "TestTridiagonalValidation.test_matrix_solver_rejects_invalid_b",
+            "TestTridiagonalValidation.test_rejects_invalid_input",
+            "TestTridiagonalValidation.test_singular_matrix_raises_zero_division_error",
+            "test_tridiagonal_vector_solver",
         ],
     ),
     "test_08_addons/test_815_dxf_browser.py": (
@@ -181,10 +227,25 @@ def test_numpy_matrix_storage_is_ndarray():
     assert isinstance(Matrix([[1, 2], [3, 4]]).matrix, np.ndarray)
 
 
-def test_539_has_no_qpainter_or_matplotlib_part():
-    text = _text(TESTS / "test_05_tools/test_539_npshapes.py")
-    assert "PySide6" not in text and "QPainter" not in text
-    assert "matplotlib" not in text
+def test_539_qpainter_and_matplotlib_parts_are_guarded():
+    path = TESTS / "test_05_tools/test_539_npshapes.py"
+    text = _text(path)
+    assert 'pytest.importorskip("matplotlib")' in text
+    assert 'pytest.importorskip("PySide6")' in text
+    available = _functions(path)
+    for name in (
+        "TestPathConverters.test_matplotlib_skips_empty_paths",
+        "TestPathConverters.test_matplotlib_rejects_empty_paths_only",
+        "TestPathConverters.test_matplotlib_rejects_invalid_item",
+        "TestPathConverters.test_matplotlib_error_message_has_no_vertex_dump",
+        "TestPathConverters.test_qpainter_skips_empty_paths",
+        "TestPathConverters.test_qpainter_rejects_empty_paths_only",
+        "TestPathConverters.test_qpainter_rejects_invalid_item",
+    ):
+        assert name in available, name
+    npshapes = _text(SRC / "npshapes.py")
+    assert "def to_qpainter_path(" in npshapes
+    assert "def to_matplotlib_path(" in npshapes
 
 
 def test_black_formatter_is_external():
@@ -203,11 +264,14 @@ def test_external_process_and_zip_io_in_818_820():
     assert "subprocess.call(" in openscad
     assert "shutil.which(" in openscad
     assert "zipfile" in _text(SRC / "addons" / "meshex.py")
-    # the upstream tests call none of these entry points
+    # 818 exercises the filesystem wrapper stl_readfile, but upstream tests
+    # still call none of the zip/subprocess/OpenSCAD-process entry points.
+    assert "def stl_readfile(" in _text(SRC / "addons" / "meshex.py")
+    assert "stl_readfile" in _text(TESTS / "test_08_addons/test_818_meshex.py")
     for rel in (
         "test_08_addons/test_818_meshex.py",
         "test_08_addons/test_820_openscad.py",
     ):
         text = _text(TESTS / rel)
-        for name in ("is_installed", "get_openscad_path", "openscad.run", "export_ifcZIP", "readfile"):
+        for name in ("is_installed", "get_openscad_path", "openscad.run", "export_ifcZIP"):
             assert name not in text, (rel, name)

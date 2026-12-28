@@ -71,23 +71,25 @@ FILLET135 = [[-5.0, 0.0, 0.0], [0.0, 0.0, 0.0], [-5.0, 5.0, 0.0]]
 TOO_FEW = [[[0, 0, 0], [0, 0, 0]]]
 
 # (fn, points, extra args, flatten (distance, segments))
+# Flattening now validates that distance is positive before iterating, so use
+# the upstream test_658 value 0.1 instead of 0 for line-only paths.
 SPECS: list[tuple] = []
 for pts in TOO_FEW:
-    SPECS += [("chamfer", pts, [1.0], (0, 4)), ("chamfer2", pts, [1.0, 1.0], (0, 4)),
-              ("fillet", pts, [1.0], (0, 4)), ("polygonal_fillet", pts, [1.0, 32], (0, 4))]
+    SPECS += [("chamfer", pts, [1.0], (0.1, 4)), ("chamfer2", pts, [1.0, 1.0], (0.1, 4)),
+              ("fillet", pts, [1.0], (0.1, 4)), ("polygonal_fillet", pts, [1.0, 32], (0.1, 4))]
 for pts in COLINEAR:
-    SPECS += [("chamfer", pts, [1.0], (0, 4)), ("chamfer2", pts, [1.0, 1.0], (0, 4)),
-              ("fillet", pts, [1.0], (0.1, 4)), ("polygonal_fillet", pts, [1.0, 32], (0, 4))]
+    SPECS += [("chamfer", pts, [1.0], (0.1, 4)), ("chamfer2", pts, [1.0, 1.0], (0.1, 4)),
+              ("fillet", pts, [1.0], (0.1, 4)), ("polygonal_fillet", pts, [1.0, 32], (0.1, 4))]
 SPECS += [
-    ("chamfer", ONE, [1.0], (0, 4)),
-    ("chamfer", TWO, [1.0], (0, 4)),
-    ("chamfer2", ONE, [1.0, 1.0], (0, 4)),
-    ("chamfer2", TWO, [0.5, 0.5], (0, 4)),
+    ("chamfer", ONE, [1.0], (0.1, 4)),
+    ("chamfer", TWO, [1.0], (0.1, 4)),
+    ("chamfer2", ONE, [1.0, 1.0], (0.1, 4)),
+    ("chamfer2", TWO, [0.5, 0.5], (0.1, 4)),
     ("fillet", TWO_FILLET, [1.0], (1, 16)),
     ("fillet", FILLET135, [1.0], (1, 16)),
 ]
 for count in (0, 1, 4, 16, 32):
-    SPECS.append(("polygonal_fillet", ONE, [1, count], (0, 4)))
+    SPECS.append(("polygonal_fillet", ONE, [1, count], (0.1, 4)))
 
 for fn, pts, extra, (dist, seg) in SPECS:
     pcase(fn, pts, *extra)

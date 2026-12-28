@@ -289,7 +289,7 @@ closed and are listed as covered here.
 | 536_xref_conflict | xref_conflict, xref_ops | covered | |
 | 537_transform | explode_transform | covered | |
 | 538_scale_mtext_inline_commands | text_helpers | covered | |
-| 539_npshapes | npshapes | covered | no QPainter/matplotlib test in the file |
+| 539_npshapes | npshapes | covered | portable core covered; `TestPathConverters` matplotlib/PySide6 tests non-portable ([evidence](#non-portable-gaps-evidence)) |
 | 541_clipping_portal | clipping_portal, tools_gaps | covered | |
 | 543_select | select | covered | |
 | 544_revcloud | misc_tools | partial | `points()` only; `add_entity`/`is_revcloud` need a layout |
@@ -306,7 +306,7 @@ closed and are listed as covered here.
 | 602_vec3 | vec3, math_more | covered | |
 | 603_vec2 | vec2 | covered | |
 | 604_banded_matrix | linalg | covered | |
-| 604_linalg | linalg | covered (np subset) | 24 tests on numpy `Matrix`/`NumpySolver` non-portable ([evidence](#non-portable-gaps-evidence)) |
+| 604_linalg | linalg | covered (np subset) | 63 test functions on numpy `Matrix`/`NumpySolver` non-portable ([evidence](#non-portable-gaps-evidence)) |
 | 605_matrix44 | mat4, cython_matrix44 | covered | |
 | 607_perlin_noise | perlin, perlin_more | covered | |
 | 608, 613, 617 | construct, math_cython | covered | |
@@ -388,7 +388,7 @@ all represented above.)
 | 815_dxf_browser | addons_browser | covered (np subset) | Qt models non-portable ([evidence](#non-portable-gaps-evidence)) |
 | 816_bin_packing | addons_binpacking, addons_more | covered | |
 | 817_genetic_algorithm | addons_genetic, addons_more | covered | `time.perf_counter` options not ported |
-| 818_meshex, 820_openscad | addons_meshex_openscad | covered | zip/subprocess functions not called by upstream tests |
+| 818_meshex, 820_openscad | addons_meshex_openscad | covered | 818 exercises the file wrapper `stl_readfile`; zip/subprocess/OpenSCAD process helpers not called by upstream tests |
 | 819_menger_sponge | menger | covered | `render` out of scope, geometry compared |
 | 821_hpgl2, 821_hpgl2_polygon_encoded | backends_hpgl2, addons_hpgl2_pe | covered | |
 | 823_drawing_layout | addons_layout, drawing_layout_page | covered | |
@@ -469,11 +469,11 @@ ported via `ttf-parser`, see above.)
 |---|---|---|---|
 | `test_708c_matplotlib_path_tools.py` | `matplotlib.path.Path` (`importorskip`, whole file) | all 6 `TestNumpyPath2dToMatplotlibPath.*` | `test_orient_paths` is pure `npshapes.orient_paths` (see `test_backends_json_parity`) |
 | `test_708d_qpainter_path_tools.py` | `PySide6` QPainterPath (`importorskip`, whole file) | all 6 `TestNumpyPath2dToQPainterPath.*` | none |
-| `test_539_npshapes.py` | none | none: the file has no QPainter/matplotlib test; portable, covered by `test_npshapes_parity` | all |
-| `test_604_linalg.py` | `numpy.ndarray` storage of `linalg.Matrix` / `NumpySolver` | 24 tests using `Matrix` (getter/setter/row/col/freeze/transpose/add/sub/diag/identity, matrix solvers, tridiagonal) | `test_gauss_vector_solver`, `test_LU_decomposition_solve_vector`, `test_determinant` pass without numpy; legacy solvers ported by `test_linalg_parity` |
+| `test_539_npshapes.py` | `matplotlib` / `PySide6` (`importorskip` per test in `TestPathConverters`) | 4 matplotlib + 3 PySide6 `TestPathConverters.*` tests for `to_matplotlib_path` / `to_qpainter_path` | portable core covered by `test_npshapes_parity` |
+| `test_604_linalg.py` | `numpy.ndarray` storage of `linalg.Matrix` / `NumpySolver` | 63 test functions using `Matrix` / `NumpySolver` (getter/setter, validation/mutation, arithmetic, solvers, tridiagonal) | `quadratic_equation`, `cubic_equation`, `binomial_coefficient` pass without numpy and are ported by `test_linalg_parity` |
 | `test_815_dxf_browser.py` | `PySide6` (`importorskip`, whole file) | `TestDXFTagsModel.*` (3), `test_setup_dxf_structure_model` (Qt models) | data model, tag compiler, history, search index ported by `test_addons_browser_parity` |
 | `test_803_entities_to_code.py` | `black` | none: upstream tests never call `black()` / `black_code_str()`; only `Code.black_code_str` itself is unported | all ported |
-| `test_818_meshex.py`, `test_820_openscad.py` | `zipfile` / `subprocess` + external OpenSCAD | none: upstream tests never call `export_ifcZIP`, `*_readfile`, `openscad.run/is_installed` | all ported (`test_addons_meshex_openscad_parity`) |
+| `test_818_meshex.py`, `test_820_openscad.py` | `zipfile` / `subprocess` + external OpenSCAD | none: upstream tests never call `export_ifcZIP`, `off_readfile`/`obj_readfile`, `openscad.run/is_installed`; 818 does exercise `stl_readfile` (thin file read over ported `stl_loadb`/`stl_loads`) | all pure parsers/exporters/script builder ported (`test_addons_meshex_openscad_parity`) |
 
 Non-portable items with docstring evidence only (no executable check):
 
