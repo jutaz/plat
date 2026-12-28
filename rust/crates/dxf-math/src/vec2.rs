@@ -2,7 +2,7 @@
 //!
 //! Notes on oracle semantics:
 //! - `Vec2(seq)` takes the first two components, extras ignored; sequences
-//!   shorter than 2 raise `IndexError`, a bare scalar raises `TypeError`.
+//!   shorter than 2 raise `TypeError`, a bare scalar raises `TypeError`.
 //! - `vec3` property returns `(x, y, 0)`.
 //! - indexing accepts only 0 and 1, anything else raises `IndexError`.
 
@@ -43,7 +43,7 @@ impl Vec2 {
     /// Mirrors `Vec2(tuple)`: first two components win, extras ignored.
     pub fn from_seq(seq: &[f64]) -> Result<Self, Vec2Error> {
         if seq.len() < 2 {
-            return Err(Vec2Error::IndexError);
+            return Err(Vec2Error::TypeError);
         }
         Ok(Self {
             x: seq[0],
@@ -166,9 +166,9 @@ mod tests {
     }
 
     #[test]
-    fn short_seq_is_index_error() {
-        assert_eq!(Vec2::from_seq(&[]), Err(Vec2Error::IndexError));
-        assert_eq!(Vec2::from_seq(&[1.0]), Err(Vec2Error::IndexError));
+    fn short_seq_is_type_error() {
+        assert_eq!(Vec2::from_seq(&[]), Err(Vec2Error::TypeError));
+        assert_eq!(Vec2::from_seq(&[1.0]), Err(Vec2Error::TypeError));
     }
 
     #[test]
