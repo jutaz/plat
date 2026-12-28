@@ -34,7 +34,10 @@ fn dist(a: P2, b: P2) -> f64 {
 
 /// Mirrors the convex clip-polygon constructor normalization.
 fn normalize_clip(mut clip: Vec<P2>, abs_tol: f64) -> Result<Vec<P2>, GeoError> {
-    if clip.len() > 1 && close(clip[0], clip[clip.len() - 1], abs_tol) {
+    if clip.len() > 1
+        && (clip[0].0 - clip[clip.len() - 1].0).abs() <= abs_tol
+        && (clip[0].1 - clip[clip.len() - 1].1).abs() <= abs_tol
+    {
         clip.pop();
     }
     if clip.len() < 3 {
@@ -305,21 +308,24 @@ pub fn polygon_line_intersections(polygon: &[P2], line: (P2, P2), abs_tol: f64) 
 }
 
 /// Mirrors `has_collinear_edge`.
-pub fn has_collinear_edge(polygon: &[P2], start: P2, end: P2) -> bool {
+pub fn has_collinear_edge(polygon: &[P2], start: P2, end: P2) -> Result<bool, GeoError> {
+    if start == end {
+        return Err(GeoError::ZeroDivision);
+    }
     if polygon.is_empty() {
-        return false;
+        return Ok(false);
     }
     let mut a = *polygon.last().unwrap();
     let mut rel_a = point_to_line_relation(a, start, end, TOLERANCE);
     for b in polygon.iter().copied() {
         let rel_b = point_to_line_relation(b, start, end, TOLERANCE);
         if rel_a == 0 && rel_b == 0 {
-            return true;
+            return Ok(true);
         }
         a = b;
         rel_a = rel_b;
     }
-    false
+    Ok(false)
 }
 
 /// Mirrors `ConcaveClippingPolygon2d` (bbox-gated).
@@ -406,7 +412,7 @@ impl ConcaveClip {
                 intersections.pop();
             }
         }
-        if has_collinear_edge(&self.poly, start, end) {
+        if has_collinear_edge(&self.poly, start, end).unwrap_or(false) {
             let mut segments = vec![];
             for w in intersections.windows(2) {
                 let (a, b) = (w[0], w[1]);

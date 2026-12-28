@@ -115,7 +115,7 @@ impl Concave {
         if n > 1 && v2_isclose_abs(ips[n - 1], ips[n - 2], tol) {
             ips.pop();
         }
-        if has_collinear_edge(&self.poly, start, end) {
+        if has_collinear_edge(&self.poly, start, end).unwrap_or(false) {
             let mut segments = vec![];
             for w in ips.windows(2) {
                 let (a, b) = (w[0], w[1]);

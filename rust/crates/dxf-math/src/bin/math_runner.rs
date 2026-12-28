@@ -693,7 +693,7 @@ fn run(case: &Value) -> Value {
                     ).into_iter().map(pt).collect::<Vec<_>>()),
                     "collinear" => json!(dxf_math::clipping::has_collinear_edge(
                         &points(&a[1]), point(&a[2][0]), point(&a[2][1]),
-                    )),
+                    )?),
                     "closest" => {
                         let (i, j) = dxf_math::clipping::find_closest_vertices(&points(&a[1]), &points(&a[2]));
                         json!([i, j])
