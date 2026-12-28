@@ -808,6 +808,6 @@
   "name": "Arial",
   "font": "Arial.ttf"
  },
- "roundtrip_sha256": "ea3a77903cfbb4f72f4738a0ea301842bceffab18d0eebd659f627b2314e6b09",
- "fixture_sha256": "8e577554fa6f05e755396c8072ad63f0b9be0918ff89a4bf149a87008ad52a4e"
+ "roundtrip_sha256": "5ebc01e1a9e46d36e522ad94667da53ee867f691c764d29883d2f309dadcd4b5",
+ "fixture_sha256": "22341adc669309ce4016db919c287f345dab9ec795e2081c00178625bb9b24f8"
 }
