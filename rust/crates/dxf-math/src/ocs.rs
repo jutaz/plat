@@ -600,6 +600,18 @@ impl InsertSystem {
             scale_vector_axes_cache: None,
             combined: false,
         };
+        // Check transformed rotation direction doesn't collapse.
+        let rot_dir = if self.rotation == 0.0 {
+            Vec3::from_xyz(1.0, 0.0, 0.0)
+        } else {
+            Vec3::from_angle(self.rotation.to_radians(), 1.0)
+        };
+        let wcs_rot = ocs.to_wcs(rot_dir);
+        let t_rot = m.transform_direction(wcs_rot.x, wcs_rot.y, wcs_rot.z);
+        let new_rot = Ocs::new(uz).from_wcs(Vec3::from_xyz(t_rot[0], t_rot[1], t_rot[2]));
+        if new_rot.x == 0.0 && new_rot.y == 0.0 && new_rot.z == 0.0 {
+            return Err(TransformSystemError::NonOrthogonal);
+        }
         Ok(InsertSystem {
             insert: ot.transform_vertex(self.insert),
             scale: [x_scale, y_scale, z_scale],
