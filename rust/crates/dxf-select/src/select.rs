@@ -132,10 +132,11 @@ impl Shape {
                 if !bbox.has_overlap(e) {
                     return false;
                 }
-                if rect_vertices(e).iter().any(|v| vertex_in_circle(*center, *radius, *v)) {
-                    return true;
-                }
-                vertex_in_circle(*center, *radius, center2(e))
+                let nearest = (
+                    center.0.clamp(e.min[0], e.max[0]),
+                    center.1.clamp(e.min[1], e.max[1]),
+                );
+                vertex_in_circle(*center, *radius, nearest)
             }
             Shape::Polygon { vertices, bbox } => {
                 if !bbox.has_overlap(e) {
