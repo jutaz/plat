@@ -52,12 +52,30 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
-      - run: npm run artifacts
       - uses: actions/upload-artifact@v4
         with:
           name: node-binding-${{ matrix.os }}
-          path: node/artifacts
+          path: node/*.node
           if-no-files-found: error
+
+  artifacts:
+    name: napi artifacts
+    needs: build
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: node
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: node-binding-*
+          path: node/artifacts
+          merge-multiple: true
+      - run: npx napi artifacts --output-dir ./artifacts
 
   pack-check:
     needs: build
@@ -75,6 +93,7 @@ jobs:
           pattern: node-binding-*
           path: node/artifacts
           merge-multiple: true
+      - run: npx napi artifacts --output-dir ./artifacts
       - run: npm pack --dry-run
 
   dts-drift:
