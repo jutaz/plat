@@ -33,7 +33,8 @@ const GRAD3: [[f64; 3]; 16] = [
     [0.0, -1.0, -1.0],
 ];
 
-/// Python `BaseNoise`: doubled permutation table plus period.
+const MAX_COORDINATE: f64 = 1e150;
+
 #[derive(Debug, Clone)]
 pub struct Noise {
     permutation: Vec<usize>,
@@ -47,7 +48,6 @@ impl Default for Noise {
 }
 
 impl Noise {
-    /// `permutation_table=` constructor argument.
     pub fn from_table(table: &[usize]) -> Noise {
         let mut permutation = table.to_vec();
         permutation.extend_from_slice(table);
@@ -57,12 +57,11 @@ impl Noise {
         }
     }
 
-    /// `period=` constructor argument (`randomize(period)`); `randint`
-    /// draws come from the given generator.
     pub fn randomized(period: usize, rng: &mut crate::pyrandom::Mt19937) -> Noise {
         let mut perm: Vec<usize> = (0..period).collect();
-        for i in 0..period {
-            let j = rng.randbelow(period as u128) as usize;
+        for i in 0..period.saturating_sub(1) {
+            let width = (period - i) as u128;
+            let j = i + rng.randbelow(width) as usize;
             perm.swap(i, j);
         }
         Noise::from_table(&perm)
@@ -72,7 +71,6 @@ impl Noise {
         self.permutation[i]
     }
 
-    /// Python sequence indexing incl. negative indices; `None` is IndexError.
     fn perm_py(&self, i: i64) -> Option<usize> {
         let n = self.permutation.len() as i64;
         let k = if i < 0 { i + n } else { i };
@@ -84,27 +82,32 @@ impl Noise {
     }
 
     fn cell(&self, index: f64) -> usize {
-        // Oracle: `int(floor(...)) % period` on values in i64 range.
         (index as i64).rem_euclid(self.period) as usize
     }
 
-    /// Port of `SimplexNoise.noise2`.
     pub fn noise2(&self, x: f64, y: f64) -> f64 {
-        // Oracle: `0.5 * (sqrt(3.0) - 1.0)` etc. with C `sqrt`.
-        let (f2, g2) = (0.5 * (3.0f64.sqrt() - 1.0), (3.0 - 3.0f64.sqrt()) / 6.0);
+        let f2 = 0.5 * (3.0f64.sqrt() - 1.0);
+        let g2 = (3.0 - 3.0f64.sqrt()) / 6.0;
         let s = (x + y) * f2;
-        let (i, j) = ((x + s).floor(), (y + s).floor());
+        let i = (x + s).floor();
+        let j = (y + s).floor();
         let t = (i + j) * g2;
-        let (x0, y0) = (x - (i - t), y - (j - t));
+        let x0 = (x - i) + t;
+        let y0 = (y - j) + t;
+
         let (i1, j1) = if x0 > y0 { (1, 0) } else { (0, 1) };
-        let (x1, y1) = (x0 - i1 as f64 + g2, y0 - j1 as f64 + g2);
-        let (x2, y2) = (x0 + g2 * 2.0 - 1.0, y0 + g2 * 2.0 - 1.0);
-        let (ii, jj) = (self.cell(i), self.cell(j));
-        let (gi0, gi1, gi2) = (
-            self.perm(ii + self.perm(jj)) % 12,
-            self.perm(ii + i1 + self.perm(jj + j1)) % 12,
-            self.perm(ii + 1 + self.perm(jj + 1)) % 12,
-        );
+
+        let x1 = x0 - i1 as f64 + g2;
+        let y1 = y0 - j1 as f64 + g2;
+        let x2 = x0 + g2 * 2.0 - 1.0;
+        let y2 = y0 + g2 * 2.0 - 1.0;
+
+        let ii = self.cell(i);
+        let jj = self.cell(j);
+        let gi0 = self.perm(ii + self.perm(jj)) % 12;
+        let gi1 = self.perm(ii + i1 + self.perm(jj + j1)) % 12;
+        let gi2 = self.perm(ii + 1 + self.perm(jj + 1)) % 12;
+
         let mut noise = 0.0;
         let tt = 0.5 - crate::euler::c_pow(x0, 2) - crate::euler::c_pow(y0, 2);
         if tt > 0.0 {
@@ -124,14 +127,18 @@ impl Noise {
         noise * 70.0
     }
 
-    /// Port of `SimplexNoise.noise3`.
     pub fn noise3(&self, x: f64, y: f64, z: f64) -> f64 {
         const F3: f64 = 1.0 / 3.0;
         const G3: f64 = 1.0 / 6.0;
         let s = (x + y + z) * F3;
-        let (i, j, k) = ((x + s).floor(), (y + s).floor(), (z + s).floor());
+        let i = (x + s).floor();
+        let j = (y + s).floor();
+        let k = (z + s).floor();
         let t = (i + j + k) * G3;
-        let (x0, y0, z0) = (x - (i - t), y - (j - t), z - (k - t));
+        let x0 = (x - i) + t;
+        let y0 = (y - j) + t;
+        let z0 = (z - k) + t;
+
         let (i1, j1, k1, i2, j2, k2) = if x0 >= y0 {
             if y0 >= z0 {
                 (1, 0, 0, 1, 1, 0)
@@ -147,22 +154,20 @@ impl Noise {
         } else {
             (0, 1, 0, 1, 1, 0)
         };
-        let (x1, y1, z1) = (
-            x0 - i1 as f64 + G3,
-            y0 - j1 as f64 + G3,
-            z0 - k1 as f64 + G3,
-        );
-        let (x2, y2, z2) = (
-            x0 - i2 as f64 + 2.0 * G3,
-            y0 - j2 as f64 + 2.0 * G3,
-            z0 - k2 as f64 + 2.0 * G3,
-        );
-        let (x3, y3, z3) = (
-            x0 - 1.0 + 3.0 * G3,
-            y0 - 1.0 + 3.0 * G3,
-            z0 - 1.0 + 3.0 * G3,
-        );
-        let (ii, jj, kk) = (self.cell(i), self.cell(j), self.cell(k));
+
+        let x1 = x0 - i1 as f64 + G3;
+        let y1 = y0 - j1 as f64 + G3;
+        let z1 = z0 - k1 as f64 + G3;
+        let x2 = x0 - i2 as f64 + 2.0 * G3;
+        let y2 = y0 - j2 as f64 + 2.0 * G3;
+        let z2 = z0 - k2 as f64 + 2.0 * G3;
+        let x3 = x0 - 1.0 + 3.0 * G3;
+        let y3 = y0 - 1.0 + 3.0 * G3;
+        let z3 = z0 - 1.0 + 3.0 * G3;
+
+        let ii = self.cell(i);
+        let jj = self.cell(j);
+        let kk = self.cell(k);
         let gi = [
             self.perm(ii + self.perm(jj + self.perm(kk))) % 12,
             self.perm(ii + i1 + self.perm(jj + j1 + self.perm(kk + k1))) % 12,
@@ -184,20 +189,92 @@ impl Noise {
         }
         noise * 32.0
     }
-}
 
-fn default_noise() -> Noise {
-    Noise::default()
-}
+    pub fn tnoise3(
+        &self,
+        x: f64,
+        y: f64,
+        z: f64,
+        repeat: i64,
+        base: i64,
+    ) -> Result<f64, &'static str> {
+        if !x.is_finite() || !y.is_finite() || !z.is_finite() {
+            return Err("ValueError");
+        }
+        if x.abs() > MAX_COORDINATE || y.abs() > MAX_COORDINATE || z.abs() > MAX_COORDINATE {
+            return Err("ValueError");
+        }
+        let period = self.period;
+        if repeat < 1 || repeat > period {
+            return Err("ValueError");
+        }
+        if base < 0 {
+            return Err("ValueError");
+        }
+        if base + repeat > period {
+            return Err("ValueError");
+        }
 
-/// Port of `SimplexNoise.noise2` with the default table (`snoise2`).
-pub fn snoise2(x: f64, y: f64) -> f64 {
-    default_noise().noise2(x, y)
-}
+        let ix = x.floor() as i64;
+        let iy = y.floor() as i64;
+        let iz = z.floor() as i64;
+        let mut i = ix.rem_euclid(repeat);
+        let mut j = iy.rem_euclid(repeat);
+        let mut k = iz.rem_euclid(repeat);
+        let mut ii = (i + 1).rem_euclid(repeat);
+        let mut jj = (j + 1).rem_euclid(repeat);
+        let mut kk = (k + 1).rem_euclid(repeat);
+        if base != 0 {
+            i += base;
+            j += base;
+            k += base;
+            ii += base;
+            jj += base;
+            kk += base;
+        }
 
-/// Port of `SimplexNoise.noise3` with the default table (`snoise3`).
-pub fn snoise3(x: f64, y: f64, z: f64) -> f64 {
-    default_noise().noise3(x, y, z)
+        let x = x - ix as f64;
+        let y = y - iy as f64;
+        let z = z - iz as f64;
+        let fx = crate::euler::c_pow(x, 3) * (x * (x * 6.0 - 15.0) + 10.0);
+        let fy = crate::euler::c_pow(y, 3) * (y * (y * 6.0 - 15.0) + 10.0);
+        let fz = crate::euler::c_pow(z, 3) * (z * (z * 6.0 - 15.0) + 10.0);
+
+        let p = |idx: i64| -> Result<usize, &'static str> { self.perm_py(idx).ok_or("IndexError") };
+        let a = p(i)? as i64;
+        let aa = p(a + j)? as i64;
+        let ab = p(a + jj)? as i64;
+        let b = p(ii)? as i64;
+        let ba = p(b + j)? as i64;
+        let bb = p(b + jj)? as i64;
+        let lo = lerp(
+            fy,
+            lerp(
+                fx,
+                grad3(p(aa + k)?, x, y, z),
+                grad3(p(ba + k)?, x - 1.0, y, z),
+            ),
+            lerp(
+                fx,
+                grad3(p(ab + k)?, x, y - 1.0, z),
+                grad3(p(bb + k)?, x - 1.0, y - 1.0, z),
+            ),
+        );
+        let hi = lerp(
+            fy,
+            lerp(
+                fx,
+                grad3(p(aa + kk)?, x, y, z - 1.0),
+                grad3(p(ba + kk)?, x - 1.0, y, z - 1.0),
+            ),
+            lerp(
+                fx,
+                grad3(p(ab + kk)?, x, y - 1.0, z - 1.0),
+                grad3(p(bb + kk)?, x - 1.0, y - 1.0, z - 1.0),
+            ),
+        );
+        Ok(lerp(fz, lo, hi))
+    }
 }
 
 fn lerp(t: f64, a: f64, b: f64) -> f64 {
@@ -209,70 +286,14 @@ fn grad3(hash: usize, x: f64, y: f64, z: f64) -> f64 {
     x * g[0] + y * g[1] + z * g[2]
 }
 
-fn smooth(v: f64) -> f64 {
-    crate::euler::c_pow(v, 3) * (v * (v * 6.0 - 15.0) + 10.0)
+fn default_noise() -> Noise {
+    Noise::default()
 }
 
-impl Noise {
-    /// Port of `TileableNoise.noise3`; `Err` carries the Python exception
-    /// name (`IndexError` for out-of-range / negative-wrapping lookups).
-    pub fn tnoise3(
-        &self,
-        x: f64,
-        y: f64,
-        z: f64,
-        repeat: i64,
-        base: i64,
-    ) -> Result<f64, &'static str> {
-        let wrap = |v: f64| (v.floor() % repeat as f64) as i64;
-        let (mut i, mut j, mut k) = (wrap(x), wrap(y), wrap(z));
-        let (mut ii, mut jj, mut kk) = (
-            (i + 1).rem_euclid(repeat),
-            (j + 1).rem_euclid(repeat),
-            (k + 1).rem_euclid(repeat),
-        );
-        if base != 0 {
-            i += base;
-            j += base;
-            k += base;
-            ii += base;
-            jj += base;
-            kk += base;
-        }
-        let (x, y, z) = (x - x.floor(), y - y.floor(), z - z.floor());
-        let (fx, fy, fz) = (smooth(x), smooth(y), smooth(z));
-        let p = |idx: i64| self.perm_py(idx).ok_or("IndexError");
-        let a = p(i)? as i64;
-        let aa = p(a + j)? as i64;
-        let ab = p(a + jj)? as i64;
-        let b = p(ii)? as i64;
-        let ba = p(b + j)? as i64;
-        let bb = p(b + jj)? as i64;
-        let g = |idx: i64, gx: f64, gy: f64, gz: f64| -> Result<f64, &'static str> {
-            Ok(grad3(p(idx)? as usize, gx, gy, gz))
-        };
-        let lo = lerp(
-            fy,
-            lerp(fx, g(aa + k, x, y, z)?, g(ba + k, x - 1.0, y, z)?),
-            lerp(
-                fx,
-                g(ab + k, x, y - 1.0, z)?,
-                g(bb + k, x - 1.0, y - 1.0, z)?,
-            ),
-        );
-        let hi = lerp(
-            fy,
-            lerp(
-                fx,
-                g(aa + kk, x, y, z - 1.0)?,
-                g(ba + kk, x - 1.0, y, z - 1.0)?,
-            ),
-            lerp(
-                fx,
-                g(ab + kk, x, y - 1.0, z - 1.0)?,
-                g(bb + kk, x - 1.0, y - 1.0, z - 1.0)?,
-            ),
-        );
-        Ok(lerp(fz, lo, hi))
-    }
+pub fn snoise2(x: f64, y: f64) -> f64 {
+    default_noise().noise2(x, y)
+}
+
+pub fn snoise3(x: f64, y: f64, z: f64) -> f64 {
+    default_noise().noise3(x, y, z)
 }

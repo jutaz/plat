@@ -5,11 +5,9 @@
 Complements `test_perlin_parity.py` (default table). Python is the oracle;
 `randomize()` is reproduced through CPython's `random.seed(n)` + MT19937.
 
-Not run: the parity test is skipped with evidence until `rust/crates/dxf-math/src/
-perlin.rs` catches up with ezdxf v1.5.0b1 (upstream commit 3595fd402): the
-gradient tables/rounding changed, `randomized()` uses the new shuffle, and
-`TileableNoise.noise3` now validates `base + repeat <= period` and raises
-`ValueError` instead of `IndexError`; 302 of 410 cases mismatch.
+The Rust port in `rust/crates/dxf-math/src/perlin.rs` matches ezdxf
+v1.5.0b1: gradient tables/rounding, the `randomized()` Fisher-Yates shuffle,
+and `TileableNoise.noise3` validation of `base + repeat <= period`.
 """
 
 from __future__ import annotations
