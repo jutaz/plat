@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install pytest pyparsing numpy typing_extensions fonttools pillow
+      - run: python -m pip install pytest pyparsing numpy typing_extensions "fonttools==4.66.1" pillow
       - run: python -m pip install -e .
       - run: cargo test --workspace
         working-directory: rust
