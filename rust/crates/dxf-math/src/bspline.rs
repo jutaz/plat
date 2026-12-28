@@ -46,6 +46,12 @@ pub fn required_knot_values(count: i64, order: i64) -> Result<i64, GeoError> {
 }
 
 pub fn uniform_knot_vector(count: i64, order: i64, normalize: bool) -> Result<Vec<f64>, GeoError> {
+    if count < 1 {
+        return Err(GeoError::Value);
+    }
+    if !(2..=12).contains(&order) {
+        return Err(GeoError::Value);
+    }
     let max = if normalize { (count + order - 1) as f64 } else { 1.0 };
     // Oracle: float division, zero divisor raises ZeroDivisionError, but
     // only if a division actually executes (empty range divides nothing).
@@ -60,6 +66,12 @@ pub fn open_uniform_knot_vector(
     order: i64,
     normalize: bool,
 ) -> Result<Vec<f64>, GeoError> {
+    if count < 1 {
+        return Err(GeoError::Value);
+    }
+    if !(2..=12).contains(&order) {
+        return Err(GeoError::Value);
+    }
     let k = count - order;
     let (max, tail) = if normalize {
         (k as f64 + 1.0, 1.0)
@@ -98,7 +110,12 @@ impl Basis {
         // and in the Cython `Basis` (ValueError); the plain `Basis`
         // constructor here accepts anything with consistent lengths and
         // lets queries surface errors like the pure-Python twin.
-        let _ = (order, count);
+        if order < 2 || order > 12 {
+            return Err(GeoError::Value);
+        }
+        if count < 2 {
+            return Err(GeoError::Value);
+        }
         let weights = weights.unwrap_or_default();
         if !weights.is_empty() && weights.len() as i64 != count {
             return Err(GeoError::Value);
@@ -171,6 +188,10 @@ impl Basis {
 
     pub fn basis_funcs(&self, span: i64, u: f64) -> Result<Vec<f64>, GeoError> {
         let order = self.order.max(0) as usize;
+        let p = order.saturating_sub(1) as i64;
+        if span < p || span >= self.count {
+            return Err(GeoError::Value);
+        }
         let mut n = vec![0.0; order];
         let (mut left, mut right) = (vec![0.0; order], vec![0.0; order]);
         if order > 0 {
@@ -256,6 +277,9 @@ impl Basis {
         // NOTE: `derivatives[:n + 1]` slices with the ORIGINAL `n`.
         let order = self.order.max(0) as usize;
         let p = self.degree().max(0) as i64;
+        if span < p || span >= self.count {
+            return Err(GeoError::Value);
+        }
         let nn = n.min(p);
         let mut ndu = vec![vec![1.0; order]; order];
         let (mut left, mut right) = (vec![1.0; order], vec![1.0; order]);
@@ -359,8 +383,17 @@ pub fn bspline_basis(
     degree: i64,
     knots: &[f64],
 ) -> Result<f64, GeoError> {
+    if index < 0 {
+        return Err(GeoError::Value);
+    }
+    if degree < 0 {
+        return Err(GeoError::Value);
+    }
+    if knots.len() < (index + degree + 2) as usize {
+        return Err(GeoError::Value);
+    }
     fn at(knots: &[f64], i: i64) -> Result<f64, GeoError> {
-        knots.get(py_idx(knots.len(), i)?).copied().ok_or(GeoError::Index)
+        knots.get(py_idx(knots.len(), i)?).copied().ok_or(GeoError::Value)
     }
     fn n(
         u: f64,

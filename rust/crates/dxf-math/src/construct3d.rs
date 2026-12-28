@@ -121,7 +121,7 @@ pub fn linear_vertex_spacing(start: Vec3, end: Vec3, count: i64) -> Vec<Vec3> {
 
 pub fn spherical_envelope(points: &[Vec3]) -> Result<(Vec3, f64), MathError> {
     if points.is_empty() {
-        return Err(MathError::ZeroDivision);
+        return Err(MathError::Value);
     }
     let mut sum = Vec3::new();
     for p in points {
@@ -147,11 +147,23 @@ pub fn inscribe_circle_tangent_length(dir1: Vec3, dir2: Vec3, radius: f64) -> Re
 }
 
 pub fn bending_angle(dir1: Vec3, dir2: Vec3, normal: Vec3) -> Result<f64, MathError> {
+    if dir1.magnitude() == 0.0 || dir2.magnitude() == 0.0 {
+        return Err(MathError::Value);
+    }
+    if normal.magnitude() == 0.0 {
+        return Err(MathError::Value);
+    }
     let angle = angle_between(dir1, dir2)?;
     let nn = dir1.cross(dir2);
-    if close3(nn, normal, 1e-12) || nn.is_null() {
+    let cross_magnitude = nn.magnitude();
+    if cross_magnitude <= 1e-12 {
+        return Ok(angle);
+    }
+    let cross_unit = nn.normalize(1.0);
+    let normal_unit = normal.normalize(1.0);
+    if cross_unit.isclose(normal_unit, 0.0, 1e-12) {
         Ok(angle)
-    } else if close3(nn, normal.neg(), 1e-12) {
+    } else if cross_unit.isclose(normal_unit.neg(), 0.0, 1e-12) {
         Ok(-angle)
     } else {
         Err(MathError::Value)
@@ -189,11 +201,13 @@ pub struct Plane {
 
 impl Plane {
     pub fn new(normal: Vec3, distance: f64) -> Result<Plane, MathError> {
-        // Oracle uses `assert`, i.e. AssertionError.
-        if normal.is_null() {
-            return Err(MathError::Assertion);
+        if normal.magnitude() == 0.0 {
+            return Err(MathError::Value);
         }
-        Ok(Plane { normal, distance })
+        if !normal.x.is_finite() || !normal.y.is_finite() || !normal.z.is_finite() || !distance.is_finite() {
+            return Err(MathError::Value);
+        }
+        Ok(Plane { normal: normal.normalize(1.0), distance })
     }
 
     pub fn from_3p(a: Vec3, b: Vec3, c: Vec3) -> Result<Plane, MathError> {
@@ -418,9 +432,9 @@ impl Barycentric {
     pub fn new(a: Vec3, b: Vec3, c: Vec3) -> Result<Barycentric, MathError> {
         let (e1, e2, e3) = (c.sub(b), a.sub(c), b.sub(a));
         let cross = e1.cross(e2);
-        // Oracle: `normalize()` raises ZeroDivisionError on a null vector.
+        // Oracle: degenerate triangle raises ValueError.
         if cross.magnitude() == 0.0 {
-            return Err(MathError::ZeroDivision);
+            return Err(MathError::Value);
         }
         let n = cross.normalize(1.0);
         let denom = cross.dot(n);

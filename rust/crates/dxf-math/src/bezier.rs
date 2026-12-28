@@ -142,7 +142,7 @@ impl Bezier {
 
     pub fn flattening(&self, distance: f64, segments: i64) -> Result<Vec<Vec3>, GeoError> {
         if segments == 0 {
-            return Err(GeoError::ZeroDivision);
+            return Err(GeoError::Value);
         }
         let dt = 1.0 / segments as f64;
         let mut t0 = 0.0;

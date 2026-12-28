@@ -6,8 +6,11 @@ use crate::ocs::Ocs;
 use crate::vec3::Vec3;
 
 fn unit(v: Vec3) -> Result<Vec3, GeoError> {
+    if !v.x.is_finite() || !v.y.is_finite() || !v.z.is_finite() {
+        return Err(GeoError::Value);
+    }
     if v.magnitude() == 0.0 {
-        return Err(GeoError::ZeroDivision);
+        return Err(GeoError::Value);
     }
     Ok(v.normalize(1.0))
 }
@@ -21,7 +24,12 @@ fn v3(a: [f64; 3]) -> Vec3 {
 }
 
 pub fn checked_ocs(extrusion: Vec3) -> Result<Ocs, GeoError> {
-    unit(extrusion)?;
+    if !extrusion.x.is_finite() || !extrusion.y.is_finite() || !extrusion.z.is_finite() {
+        return Err(GeoError::Value);
+    }
+    if extrusion.magnitude() == 0.0 {
+        return Err(GeoError::Value);
+    }
     Ok(Ocs::new(extrusion))
 }
 
@@ -54,12 +62,12 @@ impl Ucs {
             (None, None, _) => (Vec3::from_xyz(1.0, 0.0, 0.0), Vec3::from_xyz(0.0, 1.0, 0.0), Vec3::from_xyz(0.0, 0.0, 1.0)),
             (None, Some(uy), uz) => {
                 // Oracle: Vec3(None) raises TypeError.
-                let uz = uz.ok_or(GeoError::Type)?;
+                let uz = uz.ok_or(GeoError::Value)?;
                 (unit(uy.cross(uz))?, unit(uy)?, unit(uz)?)
             }
             (Some(ux), None, uz) => {
                 // Oracle: Vec3(None) raises TypeError.
-                let uz = uz.ok_or(GeoError::Type)?;
+                let uz = uz.ok_or(GeoError::Value)?;
                 let x = unit(ux)?;
                 let z = unit(uz)?;
                 (x, unit(uz.cross(ux))?, z)

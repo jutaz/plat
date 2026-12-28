@@ -53,7 +53,7 @@ impl EulerSpiral {
     pub fn distance(&self, radius: f64) -> Result<f64, GeoError> {
         // Oracle: float division, zero radius raises ZeroDivisionError.
         if radius == 0.0 {
-            return Err(GeoError::ZeroDivision);
+            return Err(GeoError::Value);
         }
         Ok(self.powers[2] / radius)
     }
@@ -80,7 +80,7 @@ impl EulerSpiral {
         // Oracle `_params`: `length / segments` raises on zero segments;
         // negative counts yield no vertices via `range()`.
         if segments == 0 {
-            return Err(GeoError::ZeroDivision);
+            return Err(GeoError::Value);
         }
         if segments < 0 {
             return Ok(vec![]);
@@ -118,7 +118,7 @@ pub fn euler_bspline(
         let tan = e.tangent(t);
         // Oracle: `.normalize(length)` raises on zero vectors.
         if tan.magnitude() == 0.0 {
-            return Err(GeoError::ZeroDivision);
+            return Err(GeoError::Value);
         }
         derivs.push(tan.normalize(length));
     }
