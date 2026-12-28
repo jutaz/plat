@@ -26,7 +26,7 @@ evolving; pulls are manual and selective, never blind syncs:
    - Node binding: `npm test` in `node/`
 3. Record the synced upstream version here.
 
-Currently synced to upstream **v1.4.5b0**. The parity suite is the mechanism:
+Currently synced to upstream **v1.5.0b1** (commit `5e3dc6c95`). The parity suite is the mechanism:
 any upstream behavior change that isn't mirrored in Rust shows up as a red
 parity test.
 
