@@ -12,6 +12,7 @@ pub type V = (f64, f64);
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum GeoError {
     ZeroDivision,
+    Transform,
     Value,
     Arithmetic,
     ParallelRays,
@@ -27,6 +28,7 @@ impl GeoError {
     pub fn name(self) -> &'static str {
         match self {
             GeoError::ZeroDivision => "ZeroDivisionError",
+            GeoError::Transform => "TransformError",
             GeoError::Value => "ValueError",
             GeoError::Arithmetic => "ArithmeticError",
             GeoError::ParallelRays => "ParallelRaysError",

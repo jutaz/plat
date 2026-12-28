@@ -543,6 +543,10 @@ pub fn transform_insert(state: InsertState, m: &Matrix44) -> Result<InsertState,
         new_ocs: Ocs::new(uz),
         m: *m,
         scale_uniform: true,
+        matrix: Matrix44::identity(),
+        world_transform: Matrix44::identity(),
+        scale_vector_axes_cache: None,
+        combined: false,
     };
     Ok(InsertState {
         insert: ocs_t.transform_vertex(state.insert),

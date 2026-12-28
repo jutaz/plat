@@ -108,6 +108,10 @@ pub struct OcsTransform {
     pub new_ocs: Ocs,
     pub m: Matrix44,
     pub scale_uniform: bool,
+    matrix: Matrix44,
+    world_transform: Matrix44,
+    scale_vector_axes_cache: Option<(f64, f64, f64)>,
+    combined: bool,
 }
 
 impl OcsTransform {
@@ -117,11 +121,16 @@ impl OcsTransform {
     /// yields NaN, as before.
     pub fn new(old_ocs: Ocs, m: &Matrix44) -> Self {
         let (new_extrusion, scale_uniform) = transform_extrusion(old_ocs.uz(), m);
+        let new_ocs = Ocs::new(new_extrusion);
         Self {
             old_ocs,
-            new_ocs: Ocs::new(new_extrusion),
+            new_ocs,
             m: *m,
             scale_uniform,
+            matrix: Matrix44::identity(),
+            world_transform: Matrix44::identity(),
+            scale_vector_axes_cache: None,
+            combined: false,
         }
     }
 
@@ -129,57 +138,101 @@ impl OcsTransform {
     /// is used throughout (no double normalization), and degenerate input
     /// raises like the oracle instead of producing NaN.
     pub fn from_extrusion(extrusion: Vec3, m: &Matrix44) -> Result<Self, GeoError> {
-        // Oracle: `OCS(null)` raises ZeroDivisionError via normalize().
+        // Oracle: `OCS(null)` raises ValueError via as_non_null_vec3.
         if extrusion.magnitude() == 0.0 {
-            return Err(GeoError::ZeroDivision);
+            return Err(GeoError::Value);
         }
         let old_ocs = Ocs::new(extrusion);
-        let xa = old_ocs.to_wcs(Vec3::from_xyz(1.0, 0.0, 0.0));
-        let ya = old_ocs.to_wcs(Vec3::from_xyz(0.0, 1.0, 0.0));
-        let xt = m.transform_direction(xa.x, xa.y, xa.z);
-        let yt = m.transform_direction(ya.x, ya.y, ya.z);
+        let ux = old_ocs.ux();
+        let uy = old_ocs.uy();
+        let xt = m.transform_direction(ux.x, ux.y, ux.z);
+        let yt = m.transform_direction(uy.x, uy.y, uy.z);
         let x_axis = Vec3::from_xyz(xt[0], xt[1], xt[2]);
         let y_axis = Vec3::from_xyz(yt[0], yt[1], yt[2]);
-        let scale_uniform = py_isclose(x_axis.magnitude_square(), y_axis.magnitude_square(), 1e-9);
-        let cross = x_axis.cross(y_axis);
-        // Oracle: `normalize()` raises ZeroDivisionError on a null vector.
-        if cross.magnitude() == 0.0 {
-            return Err(GeoError::ZeroDivision);
+        let mag_x = x_axis.magnitude();
+        let mag_y = y_axis.magnitude();
+        if mag_x == 0.0 || mag_y == 0.0 {
+            return Err(GeoError::Transform);
         }
-        let new_extrusion = cross.normalize(1.0);
+        let unit_x = x_axis.normalize(1.0);
+        let unit_y = y_axis.normalize(1.0);
+        // _magnitudes_close(mag_x, mag_y): math.isclose(mag_x^2, mag_y^2, rel=1e-9, abs=1e-12*scale^2)
+        let scale = if mag_x > mag_y { mag_x } else { mag_y };
+        let magnitudes_close = py_isclose(mag_x * mag_x, mag_y * mag_y, 1e-12 * scale * scale);
+        let orthogonal = (unit_x.dot(unit_y)).abs() <= 1e-9;
+        let scale_uniform = magnitudes_close && orthogonal;
+        let normal = unit_x.cross(unit_y);
+        let normal_magnitude = normal.magnitude();
+        if normal_magnitude == 0.0 || normal_magnitude <= 1e-12 {
+            // degenerate cross (Oracle _is_degenerate_cross uses isclose 0 abs_tol 1e-12)
+            if normal_magnitude.abs() <= 1e-12 {
+                return Err(GeoError::Transform);
+            }
+        }
+        let new_extrusion = normal.normalize(1.0);
+        let new_ocs = Ocs::new(new_extrusion);
+        // Combined matrices as in Python _reset_ocs.
+        let world_transform = old_ocs.matrix.mul(*m);
+        let new_inverse = new_ocs.matrix.transpose();
+        let matrix = world_transform.mul(new_inverse);
         Ok(Self {
             old_ocs,
-            new_ocs: Ocs::new(new_extrusion),
+            new_ocs,
             m: *m,
             scale_uniform,
+            matrix,
+            world_transform,
+            scale_vector_axes_cache: None,
+            combined: true,
         })
     }
 
     /// Mirrors `transform_vertex`: old-OCS to WCS, matrix, WCS to new OCS.
     pub fn transform_vertex(&self, v: Vec3) -> Vec3 {
-        let wcs = self.old_ocs.to_wcs(v);
-        let t = self.m.transform(wcs.x, wcs.y, wcs.z);
-        self.new_ocs.from_wcs(Vec3::from_xyz(t[0], t[1], t[2]))
+        if self.combined {
+            let t = self.matrix.transform(v.x, v.y, v.z);
+            Vec3::from_xyz(t[0], t[1], t[2])
+        } else {
+            let wcs = self.old_ocs.to_wcs(v);
+            let t = self.m.transform(wcs.x, wcs.y, wcs.z);
+            self.new_ocs.from_wcs(Vec3::from_xyz(t[0], t[1], t[2]))
+        }
     }
 
     /// Mirrors `transform_direction` (aliased `transform_ocs_direction`).
     pub fn transform_direction(&self, v: Vec3) -> Vec3 {
-        let wcs = self.old_ocs.to_wcs(v);
-        let t = self.m.transform_direction(wcs.x, wcs.y, wcs.z);
-        self.new_ocs.from_wcs(Vec3::from_xyz(t[0], t[1], t[2]))
+        if self.combined {
+            let t = self.matrix.transform_direction(v.x, v.y, v.z);
+            Vec3::from_xyz(t[0], t[1], t[2])
+        } else {
+            let wcs = self.old_ocs.to_wcs(v);
+            let t = self.m.transform_direction(wcs.x, wcs.y, wcs.z);
+            self.new_ocs.from_wcs(Vec3::from_xyz(t[0], t[1], t[2]))
+        }
     }
 
     /// Mirrors `transform_length`: magnitude of the direction remap,
     /// times the sign of `reflection`.
     pub fn transform_length(&self, v: Vec3, reflection: f64) -> f64 {
-        let w = self.old_ocs.to_wcs(v);
-        let t = self.m.transform_direction(w.x, w.y, w.z);
-        Vec3::from_xyz(t[0], t[1], t[2]).magnitude() * sign(reflection)
+        if self.combined {
+            let t = self.world_transform.transform_direction(v.x, v.y, v.z);
+            Vec3::from_xyz(t[0], t[1], t[2]).magnitude() * sign(reflection)
+        } else {
+            let w = self.old_ocs.to_wcs(v);
+            let t = self.m.transform_direction(w.x, w.y, w.z);
+            Vec3::from_xyz(t[0], t[1], t[2]).magnitude() * sign(reflection)
+        }
     }
 
     /// Mirrors `transform_angle` (radians): angle of the remapped direction.
     pub fn transform_angle(&self, angle: f64) -> f64 {
-        self.transform_direction(Vec3::from_angle(angle, 1.0)).angle()
+        if self.combined {
+            let d = Vec3::from_angle(angle, 1.0);
+            let t = self.matrix.transform_direction(d.x, d.y, d.z);
+            Vec3::from_xyz(t[0], t[1], t[2]).angle()
+        } else {
+            self.transform_direction(Vec3::from_angle(angle, 1.0)).angle()
+        }
     }
 
     /// Mirrors `transform_deg_angle`.
@@ -189,7 +242,11 @@ impl OcsTransform {
 
     /// Mirrors `transform_thickness`: z of the remapped (0,0,thickness).
     pub fn transform_thickness(&self, thickness: f64) -> f64 {
-        self.transform_direction(Vec3::from_xyz(0.0, 0.0, thickness)).z
+        if self.combined {
+            self.matrix.transform_direction(0.0, 0.0, thickness)[2]
+        } else {
+            self.transform_direction(Vec3::from_xyz(0.0, 0.0, thickness)).z
+        }
     }
 
     /// Mirrors `transform_width`: max of the two axis remaps for widths
@@ -209,25 +266,34 @@ impl OcsTransform {
 
     /// Mirrors `transform_2d_vertex(vertex, elevation)`.
     pub fn transform_2d_vertex(&self, vertex: Vec3, elevation: f64) -> Vec3 {
-        self.transform_vertex(Vec3::from_xyz(vertex.x, vertex.y, elevation))
+        if self.combined {
+            self.transform_vertex(Vec3::from_xyz(vertex.x, vertex.y, elevation))
+        } else {
+            self.transform_vertex(Vec3::from_xyz(vertex.x, vertex.y, elevation))
+        }
     }
 
     /// Mirrors `transform_scale_vector`.
     pub fn transform_scale_vector(&self, vec: Vec3) -> Result<Vec3, GeoError> {
-        let t = |v: Vec3| {
-            let r = self.m.transform_direction(v.x, v.y, v.z);
-            Vec3::from_xyz(r[0], r[1], r[2])
+        let world = if self.combined {
+            self.world_transform
+        } else {
+            self.old_ocs.matrix.mul(self.m)
         };
-        let (ux, uy, uz) = (t(self.old_ocs.ux()), t(self.old_ocs.uy()), t(self.old_ocs.uz()));
+        let uxv = world.ux();
+        let uyv = world.uy();
+        let uzv = world.uz();
+        let ux = Vec3::from_xyz(uxv[0], uxv[1], uxv[2]);
+        let uy = Vec3::from_xyz(uyv[0], uyv[1], uyv[2]);
+        let uz = Vec3::from_xyz(uzv[0], uzv[1], uzv[2]);
         let (mut x_scale, mut y_scale, z_scale) =
             (ux.magnitude() * vec.x, uy.magnitude() * vec.y, uz.magnitude() * vec.z);
-        // Oracle: both normalizes raise ZeroDivisionError on null vectors.
         if ux.magnitude() == 0.0 || uy.magnitude() == 0.0 || uz.magnitude() == 0.0 {
-            return Err(GeoError::ZeroDivision);
+            return Err(GeoError::Transform);
         }
         let cross = uz.cross(ux);
-        if cross.magnitude() == 0.0 {
-            return Err(GeoError::ZeroDivision);
+        if cross.magnitude().abs() <= 1e-12 {
+            return Err(GeoError::Transform);
         }
         let expected_uy = cross.normalize(1.0);
         if !expected_uy.isclose(uy.normalize(1.0), 1e-9, 1e-12) {
@@ -459,7 +525,19 @@ impl WcsTransform {
 impl OcsTransform {
     /// Mirrors `OCSTransform.from_ocs(old, new, m, scale_uniform)`.
     pub fn from_ocs(old: Ocs, new: Ocs, m: &Matrix44, scale_uniform: bool) -> OcsTransform {
-        OcsTransform { old_ocs: old, new_ocs: new, m: *m, scale_uniform }
+        let world_transform = old.matrix.mul(*m);
+        let new_inverse = new.matrix.transpose();
+        let matrix = world_transform.mul(new_inverse);
+        OcsTransform {
+            old_ocs: old,
+            new_ocs: new,
+            m: *m,
+            scale_uniform,
+            matrix,
+            world_transform,
+            scale_vector_axes_cache: None,
+            combined: true,
+        }
     }
 }
 
@@ -478,7 +556,7 @@ impl InsertSystem {
     pub fn transform(&self, m: &Matrix44, tol: f64) -> Result<InsertSystem, TransformSystemError> {
         // Oracle: `OCS(null)` raises ZeroDivisionError via normalize().
         if self.extrusion.magnitude() == 0.0 {
-            return Err(TransformSystemError::ZeroDivision);
+            return Err(TransformSystemError::Value);
         }
         let ocs = Ocs::new(self.extrusion);
         let t = |v: Vec3| {
@@ -490,17 +568,29 @@ impl InsertSystem {
             (ux.magnitude() * self.scale[0], uy.magnitude() * self.scale[1], uz.magnitude() * self.scale[2]);
         // Oracle: `normalize()` raises ZeroDivisionError on null vectors.
         if ux.magnitude() == 0.0 || uy.magnitude() == 0.0 || uz.magnitude() == 0.0 {
-            return Err(TransformSystemError::ZeroDivision);
+            return Err(TransformSystemError::NonOrthogonal);
         }
         let (ux, uy, uz) = (ux.normalize(1.0), uy.normalize(1.0), uz.normalize(1.0));
         if ux.dot(uz).abs() > tol || ux.dot(uy).abs() > tol || uz.dot(uy).abs() > tol {
             return Err(TransformSystemError::NonOrthogonal);
         }
         let expected_uy = uz.cross(ux);
+        if expected_uy.magnitude().abs() <= 1e-12 {
+            return Err(TransformSystemError::NonOrthogonal);
+        }
         if !expected_uy.isclose(uy, 1e-9, tol) {
             y_scale = -y_scale;
         }
-        let ot = OcsTransform::from_ocs(Ocs::new(self.extrusion), Ocs::new(uz), m, true);
+        let ot = OcsTransform {
+            old_ocs: Ocs::new(self.extrusion),
+            new_ocs: Ocs::new(uz),
+            m: *m,
+            scale_uniform: true,
+            matrix: Matrix44::identity(),
+            world_transform: Matrix44::identity(),
+            scale_vector_axes_cache: None,
+            combined: false,
+        };
         Ok(InsertSystem {
             insert: ot.transform_vertex(self.insert),
             scale: [x_scale, y_scale, z_scale],
@@ -514,6 +604,7 @@ impl InsertSystem {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TransformSystemError {
     ZeroDivision,
+    Value,
     NonOrthogonal,
 }
 
@@ -521,6 +612,7 @@ impl TransformSystemError {
     pub fn name(self) -> &'static str {
         match self {
             TransformSystemError::ZeroDivision => "ZeroDivisionError",
+            TransformSystemError::Value => "ValueError",
             TransformSystemError::NonOrthogonal => "InsertTransformationError",
         }
     }

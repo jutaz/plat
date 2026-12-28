@@ -205,6 +205,19 @@ impl Matrix44 {
             x * m[8] + y * m[9] + z * m[10],
         ]
     }
+
+    /// Mirrors `Matrix44.transpose()` (inplace in Python; returns new here).
+    pub fn transpose(&self) -> Self {
+        let m = &self.m;
+        Self {
+            m: [
+                m[0], m[4], m[8], m[12],
+                m[1], m[5], m[9], m[13],
+                m[2], m[6], m[10], m[14],
+                m[3], m[7], m[11], m[15],
+            ],
+        }
+    }
 }
 
 impl Default for Matrix44 {

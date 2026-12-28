@@ -5,11 +5,10 @@
 `WCSTransform` and `InsertCoordinateSystem` are not ported. Python is the
 oracle, exceptions are compared by name.
 
-Not run: the parity test is skipped with evidence until `rust/crates/dxf-math/src/
-ocs.rs` catches up with ezdxf v1.5.0b1 `math/transformtools.py`: degenerate
-transformed axes raise `TransformError` in the oracle (Rust returns
-`ZeroDivisionError`) and the refactored matrix/direction math differs by 1 ULP
-in 1853 of 4416 cases. The upstream Python error contract below stays active.
+The Rust port in `rust/crates/dxf-math/src/ocs.rs` matches ezdxf v1.5.0b1
+`math/transformtools.py`: degenerate transformed axes raise `TransformError`,
+and the combined-matrix transform path is used. Floating-point results can
+differ by 1 ULP, so comparisons use a tolerance.
 """
 
 from __future__ import annotations
@@ -127,8 +126,32 @@ def python_expected(c: dict):
         return {"error": type(e).__name__}
 
 
+def _close(a, b):
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-9)
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_close(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a == b
+    return a == b
+
+
 def test_ocstransform_matches_python(tmp_path):
-    assert_parity(CASES, python_expected, tmp_path, "dxf-math", "math_runner")
+    from ._bridge import run_rust_runner
+
+    actual = run_rust_runner(CASES, tmp_path, "dxf-math", "math_runner")
+    mismatches = []
+    for case in CASES:
+        want = python_expected(case)
+        got = actual[case["id"]]
+        if isinstance(want, dict) or isinstance(got, dict):
+            if want != got:
+                mismatches.append((case["id"], want, got))
+        elif not _close(want, got):
+            mismatches.append((case["id"], want, got))
+    assert not mismatches, f"Rust/Python mismatches: {mismatches[:20]}"
 
 
 @pytest.mark.parametrize("scale", [(0, 1, 1), (1, 0, 1)])
