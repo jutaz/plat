@@ -1,6 +1,7 @@
 #  Copyright (c) 2023, Manfred Moitzi
 #  License: MIT License
 from typing import cast
+from io import StringIO
 import pytest
 from collections import Counter
 import ezdxf
@@ -36,7 +37,8 @@ def document_has_no_errors(doc: Drawing) -> bool:
 
 class TestLoadResourcesWithoutNamingConflicts:
     @pytest.fixture(scope="class")
-    def sdoc(self) -> Drawing:
+    @classmethod
+    def sdoc(cls) -> Drawing:
         doc = ezdxf.new()
         doc.layers.add("FIRST")
         doc.linetypes.add(  # see also: complex_line_type_example.py
@@ -432,7 +434,8 @@ class TestLoadLinkedEntities:
 
 class TestBlocks:
     @pytest.fixture(scope="class")
-    def sdoc(self) -> Drawing:
+    @classmethod
+    def sdoc(cls) -> Drawing:
         doc = ezdxf.new()
         doc.layers.add("Layer0")
         doc.linetypes.add("LType0", [0.0])  # CONTINUOUS
@@ -525,7 +528,8 @@ class TestBlocks:
 
 class TestAnonymousBlocks:
     @pytest.fixture(scope="class")
-    def sdoc(self) -> Drawing:
+    @classmethod
+    def sdoc(cls) -> Drawing:
         doc = ezdxf.new()
         anonymous_block = doc.blocks.new_anonymous_block("U")
         doc.modelspace().add_blockref(anonymous_block.dxf.name, insert=(0, 0))
@@ -618,11 +622,85 @@ def test_load_hard_owned_XRecord_by_extension_dict():
     assert loaded_xrecord.tags[0] == (3, "Content")
 
 
+def _source_with_shared_xrecord() -> Drawing:
+    doc = ezdxf.new()
+    owner = doc.modelspace().add_line((0, 0), (1, 0), dxfattribs={"color": 1})
+    referrer = doc.modelspace().add_line((0, 1), (1, 1), dxfattribs={"color": 2})
+    record = doc.objects.add_xrecord(owner=owner.dxf.handle)
+    record.extend([(1, "shared metadata")])
+    owner.set_app_data("METADATA", [(360, record.dxf.handle)])
+    references = doc.objects.add_dictionary(owner=referrer.dxf.handle, hard_owned=False)
+    references.add("SHARED", record)
+    referrer.set_app_data("REFERENCES", [(360, references.dxf.handle)])
+    return doc
+
+
+@pytest.mark.parametrize("existing_entities", [0, 2, 10])
+def test_load_shared_xrecord_through_soft_dictionary(existing_entities: int) -> None:
+    sdoc = _source_with_shared_xrecord()
+    source_record = sdoc.entitydb[
+        sdoc.modelspace()[0].get_app_data("METADATA")[0].value
+    ]
+    tdoc = ezdxf.new()
+    for row in range(existing_entities):
+        tdoc.modelspace().add_line(
+            (0, -1 - row), (1, -1 - row), dxfattribs={"color": 3}
+        )
+
+    xref.load_modelspace(sdoc, tdoc)
+    loaded = {entity.dxf.color: entity for entity in tdoc.modelspace()}
+    record = tdoc.entitydb[loaded[1].get_app_data("METADATA")[0].value]
+    references = tdoc.entitydb[loaded[2].get_app_data("REFERENCES")[0].value]
+    reference = references["SHARED"]
+    assert reference is record
+    assert reference.doc is tdoc
+    assert references.is_hard_owner is False
+    assert record.dxf.owner == loaded[1].dxf.handle
+    assert references.dxf.owner == loaded[2].dxf.handle
+    assert record is not source_record
+    assert source_record.doc is sdoc
+    assert source_record.is_alive
+    if existing_entities == 2:
+        assert record.dxf.handle == source_record.dxf.handle
+    elif existing_entities == 10:
+        assert record.dxf.handle != source_record.dxf.handle
+
+    stream = StringIO()
+    tdoc.write(stream)
+    restored = ezdxf.read(StringIO(stream.getvalue()))
+    restored_lines = {entity.dxf.color: entity for entity in restored.modelspace()}
+    restored_record = restored.entitydb[
+        restored_lines[1].get_app_data("METADATA")[0].value
+    ]
+    restored_references = restored.entitydb[
+        restored_lines[2].get_app_data("REFERENCES")[0].value
+    ]
+    restored_reference = restored_references["SHARED"]
+    assert restored_reference is restored_record
+    assert restored_record.tags[0] == (1, "shared metadata")
+
+
+def test_load_soft_dictionary_without_its_referenced_record() -> None:
+    sdoc = _source_with_shared_xrecord()
+    source_record = sdoc.entitydb[
+        sdoc.modelspace()[0].get_app_data("METADATA")[0].value
+    ]
+    tdoc = ezdxf.new()
+    xref.load_modelspace(sdoc, tdoc, filter_fn=lambda entity: entity.dxf.color == 2)
+    references = tdoc.entitydb[tdoc.modelspace()[0].get_app_data("REFERENCES")[0].value]
+    assert "SHARED" not in references
+    assert not list(tdoc.objects.query("XRECORD"))
+    assert references.doc is tdoc
+    assert source_record.doc is sdoc
+    assert source_record.is_alive
+
+
 class TestDimension:
     """Load a simple DIMENSION entity without DIMSTYLE overrides in the XDATA section."""
 
     @pytest.fixture(scope="class")
-    def sdoc(self) -> Drawing:
+    @classmethod
+    def sdoc(cls) -> Drawing:
         doc = ezdxf.new(setup="dimstyles")
         msp = doc.modelspace()
         dim = msp.add_linear_dim(
@@ -659,7 +737,8 @@ class TestDimensionDimStyleOverride:
     """Load a DIMENSION with DIMSTYLE overrides in the XDATA section."""
 
     @pytest.fixture(scope="class")
-    def sdoc(self) -> Drawing:
+    @classmethod
+    def sdoc(cls) -> Drawing:
         doc = ezdxf.new(setup="dimstyles")
         msp = doc.modelspace()
         dim = msp.add_linear_dim(
@@ -724,7 +803,8 @@ class TestLeader:
     """
 
     @pytest.fixture(scope="class")
-    def sdoc(self) -> Drawing:
+    @classmethod
+    def sdoc(cls) -> Drawing:
         doc = ezdxf.new(setup="dimstyles")
         msp = doc.modelspace()
         text = msp.add_text("LEADER").set_placement((3, 1))
@@ -800,7 +880,8 @@ class TestLoadImage:
     """Load a IMAGE, IMAGEDEF and IMAGEDEF_REACTOR"""
 
     @pytest.fixture(scope="class")
-    def sdoc(self) -> Drawing:
+    @classmethod
+    def sdoc(cls) -> Drawing:
         doc = ezdxf.new()
         msp = doc.modelspace()
         my_image_def = doc.add_image_def(
@@ -860,7 +941,8 @@ class TestLoadImage:
 
 class TestLoadWipeout:
     @pytest.fixture(scope="class")
-    def sdoc(self) -> Drawing:
+    @classmethod
+    def sdoc(cls) -> Drawing:
         doc = ezdxf.new()
         msp = doc.modelspace()
         msp.add_wipeout(vertices=[(0, 0), (2, 1), (1, 1)])
@@ -891,7 +973,8 @@ class TestLoadWipeout:
 
 class TestLoadMLine:
     @pytest.fixture(scope="class")
-    def sdoc(self) -> Drawing:
+    @classmethod
+    def sdoc(cls) -> Drawing:
         doc = ezdxf.new()
         style = doc.mline_styles.new("above")
         style.elements.append(0.5, 1)
@@ -942,7 +1025,8 @@ MTEXT_STYLE = "EZDXF_MTEXT"
 
 class TestMultiLeaderMText:
     @pytest.fixture(scope="class")
-    def sdoc(self) -> Drawing:
+    @classmethod
+    def sdoc(cls) -> Drawing:
         doc = ezdxf.new()
         msp = doc.modelspace()
 
@@ -1040,14 +1124,15 @@ class TestMultiLeaderBlock:
         return block
 
     @pytest.fixture(scope="class")
-    def sdoc(self) -> Drawing:
+    @classmethod
+    def sdoc(cls) -> Drawing:
         from ezdxf.render import mleader
 
         doc = ezdxf.new()
         msp = doc.modelspace()
 
         doc.styles.add("OpenSans", font="OpenSans-Regular.ttf")
-        block = self.create_block(doc, "SQUARE")
+        block = cls.create_block(doc, "SQUARE")
 
         mleader_style = doc.mleader_styles.duplicate_entry("Standard", BLOCK_STYLE)
         mleader_style.dxf.block_record_handle = block.block_record_handle
@@ -1107,7 +1192,8 @@ class TestMultiLeaderBlock:
 
 class TestUnderlay:
     @pytest.fixture(scope="class")
-    def sdoc(self) -> Drawing:
+    @classmethod
+    def sdoc(cls) -> Drawing:
         doc = ezdxf.new()
         pdf_underlay_def = doc.add_underlay_def(
             filename="underlay.pdf", name="1"
@@ -1140,7 +1226,8 @@ class TestUnderlay:
 
 class TestLoadPaperspaceLayout:
     @pytest.fixture(scope="class")
-    def psp(self) -> Paperspace:
+    @classmethod
+    def psp(cls) -> Paperspace:
         doc = ezdxf.new()
         psp = doc.new_layout("MyLayout")
         # without a page setup no main viewport was created!
@@ -1208,11 +1295,12 @@ class TestLoadPaperspaceLayout:
 
 class TestLoadPaperspaceViewport:
     @pytest.fixture(scope="class")
-    def psp(self) -> Paperspace:
+    @classmethod
+    def psp(cls) -> Paperspace:
         doc = ezdxf.new(setup=True)
         psp = doc.page_setup("MyLayout", fmt="ISO A3")
         ucs = doc.tables.ucs.add("MyUCS")
-        visualstyle = doc.rootdict["ACAD_VISUALSTYLE"]["2dWireframe"]
+        visualstyle = doc.rootdict["ACAD_VISUALSTYLE"]["2dWireframe"]  # type: ignore
         circle = psp.add_circle((100, 100), radius=50)
         vp = psp.add_viewport(
             center=(100, 100),
@@ -1225,12 +1313,13 @@ class TestLoadPaperspaceViewport:
         vp.dxf.ucs_handle = ucs.dxf.handle
         vp.dxf.visual_style_handle = visualstyle.dxf.handle
         sun = factory.create_db_entry("SUN", {"owner": vp.dxf.handle}, doc)
-        doc.objects.add_object(sun)
+        doc.objects.add_object(sun)  # type: ignore
         vp.dxf.sun_handle = sun.dxf.handle
         return psp
 
     @pytest.fixture(scope="class")
-    def loaded_psp(self, psp: Paperspace) -> Paperspace:
+    @classmethod
+    def loaded_psp(cls, psp: Paperspace) -> Paperspace:
         tdoc = ezdxf.new()
         xref.load_paperspace(psp, tdoc)
         assert document_has_no_errors(tdoc) is True
@@ -1285,6 +1374,58 @@ def test_load_empty_polyline_in_blk_ref():
 # ACAD_PROXY_ENTITY?
 # OLE2FRAME?
 # IDBUFFER/LAYERFILTER?
+
+
+@pytest.mark.parametrize("load_into", [False, True])
+@pytest.mark.parametrize(
+    "policy,target_has_layer,other_entity,expected_name,expected_color",
+    [
+        (xref.ConflictPolicy.KEEP, False, False, "FROZEN", 3),
+        (xref.ConflictPolicy.KEEP, True, False, "FROZEN", 1),
+        (xref.ConflictPolicy.NUM_PREFIX, True, False, "$0$FROZEN", 3),
+        (xref.ConflictPolicy.XREF_PREFIX, False, False, "SOURCE$0$FROZEN", 3),
+        (xref.ConflictPolicy.KEEP, False, True, "FROZEN", 3),
+        (xref.ConflictPolicy.NUM_PREFIX, True, True, "$0$FROZEN", 3),
+    ],
+)
+def test_paperspace_viewport_frozen_layers_survive_resource_transfer(
+    load_into, policy, target_has_layer, other_entity, expected_name, expected_color
+):
+    sdoc = ezdxf.new("R2018")
+    sdoc.layers.add("FROZEN", color=3)
+    psp = sdoc.page_setup("SourceLayout", fmt="ISO A4")
+    vp = psp.add_viewport(
+        center=(100, 100), size=(100, 100), view_center_point=(0, 0), view_height=10
+    )
+    vp.freeze("FROZEN")
+    if other_entity:
+        psp.add_line((0, 0), (1, 0), dxfattribs={"layer": "FROZEN"})
+
+    tdoc = ezdxf.new("R2018")
+    if target_has_layer:
+        tdoc.layers.add("FROZEN", color=1)
+    loader = xref.Loader(sdoc, tdoc, conflict_policy=policy)
+    if load_into:
+        target_psp = tdoc.new_layout("TargetLayout")
+        loader.load_paperspace_layout_into(psp, target_psp)
+    else:
+        loader.load_paperspace_layout(psp)
+        target_psp = None
+    loader.execute(xref_prefix="SOURCE")
+    if target_psp is None:
+        target_psp = tdoc.paperspace("SourceLayout")
+
+    stream = StringIO()
+    tdoc.write(stream)
+    restored = ezdxf.read(StringIO(stream.getvalue()))
+    restored_vp = restored.paperspace(target_psp.name).viewports()[1]
+    assert restored_vp.frozen_layers == [expected_name]
+    assert restored.layers.get(expected_name).dxf.color == expected_color
+    if target_has_layer:
+        assert restored.layers.get("FROZEN").dxf.color == 1
+    assert vp.frozen_layers == ["FROZEN"]
+    assert sdoc.layers.get("FROZEN").dxf.color == 3
+
 
 if __name__ == "__main__":
     pytest.main([__file__])

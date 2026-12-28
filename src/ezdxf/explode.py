@@ -1,14 +1,21 @@
-# Copyright (c) 2020-2023, Manfred Moitzi
+# Copyright (c) 2020-2026, Manfred Moitzi
 # License: MIT License
+"""Tools to explode DXF entities into DXF primitives.
+
+The functions :func:`virtual_block_reference_entities` and
+:func:`virtual_boundary_path_entities` return virtual entities, which are not
+stored in the entity database and not assigned to any layout. The functions
+:func:`explode_block_reference` and :func:`explode_entity` add the primitives to
+a target layout and delete the source entity.
+
+The functions :func:`explode_block_reference` and
+:func:`virtual_block_reference_entities` do not apply the clipping path of the
+XCLIP command, therefore clipped parts of block references stay visible.
+
+"""
 from __future__ import annotations
 import logging
-from typing import (
-    TYPE_CHECKING,
-    Iterable,
-    Callable,
-    Optional,
-    cast,
-)
+from typing import TYPE_CHECKING, Iterable, Callable, cast
 from ezdxf.lldxf import const
 from ezdxf.entities import factory
 from ezdxf.entities.boundary_paths import (
@@ -28,13 +35,7 @@ from ezdxf.query import EntityQuery
 from ezdxf.entities.copy import default_copy, CopyNotSupported
 
 if TYPE_CHECKING:
-    from ezdxf.entities import (
-        DXFGraphic,
-        Insert,
-        Attrib,
-        Text,
-        Dimension,
-    )
+    from ezdxf.entities import DXFGraphic, Insert, Attrib, Text, Dimension
     from ezdxf.entities.polygon import DXFPolygon
     from ezdxf.layouts import BaseLayout
 
@@ -50,6 +51,13 @@ __all__ = [
 
 
 def default_logging_callback(entity, reason):
+    """Default callback for skipped entities, logs the reason at DEBUG level.
+
+    Args:
+        entity: original and untransformed DXF entity
+        reason: explains why the entity was skipped
+
+    """
     logger.debug(
         f'(Virtual Block Reference Entities) Ignoring {str(entity)}: "{reason}"'
     )
@@ -62,31 +70,38 @@ def explode_block_reference(
     redraw_order=False,
     copy_strategy=default_copy,
 ) -> EntityQuery:
-    """Explode a block reference into DXF primitives.
+    """Explode the block reference (INSERT) `block_ref` into DXF primitives.
 
-    Transforms the block entities into the required WCS location by applying the
-    block reference attributes `insert`, `extrusion`, `rotation` and the scaling
-    values `xscale`, `yscale` and `zscale`.
+    The function transforms the block content to the location of `block_ref` in
+    the :ref:`WCS`. The transformation applies the DXF attributes `insert`,
+    `extrusion` and `rotation`, and the scale factors `xscale`, `yscale` and
+    `zscale`. The function adds the primitives to `target_layout` and deletes
+    `block_ref` from its layout or from the entity database.
 
-    Returns an EntityQuery() container with all exploded DXF entities.
+    The function converts attached ATTRIB entities into TEXT entities, like the
+    BURST command of the AutoCAD Express Tools. It also expands a MINSERT
+    entity into its grid of block references.
 
-    Attached ATTRIB entities are converted to TEXT entities, this is the
-    behavior of the BURST command of the AutoCAD Express Tools.
-
-    This method does not apply the clipping path created by the XCLIP command. 
-    The method returns all entities and ignores the clipping path polygon and no 
-    entity is clipped.
+    The function does not apply the clipping path of the XCLIP command, and it
+    returns all entities without clipping.
 
     Args:
-        block_ref: Block reference entity (INSERT)
-        target_layout: explicit target layout for exploded DXF entities
+        block_ref: block reference (INSERT) entity
+        target_layout: explicit target layout for the exploded DXF entities
         redraw_order: create entities in ascending redraw order if ``True``
         copy_strategy: customizable copy strategy
 
+    Returns:
+        :class:`~ezdxf.query.EntityQuery` container of all exploded DXF entities
+
+    Raises:
+        DXFStructureError: `target_layout` is ``None``, `block_ref` is not
+            assigned to a DXF document, or the block definition does not exist
+
     .. warning::
 
-        **Non uniform scaling** may lead to incorrect results for text entities
-        (TEXT, MTEXT, ATTRIB) and maybe some other entities.
+        **Non-uniform scaling** can create incorrect results for text entities
+        (TEXT, MTEXT, ATTRIB) and some other entities.
 
     (internal API)
 
@@ -99,16 +114,24 @@ def explode_block_reference(
             "Block reference has to be assigned to a DXF document."
         )
 
-    def _explode_single_block_ref(block_ref):
+    def _explode_single_block_ref(block_ref: Insert) -> None:
         for entity in virtual_block_reference_entities(
             block_ref, redraw_order=redraw_order, copy_strategy=copy_strategy
         ):
-            dxftype = entity.dxftype()
+            # A virtual DIMENSION entity carries its own geometry in the WCS.
+            # Binding it to the document creates the geometry block in the OCS
+            # of the DIMENSION entity, see Dimension.post_bind_hook().
+            # Rendering such an entity again discards the OCS and creates wrong
+            # geometry for mirrored and 3D block references. Therefore only
+            # DIMENSION entities without any geometry need rendering:
+            dimension_to_render: Dimension | None = None
+            if entity.dxftype() == "DIMENSION":
+                dimension = cast("Dimension", entity)
+                if not dimension.virtual_block_content:
+                    dimension_to_render = dimension
             target_layout.add_entity(entity)
-            if dxftype == "DIMENSION":
-                # Render a graphical representation for each exploded DIMENSION
-                # entity as anonymous block.
-                cast("Dimension", entity).render()
+            if dimension_to_render is not None:
+                dimension_to_render.render()
             entities.append(entity)
 
         # Convert attached ATTRIB entities to TEXT entities:
@@ -152,6 +175,23 @@ IGNORE_FROM_ATTRIB = {
 
 
 def attrib_to_text(attrib: Attrib) -> Text:
+    """Convert the ATTRIB entity `attrib` into a TEXT entity.
+
+    The function drops the DXF attributes which TEXT entities do not support.
+    The new TEXT entity has the same DXF handle as `attrib` and replaces it in
+    the entity database, if `attrib` is bound to a document. The block reference
+    owns `attrib` and stores it outside of any layout, therefore the function
+    does not delete the ATTRIB entity from a layout.
+
+    Args:
+        attrib: ATTRIB entity to convert
+
+    Returns:
+        TEXT entity with the content of the ATTRIB entity
+
+    (internal API)
+
+    """
     dxfattribs = attrib.dxfattribs(drop=IGNORE_FROM_ATTRIB)
     # ATTRIB has same owner as INSERT but does not reside in any EntitySpace()
     # and must not deleted from any layout.
@@ -166,43 +206,51 @@ def attrib_to_text(attrib: Attrib) -> Text:
 def virtual_block_reference_entities(
     block_ref: Insert,
     *,
-    skipped_entity_callback: Optional[Callable[[DXFGraphic, str], None]] = None,
+    skipped_entity_callback: Callable[[DXFGraphic, str], None] | None = None,
     redraw_order=False,
     copy_strategy=default_copy,
 ) -> Iterable[DXFGraphic]:
-    """Yields 'virtual' parts of block reference `block_ref`.
+    """Yields the virtual parts of the block reference (INSERT) `block_ref`.
 
-    This method is meant to examine the block reference entities without the need to
-    explode the block reference. The `skipped_entity_callback()` will be called for all
-    entities which are not processed, signature:
-    :code:`skipped_entity_callback(entity: DXFGraphic, reason: str)`,
-    `entity` is the original (untransformed) DXF entity of the block definition,
-    the `reason` string is an explanation why the entity was skipped.
+    Use this function to examine the block content without exploding the block
+    reference. The yielded entities are located at the exploded positions, but
+    they are not stored in the entity database, have no handle and are not
+    assigned to any layout.
 
-    These entities are located at the 'exploded' positions, but are not stored in
-    the entity database, have no handle and are not assigned to any layout.
+    The function calls `skipped_entity_callback` for every entity which it
+    cannot process. The callback signature is
+    :code:`skipped_entity_callback(entity: DXFGraphic, reason: str)`. The
+    `entity` argument is the original and untransformed entity of the block
+    definition, and `reason` is a string which explains why the entity was
+    skipped.
 
-    This method does not apply the clipping path created by the XCLIP command. 
-    The method returns all entities and ignores the clipping path polygon and no 
-    entity is clipped.
+    The function does not apply the clipping path of the XCLIP command, and it
+    yields all entities without clipping.
 
     Args:
-        block_ref: Block reference entity (INSERT)
-        skipped_entity_callback: called whenever the transformation of an entity
-            is not supported and so was skipped.
+        block_ref: block reference (INSERT) entity
+        skipped_entity_callback: called when the function cannot transform an
+            entity and skips it, the default callback logs the reason at
+            DEBUG level
         redraw_order: yield entities in ascending redraw order if ``True``
         copy_strategy: customizable copy strategy
 
+    Yields:
+        virtual DXF entities at the location of `block_ref` in the :ref:`WCS`
+
+    Raises:
+        DXFStructureError: the block definition of `block_ref` does not exist
+
     .. warning::
 
-        **Non uniform scaling** may lead to incorrect results for text entities
-        (TEXT, MTEXT, ATTRIB) and maybe some other entities.
+        **Non-uniform scaling** can create incorrect results for text entities
+        (TEXT, MTEXT, ATTRIB) and some other entities.
 
     (internal API)
 
     """
     assert block_ref.dxftype() == "INSERT"
-    from ezdxf.entities import Ellipse
+    from ezdxf.entities import Dimension, Ellipse, MultiLeader
 
     skipped_entity_callback = skipped_entity_callback or default_logging_callback
 
@@ -240,17 +288,30 @@ def virtual_block_reference_entities(
                         )
                 elif dxftype in {"LWPOLYLINE", "POLYLINE"}:  # has arcs
                     yield from transform(entity.virtual_entities())
+                elif isinstance(entity, (Dimension, MultiLeader)):
+                    # The entity can not represent the scaling, yield the graphical
+                    # representation instead.
+                    yield from transform(entity.virtual_entities())
                 else:
                     skipped_entity_callback(entity, "unsupported non-uniform scaling")
             except InsertTransformationError:
                 # INSERT entity can not be represented in the target coordinate
                 # system defined by transformation matrix `m`.
-                # Yield transformed sub-entities of the INSERT entity:
-                yield from transform(
-                    virtual_block_reference_entities(
-                        entity, skipped_entity_callback=skipped_entity_callback
+                # A MINSERT whose row/column spacing is no longer orthogonal
+                # (for example a non-uniform scaling of a rotated grid) is
+                # expanded into single INSERT entities first. Each of them can
+                # still represent its own placement. Otherwise yield the
+                # transformed sub-entities of the INSERT entity.
+                if entity.dxftype() == "INSERT" and entity.mcount > 1:
+                    # Each virtual INSERT has mcount == 1, so this call does
+                    # not expand the grid again.
+                    yield from transform(entity.multi_insert())
+                else:
+                    yield from transform(
+                        virtual_block_reference_entities(
+                            entity, skipped_entity_callback=skipped_entity_callback
+                        )
                     )
-                )
             else:
                 yield entity
 
@@ -268,18 +329,27 @@ EXCLUDE_FROM_EXPLODE = {"POINT"}
 
 
 def explode_entity(
-    entity: DXFGraphic, target_layout: Optional[BaseLayout] = None
+    entity: DXFGraphic, target_layout: BaseLayout | None = None
 ) -> EntityQuery:
-    """Explode parts of an entity as primitives into target layout, if target
-    layout is ``None``, the target layout is the layout of the source entity.
+    """Explode the entity `entity` into DXF primitives.
 
-    Returns an :class:`~ezdxf.query.EntityQuery` container with all DXF parts.
+    The function adds the DXF parts to `target_layout` and deletes `entity`
+    from its layout. If `target_layout` is ``None``, the function uses the
+    layout of `entity` as target layout.
 
     Args:
-        entity: DXF entity to explode, has to have a :meth:`virtual_entities()`
+        entity: DXF entity to explode, requires a :meth:`virtual_entities()`
             method
-        target_layout: target layout for DXF parts, ``None`` for same layout as
-            source entity
+        target_layout: target layout for the DXF parts, ``None`` uses the
+            layout of `entity`
+
+    Returns:
+        :class:`~ezdxf.query.EntityQuery` container of all DXF parts
+
+    Raises:
+        DXFTypeError: `entity` cannot be exploded, like POINT entities
+        DXFStructureError: `entity` is not assigned to a DXF document, the
+            document has no entity database, or `target_layout` is unknown
 
     (internal API)
 
@@ -323,6 +393,26 @@ def explode_entity(
 def virtual_boundary_path_entities(
     polygon: DXFPolygon,
 ) -> list[list[DXFGraphic]]:
+    """Returns the virtual boundary paths of the polygon entity `polygon`.
+
+    The result is a list of boundary paths. Each boundary path is a list of DXF
+    entities at the location of `polygon`:
+
+    - a polyline path becomes one LWPOLYLINE entity
+    - an edge path becomes LINE, ARC, ELLIPSE and SPLINE entities
+
+    The entities are not stored in the entity database, have no handle and are
+    not assigned to any layout.
+
+    Args:
+        polygon: boundary path based entity, like HATCH or MPOLYGON
+
+    Returns:
+        list of boundary path entity lists
+
+    (internal API)
+
+    """
     from ezdxf.entities import LWPolyline
 
     def polyline():
@@ -366,9 +456,10 @@ def _virtual_edge_path(
             attribs["end"] = pnt_to_wcs(edge.end)
             edges.append(Line.new(dxfattribs=attribs))
         elif isinstance(edge, ArcEdge):
-            attribs["center"] = edge.center
+            # ARC stores its OCS elevation in the z-axis of the center point.
+            # The legacy elevation attribute is ignored and not exported.
+            attribs["center"] = Vec3(edge.center).replace(z=elevation)
             attribs["radius"] = edge.radius
-            attribs["elevation"] = elevation
             # Arcs angles are always stored in counter-clockwise orientation
             # around the extrusion vector!
             attribs["start_angle"] = edge.start_angle

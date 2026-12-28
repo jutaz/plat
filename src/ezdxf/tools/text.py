@@ -4,6 +4,7 @@
 """
 Tools in this module should be as independent of DXF entities as possible!
 """
+
 from __future__ import annotations
 from typing import (
     Iterable,
@@ -39,7 +40,6 @@ from ezdxf.lldxf.const import (
 )
 from ezdxf.math import Vec3, Vec2, UVec
 from ezdxf.colors import rgb2int, RGB, int2rgb
-
 
 if TYPE_CHECKING:
     from ezdxf.entities import Text, MText, DXFEntity
@@ -427,7 +427,8 @@ def fast_plain_mtext(text: str, split=False) -> Union[list[str], str]:
 
     This function is more than 4x faster than :func:`plain_mtext`, but does not
     remove single letter inline commands with arguments without a terminating
-    semicolon like this ``"\\C1red text"``.
+    semicolon like this ``"\\C1red text"``. It is overall less accurate than the
+    regular :func:`plain_mtext` function and is meant for simple tasks.
 
     .. note::
 
@@ -462,6 +463,13 @@ def fast_plain_mtext(text: str, split=False) -> Union[list[str], str]:
                     # escape character
                     chars.append(" ")
                 # else: discard other commands
+            elif char == "~":  # non-breaking space
+                chars.append(" ")
+            elif char in "UM" and raw_chars and raw_chars[-1] == "+":
+                # unicode and MIF escape sequences "\U+XXXX" "\M+XXXXX" have no
+                # terminating semicolon, keep it verbatim like plain_mtext() does
+                chars.append("\\")
+                chars.append(char)
             else:  # multiple character commands are terminated by ';'
                 stacking = char == "S"  # stacking command surrounds user data
                 first_char = char
@@ -1177,7 +1185,7 @@ class TextScanner:
         scanner = self.__class__(self._text[self._index :])
         while scanner.has_data:
             c = scanner.peek()
-            if escape and c == "\\" and scanner.peek(1) == char:
+            if escape and c == "\\" and scanner.peek(1) in (char, "\\"):
                 scanner.consume(2)
                 continue
             if c == char:
@@ -1821,7 +1829,8 @@ def estimate_mtext_content_extents(
                 line_width = len(line) * font.space_width()
             if has_column_width:
                 # naive line wrapping, does not care about line content
-                line_count += math.ceil(line_width / column_width)
+                # an empty line has the width 0 but still occupies one line
+                line_count += max(math.ceil(line_width / column_width), 1)
                 line_width = min(line_width, column_width)
             else:
                 line_count += 1
@@ -1844,27 +1853,33 @@ def safe_string(s: Optional[str], max_len: int = MAX_STR_LEN) -> str:
     return ""
 
 
-VALID_HEIGHT_CHARS = set("0123456789.")
+# An escaped backslash is matched first, because the "H" in "\\H100" is regular text.
+RE_HEIGHT_COMMAND = re.compile(
+    r"\\\\|\\H(?P<value>" + RE_FLOAT.pattern + r")(?P<relative>x?)"
+)
 
 
 def scale_mtext_inline_commands(content: str, factor: float) -> str:
-    """Scale all inline commands which define an absolute value by a `factor`."""
+    r"""Scale all inline commands which define an absolute value by a `factor`.
 
-    def _scale_leading_number(substr: str, prefix: str) -> str:
-        index: int = 0
-        try:
-            while substr[index] in VALID_HEIGHT_CHARS:
-                index += 1
-            if substr[index] == "x":  # relative factor
-                return f"{prefix}{substr}"
-        except IndexError:  # end of string
-            pass
-        try:
-            new_size = float(substr[:index]) * factor
-            value = f"{new_size:.3g}"
-        except ValueError:
-            value = ""  # return a valid construct
-        return rf"{prefix}{value}{substr[index:]}"
+    - The function scales only absolute heights: ``\H<value>``.
+    - Relative heights ``\H<value>x`` and escaped backslashes do not change.
+    - The function uses the absolute value of `factor`. The content does not change
+      if this value is 1.
+    - A scaled height has a maximum of 12 significant digits.
+    - A height does not change if the scaled height is not a finite number.
+    - The function does not validate the content: garbage in, garbage out.
+
+    """
+
+    def _scale_height(match: re.Match) -> str:
+        value = match["value"]
+        if value is None or match["relative"]:  # escaped backslash or relative factor
+            return match[0]
+        height = float(value) * factor
+        if not math.isfinite(height):  # "inf" and "nan" are not valid heights
+            return match[0]
+        return rf"\H{height:.12g}"
 
     # So far only the "\H<value>;" command will be scaled.
     # Fast check if scaling is required:
@@ -1872,9 +1887,6 @@ def scale_mtext_inline_commands(content: str, factor: float) -> str:
         return content
 
     factor = abs(factor)
-    old_parts = content.split(r"\H")
-    new_parts: list[str] = [old_parts[0]]
-    for part in old_parts[1:]:
-        new_parts.append(_scale_leading_number(part, r"\H"))
-
-    return "".join(new_parts)
+    if factor == 1.0:
+        return content
+    return RE_HEIGHT_COMMAND.sub(_scale_height, content)

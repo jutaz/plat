@@ -1,7 +1,6 @@
 #  Copyright (c) 2023-2024, Manfred Moitzi
 #  License: MIT License
-""" Resource management module for transferring DXF resources between documents.
-"""
+"""Resource management module for transferring DXF resources between documents."""
 from __future__ import annotations
 from typing import Optional, Sequence, Callable, Iterable
 from typing_extensions import Protocol, TypeAlias
@@ -13,7 +12,7 @@ import os
 import ezdxf
 from ezdxf.lldxf import const, validator, types
 from ezdxf.lldxf.tags import Tags
-from ezdxf.lldxf.validator import DXFInfo
+from ezdxf.lldxf.validator import DXFInfo, make_table_key
 from ezdxf.document import Drawing
 from ezdxf.layouts import BaseLayout, Paperspace, BlockLayout
 from ezdxf.entities import (
@@ -549,71 +548,51 @@ def load_paperspace(
 
 
 class Registry(Protocol):
-    def add_entity(self, entity: DXFEntity, block_key: str = NO_BLOCK) -> None:
-        ...
+    def add_entity(self, entity: DXFEntity, block_key: str = NO_BLOCK) -> None: ...
 
-    def add_block(self, block_record: BlockRecord) -> None:
-        ...
+    def add_block(self, block_record: BlockRecord) -> None: ...
 
-    def add_handle(self, handle: Optional[str]) -> None:
-        ...
+    def add_handle(self, handle: Optional[str]) -> None: ...
 
-    def add_layer(self, name: str) -> None:
-        ...
+    def add_layer(self, name: str) -> None: ...
 
-    def add_linetype(self, name: str) -> None:
-        ...
+    def add_linetype(self, name: str) -> None: ...
 
-    def add_text_style(self, name: str) -> None:
-        ...
+    def add_text_style(self, name: str) -> None: ...
 
-    def add_dim_style(self, name: str) -> None:
-        ...
+    def add_dim_style(self, name: str) -> None: ...
 
-    def add_block_name(self, name: str) -> None:
-        ...
+    def add_block_name(self, name: str) -> None: ...
 
-    def add_appid(self, name: str) -> None:
-        ...
+    def add_appid(self, name: str) -> None: ...
 
 
 class ResourceMapper(Protocol):
-    def get_handle(self, handle: str, default="0") -> str:
-        ...
+    def get_handle(self, handle: str, default="0") -> str: ...
 
-    def get_reference_of_copy(self, handle: str) -> Optional[DXFEntity]:
-        ...
+    def get_reference_of_copy(self, handle: str) -> Optional[DXFEntity]: ...
 
-    def get_layer(self, name: str) -> str:
-        ...
+    def get_layer(self, name: str) -> str: ...
 
-    def get_linetype(self, name: str) -> str:
-        ...
+    def get_linetype(self, name: str) -> str: ...
 
-    def get_text_style(self, name: str) -> str:
-        ...
+    def get_text_style(self, name: str) -> str: ...
 
-    def get_dim_style(self, name: str) -> str:
-        ...
+    def get_dim_style(self, name: str) -> str: ...
 
-    def get_block_name(self, name: str) -> str:
-        ...
+    def get_block_name(self, name: str) -> str: ...
 
-    def map_resources_of_copy(self, entity: DXFEntity) -> None:
-        ...
+    def map_resources_of_copy(self, entity: DXFEntity) -> None: ...
 
-    def map_pointers(self, tags: Tags, new_owner_handle: str = "") -> None:
-        ...
+    def map_pointers(self, tags: Tags, new_owner_handle: str = "") -> None: ...
 
     def map_acad_dict_entry(
         self, dict_name: str, entry_name: str, entity: DXFEntity
-    ) -> tuple[str, DXFEntity]:
-        ...
+    ) -> tuple[str, DXFEntity]: ...
 
     def map_existing_handle(
         self, source: DXFEntity, clone: DXFEntity, attrib_name: str, *, optional=False
-    ) -> None:
-        ...
+    ) -> None: ...
 
 
 class LoadingCommand:
@@ -1153,19 +1132,19 @@ class _Transfer:
         return None
 
     def get_layer(self, name: str) -> str:
-        return self.layer_mapping.get(name, name)
+        return self.layer_mapping.get(make_table_key(name), name)
 
     def get_linetype(self, name: str) -> str:
-        return self.linetype_mapping.get(name, name)
+        return self.linetype_mapping.get(make_table_key(name), name)
 
     def get_text_style(self, name: str) -> str:
-        return self.text_style_mapping.get(name, name)
+        return self.text_style_mapping.get(make_table_key(name), name)
 
     def get_dim_style(self, name: str) -> str:
-        return self.dim_style_mapping.get(name, name)
+        return self.dim_style_mapping.get(make_table_key(name), name)
 
     def get_block_name(self, name: str) -> str:
-        return self.block_name_mapping.get(name, name)
+        return self.block_name_mapping.get(make_table_key(name), name)
 
     def get_entity_copy(self, entity: DXFEntity) -> Optional[DXFEntity]:
         """Returns the copy of graphic entities."""
@@ -1374,7 +1353,7 @@ class _Transfer:
                 self.replace_handle_mapping(layer.dxf.handle, special.dxf.handle)
                 layer.destroy()
                 return
-        old_name = layer.dxf.name
+        old_name = make_table_key(layer.dxf.name)
         self.add_table_entry(tdoc.layers, layer)
         if layer.is_alive:
             self.layer_mapping[old_name] = layer.dxf.name
@@ -1386,14 +1365,14 @@ class _Transfer:
             self.replace_handle_mapping(linetype.dxf.handle, standard.dxf.handle)
             linetype.destroy()
             return
-        old_name = linetype.dxf.name
+        old_name = make_table_key(linetype.dxf.name)
         self.add_table_entry(tdoc.linetypes, linetype)
         if linetype.is_alive:
             self.linetype_mapping[old_name] = linetype.dxf.name
 
     def add_text_style_entry(self, text_style: Textstyle) -> None:
         tdoc = self.registry.target_doc
-        old_name = text_style.dxf.name
+        old_name = make_table_key(text_style.dxf.name)
         self.add_table_entry(tdoc.styles, text_style)
         if text_style.is_alive:
             self.text_style_mapping[old_name] = text_style.dxf.name
@@ -1411,7 +1390,7 @@ class _Transfer:
 
     def add_dim_style_entry(self, dim_style: DimStyle) -> None:
         tdoc = self.registry.target_doc
-        old_name = dim_style.dxf.name
+        old_name = make_table_key(dim_style.dxf.name)
         self.add_table_entry(tdoc.dimstyles, dim_style)
         if dim_style.is_alive:
             self.dim_style_mapping[old_name] = dim_style.dxf.name
@@ -1419,7 +1398,7 @@ class _Transfer:
     def add_block_record_entry(self, block_record: BlockRecord, handle: str) -> None:
         tdoc = self.registry.target_doc
         block_name = block_record.dxf.name.upper()
-        old_name = block_record.dxf.name
+        old_name = make_table_key(block_record.dxf.name)
 
         # is anonymous block name?
         if len(block_name) > 1 and block_name[0] == "*":

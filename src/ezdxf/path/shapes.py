@@ -256,7 +256,7 @@ def helix(
         pitch: the height of one complete helix turn
         turns: count of turns
         ccw: creates a counter-clockwise turning (right-handed) helix if ``True``
-        segments: cubic Bezier segments per turn
+        segments: cubic Bezier segments per turn, a full turn has at least 4 segments
 
     """
 
@@ -286,6 +286,8 @@ def helix(
     path = Path(start=(radius, 0, 0))
 
     p = pitch / math.tau
+    # cubic_bezier_arc_parameters() creates at least one segment for each quarter
+    segments = max(segments, 4)
     b = param_b(math.pi / segments)
     full_turns = int(math.floor(turns))
     if full_turns > 0:
@@ -297,7 +299,7 @@ def helix(
 
     reminder = turns - full_turns
     if reminder > 1e-6:
-        segments = math.ceil(reminder * 4)
+        segments = math.ceil(reminder * segments)
         b = param_b(reminder * math.pi / segments)
         z = Vec3(0, 0, path.end.z)
         for v1, v2, v3 in bezier_ctrl_points(b, math.tau * reminder, segments):

@@ -1,13 +1,19 @@
 # Copyright (c) 2023, Manfred Moitzi
 # License: MIT License
 
+import math
 import pytest
 import ezdxf
 import ezdxf.path
 from ezdxf.npshapes import NumpyPath2d
-from ezdxf.math import Vec2
+from ezdxf.math import Matrix44, Vec2
 from ezdxf.addons.drawing import RenderContext, Frontend
-from ezdxf.addons.drawing.recorder import Recorder, BackendProperties, Override, FilledPathsRecord
+from ezdxf.addons.drawing.recorder import (
+    Recorder,
+    BackendProperties,
+    Override,
+    FilledPathsRecord,
+)
 from ezdxf.addons.drawing.debug_backend import PathBackend
 
 
@@ -153,6 +159,19 @@ def test_bounding_box(msp, frontend):
     assert bbox.extmax.isclose((200, 100))
 
 
+def test_cached_bounding_box_after_rotation():
+    recorder = Recorder()
+    recorder.draw_line(Vec2(0, 0), Vec2(1, 1), BackendProperties())
+    player = recorder.player()
+    assert player.bbox().extmax.isclose((1, 1))
+
+    player.transform(Matrix44.z_rotate(math.pi / 4))
+
+    bbox = player.bbox()
+    assert bbox.extmin.isclose((0, 0))
+    assert bbox.extmax.isclose((0, math.sqrt(2)))
+
+
 class TestCroppingRecords:
     """Clipping is tested in 822 and 618!"""
 
@@ -222,12 +241,12 @@ class TestCroppingRecords:
 
         player = recorder.player()
         record0 = player.records[0]
-        assert isinstance(record0, FilledPathsRecord) 
+        assert isinstance(record0, FilledPathsRecord)
         paths0 = record0.paths
 
         player.crop_rect((0, 0), (100, 100), 1)
         record1 = player.records[0]
-        assert isinstance(record1, FilledPathsRecord) 
+        assert isinstance(record1, FilledPathsRecord)
         assert record1.paths is not paths0, "should be new record data"
 
         paths = record1.paths
@@ -245,14 +264,14 @@ class TestCroppingRecords:
 
         player = recorder.player()
         record0 = player.records[0]
-        assert isinstance(record0, FilledPathsRecord) 
+        assert isinstance(record0, FilledPathsRecord)
 
         paths0 = record0.paths
         hole0 = paths0[1]
         player.crop_rect((0, 0), (100, 100), 1)
 
         record1 = player.records[0]
-        assert isinstance(record1, FilledPathsRecord) 
+        assert isinstance(record1, FilledPathsRecord)
 
         paths = record1.paths
         assert paths[1] is hole0, "should be identical to original hole"
@@ -271,6 +290,6 @@ class TestCroppingRecords:
         player.crop_rect((0, 0), (100, 100), 1)
 
         record0 = player.records[0]
-        assert isinstance(record0, FilledPathsRecord) 
+        assert isinstance(record0, FilledPathsRecord)
 
         assert len(record0.paths) == 1, "hole should be removed"

@@ -15,9 +15,7 @@ def dxf_backslash_replace(exc: Exception):
         # mypy does not recognize properties: exc.start, exc.end, exc.object
         for c in exc.object[exc.start : exc.end]:
             x = ord(c)
-            if x <= 0xFF:
-                s += "\\x%02x" % x
-            elif 0xDC80 <= x <= 0xDCFF:
+            if 0xDC80 <= x <= 0xDCFF:
                 # Delegate surrogate handling:
                 return surrogate_escape(exc)
             elif x <= 0xFFFF:
@@ -53,8 +51,7 @@ def decode_dxf_unicode(s: str) -> str:
 
 
 def has_mif_encoding(s: str) -> bool:
-    """Returns ``True`` if string `s` contains MIF encoded (``\\M+cxxxx``) characters.
-    """
+    """Returns ``True`` if string `s` contains MIF encoded (``\\M+cxxxx``) characters."""
     return bool(re.search(MIF_ENCODED, s))
 
 
@@ -68,7 +65,7 @@ MIF_CODE_PAGE = {
     "1": "cp932",  # Japanese (Shift-JIS)
     "2": "cp950",  # Traditional Chinese (Big 5)
     "3": "cp949",  # Wansung (KS C-5601-1987)
-    "4": "cp1391",  # Johab (KS C-5601-1992)
+    "4": "cp1361",  # Johab (KS C-5601-1992)
     "5": "cp936",  # Simplified Chinese (GB 2312-80)
 }
 

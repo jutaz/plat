@@ -1,8 +1,10 @@
-#  Copyright (c) 2020-2024, Manfred Moitzi
+#  Copyright (c) 2020-2026, Manfred Moitzi
 #  License: MIT License
 from typing import cast
 import pytest
 import copy
+import json
+import math
 import ezdxf
 from ezdxf.math import Vec3, Matrix44
 from ezdxf.entities import (
@@ -14,6 +16,7 @@ from ezdxf.entities import (
 )
 from ezdxf.entities.polygon import DXFPolygon
 from ezdxf.addons import geo
+from ezdxf.lldxf import const
 from ezdxf.render.forms import square, translate
 
 EXTERIOR = [(0, 0), (10, 0), (10, 10), (0, 10), (0, 0)]
@@ -156,6 +159,36 @@ def test_map_dxf_polygon(dxftype: str):
     assert len(holes) == 2
     assert len(holes[0]) == 5  # vertices
     assert len(holes[1]) == 5  # vertices
+
+
+@pytest.mark.parametrize(
+    "with_hole, force_line_string, geo_type",
+    [
+        (False, False, "Polygon"),
+        (True, False, "Polygon"),
+        (True, True, "MultiLineString"),
+    ],
+)
+def test_map_mpolygon_with_offset(with_hole, force_line_string, geo_type):
+    msp = ezdxf.new().modelspace()
+    polygon = msp.add_mpolygon(
+        dxfattribs={
+            "offset_vector": (10, 20),
+            "extrusion": (0, 0, -1),
+            "elevation": (0, 0, 3),
+        }
+    )
+    polygon.paths.add_polyline_path(EXTERIOR, flags=1)
+    rings = [EXTERIOR]
+    if with_hole:
+        polygon.paths.add_polyline_path(HOLE1, flags=0)
+        rings.append(HOLE1)
+
+    mapping = geo.proxy(polygon, force_line_string=force_line_string).__geo_interface__
+    assert mapping["type"] == geo_type
+    assert [sorted(ring) for ring in mapping["coordinates"]] == [
+        sorted((-x - 10, y + 20, -3) for x, y in ring) for ring in rings
+    ]
 
 
 def test_map_circle():
@@ -390,6 +423,18 @@ def test_polygon_with_holes_to_dxf_polygon(dxftype, polygon):
     assert p.vertices == Vec3.list(HOLE2)
 
 
+@pytest.mark.parametrize(
+    "polygon", [geo.PolygonConversion.HATCH, geo.PolygonConversion.MPOLYGON]
+)
+def test_polygon_heights_are_not_bulges(polygon):
+    hole = [(x, y, 1) for x, y in HOLE1]
+    mapping = {"type": "Polygon", "coordinates": [EXTERIOR_Z, hole]}
+    (entity,) = geo.dxf_entities(mapping, polygon=polygon)
+
+    assert entity.paths[0].vertices == [(x, y, 0) for x, y in EXTERIOR]
+    assert entity.paths[1].vertices == [(x, y, 0) for x, y in HOLE1]
+
+
 def test_mpolygon_supports_fill_and_border_color():
     attribs = {"color": 2, "fill_color": 3}
     mpolygon = cast(
@@ -501,6 +546,65 @@ def test_filter_function_feature_collection():
     assert p.geotype is None
 
 
+class TestFeatureWithoutGeometry:
+    """The geometry of an unlocated feature is null, see RFC 7946, section 3.2."""
+
+    FEATURE = {"type": "Feature", "properties": {"name": "unlocated"}, "geometry": None}
+    POINT_FEATURE = {"type": "Feature", "properties": {}, "geometry": POINT}
+
+    @pytest.fixture
+    def proxy(self) -> geo.GeoProxy:
+        return geo.GeoProxy.parse(
+            {
+                "type": "FeatureCollection",
+                "features": [self.FEATURE, self.POINT_FEATURE],
+            }
+        )
+
+    def test_export_keeps_the_feature(self, proxy):
+        features = proxy.__geo_interface__["features"]
+        assert features[0] == self.FEATURE
+        assert features[1]["geometry"]["type"] == "Point"
+
+    def test_export_single_feature(self):
+        proxy = geo.GeoProxy.parse(self.FEATURE)
+        assert proxy.__geo_interface__ == self.FEATURE
+
+    def test_iter_skips_the_feature(self, proxy):
+        assert [geometry["type"] for geometry in proxy] == ["Point"]
+
+    def test_to_dxf_entities_skips_the_feature(self, proxy):
+        assert [e.dxftype() for e in proxy.to_dxf_entities()] == ["POINT"]
+
+    def test_apply_transforms_the_other_features(self, proxy):
+        proxy.apply(lambda v: v + Vec3(1, 2))
+        location = next(iter(proxy))["coordinates"]
+        assert location.isclose(Vec3(POINT["coordinates"]) + Vec3(1, 2))
+
+    def test_filter_removes_the_feature(self, proxy):
+        proxy.filter(lambda p: True)
+        features = proxy.root["features"]
+        assert len(features) == 1
+        assert features[0]["geometry"]["type"] == "Point"
+
+
+@pytest.mark.parametrize("places", [2, 9])
+def test_places_are_used_for_all_types(places):
+    point = {"type": "Point", "coordinates": Vec3(9.123456789012, 47.123456789012)}
+    expected = (round(9.123456789012, places), round(47.123456789012, places))
+    feature = {"type": "Feature", "properties": {}, "geometry": point}
+    features = {"type": "FeatureCollection", "features": [feature]}
+    geometries = {"type": "GeometryCollection", "geometries": [point]}
+
+    def export(mapping):
+        return geo.GeoProxy(mapping, places=places).__geo_interface__
+
+    assert export(point)["coordinates"] == expected
+    assert export(feature)["geometry"]["coordinates"] == expected
+    assert export(features)["features"][0]["geometry"]["coordinates"] == expected
+    assert export(geometries)["geometries"][0]["coordinates"] == expected
+
+
 def test_polygon_from_hatch_hole_in_hole():
     hatch = factory.new("HATCH")
     paths = hatch.paths
@@ -527,6 +631,66 @@ def test_three_polygons_from_one_hatch():
     assert len(mapping["coordinates"]) == 3
 
 
+def other_exterior():
+    return [(x + 12, y) for x, y in EXTERIOR]
+
+
+def hatch_with_two_exterior_paths() -> Hatch:
+    hatch = Hatch()
+    hatch.dxf.hatch_style = const.HATCH_STYLE_IGNORE
+    hatch.paths.add_polyline_path(EXTERIOR, flags=const.BOUNDARY_PATH_EXTERNAL)
+    hatch.paths.add_polyline_path(HOLE1, flags=const.BOUNDARY_PATH_OUTERMOST)
+    hatch.paths.add_polyline_path(other_exterior(), flags=const.BOUNDARY_PATH_EXTERNAL)
+    hatch.paths.add_polyline_path(HOLE2, flags=const.BOUNDARY_PATH_DEFAULT)
+    return hatch
+
+
+def test_hatch_style_ignore_keeps_separate_external_paths_as_MultiLineString():
+    hatch = hatch_with_two_exterior_paths()
+    mapping = geo.proxy(hatch, force_line_string=True).__geo_interface__
+
+    assert mapping["type"] == "MultiLineString"
+    assert sorted(mapping["coordinates"]) == [EXTERIOR, other_exterior()]
+
+
+def test_hatch_style_ignore_keeps_separate_external_paths_as_MultiPolygon():
+    hatch = hatch_with_two_exterior_paths()
+    mapping = geo.proxy(hatch, force_line_string=False).__geo_interface__
+
+    assert mapping["type"] == "MultiPolygon"
+    assert sorted(mapping["coordinates"]) == [[EXTERIOR], [other_exterior()]]
+
+
+def test_hatch_style_ignore_keeps_nested_external_path_as_hole():
+    hatch = factory.new("HATCH", dxfattribs={"hatch_style": const.HATCH_STYLE_IGNORE})
+    hatch.paths.add_polyline_path(HOLE1, flags=const.BOUNDARY_PATH_EXTERNAL)
+    hatch.paths.add_polyline_path(EXTERIOR, flags=const.BOUNDARY_PATH_EXTERNAL)
+
+    mapping = geo.proxy(hatch).__geo_interface__
+    assert mapping["type"] == "Polygon"
+    assert mapping["coordinates"] == [EXTERIOR, HOLE1]
+
+
+@pytest.mark.parametrize(
+    "force_line_string, geo_type", [(False, "MultiPolygon"), (True, "MultiLineString")]
+)
+def test_serialize_iterable_of_multipart_hatches(force_line_string, geo_type):
+    hatch = hatch_with_two_exterior_paths()
+    hatch.dxf.hatch_style = const.HATCH_STYLE_NESTED
+    hatches = [hatch, hatch.copy().translate(30, 0, 0)]
+    mapping = geo.proxy(
+        iter(hatches), force_line_string=force_line_string
+    ).__geo_interface__
+    assert json.loads(json.dumps(mapping))["type"] == geo_type
+    assert mapping["coordinates"] == [
+        part
+        for entity in hatches
+        for part in geo.proxy(
+            entity, force_line_string=force_line_string
+        ).__geo_interface__["coordinates"]
+    ]
+
+
 @pytest.mark.parametrize(
     "radius",
     [
@@ -546,6 +710,31 @@ def test_from_dxf_entities_given_arc_returns_linestring(radius: float) -> None:
     )
     proxy = geo.GeoProxy.from_dxf_entities(arc, distance=geo.MAX_FLATTENING_DISTANCE)
     assert proxy.__geo_interface__["type"] == "LineString"
+
+
+@pytest.mark.parametrize(
+    "dms, dd",
+    [
+        ((33, 51, 36), 33.86),
+        ((-33, 51, 36), -33.86),
+        ((-33, -51, -36), -33.86),
+        ((0, -30, 0), -0.5),
+        ((-0.0, 30, 0), -0.5),
+        ((33, -51, 36), -33.86),
+        ((33, "51", "36"), 33.86),
+        ((33, "-51", "-36"), -33.86),
+    ],
+)
+def test_dms2dd_negative_degrees(dms, dd):
+    assert geo.dms2dd(*dms) == pytest.approx(dd)
+
+
+@pytest.mark.parametrize("dd, degrees", [(33.86, 33), (-33.86, -33), (-0.86, -0.0)])
+def test_dd2dms_negative_degrees(dd, degrees):
+    d, m, s = geo.dd2dms(dd)
+    assert (d, m, s) == pytest.approx((degrees, 51, 36))
+    assert math.copysign(1, d) == math.copysign(1, degrees)
+    assert geo.dms2dd(d, m, s) == pytest.approx(dd)
 
 
 if __name__ == "__main__":

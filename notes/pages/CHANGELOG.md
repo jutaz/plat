@@ -1,5 +1,189 @@
-## Version 1.4.5 - dev
-	- Added support for control code `%%%` for `%` as documented by [Autodesk](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-Core/files/GUID-968CBC1D-BA99-4519-ABDD-88419EB2BF92.htm)
+## Version 1.5.0 - dev
+	- BUGFIX: Fix five-point tangent estimation and `local_cubic_bspline_interpolation()` for straight runs, corners and uneven chord spacing
+	- CHANGE: AI refactoring and hardening of many low level modules
+		- Interfaces, function and method signatures, and behavior have been preserved wherever possible.
+		- Certain specific requirements necessitated a change in behavior:
+			- Correct or improved exceptions
+			- Handling of tolerances as well as edge or special cases
+			- Unification of Cython and pure Python implementations
+		- These refactorings are not mentioned in the changelog, but they are documented in the entries under `notes/journals` for the year 2026 and subsequent years.
+	- IMPROVEMENT: Add `Vec2.is_finite` and `Vec3.is_finite` properties
+	- NEW: Add `Matrix44.is_finite` property
+	- CHANGE: `ezdxf.math.offset_vertices_2d()` validates vertices and offset, skips exact duplicate vertices, and rejects inputs with fewer than two distinct vertices
+	- BUGFIX: `ezdxf.math.offset_vertices_2d()` keeps closed shapes and U-turns correct far from the origin
+	- REMOVE: `ezdxf.math.clustering` module
+	- REMOVE: `ezdxf.math.cspline` module
+	- REMOVE: `ezdxf.math.bezier` module
+	- REMOVE: `ezdxf.addons.binpacking` module
+	- REMOVE: `ezdxf.addons.genetic_algorithm` module
+	- CHANGE: `Plane(normal, distance)` normalizes non-unit normal vectors and keeps `distance` unchanged
+	- CHANGE: `Plane.is_coplanar_plane()` returns `False` for parallel planes with different distances from the origin
+	- CHANGE: `OCS` and `UCS` validate inputs and reject degenerate vectors with `ValueError`
+	- CHANGE: `UCS.copy()` preserves transformations applied by `UCS.transform()`
+	- BUGFIX: Fix orientation of `UCS.from_y_axis_and_point_in_yz()`
+	- BUGFIX: Fix JSON export of string values with a backslash or double quote
+		- {{pr 1433}}
+	- BUGFIX: xclip: apply the clip boundary transform to the clipping path
+		- {{pr 1432}}
+	- BUGFIX: Emit hatch segments once in WCS and preserve elevation
+		- {{pr 1446}}
+	- IMPROVEMENT: Avoid repeated pair checks in connected bbox selection
+		- {{pr 1436}}
+	- BUGFIX: Match complete attribute values in regular-expression queries
+		- {{pr 1439}}
+	- BUGFIX: Detect circle overlap with boxes whose corners lie outside
+		- {{pr 1443}}
+	- CHANGE: `RigidConnection.bbox()` now combines the bounding boxes of all visible children after placement. The inherited `Box.bbox()` used the position and dimensions of the group.
+	- NEW: Support RTL and bidirectional word placement in `MTextExplode` and horizontal MTEXT layout (UAX #9 with Unicode 16.0.0 bracket/mirroring tables)
+		- {{issue 1259}}
+		- Uses an LTR paragraph base and treats ASCII digits as LTR for MTEXT layout. Tabs retain segment boundaries without a tab stop.
+		- Activates for paragraphs with strong RTL letters or explicit RTL directives (paragraphs with only LRM/RLM/ALM marks or AN digits stay on the unchanged LTR path for backward compatibility).
+		- Strips explicit bidi controls in activated paragraphs, reverses/mirrors standalone odd-level neutral runs, and splits words at bidi level transitions.
+		- Note: the `drawing` add-on (`ezdxf.fonts.ttfonts`) still renders glyph paths per cell in logical order without intra-cell bidi reordering or Arabic shaping.
+	- BUGFIX: allow line breaks between CJK characters in `MTEXT` layout
+		- {{pr 1449}}
+	- BUGFIX: export `dimpost` and `dimapost` of `DIMSTYLE` table entries for DXF R2007 and later
+		- {{issue 1453}}
+	- BUGFIX: Write portable CTB/STB file headers
+		- {{pr 1455}}
+	- BUGFIX: Keep `\U+XXXX` and `\M+XXXXX` escapes in `fast_plain_mtext()`
+		- {{issue 1459}}
+	- BUGFIX: Apply in-plane scaling and mirroring in `MLine.transform()`
+		- {{pr 1463}}
+	- BUGFIX: Replace `\~` by a space in `fast_plain_mtext()`
+		- {{pr 1470}}
+	- BUGFIX: Fix hatch pattern for non-uniform scaling in `DXFPolygon.transform()`
+		- {{pr 1469}}
+	- BUGFIX: Match Python `Vec3.__lt__` and `Vec2.__bool__` in the C extension
+		- {{pr 1473}}
+	- BUGFIX: Match Python `Matrix44 is_cartesian` and `perspective_projection` in the C extension
+		- {{pr 1478}}
+	- BUGFIX: Draw the dense hatch solid fallback in WCS
+		- {{pr 1479}}
+	- BUGFIX: Fix `MINSERT` spacing in `Insert.transform()`
+		- {{pr 1474}}
+	- BUGFIX: Preserve XCLIP boundary placement and rotation
+		- {{pr 1481}}
+	- BUGFIX: Fix SHX unifont code-7 subshape number endianness
+		- {{pr 1482}}
+	- CHANGES: ((6b05314d-da81-49ac-a564-81955e0e14d9))
+		- {{commit 3f549dc}}
+	- BUGFIX: Fix ACIS text decoding losing the character after 'A' in binary DXF files
+		- {{pr 1492}}
+	- BUGFIX: `ezdxf.crypt.encode()` for Binary DXF
+	- BUGFIX: Transformation of non-uniform scaled and rotated `INSERT` entities
+		- {{issue 1500}}
+	- BUGFIX: Fix B-spline measurement tool `Measurement.distance()`
+		- {{pr 1503}}
+	- BUGFIX: Fix `MPOLYGON` conversion in r12export add-on
+		- {{pr 1507}}
+	- BUGFIX: Fix `MPOLYGON` placement after rotation and scaling
+		- {{pr 1508}}
+	- BUGFIX: Drop stale proxy graphics after entity transforms
+		- {{pr 1511}}
+	- BUGFIX: `MPOLYGON` placement ignores offset vector in the `geo` add-on
+		- {{pr 1515}}
+	- BUGFIX: Fix mapped object references in soft-owned dictionaries
+		- {{pr 1513⁠}}
+	- BUGFIX: Fix the extrusion of replaced embedded `MTEXT`
+		- {{pr 1518}}
+	- BUGFIX: Fix DICTIONARY loading when an entry has an empty key
+		- {{pr 1499}}
+	- BUGFIX: Keep all external HATCH paths in GeoJSON for Ignore style
+		- {{pr 1521}}
+	- BUGFIX: Fix case-insensitive names in `xref` resource mappings
+		- {{pr 1520}}
+	- BUGFIX: Fix `DIMENSION` geometry in mirrored and 3D block references
+		- {{pr 1514}}
+	- BUGFIX: Fix `explode()` ignoring the `DIMENSION` OCS
+		- {{commit cef1206}}
+	- BUGFIX: Fix GeoJSON serialization for multipart hatch collections
+		- {{pr 1523⁠}}
+	- CHANGE: `ConstructionCircle.from_3p()` raises `ValueError` for identical or collinear points
+		- {{commit 480345b7d}}
+	- BUGFIX: Fix conversion factors
+		- {{pr 1525}}
+	- BUGFIX: Keep boundary path flags in `polyline_to_edge_paths()`
+		- {{pr 1527}}
+	- BUGFIX: Invert bulges of reversed polylines in `edgesmith`
+		- {{pr 1529}}
+	- BUGFIX: Fix `upright()` for partial ellipse edges of HATCH and MPOLYGON
+		- {{pr 1538}}
+	- BUGFIX: Fix `to_splines_and_polylines()` to create 3D POLYLINE entities
+		- {{pr 1539}}
+	- BUGFIX: Fix DXFBackend for paths with curves
+		- {{pr 1540}}
+	- BUGFIX: Fix `dxf2code` output that can not run (DIMENSION, gradients, spline edges)
+		- {{pr 1547}}
+	- BUGFIX: Fix `r12writer` for text outside of cp1252 and for format code v
+		- {{pr 1551}}
+	- BUGFIX: Fix missing arrows of polylines with varying widths
+		- {{pr 1553}}
+	- BUGFIX: Fix `dms2dd()` and `dd2dms()` for negative degrees
+		- {{pr 1554}}
+	- BUGFIX: Keep the pitch of `path.helix()` for less than 4 segments
+		- {{pr 1555}}
+	- BUGFIX: Split B-splines at existing knots
+		- {{pr 1556}}
+	- BUGFIX: Fix twisted and inverted profiles in `forms.sweep()`
+		- {{pr 1557}}
+	- BUGFIX: Fix inside-out `cone()` and `cylinder()` and pass caps to `cone()`
+		- {{pr 1564}}
+	- BUGFIX: Transform the gradient angle and the seed points of `HATCH` and `MPOLYGON`
+		- {{pr 1574}}
+	- BUGFIX: Fix `LinearDimension` crash on oblique_angle=0 and raise `DXFStructureError` for unrendered `DIMENSION`
+		- {{pr 1575}}
+	- BUGFIX: Fix knot values of reversed splines in `edgesmith`
+		- {{pr 1580}}
+	- BUGFIX: Move aligned `ATTRIB`s with each `MINSERT` grid cell
+		- {{pr 1585}}
+	- BUGFIX: Fix the grid of `MINSERT` in `upright()`
+		- {{pr 1586}}
+	- BUGFIX: Fix `GeoProxy` crash for features without a geometry
+		- {{pr 1587}}
+	- BUGFIX: Transform turn_height, handedness, and radius of `HELIX`
+		- {{pr 1588}}
+	- BUGFIX: Fix the transformation of `SHAPE` entities
+		- {{pr 1589}}
+	- BUGFIX: Avoid exponential run time in block reference cycle check of the `audit` module
+		- reported by F1Security Team HLML (@HLMLSAMDO)
+	- BUGFIX: Fix the subdivision of closed mesh faces
+		- {{pr 1595}}
+	- BUGFIX: Fix dxf2code output for `INSERT` entities with `ATTRIB`s
+		- {{pr 1597}}
+	- BUGIX: Update `MTEXT` in annotative `MULTILEADER` scale contexts
+		- {{pr 1599}}
+	- CHANGE: `ezdxf.math.parametrize` functions validate points and arguments and handle degenerate geometry
+	- CHANGE: `ezdxf.math.curvetools` functions validate curves and arguments, handle degenerate geometry, and reject zero-length rays
+	- CHANGE: `ezdxf.math.clipping` classes and functions validate points, polygons, bounds and tolerances, use absolute tolerances consistently, and reject degenerate clipping polygons
+	- CHANGE: `ezdxf.math.is_point_in_polygon_2d()` validates finite coordinates and handles far-from-origin polygons in the Python and Cython implementations
+	- CHANGE: `ezdxf.math.clipping` intersects geometry at the tolerance-expanded clipping boundary, accepts thin polygons and zero-size `ClippingRect2d` rectangles, and keeps short clipped segments
+	- CHANGE: `ezdxf.math.is_point_in_polygon_2d()` validates `abs_tol` and all polygon vertices before any early return in the Python and Cython implementations
+	- CHANGE: `ezdxf.math.clipping` preserves exact default clipping output, applies non-default `abs_tol` as Euclidean expansion for concave clipping, keeps short polygon edges and accepts thin polygons
+	- CHANGE: `ezdxf.math.EulerSpiral` validates parameters, evaluates the curve in the dimensionless parameter `q` and rejects invalid radii and lengths; `radius(0)` returns `math.inf` and `circle_center()` requires `t > 0`
+	- CHANGE: `forms.euler_spiral()` validates `count`, `length`, `curvature` and `elevation` before the first yield
+	- CHANGE: `ezdxf.math.ConstructionPolyline` validates vertices and tolerances, scales relative tolerances with local geometry, normalizes negative `data()` indices and validates dividing arguments and vertex counts before iteration
+	- CHANGE: `ezdxf.math.ApproxParamT` validates the curve, `max_t` and `segments`, and handles distances and parameters at the curve boundaries without errors
+	- CHANGE: `ezdxf.math.intersect_polylines_2d()` and `intersect_polylines_3d()` validate points and tolerances, apply tolerances consistently to segment inclusion and duplicate removal, compute segment intersections in local coordinates, and skip zero-length segments
+	- CHANGE: `ezdxf.math.Shape2d` validates vertices, transform arguments and indices, keeps rotation precision around a center at large coordinates, normalizes empty storage to shape `(0, 2)`, and avoids repeated array rebuilds during append
+	- CHANGE: `ezdxf.npshapes.NumpyPoints2d` validates NumPy array and point inputs and normalizes empty storage to shape `(0, 2)`
+	- CHANGE: `ezdxf.npshapes.NumpyPoints3d`, `NumpyPath2d` and the path converters validate coordinates and arguments, normalize empty storage to shape `(0, 3)` and `(0, 2)`, avoid shared sub-path storage, clone paths in `orient_paths()`, skip empty paths, and shorten matplotlib error messages
+	- BUGFIX: `Matrix44.transform_array_inplace()` no longer emits overflow warnings in the pure-Python fallback
+	- BUGFIX: Fix filled text glyph rendering in the Matplotlib backend
+		- {{pr 1601}}
+	- NEW: support for `HELIX` in `drawing` and `r12export` add-ons
+		- {{pr 1610}}
+	- BUGFIX: `ezdxf.math.perlin.tnoise3()` is periodic across zero and for negative coordinates
+	- CHANGE: `ezdxf.math.perlin` validates periods, permutation tables, tiling arguments and finite coordinates, uses an unbiased Fisher-Yates shuffle in `randomize()`, and documents its precision limits and default permutation table quirk
+	- CHANGE: `ezdxf.path.Path` validates coordinates and arguments, uses an absolute tolerance for closure checks, and improves curve flattening and approximation precision far from the origin
+- ## Version 1.4.5 - 2026-10-16
+  id:: 6a36280d-37b5-4664-897c-4755e53e79af
+	- NEW: added PyPI package deployment for Python 3.15 and removed PyPI package deployment for Python 3.10 (end of life)
+	- NEW: add support for control code `%%%` for `%` as documented by [Autodesk](https://help.autodesk.com/cloudhelp/2024/ENU/AutoCAD-Core/files/GUID-968CBC1D-BA99-4519-ABDD-88419EB2BF92.htm)
+		- {{pr 1408}}
+		- contributed by #CRQuadro
+	- NEW: add support for `PLANESURFACE` entity
+		- {{pr 1421}}
 		- contributed by #CRQuadro
 	- BUGFIX: fix pattern scaling at `HATCH` transformations
 		- {{issue 1391}}
@@ -17,6 +201,36 @@
 	- BUGFIX: translate hatch pattern base points
 		- {{pr 1402}}
 		- contributed by #youdie006
+	- BUGFIX: honour plot style table color for ACI 7
+		- {{pr 1401}}
+		- contributed by #rafaelfrancisco-contato
+	- BUGFIX: export the MTEXT attachment point as code 70 of the embedded object
+		- {{pr 1417}}
+		- contributed by #iHateStupidPeople
+	- BUGFIX: fixed `pytest` warnings for class-level fixtures
+	- BUGFIX: works with `pyparsing v3.3.3`
+	- BUGFIX: fix aligned dimension measurements
+		- {{pr 1419}}
+		- contributed by #Metis-dot
+	- BUGFIX: fix proxy graphic export for binary DXF
+		- {{pr 1418}}
+		- contributed by #Metis-dot
+	- BUGFIX: fix Korean Johab MIF decoding
+		- {{pr 1420}}
+		- contributed by #tomeido
+	- BUGFIX: `meshex.obj_loads()`
+		- ignore vn/vt/vp lines instead of reading them as vertices
+		- {{pr 1423}}
+		- contributed by #Erfouni
+	- BUGFIX: `meshex.stl_loadb()`
+		- raise `ParsingError`, not a raw `struct.error`, on a too-short buffer
+		- {{pr 1424}}
+		- contributed by #Erfouni
+	- BUGFIX: fixes `\U+xxxx` and `\M+xxxx` encodings split at text chunk borders
+		- merges `MTEXT` text chunks in recover mode
+		- {{issue 1322}}
+		- {{pr 1425}}
+		- contributed by #ac1982
 - ## Version 1.4.4 - 2026-05-14
   id:: 6a01df82-ea1b-48c4-912f-6a80564d3288
 	- NEW: `ezdxf.entities.textstyle.get_textstyle()` function

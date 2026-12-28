@@ -141,6 +141,46 @@ class TestConstructionRay:
         assert math.isclose(hit1.y, 99412, abs_tol=1e-6)
         assert math.isclose(hit1.y - hit0.y, 44, abs_tol=1e-6)
 
+    def test_direction_from_definition_points(self):
+        ray = ConstructionRay((10, 0), (0, 0))
+        assert ray.direction.isclose((-1, 0))
+        assert math.isclose(ray.angle, math.pi)
+
+    def test_identical_definition_points_raise_value_error(self):
+        with pytest.raises(ValueError):
+            ConstructionRay((1, 1), (1, 1))
+
+    def test_micro_scale_definition_points(self):
+        ray = ConstructionRay((0, 0), (5e-13, 0))
+        assert ray.is_horizontal is True
+        assert ray.direction.isclose((1, 0))
+
+    def test_intersect_angle_built_axis_rays_at_large_coordinates(self):
+        ray1 = ConstructionRay((0, 1e9), angle=0)
+        ray2 = ConstructionRay((1e9 + 0.1, 0), angle=HALF_PI)
+        hit = ray1.intersect(ray2)
+        assert hit.x == 1e9 + 0.1
+        assert hit.y == 1e9
+        assert ray2.intersect(ray1) == hit
+
+    def test_missing_direction_raises_value_error(self):
+        with pytest.raises(ValueError):
+            ConstructionRay((1, 1))
+
+    def test_bisectrix_across_x_axis(self):
+        ray1 = ConstructionRay((0, 0), angle=math.radians(170))
+        ray2 = ConstructionRay((0, 0), angle=math.radians(-170))
+        bisectrix = ray1.bisectrix(ray2)
+        assert bisectrix.direction.isclose((-1, 0))
+
+    def test_yof_precision_at_location(self):
+        # Regression test: the old y-intercept form returned 99376.0 instead of
+        # 99368.0 for a near-vertical ray with large coordinates.
+        ray = ConstructionRay(
+            (250235.337, 99368), angle=math.radians(89.99999999984841)
+        )
+        assert math.isclose(ray.yof(250235.337), 99368, abs_tol=1e-6)
+
     def test_two_close_horizontal_rays(self):
         p1 = (39340.75302672016, 32489.73349764998)
         p2 = (39037.75302672119, 32489.73349764978)

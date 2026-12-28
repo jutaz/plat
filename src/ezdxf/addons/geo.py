@@ -29,6 +29,7 @@ import copy
 import math
 import enum
 from ezdxf.math import (
+    NULLVEC,
     Vec3,
     has_clockwise_orientation,
     Matrix44,
@@ -60,6 +61,7 @@ FEATURE = "Feature"
 PROPERTIES = "properties"
 FEATURE_COLLECTION = "FeatureCollection"
 MAX_FLATTENING_DISTANCE = 0.1
+DEFAULT_PLACES = 6
 SUPPORTED_DXF_TYPES = {
     "POINT",
     "LINE",
@@ -192,7 +194,7 @@ class GeoProxy:
 
     """
 
-    def __init__(self, geo_mapping: GeoMapping, places: int = 6):
+    def __init__(self, geo_mapping: GeoMapping, places: int = DEFAULT_PLACES):
         self._root = geo_mapping
         self.places = places
 
@@ -251,6 +253,8 @@ class GeoProxy:
                     yield from _iter(geometry)
             elif type_ == FEATURE:
                 geometry = node[GEOMETRY]
+                if not geometry:  # unlocated feature
+                    return
                 if geometry[TYPE] == GEOMETRY_COLLECTION:
                     yield from _iter(geometry)
                 else:
@@ -264,7 +268,7 @@ class GeoProxy:
         """Removes all mappings for which `func()` returns ``False``.
         The function only has to handle Point, LineString and Polygon entities,
         other entities like MultiPolygon are divided into separate entities
-        also any collection.
+        also any collection. Features without a geometry are removed.
 
         """
 
@@ -289,7 +293,8 @@ class GeoProxy:
                 ]
                 return bool(len(root[GEOMETRIES]))
             elif type_ == FEATURE:
-                root[GEOMETRY] = root[GEOMETRY] if check(root[GEOMETRY]) else {}
+                geometry = root[GEOMETRY]
+                root[GEOMETRY] = geometry if geometry and check(geometry) else {}
                 return bool(root[GEOMETRY])
             elif type_ == MULTI_POINT:
                 return multi_entity(root, POINT)
@@ -499,11 +504,11 @@ class GeoProxy:
             dxf_polygon = cast(DXFPolygon, factory.new(dxftype, dxfattribs=dxfattribs))
             dxf_polygon.dxf.hatch_style = const.HATCH_STYLE_OUTERMOST
             dxf_polygon.paths.add_polyline_path(
-                exterior, flags=const.BOUNDARY_PATH_EXTERNAL
+                ((v.x, v.y) for v in exterior), flags=const.BOUNDARY_PATH_EXTERNAL
             )
             for hole in holes:
                 dxf_polygon.paths.add_polyline_path(
-                    hole, flags=const.BOUNDARY_PATH_OUTERMOST
+                    ((v.x, v.y) for v in hole), flags=const.BOUNDARY_PATH_OUTERMOST
                 )
             return dxf_polygon
 
@@ -567,6 +572,8 @@ def iter_features(geo_mapping: GeoMapping) -> Iterator[tuple[GeoMapping, GeoMapp
         elif type_ == FEATURE:
             current_feature = node
             geometry = node[GEOMETRY]
+            if not geometry:  # unlocated feature
+                return
             if geometry[TYPE] == GEOMETRY_COLLECTION:
                 yield from features(geometry)
             else:
@@ -663,7 +670,7 @@ def _parse_polygon(coordinates: Sequence) -> Sequence:
     return Vec3.list(exterior), [Vec3.list(h) for h in holes]
 
 
-def _rebuild(geo_mapping: GeoMapping, places: int = 6) -> GeoMapping:
+def _rebuild(geo_mapping: GeoMapping, places: int = DEFAULT_PLACES) -> GeoMapping:
     """Returns ``__geo_interface__`` compatible mapping as :class:`dict` from
     compiled internal representation.
 
@@ -690,11 +697,15 @@ def _rebuild(geo_mapping: GeoMapping, places: int = 6) -> GeoMapping:
     geo_interface = dict(geo_mapping)
     type_ = geo_interface[TYPE]
     if type_ == FEATURE_COLLECTION:
-        geo_interface[FEATURES] = [_rebuild(f) for f in geo_interface[FEATURES]]
+        geo_interface[FEATURES] = [_rebuild(f, places) for f in geo_interface[FEATURES]]
     elif type_ == GEOMETRY_COLLECTION:
-        geo_interface[GEOMETRIES] = [_rebuild(g) for g in geo_interface[GEOMETRIES]]
+        geo_interface[GEOMETRIES] = [
+            _rebuild(g, places) for g in geo_interface[GEOMETRIES]
+        ]
     elif type_ == FEATURE:
-        geo_interface[GEOMETRY] = _rebuild(geo_interface[GEOMETRY])
+        geometry = geo_interface[GEOMETRY]
+        # The geometry of an unlocated feature is None.
+        geo_interface[GEOMETRY] = _rebuild(geometry, places) if geometry else None
     elif type_ == POINT:
         v = geo_interface[COORDINATES]
         geo_interface[COORDINATES] = vertex_3d(v) if v.z else vertex_2d(v)
@@ -786,7 +797,7 @@ def _hatch_as_polygon(
     hatch: DXFPolygon, distance: float, force_line_string: bool
 ) -> GeoMapping:
     def boundary_to_vertices(boundary) -> list[Vec3]:
-        path = from_hatch_boundary_path(boundary, ocs, elevation)
+        path = from_hatch_boundary_path(boundary, ocs, elevation, offset)
         return path_to_vertices(path)
 
     def path_to_vertices(path) -> list[Vec3]:
@@ -798,6 +809,7 @@ def _hatch_as_polygon(
 
     elevation = hatch.dxf.elevation.z
     ocs = hatch.ocs()
+    offset = hatch.dxf.offset_vector if hatch.dxf.hasattr("offset_vector") else NULLVEC
     hatch_style = hatch.dxf.hatch_style
 
     # Returns boundaries in EXTERNAL, OUTERMOST and DEFAULT order and filters
@@ -808,7 +820,7 @@ def _hatch_as_polygon(
         raise ValueError(f"{hatch.dxftype()} without any boundary path.")
     # Take first path as exterior path, multiple EXTERNAL paths are possible
     exterior = boundaries[0]
-    if count == 1 or hatch_style == const.HATCH_STYLE_IGNORE:
+    if count == 1:
         points = boundary_to_vertices(exterior)
         return _line_string_or_polygon_mapping(points, force_line_string)
     else:
@@ -826,7 +838,9 @@ def _hatch_as_polygon(
         else:
             # Multiple separated polygons are possible in one HATCH entity:
             polygons = []
-            for exterior, holes in _boundaries_to_polygons(boundaries, ocs, elevation):
+            for exterior, holes in _boundaries_to_polygons(
+                boundaries, ocs, elevation, offset
+            ):
                 points = path_to_vertices(exterior)
                 polygons.append(
                     polygon_mapping(points, [path_to_vertices(hole) for hole in holes])
@@ -836,9 +850,10 @@ def _hatch_as_polygon(
             return polygons[0]
 
 
-def _boundaries_to_polygons(boundaries, ocs, elevation):
+def _boundaries_to_polygons(boundaries, ocs, elevation, offset):
     paths = (
-        from_hatch_boundary_path(boundary, ocs, elevation) for boundary in boundaries
+        from_hatch_boundary_path(boundary, ocs, elevation, offset)
+        for boundary in boundaries
     )
     for polygon in make_polygon_structure(paths):
         exterior = polygon[0]
@@ -973,8 +988,13 @@ def join_multi_single_type_mappings(geometries: Iterable[GeoMapping]) -> GeoMapp
         raise TypeError(f"Type mismatch: {str(types)}")
     elif len(types) == 0:
         return dict()
+
+    type_ = types.pop()
+    if type_ in (MULTI_LINE_STRING, MULTI_POLYGON):
+        data = [part for coordinates in data for part in coordinates]
     else:
-        return {TYPE: "Multi" + tuple(types)[0], COORDINATES: data}
+        type_ = "Multi" + type_
+    return {TYPE: type_, COORDINATES: data}
 
 
 def geometry_collection_mapping(geometries: Iterable[GeoMapping]) -> GeoMapping:
@@ -1025,16 +1045,26 @@ def wgs84_3395_to_4326(location: Vec3, tol: float = 1e-6) -> Vec3:
 
 
 def dms2dd(d: float, m: float = 0, s: float = 0) -> float:
-    """Convert degree, minutes, seconds into decimal degrees."""
-    dd = d + float(m) / 60 + float(s) / 3600
+    """Convert degree, minutes, seconds into decimal degrees.
+
+    The result is negative if any argument is negative, e.g. for locations in the
+    west or in the south.
+    """
+    d, m, s = float(d), float(m), float(s)
+    dd = abs(d) + abs(m) / 60 + abs(s) / 3600
+    if any(math.copysign(1, v) < 0 for v in (d, m, s)):
+        return -dd
     return dd
 
 
 def dd2dms(dd: float) -> tuple[float, float, float]:
-    """Convert decimal degrees into degree, minutes, seconds."""
-    m, s = divmod(dd * 3600, 60)
+    """Convert decimal degrees into degree, minutes, seconds.
+
+    Only the degrees have a sign. The degrees are -0.0 for values between -1 and 0.
+    """
+    m, s = divmod(abs(dd) * 3600, 60)
     d, m = divmod(m, 60)
-    return d, m, s
+    return math.copysign(d, dd), m, s
 
 
 def assign_layers(entity: DXFGraphic, mapping: GeoMapping) -> None:

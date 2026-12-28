@@ -5,6 +5,7 @@ from typing import Sequence, Optional, Union, TYPE_CHECKING, Iterator
 from typing_extensions import Self
 import abc
 import copy
+import sys
 
 from ezdxf.audit import Auditor, AuditError
 from ezdxf.lldxf import const
@@ -239,7 +240,7 @@ class DXFPolygon(DXFGraphic):
                 the range [0, 255]
             color2: (r, g, b)-tuple for second color, rgb values as int in
                 the range [0, 255]
-            rotation: rotation angle in degrees
+            rotation: rotation angle in degrees in the :ref:`OCS`
             centered: determines whether the gradient is centered or not
             one_color: 1 for gradient from `color1` to tinted `color1`
             tint: determines the tinted target `color1` for a one color
@@ -399,40 +400,43 @@ class DXFPolygon(DXFGraphic):
             x=0.0, y=0.0
         )
         dxf.extrusion = ocs.new_extrusion
+        if dxf.hasattr("offset_vector"):
+            offset = Vec3(dxf.offset_vector).replace(z=0)
+            dxf.offset_vector = ocs.transform_direction(offset).vec2
         if self.pattern:
-            # todo: non-uniform pattern scaling is not supported
-            
-            # scale pattern relative to current state:
-            # self.dxf.pattern_scale is already applied to the pattern!
-            relative_factor = ocs.transform_length((1, 0, 0))
-
-            # rotation relative to current state:
-            rotation_angle = ocs.transform_deg_angle(0)
-
-            # Capture the original base points before scaling/rotating the
-            # pattern. Pattern.scale() applies only the linear part (scale and
-            # rotation) of the transformation to the base points, it never
-            # translates them, so the pattern phase drifts relative to the
-            # boundary under any translation (issue #1402).
-            original_base_points = [line.base_point for line in self.pattern.lines]
-            self.pattern.scale(relative_factor, rotation_angle)
-
-            # Translate the base points by mapping each original base point once
-            # with the full transformation, exactly like a boundary path vertex
-            # (see PolylinePath.transform). Mapping the original point with the
-            # full affine transform avoids double-applying the linear part that
-            # Pattern.scale() already handled.
-            for line, base_point in zip(self.pattern.lines, original_base_points):
-                line.base_point = ocs.transform_vertex(
-                    Vec3(base_point.x, base_point.y, elevation)
+            # Transform each pattern line on its own, this stretches the pattern
+            # like the boundary paths and supports non-uniform scaling.
+            for line in self.pattern.lines:
+                direction = ocs.transform_direction(Vec3.from_deg_angle(line.angle))
+                stretch = direction.vec2.magnitude  # along the hatch line
+                if stretch > 1e-12:
+                    line.angle = direction.vec2.angle_deg % 360.0
+                line.offset = ocs.transform_direction(
+                    Vec3(line.offset.x, line.offset.y, 0)
                 ).vec2
+                # map the base point like a boundary path vertex (issue #1402)
+                line.base_point = ocs.transform_vertex(
+                    Vec3(line.base_point.x, line.base_point.y, elevation)
+                ).vec2
+                line.dash_length_items = [
+                    dash * stretch for dash in line.dash_length_items
+                ]
 
-            # The pattern_scale factor has to be applied to the base pattern to get the
-            # final scaling. This is important for CAD applications, not for the rendering
-            # of the pattern itself.
-            self.dxf.pattern_scale *= relative_factor
-            # update absolute pattern rotation angle
-            self.dxf.pattern_angle += rotation_angle
+            # pattern_scale and pattern_angle are only hints for CAD applications,
+            # a non-uniform scaling is represented by the x-axis stretching.
+            self.dxf.pattern_scale *= ocs.transform_length((1, 0, 0))
+            self.dxf.pattern_angle += ocs.transform_deg_angle(0)
+        if self.gradient:
+            # The lines of equal color are perpendicular to the gradient direction.
+            # Transform these lines to support non-uniform scaling.
+            color_line_angle = self.gradient.rotation + 90.0
+            self.gradient.rotation = (
+                ocs.transform_deg_angle(color_line_angle) - 90.0
+            ) % 360.0
+        if self.seeds:
+            # requires the old elevation, dxf.elevation is already transformed
+            seeds = [ocs.transform_2d_vertex(s, elevation) for s in self.seeds]
+            self.seeds = [(s.x, s.y) for s in seeds]
         self.post_transform(m)
         return self
 
@@ -452,14 +456,19 @@ class DXFPolygon(DXFGraphic):
         from ezdxf import path
 
         elevation = Vec3(self.dxf.elevation)
-        if self.dxf.hasattr("offset"):  # MPOLYGON
-            elevation += Vec3(self.dxf.offset)  # offset in OCS?
+        if self.dxf.hasattr("offset_vector"):  # MPOLYGON
+            elevation += Vec3(self.dxf.offset_vector).replace(z=0)
         boundary_paths = [path.from_hatch_boundary_path(p) for p in self.paths]
         for vertices in path.triangulate(boundary_paths, max_sagitta, min_segments):
             yield tuple(elevation + v for v in vertices)
 
-    def render_pattern_lines(self) -> Iterator[tuple[Vec3, Vec3]]:
+    def render_pattern_lines(
+        self, *, max_intersections: int = sys.maxsize
+    ) -> Iterator[tuple[Vec3, Vec3]]:
         """Yields the pattern lines in WCS coordinates.
+
+        If the number of boundary intersections exceeds `max_intersections`,
+        rendering stops after the last complete baseline.
 
         .. versionadded:: 1.1
 
@@ -468,7 +477,9 @@ class DXFPolygon(DXFGraphic):
 
         if self.has_pattern_fill:
             try:
-                yield from hatching.hatch_entity(self)
+                yield from hatching.hatch_entity(
+                    self, max_intersections=max_intersections
+                )
             except hatching.HatchingError:
                 return
 

@@ -4,14 +4,27 @@ from __future__ import annotations
 from typing import Iterable, Callable, Sequence
 from typing_extensions import override
 import abc
+from bisect import bisect_right
+from heapq import heappop, heappush
+from itertools import pairwise
+from math import isqrt
+
+import numpy as np
 
 from ezdxf import bbox
 from ezdxf.entities import DXFEntity
-from ezdxf.math import UVec, Vec2, Vec3, BoundingBox2d, is_point_in_polygon_2d
+from ezdxf.math import (
+    BoundingBox,
+    BoundingBox2d,
+    UVec,
+    Vec2,
+    is_point_in_polygon_2d,
+    rtree,
+)
 from ezdxf.math.clipping import CohenSutherlandLineClipping2d
-from ezdxf.math import rtree, BoundingBox
+from ezdxf.math.typesafe import as_float
+from ezdxf.math.typesafe_vectors import as_vec2, as_vec2_list
 from ezdxf.query import EntityQuery
-
 
 __all__ = [
     "bbox_chained",
@@ -50,9 +63,17 @@ class Window(SelectionShape):
     Args:
         p1: first corner of the window
         p2: second corner of the window
+
+    Raises:
+        TypeError: if a corner is not a point compatible object
+        ValueError: if a corner has non-finite coordinates or cannot be
+            represented as a finite float
+
     """
 
     def __init__(self, p1: UVec, p2: UVec):
+        p1 = as_vec2(p1, "p1")
+        p2 = as_vec2(p2, "p2")
         self._bbox = BoundingBox2d((p1, p2))
 
     @override
@@ -75,13 +96,29 @@ class Circle(SelectionShape):
     Args:
         center: center of the circle
         radius: radius of the circle
+
+    Raises:
+        TypeError: if `center` is not a point compatible object or `radius` is
+            not a real number
+        ValueError: if `center` has non-finite coordinates, `radius` is not
+            finite or is negative, or a corner of the bounding box is not
+            finite
+
     """
 
     def __init__(self, center: UVec, radius: float):
-        self._center = Vec2(center)
-        self._radius = float(radius)
-        r_vec = Vec2(self._radius, self._radius)
-        self._bbox = BoundingBox2d((self._center - r_vec, self._center + r_vec))
+        center = as_vec2(center, "center")
+        radius = as_float(radius, "radius")
+        if radius < 0.0:
+            raise ValueError("radius must not be negative")
+        r_vec = Vec2(radius, radius)
+        corners = (
+            as_vec2(center - r_vec, "center - radius"),
+            as_vec2(center + r_vec, "center + radius"),
+        )
+        self._center = center
+        self._radius = radius
+        self._bbox = BoundingBox2d(corners)
 
     def _is_vertex_inside(self, v: Vec2) -> bool:
         return self._center.distance(v) <= self._radius
@@ -98,19 +135,31 @@ class Circle(SelectionShape):
     def is_overlapping_bbox(self, entity_bbox: BoundingBox2d) -> bool:
         if not self._bbox.has_overlap(entity_bbox):
             return False
-        if any(self._is_vertex_inside(v) for v in entity_bbox.rect_vertices()):
-            return True
-        return self._is_vertex_inside(entity_bbox.center)
+        center = self._center
+        nearest = Vec2(
+            max(entity_bbox.extmin.x, min(center.x, entity_bbox.extmax.x)),
+            max(entity_bbox.extmin.y, min(center.y, entity_bbox.extmax.y)),
+        )
+        return self._is_vertex_inside(nearest)
 
 
 class Polygon(SelectionShape):
     """This selection shape tests entities against an arbitrary closed polygon.
     All entities are projected on the xy-plane. Complex **concave** polygons may not
     work as expected.
+
+    Args:
+        vertices: vertices of the polygon
+
+    Raises:
+        TypeError: if a vertex is not a point compatible object
+        ValueError: if fewer than three vertices are given or a coordinate is
+            not finite
+
     """
 
     def __init__(self, vertices: Iterable[UVec]):
-        v = Vec2.list(vertices)
+        v = as_vec2_list(vertices, "vertices")
         if len(v) < 3:
             raise ValueError("3 or more vertices required")
         if v[0].isclose(v[-1]):
@@ -242,6 +291,12 @@ def select_by_bbox(
     return EntityQuery(selection)
 
 
+# Keep short fences in one section. Section size counts segments.
+_MIN_FENCE_SECTION_SIZE = 8
+# Above this section count, check the bounding box of the whole fence first.
+_FENCE_BBOX_THRESHOLD = 8
+
+
 def bbox_crosses_fence(
     vertices: Iterable[UVec],
     entities: Iterable[DXFEntity],
@@ -252,35 +307,76 @@ def bbox_crosses_fence(
 
     All entities are projected on the xy-plane.
 
-    A single point can not be selected by a fence polyline by definition.
+    A fence selects a point only if a fence vertex coincides with the point.
 
     Args:
-        vertices: vertices of the selection polyline
+        vertices: vertices of the selection polyline as an iterable of
+            ``(x, y)`` compatible points or a 2D NumPy array with at least
+            2 columns
         entities: iterable of DXFEntities
         cache: optional :class:`ezdxf.bbox.Cache` instance
+
+    Raises:
+        TypeError: if a vertex is not a point compatible object or a NumPy
+            array does not contain real numbers
+        ValueError: if fewer than two vertices are given, a coordinate is
+            not finite, or a NumPy array has an invalid shape
 
     """
 
     def is_crossing(entity_bbox: BoundingBox2d) -> bool:
-        if not _bbox.has_overlap(entity_bbox):
+        if fence is not None and not fence.has_overlap(entity_bbox):
             return False
-        if any(entity_bbox.inside(v) for v in _vertices):
-            return True
-        # All fence vertices are outside the entity bbox, but fence edges may
-        # intersect the entity bbox.
-        extmin = entity_bbox.extmin
-        extmax = entity_bbox.extmax
-        if extmin.isclose(extmax):  # is point
-            return False  # by definition
-        cs = CohenSutherlandLineClipping2d(extmin, extmax)
-        return any(
-            cs.clip_line(start, end) for start, end in zip(_vertices, _vertices[1:])
-        )
+        extmin, extmax = entity_bbox.extmin, entity_bbox.extmax
+        xmin, ymin = extmin
+        xmax, ymax = extmax
+        candidates = []
+        for left, bottom, right, top, part in sections:
+            if left > xmax or right < xmin or bottom > ymax or top < ymin:
+                continue
+            for v in part:
+                if xmin <= v.x <= xmax and ymin <= v.y <= ymax:
+                    return True
+            candidates.append(part)
 
-    _vertices = Vec2.list(vertices)
-    if len(_vertices) < 2:
+        # Point-like boxes can contain a fence vertex, but do not cross an edge.
+        if not candidates or extmin.isclose(extmax):
+            return False
+        cs = CohenSutherlandLineClipping2d(extmin, extmax)
+        for part in candidates:
+            for start, end in pairwise(part):
+                # Skip segments with both endpoints on the same side of the box.
+                if (
+                    (start.x < xmin and end.x < xmin)
+                    or (start.x > xmax and end.x > xmax)
+                    or (start.y < ymin and end.y < ymin)
+                    or (start.y > ymax and end.y > ymax)
+                ):
+                    continue
+                if cs.clip_line(start, end):
+                    return True
+        return False
+
+    points = as_vec2_list(vertices, "vertices")
+    segment_count = len(points) - 1
+    if segment_count < 1:
         raise ValueError("2 or more vertices required")
-    _bbox = BoundingBox2d(_vertices)
+
+    fence: BoundingBox2d | None = None
+    # Balance the section count and the number of segments per section.
+    size = max(_MIN_FENCE_SECTION_SIZE, isqrt(segment_count))
+    sections: list[tuple[float, float, float, float, list[Vec2]]] = []
+    corners: list[tuple[float, float]] = []
+    for index in range(0, segment_count, size):
+        # Adjacent sections share a vertex. Each segment occurs once.
+        part = points[index : index + size + 1]
+        xs = [v.x for v in part]
+        ys = [v.y for v in part]
+        left, bottom, right, top = min(xs), min(ys), max(xs), max(ys)
+        corners.extend(((left, bottom), (right, top)))
+        sections.append((left, bottom, right, top, part))
+    if len(sections) > _FENCE_BBOX_THRESHOLD:
+        fence = BoundingBox2d(corners)
 
     return select_by_bbox(entities, is_crossing, cache)
 
@@ -292,17 +388,58 @@ def point_in_bbox(
     All entities are projected on the xy-plane.
 
     Args:
-        point: selection point
+        location: selection point
         entities: iterable of DXFEntities
         cache: optional :class:`ezdxf.bbox.Cache` instance
+
+    Raises:
+        TypeError: if `location` is not a point compatible object
+        ValueError: if `location` has non-finite coordinates or cannot be
+            represented as a finite float
 
     """
 
     def is_crossing(entity_bbox: BoundingBox2d) -> bool:
         return entity_bbox.inside(point)
 
-    point = Vec2(location)
+    point = as_vec2(location, "location")
     return select_by_bbox(entities, is_crossing, cache)
+
+
+# Array setup costs more than a few scans of a short chain or a small pool.
+_MIN_CHAIN_LENGTH = 8
+_MIN_CHAIN_CANDIDATES = 128
+
+
+class _ChainedBoxes:
+    """Track the active candidate boxes in input order."""
+
+    def __init__(
+        self, candidates: dict[DXFEntity, tuple[list[int], BoundingBox2d]]
+    ) -> None:
+        self.entities = list(candidates)
+        self.bounds = np.empty((4, len(candidates)))
+        self.active = np.empty(len(candidates), dtype=bool)
+        for i, (_, box) in enumerate(candidates.values()):
+            lo, hi = box.extmin, box.extmax
+            self.bounds[:, i] = lo.x, lo.y, hi.x, hi.y
+            self.active[i] = box.has_data
+
+    def pop_overlapping(self, box: BoundingBox2d) -> list[DXFEntity]:
+        """Mark the overlapping boxes as inactive.
+
+        Returns:
+            The matching entities in input order.
+        """
+        if not box.has_data:
+            return []
+        left, bottom, right, top = self.bounds
+        lo, hi = box.extmin, box.extmax
+        # Strict comparisons include boxes that touch.
+        separated = (left > hi.x) | (right < lo.x) | (bottom > hi.y) | (top < lo.y)
+        hits = np.flatnonzero(self.active & ~separated)
+        self.active[hits] = False
+        return [self.entities[i] for i in hits]
 
 
 def bbox_chained(
@@ -311,7 +448,9 @@ def bbox_chained(
     """Selects elements that are directly or indirectly connected to each other by
     overlapping bounding boxes. The selection begins at the specified starting element.
 
-    Warning: the current implementation has a complexity of O(n²).
+    The implementation has a worst-case complexity of O(n²). All bounding boxes
+    are projected onto the xy-plane. The starting entity is first in the result;
+    subsequent entities retain the discovery order of repeated input-order scans.
 
     Args:
         start: first entity of selection
@@ -325,23 +464,46 @@ def bbox_chained(
 
     if cache is None:
         cache = bbox.Cache()
-    selected: dict[DXFEntity, BoundingBox2d] = {start: get_bbox_2d(start)}
+    candidates: dict[DXFEntity, tuple[list[int], BoundingBox2d]] = {}
+    for index, entity in enumerate(entities):
+        if entity is start:
+            continue
+        if entity in candidates:
+            candidates[entity][0].append(index)
+        else:
+            candidates[entity] = ([index], get_bbox_2d(entity))
 
-    entities = list(entities)
-    restart = True
-    while restart:
-        restart = False
-        for entity in entities:
-            if entity in selected:
-                continue
-            entity_bbox = get_bbox_2d(entity)
-            for selected_bbox in selected.values():
-                if entity_bbox.has_overlap(selected_bbox):
-                    selected[entity] = entity_bbox
-                    restart = True
-                    break
+    # Queue only newly connected boxes, so each selected/unselected pair is
+    # tested once. The (scan, input position) priority preserves the previous
+    # scan algorithm's discovery order, including repeated input entities.
+    queue = [(0, -1, start, get_bbox_2d(start))]
+    boxes: _ChainedBoxes | None = None
+    selected = []
+    while queue:
+        scan, source_index, entity, source_box = heappop(queue)
+        selected.append(entity)
+        if len(selected) < _MIN_CHAIN_LENGTH or len(candidates) < _MIN_CHAIN_CANDIDATES:
+            boxes = None
+            matches = [
+                candidate
+                for candidate, (_, box) in candidates.items()
+                if box.has_overlap(source_box)
+            ]
+        else:
+            # Compact the arrays as the pool of candidates shrinks.
+            if boxes is None or 2 * len(candidates) < len(boxes.entities):
+                boxes = _ChainedBoxes(candidates)
+            matches = boxes.pop_overlapping(source_box)
+        for candidate in matches:
+            indices, box = candidates.pop(candidate)
+            next_index = bisect_right(indices, source_index)
+            if next_index == len(indices):
+                priority = (scan + 1, indices[0])
+            else:
+                priority = (scan, indices[next_index])
+            heappush(queue, (*priority, candidate, box))
 
-    return EntityQuery(selected.keys())
+    return EntityQuery(selected)
 
 
 class PlanarSearchIndex:
@@ -434,17 +596,42 @@ class PlanarSearchIndex:
     ) -> Sequence[DXFEntity]:
         """Returns all DXF entities that have at least one detection point located
         around `center` with a max. distance of `radius`.
+
+        Args:
+            center: center of the circle
+            radius: radius of the circle
+
+        Raises:
+            TypeError: if `center` is not a point compatible object or `radius`
+                is not a real number
+            ValueError: if `center` has non-finite coordinates or `radius` is
+                not finite or is negative
+
         """
-        detection_vertices = self._search_tree.points_in_sphere(Vec2(center), radius)
+        center = as_vec2(center, "center")
+        radius = as_float(radius, "radius")
+        if radius < 0.0:
+            raise ValueError("radius must not be negative")
+        detection_vertices = self._search_tree.points_in_sphere(center, radius)
         entities = self._entities
         return [entities[uid] for uid in set(v.uid for v in detection_vertices)]
 
     def detection_point_in_rect(self, p1: UVec, p2: UVec) -> Sequence[DXFEntity]:
         """Returns all DXF entities that have at least one detection point located
         inside or at the border of the rectangle defined by the two given corner points.
+
+        Args:
+            p1: first corner of the rectangle
+            p2: second corner of the rectangle
+
+        Raises:
+            TypeError: if a corner is not a point compatible object
+            ValueError: if a corner has non-finite coordinates or cannot be
+                represented as a finite float
+
         """
-        detection_vertices = self._search_tree.points_in_bbox(
-            BoundingBox([Vec2(p1), Vec2(p2)])
-        )
+        p1 = as_vec2(p1, "p1")
+        p2 = as_vec2(p2, "p2")
+        detection_vertices = self._search_tree.points_in_bbox(BoundingBox([p1, p2]))
         entities = self._entities
         return [entities[uid] for uid in set(v.uid for v in detection_vertices)]

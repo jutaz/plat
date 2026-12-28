@@ -7,7 +7,8 @@ import ezdxf
 import math
 
 from ezdxf.entities import Ellipse, Point, Arc, DXFEntity, Insert
-from ezdxf.math import Vec3
+from ezdxf.math import Vec2, Vec3
+from ezdxf.render.mleader import ConnectionSide
 
 
 @pytest.fixture(scope="module")
@@ -18,9 +19,7 @@ def doc():
     blk.add_line((0, 0), (0, 1))
     msp = d.modelspace()
     msp.add_blockref("Test1", (10, 10))
-    msp.add_blockref(
-        "Test1", (20, 10), dxfattribs={"xscale": 2}
-    )  # yscale and zscale
+    msp.add_blockref("Test1", (20, 10), dxfattribs={"xscale": 2})  # yscale and zscale
     return d
 
 
@@ -108,9 +107,7 @@ def test_explode_blockrefs(doc, msp, entitydb):
 
     assert len(msp) == 2  # 2 INSERT
     exploded_entities = blockref.explode()
-    assert (
-        blockref.is_alive is False
-    ), "Exploded block reference should be destroyed."
+    assert blockref.is_alive is False, "Exploded block reference should be destroyed."
     assert len(exploded_entities) == 2
     assert len(msp) == 3  # 2 INSERT - 1 exploded INSERT + 2 LINE
 
@@ -176,9 +173,7 @@ def test_explode_blockref_with_attrib(msp):
     attrib = blockref.attribs[0]
 
     exploded_entities = blockref.explode()
-    assert (
-        blockref.is_alive is False
-    ), "Exploded block reference should be destroyed."
+    assert blockref.is_alive is False, "Exploded block reference should be destroyed."
     assert attrib.is_alive is False, "Exploded attribs should be destroyed."
     assert len(exploded_entities) == 3, "2x LINE and 1x TEXT"
     text = exploded_entities[-1]
@@ -204,9 +199,7 @@ def test_skipped_entities_callback(doc, msp):
     edge_path = hatch.paths.add_edge_path()
     edge_path.add_arc((0, 0))
     blk.add_line((0, 0), (1, 0))
-    blkref = msp.add_blockref("test_block", insert=(0, 0)).place(
-        (0, 0), (1, 2, 3)
-    )
+    blkref = msp.add_blockref("test_block", insert=(0, 0)).place((0, 0), (1, 2, 3))
     skipped_entities = []
 
     def on_entity_skipped(entity, reason):
@@ -214,9 +207,7 @@ def test_skipped_entities_callback(doc, msp):
 
     assert not blkref.has_uniform_scaling
     assert hatch.paths.has_critical_elements()
-    entities = list(
-        blkref.virtual_entities(skipped_entity_callback=on_entity_skipped)
-    )
+    entities = list(blkref.virtual_entities(skipped_entity_callback=on_entity_skipped))
 
     assert len(entities) == 2
     assert entities[0].dxftype() == "HATCH"
@@ -415,7 +406,8 @@ def test_explode_xref(doc, msp):
 
 class TestSourceBlockReferenceFromNestedBlockReferences:
     @pytest.fixture(scope="class")
-    def doc(self):
+    @classmethod
+    def doc(cls):
         doc_ = ezdxf.new()
         blk0 = doc_.blocks.new("BLK0")
         blk1 = doc_.blocks.new("BLK1")
@@ -473,7 +465,8 @@ class TestSourceBlockReferenceFromNestedBlockReferences:
 
 class TestEntitiesInRedrawOrder:
     @pytest.fixture(scope="class")
-    def blk(self):
+    @classmethod
+    def blk(cls):
         d = ezdxf.new()
         blk = d.blocks.new("BLK0")
         line0 = blk.add_line((0, 0), (1, 0))
@@ -497,6 +490,54 @@ class TestEntitiesInRedrawOrder:
         entities = list(blk.entities_in_redraw_order(reverse=True))
         handles = [e.dxf.handle for e in entities]
         assert handles[0] > handles[1] > handles[2]
+
+
+class TestNonUniformScalingOfAnnotations:
+    """DIMENSION and MULTILEADER can not represent non-uniform scaling, the block
+    reference has to yield their graphical representation.
+    """
+
+    @staticmethod
+    def virtual_entities(doc):
+        insert = doc.modelspace().add_blockref(
+            "TEST", (10, 20), dxfattribs={"xscale": 2, "yscale": 3}
+        )
+        skipped = []
+        entities = list(
+            insert.virtual_entities(
+                skipped_entity_callback=lambda e, reason: skipped.append(e)
+            )
+        )
+        assert len(skipped) == 0
+        return entities
+
+    def test_dimension(self):
+        doc = ezdxf.new()
+        blk = doc.blocks.new("TEST")
+        blk.add_linear_dim(base=(0, 4), p1=(0, 0), p2=(7, 0)).render()
+
+        entities = self.virtual_entities(doc)
+        assert any(e.dxftype() == "MTEXT" for e in entities) is True
+        points = [e.dxf.location for e in entities if e.dxftype() == "POINT"]
+        # definition points of the dimension
+        assert any(p.isclose((10, 20)) for p in points) is True
+        assert any(p.isclose((24, 20)) for p in points) is True
+        assert any(p.isclose((10, 32)) for p in points) is True
+
+    def test_multileader(self):
+        doc = ezdxf.new()
+        blk = doc.blocks.new("TEST")
+        builder = blk.add_multileader_mtext()
+        builder.set_content("TEXT")
+        builder.add_leader_line(ConnectionSide.left, [Vec2(-8, 5)])
+        builder.build(insert=Vec2(3, 0))
+
+        entities = self.virtual_entities(doc)
+        mtext = [e for e in entities if e.dxftype() == "MTEXT"]
+        assert len(mtext) == 1
+        assert mtext[0].text == "TEXT"
+        lines = [e for e in entities if e.dxftype() == "LINE"]
+        assert any(e.dxf.start.isclose((-6, 35)) for e in lines) is True
 
 
 if __name__ == "__main__":

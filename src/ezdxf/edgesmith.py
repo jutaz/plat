@@ -680,6 +680,8 @@ def _revert_bulge_points(pts: BulgePoints) -> BulgePoints:
     pts.reverse()
     bulges = [pnt[1] for pnt in pts]
     if any(bulges):
+        # the reversed direction inverts the orientation of the arcs
+        bulges = [-b if b else 0.0 for b in bulges]
         # shift bulge values to previous vertex
         first = bulges.pop(0)
         bulges.append(first)
@@ -890,13 +892,11 @@ def _add_spline_to_edge_path_2d(
         ct = spline.construction_tool()
     except ValueError:
         return
+    if reverse:
+        ct = ct.reverse()
     control_points = Vec2.list(ct.control_points)
     knots = list(ct.knots())
     weights = list(ct.weights())
-    if reverse:
-        control_points.reverse()
-        knots.reverse()
-        weights.reverse()
 
     edge_path.add_spline(
         control_points=control_points,
@@ -1044,6 +1044,22 @@ def is_inside_polygon_2d(
 
 def loop_area(edges: Sequence[em.Edge], *, gap_tol=GAP_TOL) -> float:
     """Returns the area of a closed loop.
+
+    The loop is treated as a polygon built from the start vertices of `edges` in the
+    given order, connected by straight lines. Arc or spline edges are not evaluated as
+    curves, only their start vertex contributes to the result. The end vertex of the
+    last edge is not part of the polygon, because it coincides with the start vertex of
+    the first edge.
+
+    The absolute area is returned, so the result is independent of the orientation
+    (clockwise or counter-clockwise) of the loop.
+
+    Args:
+        edges: sequence of :class:`~ezdxf.edgeminer.Edge` representing a closed loop
+        gap_tol: maximum vertex distance to consider two edges as connected
+
+    Returns:
+        the area of the closed loop as float
 
     Raises:
         ValueError: edges are not a closed loop

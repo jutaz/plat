@@ -1,0 +1,7 @@
+- [[ezdxf.addons.geo]]
+	- Handling of the optional height coordinate
+	- [[Note-Geo-Addon]]
+- [[ezdxf.addons.dxf2code]]
+	- Explain what this module is for.
+	- Creating a first draft to be expanded and polished by the user.
+	- It is not designed to create blindly executed Python code.

@@ -1,4 +1,4 @@
-# Copyright (c) 2010-2022, Manfred Moitzi
+# Copyright (c) 2010-2026, Manfred Moitzi
 # License: MIT License
 from __future__ import annotations
 from typing import TYPE_CHECKING, Iterable, Optional
@@ -131,9 +131,7 @@ class Bezier:
         ):
             self.start = Vec3(start)
             self.end = Vec3(end)
-            self.start_tangent = Vec3(
-                start_tangent
-            )  # as vector, from start point
+            self.start_tangent = Vec3(start_tangent)  # as vector, from start point
             self.end_tangent = Vec3(end_tangent)  # as vector, from end point
             self.segments = segments
 
@@ -241,9 +239,7 @@ class Spline:
 
     """
 
-    def __init__(
-        self, points: Optional[Iterable[UVec]] = None, segments: int = 100
-    ):
+    def __init__(self, points: Optional[Iterable[UVec]] = None, segments: int = 100):
         """
         Args:
             points: spline definition points
@@ -289,9 +285,7 @@ class Spline:
             dxfattribs: DXF attributes for :class:`~ezdxf.entities.Polyline`
 
         """
-        spline = global_bspline_interpolation(
-            self.points, degree=degree, method=method
-        )
+        spline = global_bspline_interpolation(self.points, degree=degree, method=method)
         vertices = list(spline.approximate(self.segments))
         if any(vertex.z != 0.0 for vertex in vertices):
             layout.add_polyline3d(vertices, dxfattribs=dxfattribs)
@@ -392,9 +386,7 @@ class Spline:
             dxfattribs: DXF attributes for :class:`~ezdxf.entities.Polyline`
 
         """
-        spline = closed_uniform_bspline(
-            self.points, order=degree + 1, weights=weights
-        )
+        spline = closed_uniform_bspline(self.points, order=degree + 1, weights=weights)
         layout.add_polyline3d(
             list(spline.approximate(self.segments)), dxfattribs=dxfattribs
         )
@@ -417,9 +409,7 @@ class Spline:
             dxfattribs: DXF attributes for :class:`~ezdxf.entities.Polyline`
 
         """
-        spline = closed_uniform_bspline(
-            self.points, order=degree + 1, weights=weights
-        )
+        spline = closed_uniform_bspline(self.points, order=degree + 1, weights=weights)
         layout.add_polyline3d(
             list(spline.approximate(self.segments)), dxfattribs=dxfattribs
         )
@@ -430,17 +420,30 @@ class EulerSpiral:
     as a 3D :class:`~ezdxf.entities.Polyline` or a
     :class:`~ezdxf.entities.Spline` entity.
 
-    This is a parametric curve, which always starts at the origin (0, 0).
+    The curve is intended for civil engineering transition curves between a
+    straight line and a circular arc with typical lengths and radii between
+    millimetres and a few kilometres. The `curvature` argument is the clothoid
+    scale parameter ``A``. The radius of curvature at distance `t` is
+    ``A**2 / t``.
+
+    DXF does not support Euler spirals directly, so the curve is approximated
+    as a Polyline or Spline entity. The parametric curve always starts at the
+    origin ``(0, 0)``.
 
     """
 
     def __init__(self, curvature: float = 1):
         """
         Args:
-            curvature: Radius of curvature
+            curvature: clothoid scale parameter ``A`` as a finite value greater
+                than 0
+
+        Raises:
+            TypeError: if `curvature` is not a real number
+            ValueError: if `curvature` is NaN, infinite or not greater than 0
 
         """
-        self.spiral = _EulerSpiral(float(curvature))
+        self.spiral = _EulerSpiral(curvature)
 
     def render_polyline(
         self,
@@ -461,6 +464,10 @@ class EulerSpiral:
 
         Returns:
             :class:`~ezdxf.entities.Polyline`
+
+        Raises:
+            TypeError: if an argument has an invalid type
+            ValueError: if an argument has an invalid value
 
         """
         points = self.spiral.approximate(length, segments)
@@ -490,6 +497,11 @@ class EulerSpiral:
 
         Returns:
             :class:`~ezdxf.entities.Spline`
+
+        Raises:
+            TypeError: if an argument has an invalid type
+            ValueError: if an argument has an invalid value, or the fit points
+                are not sufficient for the B-spline degree
 
         """
         spline = self.spiral.bspline(length, fit_points, degree=degree)

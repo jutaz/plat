@@ -159,7 +159,7 @@ class MatplotlibBackend(Backend):
         """Draw a solid line path, line type rendering is done by the
         frontend since v0.18.1
         """
-        
+
         mpl_path = to_matplotlib_path([path])
         try:
             patch = PathPatch(
@@ -178,10 +178,19 @@ class MatplotlibBackend(Backend):
         self, paths: Iterable[BkPath2d], properties: BackendProperties
     ):
         linewidth = 0
+        entity = self.current_entity
+        is_text = entity is not None and entity.dxftype() in (
+            "TEXT",
+            "MTEXT",
+            "ATTRIB",
+            "ATTDEF",
+        )
 
         try:
+            # Glyph contours already encode fill and holes (#1262).
+            # HATCH boundaries still need hole detection (#939).
             patch = PathPatch(
-                to_matplotlib_path(paths, detect_holes=True),
+                to_matplotlib_path(paths, detect_holes=not is_text),
                 color=properties.color,
                 linewidth=linewidth,
                 fill=True,
@@ -200,9 +209,7 @@ class MatplotlibBackend(Backend):
             zorder=self._get_z(),
         )
 
-    def draw_image(
-        self, image_data: ImageData, properties: BackendProperties
-    ) -> None:
+    def draw_image(self, image_data: ImageData, properties: BackendProperties) -> None:
         height, width, depth = image_data.image.shape
         assert depth == 4
 

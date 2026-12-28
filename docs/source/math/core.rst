@@ -10,6 +10,10 @@ Math core module: :mod:`ezdxf.math`
 These are the core math functions and classes which should be imported from
 :mod:`ezdxf.math`.
 
+.. seealso::
+
+    :ref:`precision_policy`
+
 
 Utility Functions
 =================
@@ -22,12 +26,17 @@ Utility Functions
     arc_chord_length
     arc_segment_count
     area
+    circle_radius_3p
     closest_point
+    decdeg2dms
     ellipse_param_span
+    enclosing_angles
     has_matrix_2d_stretching
     has_matrix_3d_stretching
+    np_area
     open_uniform_knot_vector
     required_knot_values
+    sign
     uniform_knot_vector
     xround
     gps_to_world_mercator
@@ -45,6 +54,10 @@ Utility Functions
 
 .. autofunction:: area
 
+.. autofunction:: np_area
+
+.. autofunction:: circle_radius_3p
+
 .. autofunction:: arc_angle_span_deg
 
 .. autofunction:: arc_angle_span_rad
@@ -54,6 +67,12 @@ Utility Functions
 .. autofunction:: arc_chord_length
 
 .. autofunction:: ellipse_param_span
+
+.. autofunction:: enclosing_angles
+
+.. autofunction:: decdeg2dms
+
+.. autofunction:: sign
 
 .. autofunction:: has_matrix_2d_stretching
 
@@ -144,7 +163,8 @@ Bulge Related Functions
 
 .. image:: gfx/offset_vertices_2d_1.png
 
-Example for a closed collinear shape, which creates 2 additional vertices and the first one has an unexpected location:
+The following example shows a closed collinear shape. The result contains two
+additional vertices, and the first vertex has an unexpected location:
 
 .. code-block:: Python
 
@@ -163,10 +183,15 @@ Example for a closed collinear shape, which creates 2 additional vertices and th
 .. autosummary::
     :nosignatures:
 
+    BarycentricCoordinates
     basic_transformation
+    bending_angle
     best_fit_normal
     bezier_to_bspline
+    chord_length
     closed_uniform_bspline
+    create_t_vector
+    cubic_bezier_arc_parameters
     cubic_bezier_bbox
     cubic_bezier_from_3p
     cubic_bezier_from_arc
@@ -179,11 +204,14 @@ Example for a closed collinear shape, which creates 2 additional vertices and th
     fit_points_to_cubic_bezier
     global_bspline_interpolation
     have_bezier_curves_g1_continuity
+    inscribe_circle_tangent_length
     intersect_polylines_3d
     intersection_line_line_3d
     intersection_line_polygon_3d
+    intersection_ray_cubic_bezier_2d
     intersection_ray_polygon_3d
     intersection_ray_ray_3d
+    is_face_normal_pointing_outwards
     is_planar_face
     is_vertex_order_ccw_3d
     linear_vertex_spacing
@@ -195,12 +223,14 @@ Example for a closed collinear shape, which creates 2 additional vertices and th
     quadratic_to_cubic_bezier
     rational_bspline_from_arc
     rational_bspline_from_ellipse
+    reverse_bezier_curves
     safe_normal_vector
     spherical_envelope
     split_bezier
     split_polygon_by_plane
     subdivide_face
     subdivide_ngons
+    tangents_cubic_bezier_interpolation
 
 .. seealso::
 
@@ -208,13 +238,23 @@ Example for a closed collinear shape, which creates 2 additional vertices and th
     is a very good resource for learning vector math and other graphic related topics,
     it is easy to read for beginners and especially targeted to programmers.
 
+.. autoclass:: BarycentricCoordinates
+
 .. autofunction:: basic_transformation
+
+.. autofunction:: bending_angle
 
 .. autofunction:: best_fit_normal
 
 .. autofunction:: bezier_to_bspline
 
+.. autofunction:: chord_length
+
 .. autofunction:: closed_uniform_bspline
+
+.. autofunction:: create_t_vector
+
+.. autofunction:: cubic_bezier_arc_parameters
 
 .. autofunction:: cubic_bezier_bbox
 
@@ -240,15 +280,21 @@ Example for a closed collinear shape, which creates 2 additional vertices and th
 
 .. autofunction:: have_bezier_curves_g1_continuity
 
+.. autofunction:: inscribe_circle_tangent_length
+
 .. autofunction:: intersect_polylines_3d
 
 .. autofunction:: intersection_line_line_3d
 
 .. autofunction:: intersection_line_polygon_3d
 
+.. autofunction:: intersection_ray_cubic_bezier_2d
+
 .. autofunction:: intersection_ray_polygon_3d
 
 .. autofunction:: intersection_ray_ray_3d
+
+.. autofunction:: is_face_normal_pointing_outwards
 
 .. autofunction:: is_planar_face
 
@@ -272,6 +318,8 @@ Example for a closed collinear shape, which creates 2 additional vertices and th
 
 .. autofunction:: rational_bspline_from_ellipse
 
+.. autofunction:: reverse_bezier_curves
+
 .. autofunction:: safe_normal_vector
 
 .. autofunction:: spherical_envelope
@@ -284,6 +332,8 @@ Example for a closed collinear shape, which creates 2 additional vertices and th
 
 .. autofunction:: subdivide_ngons
 
+.. autofunction:: tangents_cubic_bezier_interpolation
+
 Transformation Classes
 ======================
 
@@ -293,6 +343,9 @@ Transformation Classes
     Matrix44
     OCS
     UCS
+    OCSTransform
+    WCSTransform
+    InsertCoordinateSystem
 
 OCS Class
 ---------
@@ -327,6 +380,8 @@ UCS Class
 
     .. autoattribute:: uz
 
+    .. autoattribute:: origin
+
     .. autoattribute:: is_cartesian
 
     .. automethod:: copy
@@ -348,6 +403,10 @@ UCS Class
     .. automethod:: points_to_ocs
 
     .. automethod:: to_ocs_angle_deg
+
+    .. automethod:: to_ocs_angle_rad
+
+    .. automethod:: ucs_direction_to_ocs_direction
 
     .. automethod:: transform
 
@@ -453,9 +512,79 @@ Matrix44
 
     .. automethod:: inverse
 
+    .. autoproperty:: is_finite
+
     .. autoproperty:: is_cartesian
 
     .. autoproperty:: is_orthogonal
+
+Transform Helpers
+-----------------
+
+.. autosummary::
+    :nosignatures:
+
+    transform_extrusion
+    transform_thickness_and_extrusion_without_ocs
+
+.. autofunction:: transform_extrusion
+
+.. autofunction:: transform_thickness_and_extrusion_without_ocs
+
+.. autoclass:: TransformError
+
+.. autoclass:: NonUniformScalingError
+
+.. autoclass:: InsertTransformationError
+
+OCSTransform Class
+------------------
+
+.. autoclass:: OCSTransform
+
+    .. autoattribute:: old_extrusion
+
+    .. autoattribute:: new_extrusion
+
+    .. automethod:: from_ocs
+
+    .. automethod:: transform_length
+
+    .. automethod:: transform_width
+
+    .. automethod:: transform_ocs_direction
+
+    .. automethod:: transform_thickness
+
+    .. automethod:: transform_vertex
+
+    .. automethod:: transform_2d_vertex
+
+    .. automethod:: transform_direction
+
+    .. automethod:: transform_angle
+
+    .. automethod:: transform_deg_angle
+
+    .. automethod:: transform_ccw_arc_angles
+
+    .. automethod:: transform_ccw_arc_angles_deg
+
+    .. automethod:: transform_scale_vector
+
+WCSTransform Class
+------------------
+
+.. autoclass:: WCSTransform
+
+    .. automethod:: transform_length
+
+InsertCoordinateSystem Class
+----------------------------
+
+.. autoclass:: InsertCoordinateSystem
+
+    .. automethod:: transform
 
 Basic Construction Classes
 ==========================
@@ -508,6 +637,8 @@ Vec3
     .. autoattribute:: magnitude_square
 
     .. autoattribute:: is_null
+
+    .. autoattribute:: is_finite
 
     .. autoattribute:: angle
 
@@ -622,12 +753,14 @@ Vec2
 
 .. autoclass:: Vec2
 
+    .. autoattribute:: is_finite
+
 
 Plane
 -----
 
 
-.. autoclass:: Plane(normal: Vec3, distance: float)
+.. autoclass:: Plane(normal: UVec, distance: float)
 
     .. autoattribute:: normal
 
@@ -653,6 +786,8 @@ Plane
 
     .. automethod:: intersect_ray
 
+.. autoclass:: PlaneLocationState
+
 
 BoundingBox
 -----------
@@ -661,11 +796,11 @@ BoundingBox
 
     .. attribute:: extmin
 
-        "lower left" corner of bounding box
+        minimum corner of the bounding box as :class:`Vec3`
 
     .. attribute:: extmax
 
-        "upper right" corner of bounding box
+        maximum corner of the bounding box as :class:`Vec3`
 
     .. autoproperty:: is_empty
 
@@ -706,11 +841,11 @@ BoundingBox2d
 
     .. attribute:: extmin
 
-        "lower left" corner of bounding box
+        minimum corner of the bounding box as :class:`Vec2`
 
     .. attribute:: extmax
 
-        "upper right" corner of bounding box
+        maximum corner of the bounding box as :class:`Vec2`
 
     .. autoproperty:: is_empty
 
@@ -924,24 +1059,24 @@ ConstructionEllipse
 
     .. attribute:: minor_axis
 
-        minor axis as :class:`Vec3`, automatically calculated from
-        :attr:`major_axis` and :attr:`extrusion`.
+        minor axis as :class:`Vec3`, calculated from :attr:`major_axis`,
+        :attr:`extrusion` and :attr:`ratio`.
 
     .. attribute:: extrusion
 
-        extrusion vector (normal of ellipse plane) as :class:`Vec3`
+        extrusion vector (normal of ellipse plane) as :class:`Vec3`.
 
     .. attribute:: ratio
 
-        ratio of minor axis to major axis (float)
+        ratio of minor axis to major axis (float).
 
-    .. attribute:: start
+    .. attribute:: start_param
 
-        start param in radians (float)
+        start parameter in radians (float).
 
-    .. attribute:: end
+    .. attribute:: end_param
 
-        end param in radians (float)
+        end parameter in radians (float).
 
     .. autoattribute:: start_point
 
@@ -1024,6 +1159,12 @@ ConstructionPolyline
 
 .. autoclass:: ConstructionPolyline
 
+    ``ConstructionPolyline`` validates finite vertex coordinates and
+    tolerances at construction. Relative tolerance scales with local geometry:
+    closure checks use the polyline span and station snapping uses the total
+    polyline length. ``divide()`` and ``divide_by_length()`` validate their
+    arguments and require at least two vertices before they return an iterator.
+
     .. autoproperty:: length
 
     .. autoproperty:: is_closed
@@ -1044,9 +1185,14 @@ Shape2d
 
 .. autoclass:: Shape2d
 
-    .. attribute:: vertices
+    ``Shape2d`` validates finite 2D vertices at construction and extension.
+    Transform methods validate their arguments before they modify the shape.
+    Rotation around a center uses a local origin to preserve precision at
+    large coordinates. The stored vertices use a ``float64`` NumPy array with
+    shape ``(n, 2)``. The ``bounding_box`` property raises
+    ``EmptyShapeError`` for an empty shape.
 
-        List of :class:`Vec2` objects
+    .. autoproperty:: vertices
 
     .. autoattribute:: bounding_box
 
@@ -1079,16 +1225,77 @@ Curves
     :nosignatures:
 
     ApproxParamT
+    Basis
     BSpline
-    Bezier
     Bezier3P
     Bezier4P
+    Evaluator
     EulerSpiral
+
+Basis
+-----
+
+.. autoclass:: Basis
+
+    ``Basis`` validates knot and weight values at construction. Knot values
+    must be finite, non-decreasing and have a positive domain span. Knot
+    multiplicities must not exceed the spline order. Weight values must be
+    finite. Zero and negative weights are accepted, but evaluation raises a
+    ``ValueError`` if the active weighted sum is zero or non-finite. Rational
+    evaluation normalizes active weights before it forms weighted sums.
+
+    .. autoproperty:: order
+
+    .. autoproperty:: degree
+
+    .. autoproperty:: count
+
+    .. autoproperty:: max_t
+
+    .. autoproperty:: knots
+
+    .. autoproperty:: weights
+
+    .. autoproperty:: is_rational
+
+    .. automethod:: basis_vector
+
+    .. automethod:: find_span
+
+    .. automethod:: basis_funcs
+
+    .. automethod:: span_weighting
+
+    .. automethod:: basis_funcs_derivatives
 
 BSpline
 -------
 
 .. autoclass:: BSpline
+
+    ``BSpline`` validates control points, order, knots and weights at
+    construction. The order must be an integer in the range [2, 12]. A
+    ``DXFValueError`` is raised if the order is greater than the control point
+    count.
+
+    For unclamped B-splines, the active parameter domain is
+    ``[knots[order - 1], knots[count]]``. The public ``max_t`` property
+    remains the largest knot value. Query and measurement methods use the
+    active parameter domain.
+
+    The ``degree_elevation()`` method supports clamped B-splines only. It
+    rejects an elevated order greater than 12 and zero weights.
+
+    Knot insertion and knot refinement accept only knot values inside the open
+    active parameter domain ``knots[order - 1] < t < knots[count]``. Other
+    values raise ``DXFValueError``.
+
+    Interpolation, degree elevation and knot insertion use local coordinates
+    for numeric stability. Fit-point interpolation rejects consecutive equal
+    fit points.
+
+    Segment-count arguments accept at most 1000000 segments. Level-based
+    approximations reject levels that require more than 1000000 segments.
 
     .. autoproperty:: control_points
 
@@ -1152,8 +1359,25 @@ BSpline
 
     .. automethod:: split
 
+Evaluator
+---------
+
+.. autoclass:: Evaluator
+
+    .. automethod:: point
+
+    .. automethod:: points
+
+    .. automethod:: derivative
+
+    .. automethod:: derivatives
+
 
 .. autoclass:: ezdxf.math.bspline.Measurement
+
+    The measurement tool validates parameters and handles zero-length curves
+    and zero-length approximation segments. The segment count must be in the
+    range [1, 1000000].
 
     .. attribute:: extmin
 
@@ -1173,36 +1397,14 @@ BSpline
 
 
 
-Bezier
-------
-
-.. autoclass:: Bezier
-
-    .. autoattribute:: control_points
-
-    .. automethod:: params
-
-    .. automethod:: reverse
-
-    .. automethod:: transform
-
-    .. automethod:: approximate
-
-    .. automethod:: flattening
-
-    .. automethod:: point
-
-    .. automethod:: points
-
-    .. automethod:: derivative
-
-    .. automethod:: derivatives
-
-
 Bezier4P
 --------
 
 .. autoclass:: Bezier4P
+
+    .. autoattribute:: start_point
+
+    .. autoattribute:: end_point
 
     .. autoattribute:: control_points
 
@@ -1225,6 +1427,10 @@ Bezier3P
 
 .. autoclass:: Bezier3P
 
+    .. autoattribute:: start_point
+
+    .. autoattribute:: end_point
+
     .. autoattribute:: control_points
 
     .. automethod:: reverse
@@ -1246,6 +1452,11 @@ ApproxParamT
 
 .. autoclass:: ApproxParamT(curve, *, max_t: float = 1.0, segments: int = 100)
 
+    ``ApproxParamT`` validates the curve object, `max_t` and `segments` at
+    construction. `max_t` must be finite and greater than 0. `segments` must
+    be an integer greater than or equal to 1. Parameter and distance queries
+    validate finite real numbers.
+
     .. autoproperty:: max_t
 
     .. autoproperty:: polyline
@@ -1259,6 +1470,20 @@ EulerSpiral
 -----------
 
 .. autoclass:: EulerSpiral
+
+    ``EulerSpiral`` validates the clothoid scale parameter ``A`` at
+    construction. The parameter must be a finite value greater than 0. The
+    radius of curvature at arc length `t` is ``A**2 / t``. The radius is
+    infinite at ``t = 0``, and ``circle_center()`` requires ``t > 0``. Typical
+    civil engineering transition curves have lengths and radii between
+    millimetres and a few kilometres.
+
+    The implementation evaluates the curve with the dimensionless parameter
+    ``q = t / A``. It uses a convergent series for moderate ``abs(q)`` and an
+    asymptotic expansion for large ``abs(q)``. Point coordinates preserve odd
+    symmetry and stay finite for finite `t` and `curvature`. For very large
+    ``abs(q)``, the point approaches the Fresnel limit and the tangent phase
+    loses precision.
 
     .. automethod:: radius
 

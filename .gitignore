@@ -4,6 +4,8 @@
 .idea
 .tox
 .vscode
+.venv
+.pi
 __pycache__
 makefile
 tox.ini
@@ -13,6 +15,5 @@ docs/build
 fonts/*.json
 fonts/shapefiles
 profiling/logs
-venv
 wheels
 rust/target/

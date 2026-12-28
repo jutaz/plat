@@ -2,8 +2,18 @@ from typing import List
 import pytest
 import ezdxf
 import math
+import warnings
+import numpy as np
 from math import isclose
-from ezdxf.math import Vec3, global_bspline_interpolation, close_vectors, cad_fit_point_interpolation
+from ezdxf.math import (
+    Vec3,
+    BSpline,
+    global_bspline_interpolation,
+    close_vectors,
+    cad_fit_point_interpolation,
+    fit_points_to_cad_cv,
+    fit_points_to_cubic_bezier,
+)
 from ezdxf.math.parametrize import (
     uniform_t_vector,
     distance_t_vector,
@@ -21,6 +31,9 @@ from ezdxf.math.bspline import (
     natural_knots_unconstrained,
     double_knots,
     create_t_vector,
+    unconstrained_global_bspline_interpolation,
+    global_bspline_interpolation_end_tangents,
+    global_bspline_interpolation_first_derivatives,
 )
 
 POINTS1 = Vec3.list([(1, 1), (2, 4), (4, 1), (7, 6)])
@@ -162,6 +175,104 @@ def test_constrained_averaged_knots(p, fit_points_2):
 
 
 @pytest.mark.parametrize("p", (2, 3, 4, 5))
+def test_constrained_averaged_knots_values(p, fit_points_2):
+    t_vector = list(distance_t_vector(fit_points_2))
+    n = len(fit_points_2) + 1
+    order = p + 1
+    knots = averaged_knots_constrained(n, p, t_vector)
+    assert len(knots) == required_knot_values(n + 1, order)
+    assert knots[:order] == [0.0] * order
+    assert knots[-order:] == [1.0] * order
+    interior = knots[order:-order]
+    assert len(interior) == n - p
+    assert all(0.0 < value < 1.0 for value in interior)
+    expected = [sum(t_vector[j : j + p]) / p for j in range(n - p)]
+    assert interior == pytest.approx(expected)
+
+
+CONSTRAINED_POINTS = Vec3.list([(0, 0), (1, 2), (2, 1), (3, 3), (4, 0), (5, 2), (6, 1)])
+CONSTRAINED_START_TANGENT = Vec3(2, 1)
+CONSTRAINED_END_TANGENT = Vec3(1, -2)
+
+
+@pytest.mark.parametrize("p", (2, 3, 4, 5))
+def test_averaged_constrained_interpolation_reproduces_points_and_tangents(p):
+    points = CONSTRAINED_POINTS
+    t_vector = list(distance_t_vector(points))
+    control_points, knots = global_bspline_interpolation_end_tangents(
+        points,
+        CONSTRAINED_START_TANGENT,
+        CONSTRAINED_END_TANGENT,
+        p,
+        t_vector,
+        "average",
+    )
+    expected_knots = knots_from_parametrization(
+        len(points) + 1, p, t_vector, method="average", constrained=True
+    )
+    assert knots == expected_knots
+    spline = BSpline(control_points, order=p + 1, knots=knots)
+    assert spline.is_clamped
+    for t, point in zip(t_vector, points):
+        assert spline.point(t).isclose(point, abs_tol=1e-9)
+    assert spline.derivative(0.0, n=1)[1].isclose(
+        CONSTRAINED_START_TANGENT, abs_tol=1e-8
+    )
+    assert spline.derivative(spline.max_t, n=1)[1].isclose(
+        CONSTRAINED_END_TANGENT, abs_tol=1e-8
+    )
+
+
+@pytest.mark.parametrize("p", (4, 5))
+@pytest.mark.parametrize("method", ("average", "natural"))
+def test_end_tangent_interpolation_honors_knot_generation_method(p, method):
+    points = CONSTRAINED_POINTS
+    t_vector = list(distance_t_vector(points))
+    control_points, knots = global_bspline_interpolation_end_tangents(
+        points,
+        CONSTRAINED_START_TANGENT,
+        CONSTRAINED_END_TANGENT,
+        p,
+        t_vector,
+        method,
+    )
+    expected_knots = knots_from_parametrization(
+        len(points) + 1, p, t_vector, method=method, constrained=True
+    )
+    assert knots == expected_knots
+    spline = BSpline(control_points, order=p + 1, knots=knots)
+    for t, point in zip(t_vector, points):
+        assert spline.point(t).isclose(point, abs_tol=1e-9)
+    assert spline.derivative(0.0, n=1)[1].isclose(
+        CONSTRAINED_START_TANGENT, abs_tol=1e-8
+    )
+    assert spline.derivative(spline.max_t, n=1)[1].isclose(
+        CONSTRAINED_END_TANGENT, abs_tol=1e-8
+    )
+
+
+@pytest.mark.parametrize("p", (2, 3, 4, 5))
+def test_global_constrained_interpolation_reproduces_points_and_tangents(p):
+    points = CONSTRAINED_POINTS
+    t_vector = list(distance_t_vector(points))
+    spline = global_bspline_interpolation(
+        points,
+        degree=p,
+        tangents=(CONSTRAINED_START_TANGENT, CONSTRAINED_END_TANGENT),
+        method="chord",
+    )
+    assert spline.is_clamped
+    for t, point in zip(t_vector, points):
+        assert spline.point(t).isclose(point, abs_tol=1e-9)
+    assert spline.derivative(0.0, n=1)[1].isclose(
+        CONSTRAINED_START_TANGENT, abs_tol=1e-8
+    )
+    assert spline.derivative(spline.max_t, n=1)[1].isclose(
+        CONSTRAINED_END_TANGENT, abs_tol=1e-8
+    )
+
+
+@pytest.mark.parametrize("p", (2, 3, 4, 5))
 def test_unconstrained_natural_knots(p, fit_points_2):
     t_vector = list(distance_t_vector(fit_points_2))
     n = len(fit_points_2) - 1
@@ -209,11 +320,38 @@ def test_create_t_vectors_for_identical_points(method):
     assert len(list(create_t_vector(Vec3.list([(0, 0), (0, 0)]), method))) == 0
 
 
+@pytest.mark.parametrize("offset", [1e12, 1e15])
+def test_global_bspline_interpolation_far_from_origin(offset):
+    base_points = [Vec3(0, 0), Vec3(3, 1), Vec3(5, 3), Vec3(0, 8)]
+    shift = Vec3(offset, -offset, 0)
+    points = [point + shift for point in base_points]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        spline = global_bspline_interpolation(points, degree=3)
+        base_spline = global_bspline_interpolation(base_points, degree=3)
+    tolerance = 64.0 * math.ulp(offset)
+    assert spline.control_points[0] == points[0]
+    assert spline.control_points[-1] == points[-1]
+    for actual, expected in zip(spline.control_points, base_spline.control_points):
+        assert actual.isclose(expected + shift, rel_tol=0.0, abs_tol=tolerance)
+
+
+def test_interpolation_rejects_duplicate_consecutive_fit_points():
+    points = [(0, 0), (1, 1), (1, 1), (2, 0)]
+    for func in (
+        global_bspline_interpolation,
+        cad_fit_point_interpolation,
+        fit_points_to_cad_cv,
+    ):
+        with pytest.raises(ValueError, match="distinct"):
+            func(points)
+    with pytest.raises(ValueError, match="distinct"):
+        global_bspline_interpolation(points, tangents=[(1, 0)] * 4)
+
+
 def test_bspline_interpolation_first_derivatives(fit_points):
     tangents = estimate_tangents(fit_points)
-    spline = global_bspline_interpolation(
-        fit_points, degree=3, tangents=tangents
-    )
+    spline = global_bspline_interpolation(fit_points, degree=3, tangents=tangents)
     assert len(spline.control_points) == 2 * len(fit_points)
 
 
@@ -273,9 +411,7 @@ expected = [
 
 def test_check_values():
     test_points = [(0.0, 0.0), (1.0, 2.0), (3.0, 1.0), (5.0, 3.0)]
-    spline = global_bspline_interpolation(
-        test_points, degree=3, method="distance"
-    )
+    spline = global_bspline_interpolation(test_points, degree=3, method="distance")
     result = list(spline.approximate(49))
     assert len(result) == 50
     for p1, p2 in zip(result, expected):
@@ -310,3 +446,174 @@ def test_cad_fit_point_interpolation_for_5_points():
     assert control_points[6].isclose(points[-1])
 
 
+def test_knot_helpers_validate_parametrization():
+    normalized = [0.0, 0.25, 0.5, 0.75, 1.0]
+    with pytest.raises(ValueError):
+        averaged_knots_unconstrained(4, 3, [0.0, math.nan, 0.5, 0.75, 1.0])
+    with pytest.raises(ValueError):
+        averaged_knots_unconstrained(4, 3, [0.1, 0.25, 0.5, 0.75, 1.0])
+    with pytest.raises(ValueError):
+        averaged_knots_unconstrained(4, 3, [0.0, 0.75, 0.5, 0.25, 1.0])
+    with pytest.raises(ValueError):
+        averaged_knots_unconstrained(4, 3, normalized[:-1])
+    with pytest.raises(ValueError):
+        averaged_knots_constrained(6, 3, normalized[:-1])
+    with pytest.raises(ValueError):
+        natural_knots_unconstrained(4, 3, [0.0, 0.25, 0.5, 0.75, math.inf])
+    with pytest.raises(ValueError):
+        natural_knots_constrained(6, 3, normalized[:-1])
+    with pytest.raises(ValueError):
+        double_knots(4, 1, normalized)
+    with pytest.raises(ValueError):
+        double_knots(4, 3, normalized[:-1])
+    with pytest.raises(TypeError):
+        averaged_knots_unconstrained(4.0, 3, normalized)
+    with pytest.raises(TypeError):
+        natural_knots_constrained(6, 3.0, normalized)
+
+
+def test_knots_from_parametrization_validation():
+    t_value = [0.0, 0.25, 0.5, 0.75, 1.0]
+    with pytest.raises(TypeError):
+        knots_from_parametrization(4.0, 3, t_value)
+    with pytest.raises(TypeError):
+        knots_from_parametrization(4, 3.0, t_value)
+    with pytest.raises(ValueError):
+        knots_from_parametrization(4, 3, [0.0, math.nan, 0.5, 0.75, 1.0])
+    with pytest.raises(ValueError):
+        knots_from_parametrization(4, 3, [0.0, 0.75, 0.5, 0.25, 1.0])
+    with pytest.raises(ValueError):
+        knots_from_parametrization(4, 3, t_value[:-1])
+    with pytest.raises(ValueError):
+        knots_from_parametrization(4, 3, t_value, method="unknown")
+    with pytest.raises(ValueError):
+        knots_from_parametrization(3, 3, [0.0, 0.5, 0.75, 1.0], constrained=True)
+    with pytest.raises(ValueError, match="strictly increasing"):
+        knots_from_parametrization(4, 3, [0.0, 0.5, 0.5, 0.75, 1.0])
+
+
+@pytest.mark.parametrize(
+    "fit_points",
+    [
+        [(0, 0), (1, math.nan), (2, 0), (3, 1)],
+        [(0, 0), (1, math.inf), (2, 0), (3, 1)],
+        [(1, 1), (1, 1), (1, 1), (1, 1)],
+    ],
+)
+def test_global_bspline_interpolation_rejects_invalid_fit_points(fit_points):
+    with pytest.raises(ValueError):
+        global_bspline_interpolation(fit_points)
+
+
+@pytest.mark.parametrize("degree", [0, 12, -1])
+def test_global_bspline_interpolation_rejects_invalid_degree(degree):
+    with pytest.raises(ValueError):
+        global_bspline_interpolation(POINTS1, degree=degree)
+
+
+@pytest.mark.parametrize("degree", [2.0, 2.5, "3", None])
+def test_global_bspline_interpolation_rejects_non_integer_degree(degree):
+    with pytest.raises(TypeError):
+        global_bspline_interpolation(POINTS1, degree=degree)
+
+
+def test_global_bspline_interpolation_rejects_invalid_tangents():
+    with pytest.raises(ValueError):
+        global_bspline_interpolation(POINTS1, tangents=[])
+    with pytest.raises(ValueError):
+        global_bspline_interpolation(POINTS1, tangents=[(1, 0)])
+    with pytest.raises(ValueError):
+        global_bspline_interpolation(POINTS1, tangents=[(1, 0), (math.nan, 1)])
+    with pytest.raises(ValueError):
+        global_bspline_interpolation(POINTS1, method="unknown")
+
+
+def test_global_bspline_interpolation_accepts_ndarray_tangents():
+    tangents = np.array([(1.0, 0.0), (1.0, 0.0)])
+    spline = global_bspline_interpolation(POINTS1, tangents=tangents)
+    assert spline.count == len(POINTS1) + 2
+
+
+def test_fit_points_to_cad_cv_validation():
+    with pytest.raises(ValueError):
+        fit_points_to_cad_cv([(0, 0), (1, math.nan), (2, 0)])
+    with pytest.raises(ValueError):
+        fit_points_to_cad_cv([(1, 1), (1, 1), (1, 1)])
+    with pytest.raises(ValueError):
+        fit_points_to_cad_cv(POINTS1, tangents=[(1, 0)])
+    with pytest.raises(ValueError):
+        fit_points_to_cad_cv(POINTS1, tangents=[(1, 0), (0, 0)])
+    with pytest.raises(ValueError):
+        fit_points_to_cad_cv(POINTS1, tangents=[(1, 0), (math.nan, 0)])
+    tangents = np.array([(1.0, 0.0), (1.0, 0.0)])
+    spline = fit_points_to_cad_cv(POINTS1, tangents=tangents)
+    assert spline.count == len(POINTS1) + 2
+
+
+def test_fit_points_to_cubic_bezier_validation():
+    with pytest.raises(ValueError):
+        fit_points_to_cubic_bezier([(0, 0)])
+    with pytest.raises(ValueError):
+        fit_points_to_cubic_bezier([(0, 0), (1, math.nan), (2, 0)])
+    with pytest.raises(ValueError):
+        fit_points_to_cubic_bezier([(1, 1), (1, 1), (1, 1)])
+
+
+def test_cad_fit_point_interpolation_validation():
+    with pytest.raises(ValueError):
+        cad_fit_point_interpolation([(0, 0)])
+    with pytest.raises(ValueError):
+        cad_fit_point_interpolation([(0, 0), (1, math.nan)])
+    with pytest.raises(ValueError):
+        cad_fit_point_interpolation([(1, 1), (1, 1)])
+
+
+def test_low_level_interpolation_functions_copy_input_lists():
+    points = Vec3.list(POINTS1)
+    original = list(points)
+    cad_fit_point_interpolation(points)
+    assert points == original
+    global_bspline_interpolation_end_tangents(
+        points,
+        Vec3(1, 0),
+        Vec3(1, 0),
+        3,
+        list(distance_t_vector(points)),
+    )
+    assert points == original
+    derivatives = Vec3.list([(1, 0), (1, 0), (1, 0), (1, 0)])
+    original_derivatives = list(derivatives)
+    global_bspline_interpolation_first_derivatives(
+        points, derivatives, 3, list(distance_t_vector(points))
+    )
+    assert points == original
+    assert derivatives == original_derivatives
+
+
+def test_low_level_interpolation_validation():
+    t_value = list(distance_t_vector(POINTS1))
+    with pytest.raises(ValueError):
+        unconstrained_global_bspline_interpolation(POINTS1, 3, [0, math.nan, 0.5, 1])
+    with pytest.raises(ValueError):
+        unconstrained_global_bspline_interpolation(POINTS1, 3, [0, 0.5, 1])
+    with pytest.raises(ValueError):
+        unconstrained_global_bspline_interpolation([(1, 1)] * 4, 3, t_value)
+    with pytest.raises(ValueError):
+        global_bspline_interpolation_end_tangents(
+            POINTS1, Vec3(1, math.nan), Vec3(1, 0), 3, t_value
+        )
+    with pytest.raises(ValueError):
+        global_bspline_interpolation_end_tangents(
+            POINTS1, Vec3(1, 0), Vec3(1, 0), 3, t_value[:-1]
+        )
+    with pytest.raises(ValueError):
+        global_bspline_interpolation_first_derivatives(
+            POINTS1, [Vec3(1, 0), Vec3(1, 0)], 3, t_value
+        )
+    with pytest.raises(ValueError):
+        global_bspline_interpolation_first_derivatives(
+            POINTS1,
+            [Vec3(1, math.nan), Vec3(1, 0), Vec3(1, 0), Vec3(1, 0)],
+            3,
+            t_value,
+        )

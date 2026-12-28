@@ -17,17 +17,17 @@ def test_empty_page():
 
 
 class TestPlotterBackend:
-    @pytest.fixture(scope="class")
+    @pytest.fixture
     def properties(self):
         return BackendProperties(color="#ff0000", lineweight=0.25)
 
-    @pytest.fixture(scope="class")
+    @pytest.fixture
     def result1(self, properties):
         backend = hpgl2.PlotterBackend()
         backend.draw_line(Vec2(0, 0), Vec2(100, 100), properties)
         return backend.compatible(layout.Page(0, 0))
 
-    def test_enter_hpgl2_mode_prefix(self,result1):
+    def test_enter_hpgl2_mode_prefix(self, result1):
         assert result1.startswith(b"%0B;")
 
     def test_init_commands_exist(self, result1):
@@ -56,6 +56,5 @@ class TestPlotterBackend:
         assert b"PU;PA0,0;PD;BR1000,0,3000,4000,4000,4000;PU;" in result
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     pytest.main([__file__])
-

@@ -1,11 +1,17 @@
 # Copyright (c) 2020-2024, Manfred Moitzi
 # License: MIT License
 
+import math
+import sys
+
 import pytest
 import ezdxf
+from ezdxf.enums import TextEntityAlignment
+from ezdxf.lldxf import const
 from ezdxf.math import Vec2
 from ezdxf.addons.drawing import RenderContext, Frontend
-from ezdxf.addons.drawing.frontend import UniversalFrontend
+from ezdxf.addons.drawing.config import Configuration
+from ezdxf.addons.drawing.frontend import UniversalFrontend, max_hatch_intersections
 from ezdxf.addons.drawing.properties import BackendProperties, Properties
 
 from ezdxf.addons.drawing.backend import Backend, BkPath2d
@@ -13,6 +19,7 @@ from ezdxf.addons.drawing.debug_backend import BasicBackend, PathBackend
 from ezdxf.addons.drawing.pipeline import RenderPipeline2d
 from ezdxf.entities import DXFGraphic
 from ezdxf.layouts import Modelspace
+from ezdxf.render import hatching
 from ezdxf.render.forms import cube
 from ezdxf import xclip
 
@@ -203,6 +210,44 @@ def test_banded_polyline_2d(msp, basic):
     assert result[0][0] == "filled_polygon"
 
 
+def draw_arrow(frontend, arrow):
+    frontend.draw_entity(arrow, Properties())
+    return get_result(frontend)
+
+
+ARROW = [(0, 0, 0, 0), (10, 0, 1, 0), (13, 0, 0, 0)]
+
+
+def test_segments_without_width_are_lines(msp, path_backend):
+    """The shaft of an arrow was not visible, #1352."""
+    arrow = msp.add_lwpolyline(ARROW)
+    shaft, head = draw_arrow(path_backend, arrow)
+    assert shaft[0] == "path"
+    assert shaft[1].start.isclose((0, 0))
+    assert shaft[1].end.isclose((10, 0))
+    assert head[0] == "filled_polygon"
+
+
+def test_2d_polyline_segments_without_width_are_lines_in_wcs(msp, path_backend):
+    arrow = msp.add_polyline2d(
+        ARROW, format="xyse", dxfattribs={"extrusion": (0, 0, -1)}
+    )
+    shaft, head = draw_arrow(path_backend, arrow)
+    assert shaft[0] == "path"
+    assert shaft[1].start.isclose((0, 0))
+    assert shaft[1].end.isclose((-10, 0))
+    assert head[0] == "filled_polygon"
+
+
+def test_segments_without_width_keep_the_elevation(msp, path_backend):
+    # the elevation is the x-coordinate in WCS
+    arrow = msp.add_lwpolyline(
+        ARROW, dxfattribs={"extrusion": (1, 0, 0), "elevation": 7}
+    )
+    shaft, _ = draw_arrow(path_backend, arrow)
+    assert shaft[1].start.isclose((7, 0, 0))
+
+
 def test_polyline_3d_basic(msp, basic):
     msp.add_polyline3d([(0, 0, 0), (1, 0, 1), (2, 0, 5)])
     basic.draw_entities(msp)
@@ -356,6 +401,165 @@ def test_hatch(msp, path_backend):
     assert result[0][0] == "filled_path"
 
 
+def test_dense_hatch_pattern_solid_fallback_in_wcs(msp, path_backend):
+    # extrusion (0, 0, -1): OCS x-axis is the inverted WCS x-axis
+    hatch = msp.add_hatch(dxfattribs={"extrusion": (0, 0, -1)})
+    hatch.paths.add_polyline_path([(-100, 0), (-90, 0), (-90, 10), (-100, 10)])
+    # pattern lines are too narrow and raise a DenseHatchingLinesError
+    hatch.set_pattern_fill("ANSI31", scale=1e-5)
+    path_backend.draw_entities(msp)
+    result = get_result(path_backend)
+    assert result[0][0] == "filled_path"
+    x_coords = [v.x for path in result[0][1] for v in path.control_vertices()]
+    # solid fallback filling has to be rendered in WCS: x = 90 .. 100
+    assert min(x_coords) == pytest.approx(90)
+    assert max(x_coords) == pytest.approx(100)
+
+
+def add_dashed_hatch(msp, heights=(0.25,)):
+    hatch = msp.add_hatch()
+    hatch.paths.add_polyline_path([(0, 0), (6, 0), (6, 1), (0, 1)])
+    # Each baseline produces three dashes inside the rectangle.
+    hatch.set_pattern_fill(
+        "DASHED", definition=[(0, (0.5, y), (0, 1), [1, -1]) for y in heights]
+    )
+
+
+def draw_hatches(msp, ctx, limit):
+    backend = PathBackend()
+    config = Configuration(max_hatch_segments=limit)
+    Frontend(ctx, backend, config=config).draw_entities(msp)
+    return [e[0] for e in backend.collector]
+
+
+@pytest.mark.parametrize("limit", [4, 3, None], ids=["below", "exact", "disabled"])
+def test_hatch_segment_limit_preserves_pattern(msp, ctx, limit):
+    add_dashed_hatch(msp)
+    assert draw_hatches(msp, ctx, limit) == ["line"] * 3
+
+
+@pytest.mark.parametrize(
+    "heights, limit",
+    [((0.25,), 2), ((0.25, 0.75), 3)],
+    ids=["single", "across_baselines"],
+)
+def test_hatch_segment_limit_falls_back_to_solid(msp, ctx, heights, limit):
+    add_dashed_hatch(msp, heights)
+    assert draw_hatches(msp, ctx, limit) == ["filled_path"]
+
+
+def test_hatch_segment_limit_applies_per_entity(msp, ctx):
+    add_dashed_hatch(msp)
+    add_dashed_hatch(msp)
+    assert draw_hatches(msp, ctx, limit=3) == ["line"] * 6
+
+
+def test_hatch_segment_limit_stops_intersection_collection(msp, ctx, monkeypatch):
+    limit = 3
+    max_intersections = max_hatch_intersections(limit)
+    hatch = msp.add_hatch()
+    hatch.paths.add_polyline_path([(0, 0), (1, 0), (1, 100), (0, 100)])
+    hatch.set_pattern_fill("LINES", definition=[(0, (0, 0.5), (0, 1), [])])
+    intersect = hatching.intersect_path
+
+    def guarded_intersections(baseline, path):
+        for index, item in enumerate(intersect(baseline, path)):
+            assert index <= max_intersections, "collected too many intersections"
+            yield item
+
+    monkeypatch.setattr(hatching, "intersect_path", guarded_intersections)
+    assert draw_hatches(msp, ctx, limit=limit) == ["filled_path"]
+
+
+def test_hatch_intersection_limit_counts_baselines_without_dashes(msp, ctx):
+    hatch = msp.add_hatch()
+    hatch.paths.add_polyline_path([(0, 0), (6, 0), (6, 1), (0, 1)])
+    hatch.set_pattern_fill(
+        "GAP",
+        definition=[
+            (0, (-1, 0.25), (0, 1), [-10, 1]),
+            (0, (0, 0.75), (0, 1), []),
+        ],
+    )
+    assert draw_hatches(msp, ctx, limit=2) == ["line"]
+    assert draw_hatches(msp, ctx, limit=1) == ["filled_path"]
+
+
+@pytest.mark.parametrize("limit", [None, 1, 100_000])
+def test_valid_max_hatch_segments_configuration(limit):
+    config = Configuration(max_hatch_segments=limit)
+    assert config.max_hatch_segments == limit
+
+
+@pytest.mark.parametrize(
+    "limit",
+    [0, -1, -100, False, True, 0.5, 1.5, float("nan"), float("inf")],
+)
+def test_invalid_max_hatch_segments_configuration(limit):
+    with pytest.raises(ValueError, match="max_hatch_segments"):
+        Configuration(max_hatch_segments=limit)
+    with pytest.raises(ValueError, match="max_hatch_segments"):
+        Configuration().with_changes(max_hatch_segments=limit)
+
+
+def test_max_hatch_intersections():
+    assert max_hatch_intersections(None) == sys.maxsize
+    assert max_hatch_intersections(3) == 6
+
+
+@pytest.mark.parametrize("limit", [None, 3])
+def test_frontend_maps_max_hatch_segments_to_max_intersections(
+    msp, ctx, monkeypatch, limit
+):
+    add_dashed_hatch(msp)
+    orig_hatch_pattern_lines = hatching.hatch_pattern_lines
+    seen: list[int] = []
+
+    def recording_hatch_pattern_lines(
+        baselines, paths, terminate=None, *, max_intersections=sys.maxsize
+    ):
+        seen.append(max_intersections)
+        return orig_hatch_pattern_lines(
+            baselines, paths, terminate, max_intersections=max_intersections
+        )
+
+    monkeypatch.setattr(hatching, "hatch_pattern_lines", recording_hatch_pattern_lines)
+    assert draw_hatches(msp, ctx, limit=limit) == ["line"] * 3
+    assert seen == [max_hatch_intersections(limit)]
+
+
+@pytest.mark.parametrize(
+    "extrusion, x_min, x_max",
+    [((0, 0, 1), 10, 16), ((0, 0, -1), -16, -10)],
+    ids=["wcs", "inverted_ocs"],
+)
+def test_mpolygon_dense_hatch_falls_back_to_solid_loops(
+    msp, ctx, extrusion, x_min, x_max
+):
+    polygon = msp.add_mpolygon(
+        dxfattribs={"offset_vector": (10, 20), "extrusion": extrusion}
+    )
+    polygon.paths.add_polyline_path([(0, 0), (6, 0), (6, 1), (0, 1)], flags=1)
+    polygon.set_pattern_fill("DASHED", definition=[(0, (0.5, 0.25), (0, 1), [1, -1])])
+
+    assert draw_hatches(msp, ctx, limit=3) == ["line", "line", "line", "path"]
+
+    backend = PathBackend()
+    Frontend(ctx, backend, config=Configuration(max_hatch_segments=2)).draw_entities(
+        msp
+    )
+    result = backend.collector
+    assert [e[0] for e in result] == ["filled_path", "path"]
+    (filled_loop,) = result[0][1]
+    outline = result[1][1]
+    vertices = list(filled_loop.control_vertices())
+    assert vertices == list(outline.control_vertices())
+    assert min(v.x for v in vertices) == pytest.approx(x_min)
+    assert max(v.x for v in vertices) == pytest.approx(x_max)
+    assert min(v.y for v in vertices) == pytest.approx(20)
+    assert max(v.y for v in vertices) == pytest.approx(21)
+
+
 def test_basic_spline(msp, basic):
     msp.add_spline(fit_points=[(0, 0), (3, 2), (4, 5), (6, 4), (12, 0)])
     basic.draw_entities(msp)
@@ -363,6 +567,20 @@ def test_basic_spline(msp, basic):
     assert len(result) > 1
     entities = {e[0] for e in result}
     assert entities == {"line"}
+
+
+def test_helix_is_drawn_as_curve(msp, ctx):
+    msp.add_helix(radius=2, pitch=1, turns=3)
+    backend = PathBackend()
+    Frontend(ctx, backend).draw_entities(msp)
+
+    assert [e[0] for e in backend.collector] == ["path"]
+    path = backend.collector[0][1]
+    vertices = list(path.flattening(0.01))
+    assert min(v.x for v in vertices) == pytest.approx(-2, abs=0.01)
+    assert max(v.x for v in vertices) == pytest.approx(2, abs=0.01)
+    assert min(v.y for v in vertices) == pytest.approx(-2, abs=0.01)
+    assert max(v.y for v in vertices) == pytest.approx(2, abs=0.01)
 
 
 def test_mesh(msp, basic):
@@ -475,6 +693,7 @@ def test_property_override_method(msp: Modelspace, ctx: RenderContext, override)
 # INSERT clipping stack balance tests
 # =============================================================================
 
+
 def _make_block_with_line(doc, name: str, line_end: tuple) -> str:
     """Create a named block containing a single line."""
     blk = doc.blocks.new(name)
@@ -565,9 +784,86 @@ def test_insert_nested_clipping_stacks_balanced(doc, ctx):
 
     assert frontend.pipeline.push_count == 2
     assert frontend.pipeline.pop_count == 2
-    assert frontend.stack_depth == 0, (
-        f"stack leak: depth={frontend.stack_depth}"
+    assert frontend.stack_depth == 0, f"stack leak: depth={frontend.stack_depth}"
+
+
+class TestObliqueAngleOfTextEntities:
+    @staticmethod
+    def bbox(add_text):
+        from ezdxf.addons.drawing import recorder
+
+        doc = ezdxf.new()
+        # Use a TrueType font because the glyph paths of SHX fonts include a
+        # trailing move-to vertex at the advance width. This vertex is at the
+        # baseline and corrupts the bounding box assertions for slanted text.
+        doc.styles.add("DEJAVU", font="DejaVuSans.ttf")
+        msp = doc.modelspace()
+        add_text(doc, msp)
+        backend = recorder.Recorder()
+        Frontend(RenderContext(doc), backend).draw_layout(msp)
+        return backend.player().bbox()
+
+    def text_bbox(self, oblique: float, align=TextEntityAlignment.LEFT, **attribs):
+        def add_text(doc, msp):
+            text = msp.add_text(
+                "HHH",
+                height=2.0,
+                dxfattribs={"style": "DEJAVU", "oblique": oblique, **attribs},
+            )
+            text.set_placement((0, 0), (12, 0), align=align)
+
+        return self.bbox(add_text)
+
+    @pytest.mark.parametrize("oblique", [45.0, 30.0])
+    def test_top_moves_to_the_right(self, oblique):
+        upright, slanted = self.text_bbox(0.0), self.text_bbox(oblique)
+        shift = 2.0 * math.tan(math.radians(oblique))  # cap height is 2.0
+        assert slanted.extmax.x - upright.extmax.x == pytest.approx(shift, abs=0.05)
+        assert slanted.extmin.x == pytest.approx(upright.extmin.x, abs=0.05)
+
+    def test_negative_angle_moves_the_top_to_the_left(self):
+        upright, slanted = self.text_bbox(0.0), self.text_bbox(-30.0)
+        shift = 2.0 * math.tan(math.radians(30.0))
+        assert upright.extmin.x - slanted.extmin.x == pytest.approx(shift, abs=0.05)
+        assert slanted.extmax.x == pytest.approx(upright.extmax.x, abs=0.05)
+
+    @pytest.mark.parametrize(
+        "align", [TextEntityAlignment.FIT, TextEntityAlignment.ALIGNED]
     )
+    def test_stretched_text_keeps_the_angle(self, align):
+        upright, slanted = self.text_bbox(0.0, align), self.text_bbox(30.0, align)
+        assert upright.size.x > self.text_bbox(0.0).size.x  # text is stretched
+        shift = upright.size.y * math.tan(math.radians(30.0))
+        assert slanted.extmax.x - upright.extmax.x == pytest.approx(shift, abs=0.05)
+        assert slanted.extmin.x == pytest.approx(upright.extmin.x, abs=0.05)
+
+    def test_mirror_x_moves_the_top_to_the_left(self):
+        flag = {"text_generation_flag": const.MIRROR_X}
+        upright, slanted = self.text_bbox(0.0, **flag), self.text_bbox(30.0, **flag)
+        shift = 2.0 * math.tan(math.radians(30.0))
+        assert upright.extmin.x - slanted.extmin.x == pytest.approx(shift, abs=0.05)
+        assert slanted.extmax.x == pytest.approx(upright.extmax.x, abs=0.05)
+
+    def test_attrib_in_insert(self):
+        def attrib_bbox(oblique: float):
+            def add_text(doc, msp):
+                doc.blocks.new("TEST")
+                msp.add_blockref("TEST", (0, 0)).add_attrib(
+                    "TAG",
+                    "HHH",
+                    (0, 0),
+                    dxfattribs={
+                        "height": 2.0,
+                        "style": "DEJAVU",
+                        "oblique": oblique,
+                    },
+                )
+
+            return self.bbox(add_text)
+
+        upright, slanted = attrib_bbox(0.0), attrib_bbox(30.0)
+        shift = 2.0 * math.tan(math.radians(30.0))
+        assert slanted.extmax.x - upright.extmax.x == pytest.approx(shift, abs=0.05)
 
 
 if __name__ == "__main__":

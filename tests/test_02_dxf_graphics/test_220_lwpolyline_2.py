@@ -76,6 +76,7 @@ def test_get_point_error():
     with pytest.raises(IndexError):
         line[3]
 
+
 def test_insert_point():
     points = [(1, 1), (2, 2), (3, 3), (4, 4), (5, 5)]
     line = lwpolyline(points)
@@ -118,6 +119,75 @@ def test_append_points():
     assert (4, 4, 0, 0, 0) == tuple(line[-2])
 
 
+@pytest.mark.parametrize("container", [list, iter])
+def test_append_points_with_mixed_format_and_short_rows(container):
+    line = LWPolyline.new()
+    points = [((1, 2, 9), 3, -1), ((4, 5),), ((7, 8), 9)]
+    line.append_points(container(points), format="V,X,B")
+    line.append_points(container([(2, 1), (4, 3)]), format="yx")
+    assert line.get_points("xyb") == [
+        (3, 2, -1),
+        (4, 5, 0),
+        (9, 8, 0),
+        (1, 2, 0),
+        (3, 4, 0),
+    ]
+
+
+def test_append_points_extends_once_per_list(monkeypatch):
+    line = lwpolyline([(1, 2)])
+    extend = LWPolylinePoints.extend
+    calls = []
+
+    def track_extend(self, points):
+        calls.append(len(points))
+        extend(self, points)
+
+    monkeypatch.setattr(LWPolylinePoints, "extend", track_extend)
+    line.append_points([], format="xy")
+    line.append_points([((3, 4), 0.5), ((5, 6), -1)], format="vb")
+    assert calls == [2]
+    assert line.get_points("xyb") == [(1, 2, 0), (3, 4, 0.5), (5, 6, -1)]
+
+
+def test_append_points_to_empty_polyline_keeps_vertices_writable():
+    line = LWPolyline.new()
+    line.append_points([(1, 2), (3, 4)])
+    line.lwpoints[0] = (5, 6, 0, 0, 0)
+    assert list(line.vertices()) == [(5, 6), (3, 4)]
+
+
+def test_append_points_list_subclass_can_read_previous_point():
+    line = lwpolyline([(1, 2)])
+
+    class Offsets(list):
+        def __iter__(self):
+            for dx, dy in super().__iter__():
+                x, y = line[-1][:2]
+                yield x + dx, y + dy
+
+    line.append_points(Offsets([(2, 2), (1, -2)]))
+    assert list(line.vertices()) == [(1, 2), (3, 4), (4, 2)]
+
+
+def test_append_points_keeps_valid_points_before_error():
+    line = lwpolyline([(1, 2)])
+    with pytest.raises(TypeError):
+        line.append_points([(3, 4), ("invalid", 5)])
+    assert list(line.vertices()) == [(1, 2), (3, 4)]
+
+
+def test_append_points_generator_can_read_previous_point():
+    line = lwpolyline([(1, 2)])
+
+    def points():
+        yield 3, 4
+        yield line[-1][0] + 1, len(line)
+
+    line.append_points(points())
+    assert list(line.vertices()) == [(1, 2), (3, 4), (4, 2)]
+
+
 def test_context_manager():
     points = [(1, 1), (2, 2), (3, 3)]
     line = lwpolyline(points)
@@ -133,9 +203,7 @@ def test_clear():
     assert line.closed is True, "Polyline should be closed"
     line.clear()
     assert 0 == len(line), "Polyline count should be 0."
-    assert (
-        len(list(line.get_points())) == 0
-    ), "Polyline should not have any points."
+    assert len(list(line.get_points())) == 0, "Polyline should not have any points."
     assert line.closed is True, "Polyline should be closed"
 
 

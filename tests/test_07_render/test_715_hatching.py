@@ -2,6 +2,7 @@
 #  License: MIT License
 import pytest
 from ezdxf.math import Vec2, Bezier4P
+from ezdxf.entities import Hatch, MPolygon
 from ezdxf.render import hatching, forms
 from ezdxf import path
 
@@ -25,33 +26,23 @@ class TestHatchBaseLine:
 
     def test_dense_hatching_error(self):
         with pytest.raises(hatching.DenseHatchingLinesError):
-            hatching.HatchBaseLine(
-                Vec2(), direction=Vec2(1, 0), offset=Vec2(1, 0)
-            )
+            hatching.HatchBaseLine(Vec2(), direction=Vec2(1, 0), offset=Vec2(1, 0))
         with pytest.raises(hatching.DenseHatchingLinesError):
-            hatching.HatchBaseLine(
-                Vec2(), direction=Vec2(1, 0), offset=Vec2(-1, 0)
-            )
+            hatching.HatchBaseLine(Vec2(), direction=Vec2(1, 0), offset=Vec2(-1, 0))
 
     def test_no_offset_error(self):
         with pytest.raises(hatching.DenseHatchingLinesError):
-            hatching.HatchBaseLine(
-                Vec2(), direction=Vec2(1, 0), offset=Vec2(0, 0)
-            )
+            hatching.HatchBaseLine(Vec2(), direction=Vec2(1, 0), offset=Vec2(0, 0))
 
     def test_very_small_offset_error(self):
         with pytest.raises(hatching.DenseHatchingLinesError):
-            hatching.HatchBaseLine(
-                Vec2(), direction=Vec2(1, 0), offset=Vec2(0, 1e-6)
-            )
+            hatching.HatchBaseLine(Vec2(), direction=Vec2(1, 0), offset=Vec2(0, 1e-6))
 
 
 class TestIntersectHatchLine:
     @pytest.fixture
     def horizontal_baseline(self):
-        return hatching.HatchBaseLine(
-            Vec2(), direction=Vec2(1, 0), offset=Vec2(0, 1)
-        )
+        return hatching.HatchBaseLine(Vec2(), direction=Vec2(1, 0), offset=Vec2(0, 1))
 
     def test_intersect_line_collinear(self, horizontal_baseline):
         a = Vec2(3, 0)
@@ -146,9 +137,7 @@ def test_hatch_polygons(d: str, count):
     exploration/hatching.py,
 
     """
-    baseline = hatching.HatchBaseLine(
-        Vec2(), direction=Vec2(1, 0), offset=Vec2(0, 1)
-    )
+    baseline = hatching.HatchBaseLine(Vec2(), direction=Vec2(1, 0), offset=Vec2(0, 1))
     lines = list(hatching.hatch_polygons(baseline, [list(forms.turtle(d))]))
     assert len(lines) == count
 
@@ -159,9 +148,7 @@ def test_hatch_paths(d: str, count):
     exploration/hatching.py,
 
     """
-    baseline = hatching.HatchBaseLine(
-        Vec2(), direction=Vec2(1, 0), offset=Vec2(0, 1)
-    )
+    baseline = hatching.HatchBaseLine(Vec2(), direction=Vec2(1, 0), offset=Vec2(0, 1))
     lines = list(
         hatching.hatch_paths(
             baseline, [path.from_vertices(forms.turtle(d), close=True)]
@@ -179,17 +166,123 @@ def test_hatch_curved_path():
     p.line_to((10, 0))
     p.curve3_to((10, 10), (14, 5))
     p.line_to((0, 10))
-    baseline = hatching.HatchBaseLine(
-        Vec2(), direction=Vec2(1, 0), offset=Vec2(0, 1)
-    )
+    baseline = hatching.HatchBaseLine(Vec2(), direction=Vec2(1, 0), offset=Vec2(0, 1))
     lines = list(hatching.hatch_paths(baseline, [p]))
     assert len(lines) == 10
 
 
-def test_hatch_path_with_hole():
-    baseline = hatching.HatchBaseLine(
-        Vec2(), direction=Vec2(1, 0), offset=Vec2(0, 1)
+def test_hatch_paths_limits_intersections_across_paths():
+    baseline = hatching.HatchBaseLine(Vec2(0, 0.5), Vec2(1, 0), Vec2(0, 1))
+    paths = [path.from_vertices(forms.square(2), close=True)]
+    assert len(list(hatching.hatch_paths(baseline, paths, max_intersections=4))) == 2
+    with pytest.raises(hatching.DenseHatchingLinesError):
+        list(hatching.hatch_paths(baseline, paths * 2, max_intersections=4))
+
+
+@pytest.fixture(params=[Hatch, MPolygon])
+def patterned_polygon(request):
+    polygon = request.param.new()
+    polygon.paths.add_polyline_path([(0, 0), (6, 0), (6, 1), (0, 1)])
+    polygon.set_pattern_fill(
+        "DASHED",
+        definition=[
+            (0, (0.5, 0.25), (0, 1), [1, -1]),
+            (0, (0.5, 0.75), (0, 1), [1, -1]),
+        ],
     )
+    return polygon
+
+
+def test_hatch_entity_limits_intersections_across_baselines(patterned_polygon):
+    polygon = patterned_polygon
+    expected = list(hatching.hatch_entity(polygon, True, False))
+    assert len(expected) == 6  # Two intersections produce three dashes per baseline.
+    assert (
+        list(hatching.hatch_entity(polygon, True, False, max_intersections=4))
+        == expected
+    )
+    lines = hatching.hatch_entity(polygon, True, False, max_intersections=3)
+    assert [next(lines) for _ in range(3)] == expected[:3]
+    with pytest.raises(hatching.DenseHatchingLinesError):
+        next(lines)
+
+
+def test_render_pattern_lines_stops_at_first_excess_intersection(
+    patterned_polygon, monkeypatch
+):
+    polygon = patterned_polygon
+    expected = list(polygon.render_pattern_lines())
+    assert list(polygon.render_pattern_lines(max_intersections=4)) == expected
+    intersect = hatching.intersect_path
+    count = 0
+
+    def counted_intersections(baseline, path):
+        nonlocal count
+        for item in intersect(baseline, path):
+            count += 1
+            yield item
+
+    monkeypatch.setattr(hatching, "intersect_path", counted_intersections)
+    assert list(polygon.render_pattern_lines(max_intersections=2)) == expected[:3]
+    assert count == 3
+
+
+def test_hatch_polygons_limits_intersections_across_polygons():
+    baseline = hatching.HatchBaseLine(Vec2(0, 0.5), Vec2(1, 0), Vec2(0, 1))
+    polygons = [Vec2.list(forms.square(2))]
+    assert (
+        len(list(hatching.hatch_polygons(baseline, polygons, max_intersections=4))) == 2
+    )
+    with pytest.raises(hatching.DenseHatchingLinesError):
+        list(hatching.hatch_polygons(baseline, polygons * 2, max_intersections=4))
+
+
+def test_intersect_polygon_streams_distances_without_building_full_list(monkeypatch):
+    baseline = hatching.HatchBaseLine(Vec2(0, 0.5), Vec2(1, 0), Vec2(0, 1))
+    tall_polygon = Vec2.list([(0, 0), (1, 0), (1, 1000), (0, 1000)])
+    monkeypatch.setattr(
+        hatching,
+        "hatch_line_distances",
+        lambda *args: pytest.fail(
+            "intersect_polygon should use lazy distance iterator"
+        ),
+    )
+    iter_distances = hatching._iter_hatch_line_distances
+    yielded_distances = 0
+
+    def counting_distances(point_distances, normal_distance):
+        nonlocal yielded_distances
+        for d in iter_distances(point_distances, normal_distance):
+            yielded_distances += 1
+            yield d
+
+    monkeypatch.setattr(hatching, "_iter_hatch_line_distances", counting_distances)
+    with pytest.raises(hatching.DenseHatchingLinesError):
+        list(hatching.hatch_polygons(baseline, [tall_polygon], max_intersections=4))
+    assert yielded_distances == 5
+
+
+@pytest.mark.parametrize("limit", [0, -1])
+def test_nonpositive_max_intersections_raises_on_first_intersection(limit):
+    baseline = hatching.HatchBaseLine(Vec2(0, 0.5), Vec2(1, 0), Vec2(0, 1))
+    polygon = Vec2.list(forms.square(2))
+    paths = [path.from_vertices(polygon, close=True)]
+    assert list(hatching.hatch_polygons(baseline, [], max_intersections=limit)) == []
+    assert list(hatching.hatch_paths(baseline, [], max_intersections=limit)) == []
+    with pytest.raises(hatching.DenseHatchingLinesError):
+        list(hatching.hatch_polygons(baseline, [polygon], max_intersections=limit))
+    with pytest.raises(hatching.DenseHatchingLinesError):
+        list(hatching.hatch_paths(baseline, paths, max_intersections=limit))
+
+
+def test_hatch_line_distances_returns_list():
+    distances = hatching.hatch_line_distances((-1.5, 2.0), 1.0)
+    assert isinstance(distances, list)
+    assert distances == pytest.approx([-1.0, 0.0, 1.0])
+
+
+def test_hatch_path_with_hole():
+    baseline = hatching.HatchBaseLine(Vec2(), direction=Vec2(1, 0), offset=Vec2(0, 1))
     polygons = [
         list(forms.square(10)),
         list(forms.translate(forms.square(6), (2, 2))),
@@ -226,9 +319,7 @@ def test_vertical_hatching_with_hole():
     ]
     direction = Vec2.from_deg_angle(angle)
     offset = direction.orthogonal() * 0.1
-    baseline = hatching.HatchBaseLine(
-        Vec2(0, 0), direction=direction, offset=offset
-    )
+    baseline = hatching.HatchBaseLine(Vec2(0, 0), direction=direction, offset=offset)
     lines = list(hatching.hatch_polygons(baseline, polygons))
     assert len(lines) == 241
 
@@ -258,9 +349,7 @@ class TestLinePatternRendering:
     def test_render_start_to_offset(self, baseline):
         renderer = baseline.pattern_renderer(0)
         lines = list(
-            renderer.render_offset_to_offset(
-                index=0, s_offset=0.0, e_offset=2.0
-            )
+            renderer.render_offset_to_offset(index=0, s_offset=0.0, e_offset=2.0)
         )
         dash1, dash2 = lines
         assert dash1[0] == (0, 0)
@@ -271,9 +360,7 @@ class TestLinePatternRendering:
     def test_render_offset_to_end(self, baseline):
         renderer = baseline.pattern_renderer(0)
         lines = list(
-            renderer.render_offset_to_offset(
-                index=0, s_offset=0.5, e_offset=4.0
-            )
+            renderer.render_offset_to_offset(index=0, s_offset=0.5, e_offset=4.0)
         )
         dash1, dash2 = lines
         assert dash1[0] == (0.5, 0)
@@ -284,9 +371,7 @@ class TestLinePatternRendering:
     def test_render_offset_to_offset(self, baseline):
         renderer = baseline.pattern_renderer(0)
         lines = list(
-            renderer.render_offset_to_offset(
-                index=0, s_offset=0.5, e_offset=2.0
-            )
+            renderer.render_offset_to_offset(index=0, s_offset=0.5, e_offset=2.0)
         )
         dash1, dash2 = lines
         assert dash1[0] == (0.5, 0)
@@ -349,9 +434,54 @@ def test_explode_earth1_pattern():
         is_closed=1,
         flags=3,
     )
-    # jiggle_origin=True has random behavior, which is not good for a test!
-    lines = list(hatching.hatch_entity(hatch, jiggle_origin=False))
-    assert len(lines) == 139
+    # jiggle_origin=True is deterministic because the jiggle offset is seeded by
+    # the DXF handle; this entity has no handle and uses the fixed fallback seed.
+    lines = list(hatching.hatch_entity(hatch, jiggle_origin=True))
+    assert len(lines) == 142
+
+
+class TestReproducibleHatchRendering:
+    """The jiggle offset is seeded by the DXF handle, which makes hatch
+    renderings reproducible.
+    """
+
+    @staticmethod
+    def make_hatch(handle: str | None = None) -> Hatch:
+        hatch = Hatch.new()
+        if handle is not None:
+            hatch.dxf.handle = handle
+        hatch.set_pattern_definition([[0.0, (0.0, 0.0), (0.0, 1.0), [0.5, -0.5]]])
+        hatch.dxf.solid_fill = 0
+        hatch.paths.add_polyline_path(
+            [(0, 0, 0), (10, 0, 0), (10, 10, 0), (0, 10, 0)], is_closed=1, flags=3
+        )
+        return hatch
+
+    @pytest.mark.parametrize("handle", [None, "2F"])
+    def test_repeated_rendering_is_identical(self, handle):
+        hatch = self.make_hatch(handle)
+        first = list(hatching.hatch_entity(hatch, jiggle_origin=True))
+        second = list(hatching.hatch_entity(hatch, jiggle_origin=True))
+        assert len(first) > 0
+        assert first == second
+
+    def test_handle_controls_the_jiggle_offset(self):
+        lines_a = list(hatching.hatch_entity(self.make_hatch("2F"), jiggle_origin=True))
+        lines_b = list(hatching.hatch_entity(self.make_hatch("30"), jiggle_origin=True))
+        assert lines_a != lines_b
+
+    def test_jiggle_offset_bounds(self):
+        hatch = self.make_hatch("2F")
+        reference = [b.origin for b in hatching.pattern_baselines(hatch)]
+        jiggled = [
+            b.origin for b in hatching.pattern_baselines(hatch, jiggle_origin=True)
+        ]
+        assert len(reference) == len(jiggled)
+        offset = hatch.pattern.lines[0].offset.magnitude
+        # the _jiggle_factor() range is 0.0003 .. 0.0010
+        for origin, shifted_origin in zip(reference, jiggled):
+            shift = (shifted_origin - origin).magnitude
+            assert 0.0004 * offset < shift < 0.0015 * offset
 
 
 if __name__ == "__main__":

@@ -129,6 +129,7 @@ def format_shape_data_string(data: Sequence[int]) -> list[bytes]:
 
 class ShapeFile:
     """Low level representation of a SHX/SHP file."""
+
     def __init__(
         self,
         name: bytes,
@@ -398,6 +399,12 @@ class DataReader:
         self.index += 2
         return self.data[index] + (self.data[index + 1] << 8)
 
+    def u16_big(self) -> int:
+        # big ending
+        index = self.index
+        self.index += 2
+        return (self.data[index] << 8) + self.data[index + 1]
+
 
 # the old 'AutoCAD-86 shapes 1.0' format
 SHX_SHAPES_START_INDEX = 0x17
@@ -514,7 +521,11 @@ def parse_shape_codes(reader: DataReader, unifont=False) -> Sequence[int]:
             codes.append(reader.u8())
         elif code == 7:  # sub shape
             if unifont:
-                codes.append(reader.u16())
+                # The sub shape number of unifont files is big-endian,
+                # see #1468: in the compiled txt.shx and isocp.shx the
+                # shape 0x80 is stored as the byte sequence 07 20 AC 00,
+                # a reference to the existing shape 0x20AC (euro sign).
+                codes.append(reader.u16_big())
             else:
                 codes.append(reader.u8())
         elif code == 8:  # displacement
@@ -641,6 +652,7 @@ VEC_Y = [0, 0.5, 1, 1, 1, 1, 1, 0.5, 0, -0.5, -1, -1, -1, -1, -1, -0.5]
 
 class ShapeRenderer:
     """Low level glyph renderer for SHX/SHP fonts."""
+
     def __init__(
         self,
         p: path.Path,

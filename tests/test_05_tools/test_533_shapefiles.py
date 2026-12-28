@@ -74,7 +74,8 @@ def test_big_font_not_supported():
 
 class TestFontShapeFile:
     @pytest.fixture(scope="class")
-    def txt(self):
+    @classmethod
+    def txt(cls):
         return shapefile.shp_load(TXT)
 
     def test_shape_file_name(self, txt):
@@ -115,7 +116,8 @@ class TestShapeFile:
     """Any shape file without a font definition is a common shape file"""
 
     @pytest.fixture(scope="class")
-    def shp(self):
+    @classmethod
+    def shp(cls):
         return shapefile.shp_load(FILE_1)
 
     def test_is_a_shape_file(self, shp):
@@ -130,7 +132,8 @@ class TestShapeFile:
 
 class TestShapeRenderer:
     @pytest.fixture(scope="class")
-    def shp(self):
+    @classmethod
+    def shp(cls):
         return shapefile.shp_load(FILE_1)
 
     def test_render_only_lines(self, shp):
@@ -378,7 +381,8 @@ TXT = b"""
 
 class TestLoadShxShapeFile:
     @pytest.fixture(scope="class")
-    def shx(self) -> shapefile.ShapeFile:
+    @classmethod
+    def shx(cls) -> shapefile.ShapeFile:
         return shapefile.shx_load(SHX0)
 
     def test_shape_count(self, shx):
@@ -405,7 +409,8 @@ class TestLoadShxFontFile:
     """This is the old 'AutoCAD-86 shapes 1.0' format like the file ISO.shx"""
 
     @pytest.fixture(scope="class")
-    def shx(self) -> shapefile.ShapeFile:
+    @classmethod
+    def shx(cls) -> shapefile.ShapeFile:
         return shapefile.shx_load(SHX1)
 
     def test_shape_count(self, shx):
@@ -429,7 +434,8 @@ class TestLoadUnifontFile:
     """This is the new format called 'AutoCAD-86 unifont 1.0'."""
 
     @pytest.fixture(scope="class")
-    def shx(self) -> shapefile.ShapeFile:
+    @classmethod
+    def shx(cls) -> shapefile.ShapeFile:
         return shapefile.shx_load(SHX2)
 
     def test_shape_count(self, shx):
@@ -452,6 +458,53 @@ class TestLoadUnifontFile:
             2, 8, 10, -2, 0
         )
     # fmt:on
+
+
+class TestUnifontSubShapeNumberIsBigEndian:
+    """Regression test for issue #1468.
+
+    The 2-byte sub shape number of code 7 in unifont SHX files is stored
+    big-endian.  In the compiled txt.shx and isocp.shx, shape 0x80 is the
+    byte sequence 07 20 AC 00: a reference to the euro sign U+20AC, which
+    exists in these fonts, whereas the little-endian reading 0xAC20 does
+    not exist in any of them.
+    """
+
+    def test_parse_shape_codes_unifont(self):
+        codes = shapefile.parse_shape_codes(
+            shapefile.DataReader(bytes([7, 0x20, 0xAC, 0])), unifont=True
+        )
+        assert codes == (7, 0x20AC, 0)
+
+    def test_parse_shape_codes_not_unifont_is_single_byte(self):
+        codes = shapefile.parse_shape_codes(
+            shapefile.DataReader(bytes([7, 0x41, 0])), unifont=False
+        )
+        assert codes == (7, 0x41, 0)
+
+    def test_shx_load_unifont_sub_shape_reference(self):
+        shx = shapefile.shx_load(SHX3)
+        assert shx[0x80].data == (7, 0x20AC, 0)
+        assert 0x20AC in shx.shapes
+
+
+def _unifont_record(number: int, name: bytes, data: bytes) -> bytes:
+    import struct
+
+    byte_count = len(name) + 1 + len(data)
+    return struct.pack("<HH", number, byte_count) + name + b"\x00" + data
+
+
+# minimal unifont file: shape 0x20AC is a stub glyph, shape 0x80 is the
+# byte sequence 07 20 AC 00 as stored in the compiled txt.shx/isocp.shx
+SHX3 = (
+    b"AutoCAD-86 unifont 1.0\r\n"
+    + bytes([0x1A, 0, 0, 0, 0, 0, 0])
+    + b"TEST\x00"
+    + bytes([6, 2, 2, 0, 0, 0])  # above, below, mode, encoding, embed, 0
+    + _unifont_record(0x20AC, b"euro", bytes([2, 14, 8, 9, 10, 0]))
+    + _unifont_record(0x80, b"", bytes([7, 0x20, 0xAC, 0]))
+)
 
 
 # fmt:off

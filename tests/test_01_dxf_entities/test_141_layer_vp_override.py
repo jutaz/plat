@@ -59,9 +59,7 @@ class TestSetOverridesWithoutCommit:
         vp_overrides.set_color(vp_handle, 6)
         assert vp_overrides.get_color(vp_handle) == 6
 
-    @pytest.mark.parametrize(
-        "value", [300, ezdxf.colors.BYLAYER, ezdxf.colors.BYBLOCK]
-    )
+    @pytest.mark.parametrize("value", [300, ezdxf.colors.BYLAYER, ezdxf.colors.BYBLOCK])
     def test_invalid_color_raises_value_error(self, layer_a, value):
         vp_overrides = layer_a.get_vp_overrides()
         with pytest.raises(ValueError):
@@ -140,7 +138,7 @@ class TestSetOverridesWithoutCommit:
 
 
 class TestCommitChanges:
-    @pytest.fixture(scope="class")
+    @pytest.fixture
     def vp1(self, doc):
         layout: Paperspace = doc.layout("Layout1")  # type: ignore
         return layout.add_viewport(
@@ -151,7 +149,7 @@ class TestCommitChanges:
             status=2,
         )
 
-    @pytest.fixture(scope="class")
+    @pytest.fixture
     def vp2(self, doc):
         layout: Paperspace = doc.layout("Layout1")  # type: ignore
         return layout.add_viewport(

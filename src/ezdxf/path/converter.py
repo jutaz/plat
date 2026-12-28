@@ -254,7 +254,7 @@ def _from_hatch(hatch: Hatch, **kwargs) -> Path:
             from_hatch_boundary_path(boundary, ocs, elevation, offset=offset)
             for boundary in hatch.paths
         ]
-    except const.DXFStructureError:  
+    except const.DXFStructureError:
         # TODO: fix problems beforehand in audit process? see issue #1081
         logger.warning(f"invalid data in {str(hatch)}")
         return Path()
@@ -310,7 +310,7 @@ def from_hatch_boundary_path(
 
     if offset and ocs is not None:  # only for MPOLYGON
         # assume offset is in OCS
-        offset = ocs.to_wcs(offset.replace(z=elevation))
+        offset = ocs.to_wcs(offset.replace(z=0))
         p = p.transform(Matrix44.translate(offset.x, offset.y, offset.z))
 
     # attach path type information
@@ -771,11 +771,16 @@ def _polygon_converter(
             continue
         polygon = cls.new(dxfattribs=_dxfattribs)
         boundaries = polygon.paths
+        # The paths can be the source objects of the caller, do not modify them.
         external = group[0]
-        external.close()
+        if not external.is_closed:
+            external = external.clone()
+            external.close()
         add_boundary(boundaries, external, 1)
         for hole in group[1:]:
-            hole.close()
+            if not hole.is_closed:
+                hole = hole.clone()
+                hole.close()
             add_boundary(boundaries, hole, 0)
         yield polygon
 
@@ -954,7 +959,7 @@ def to_splines_and_polylines(
             else:
                 attribs = dict(dxfattribs)
                 attribs["flags"] = const.POLYLINE_3D_POLYLINE
-                polyline = Polyline.new(dxfattribs=dxfattribs)
+                polyline = Polyline.new(dxfattribs=attribs)
                 polyline.append_vertices(data)
                 polyline.new_seqend()
                 yield polyline

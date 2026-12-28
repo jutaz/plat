@@ -14,6 +14,7 @@ from typing_extensions import TypeAlias, Self
 import array
 import copy
 from contextlib import contextmanager
+import numpy as np
 from ezdxf.math import Vec3, Matrix44, Z_AXIS
 from ezdxf.math.transformtools import OCSTransform, NonUniformScalingError
 from ezdxf.lldxf import validator
@@ -51,7 +52,9 @@ __all__ = ["LWPolyline", "FORMAT_CODES"]
 
 LWPointType: TypeAlias = Tuple[float, float, float, float, float]
 
-FORMAT_CODES = frozenset("xysebv")
+# The "v" code supplies both coordinates instead of a single array index.
+_POINT_INDEX = {"x": 0, "y": 1, "s": 2, "e": 3, "b": 4, "v": None}
+FORMAT_CODES = frozenset(_POINT_INDEX)
 DEFAULT_FORMAT = "xyseb"
 LWPOINTCODES = (10, 20, 40, 41, 42)
 
@@ -292,6 +295,7 @@ class LWPolyline(DXFGraphic):
         point format.
 
         All coordinates in :ref:`OCS`.
+        If conversion fails, the polyline keeps the points added before the error.
 
         Args:
             points: iterable of point, point is (x, y, [start_width, [end_width,
@@ -299,8 +303,31 @@ class LWPolyline(DXFGraphic):
             format: format string, default is "xyseb", see: `format codes`_
 
         """
-        for point in points:
-            self.lwpoints.append(point, format=format)
+        # Check exact types because subclasses can override __iter__.
+        # Like generators, they can read the polyline between yields.
+        if (
+            type(points) is not list
+            and type(points) is not tuple
+            and type(points) is not np.ndarray
+        ) or len(points) < 2:
+            indices = None
+            for point in points:
+                if indices is None:
+                    indices = _point_indices(format)
+                self.lwpoints.extend((_compile_array(point, indices),))
+            return
+
+        # Extend the NumPy array once instead of copying it for each vertex.
+        indices = _point_indices(format)
+        data = array.array("d")
+        try:
+            for point in points:
+                data.extend(_compile_array(point, indices))
+        finally:
+            # Keep the valid vertices if a later point raises an exception.
+            if data:
+                vertices = np.frombuffer(data, dtype=np.float64)
+                self.lwpoints.extend(vertices.reshape(-1, self.lwpoints.VERTEX_SIZE))
 
     @contextmanager
     def points(self, format: str = DEFAULT_FORMAT) -> Iterator[list[Sequence[float]]]:
@@ -457,9 +484,9 @@ class LWPolylinePoints(VertexArray):
             return point
 
         unprocessed_tags = Tags()
-        vertices: list[Sequence[float]]= []
+        vertices: list[Sequence[float]] = []
         point: list[float] | None = None
-        attribs: dict[int, float]= {}
+        attribs: dict[int, float] = {}
         for tag in tags:
             if tag.code in LWPOINTCODES:
                 if tag.code == 10:
@@ -538,15 +565,20 @@ def compile_array(data: Sequence[float], format="xyseb") -> array.array:
         array.array: array.array('d', (x, y, start_width, end_width, bulge))
 
     """
+    return _compile_array(data, _point_indices(format))
+
+
+def _point_indices(format: str) -> list[int | None]:
+    return [_POINT_INDEX[code] for code in format.lower() if code in _POINT_INDEX]
+
+
+def _compile_array(data: Sequence[float], indices: Sequence[int | None]) -> array.array:
     a = array.array("d", (0.0, 0.0, 0.0, 0.0, 0.0))
-    format = [code for code in format.lower() if code in FORMAT_CODES]
-    for code, value in zip(format, data):
-        if code not in FORMAT_CODES:
-            continue
-        if code == "v":
+    for index, value in zip(indices, data):
+        if index is None:
             vertex = Vec3(value)
             a[0] = vertex.x
             a[1] = vertex.y
         else:
-            a["xyseb".index(code)] = value
+            a[index] = value
     return a
