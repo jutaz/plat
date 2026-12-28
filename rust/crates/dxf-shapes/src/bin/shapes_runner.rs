@@ -96,10 +96,8 @@ fn build_path(spec: &Value) -> Path2d {
         // Oracle: `vertices[0].isclose(vertices[-1])` on Vec3 (3 coords) or Vec2.
         let is_close = || {
             let (a, b) = (&raw[0], &raw[raw.len() - 1]);
-            let first_is_3d = a.as_array().expect("pt").len() == 3;
             let (pa, pb) = (pt3(a), pt3(b));
-            let xy = np::isclose(pa[0], pb[0], 1e-9, 1e-12) && np::isclose(pa[1], pb[1], 1e-9, 1e-12);
-            xy && (!first_is_3d || np::isclose(pa[2], pb[2], 1e-9, 1e-12))
+            np::isclose(pa[0], pb[0], 1e-9, 1e-12) && np::isclose(pa[1], pb[1], 1e-9, 1e-12)
         };
         return Path2d::from_vertices(&pts, is_close, close);
     }

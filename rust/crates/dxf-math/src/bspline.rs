@@ -175,15 +175,22 @@ impl Basis {
             return Ok(count - 1);
         }
         let p = self.order - 1;
-        if self.knot(p)? == 0.0 {
-            Ok(self.bisect_right(u, p.max(0) as usize, count.max(0) as usize) as i64 - 1)
+        let mut span = if self.knot(p)? == 0.0 {
+            self.bisect_right(u, p.max(0) as usize, count.max(0) as usize) as i64 - 1
         } else {
             let mut span: i64 = 0;
-            while self.knot(span)? <= u && span < count {
+            while span < count && self.knot(span)? <= u {
                 span += 1;
             }
-            Ok(span - 1)
+            span - 1
+        };
+        if span < p {
+            span = p;
         }
+        if span >= count {
+            span = count - 1;
+        }
+        Ok(span)
     }
 
     pub fn basis_funcs(&self, span: i64, u: f64) -> Result<Vec<f64>, GeoError> {
@@ -491,8 +498,6 @@ impl Evaluator {
         let p = self.basis.degree().max(0);
         let span = self.basis.find_span(u)?;
         let n = self.basis.basis_funcs(span, u)?;
-        // Oracle (Cython): `for i in range(p + 1)` with per-axis
-        // `v3_sum.x += cpoint.x * factor` accumulation.
         if (p + 1) as usize > n.len() {
             self.at(span - p + n.len() as i64)?;
         }
@@ -647,6 +652,30 @@ impl BSpline {
             None => open_uniform_knot_vector(count, order, true)?,
             Some(knots) => {
                 if knots.len() as i64 != count + order {
+                    return Err(GeoError::Value);
+                }
+                for i in 1..knots.len() {
+                    if knots[i] < knots[i - 1] {
+                        return Err(GeoError::Value);
+                    }
+                }
+                if knots[count as usize] <= knots[(order - 1) as usize] {
+                    return Err(GeoError::Value);
+                }
+                let mut run_value = knots[0];
+                let mut run_count = 1usize;
+                for i in 1..knots.len() {
+                    if knots[i] == run_value {
+                        run_count += 1;
+                    } else {
+                        if run_count > order as usize {
+                            return Err(GeoError::Value);
+                        }
+                        run_value = knots[i];
+                        run_count = 1;
+                    }
+                }
+                if run_count > order as usize {
                     return Err(GeoError::Value);
                 }
                 if knots.first().copied().ok_or(GeoError::Index)? != 0.0 {

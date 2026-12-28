@@ -467,19 +467,22 @@ pub fn make_inverted_polygon(
     extmax: P2,
     abs_tol: f64,
 ) -> Result<Vec<P2>, GeoError> {
-    // Oracle asserts non-empty bounds and >2 inner vertices.
-    if !extmin.0.is_finite() {
-        return Err(GeoError::Assertion);
+    if !extmin.0.is_finite() || !extmin.1.is_finite() || !extmax.0.is_finite() || !extmax.1.is_finite() {
+        return Err(GeoError::Value);
     }
     let mut inner = inner.to_vec();
     if inner.is_empty() {
-        return Err(GeoError::Assertion);
+        return Err(GeoError::Value);
     }
     if close(inner[0], *inner.last().unwrap(), abs_tol) {
         inner.pop();
     }
     if inner.len() <= 2 {
-        return Err(GeoError::Assertion);
+        return Err(GeoError::Value);
+    }
+    // bounds empty/degenerate check
+    if extmin.0 >= extmax.0 || extmin.1 >= extmax.1 {
+        return Err(GeoError::Value);
     }
     // Oracle: CCW rect vertices, then reversed to clockwise.
     let mut outer = vec![extmin, (extmax.0, extmin.1), extmax, (extmin.0, extmax.1)];

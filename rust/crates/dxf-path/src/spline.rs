@@ -100,8 +100,8 @@ pub fn cubic_bezier_approximation(s: &BSpline, level: i64) -> Result<Vec<Vec<Vec
             params = subdivide_params(&params).map_err(geo_err)?;
         }
     }
-    let points: Result<Vec<Vec3>, PyErr> = params.iter().map(|t| s.point(*t).map_err(geo_err)).collect();
-    let curves = dxf_math::parametrize::cubic_bezier_curves(&points?).map_err(geo_err)?;
+    let points: Vec<Vec3> = params.iter().map(|t| s.point(*t).map_err(geo_err)).collect::<Result<_, _>>()?;
+    let curves = dxf_math::parametrize::cubic_bezier_curves(&points).map_err(geo_err)?;
     Ok(curves.iter().map(|c| c.control_points()).collect())
 }
 

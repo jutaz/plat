@@ -305,7 +305,7 @@ impl ClippingShape {
     /// `find_best_clipping_shape(polygon)`.
     pub fn best(polygon: &[P2]) -> Result<Self, ShapeError> {
         if polygon.is_empty() {
-            return Err(ShapeError::Index);
+            return Err(ShapeError::Value);
         }
         if is_axes_aligned_rectangle_2d(polygon) {
             return Self::rect(polygon);

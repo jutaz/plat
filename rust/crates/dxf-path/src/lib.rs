@@ -294,16 +294,20 @@ impl Path {
     }
 
     pub fn approximate(&self, segments: i64) -> Result<Vec<Vec3>, PyErr> {
+        if segments < 1 || segments > 1_000_000 {
+            return Err("ValueError");
+        }
         self.approx(|b| b.approximate(segments))
     }
 
     pub fn flattening(&self, distance: f64, segments: i64) -> Result<Vec<Vec3>, PyErr> {
-        self.approx(|b| {
-            if distance == 0.0 {
-                return Err(GeoError::Value);
-            }
-            b.flattening(distance, segments)
-        })
+        if !distance.is_finite() || distance <= 0.0 {
+            return Err("ValueError");
+        }
+        if segments < 1 || segments > 1_000_000 {
+            return Err("ValueError");
+        }
+        self.approx(|b| b.flattening(distance, segments))
     }
 
     fn approx(&self, curve: impl Fn(&Bezier) -> Result<Vec<Vec3>, GeoError>) -> Result<Vec<Vec3>, PyErr> {

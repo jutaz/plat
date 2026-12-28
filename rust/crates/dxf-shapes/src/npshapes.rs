@@ -426,18 +426,22 @@ impl Path2d {
 
     /// `NumpyPath2d.extend`; `self` is left untouched on error.
     pub fn extend(&mut self, paths: &[Path2d]) -> Result<(), ShapeError> {
-        if paths.is_empty() {
+        let non_empty: Vec<Path2d> = paths.iter().filter(|p| !p.c.is_empty()).cloned().collect();
+        if non_empty.is_empty() && self.c.is_empty() {
             return Ok(());
         }
-        let (first, rest): (Path2d, &[Path2d]) = if self.c.is_empty() {
-            (paths[0].clone(), &paths[1..])
+        let (first, rest): (Path2d, Vec<Path2d>) = if self.c.is_empty() {
+            (non_empty[0].clone(), non_empty[1..].to_vec())
         } else {
-            (self.clone(), paths)
+            (self.clone(), non_empty)
         };
+        if first.c.is_empty() {
+            return Ok(());
+        }
         let mut vertices = first.v.clone();
         let mut commands = first.c.clone();
         let mut end = first.end()?;
-        for next in rest {
+        for next in &rest {
             if next.c.is_empty() {
                 continue;
             }
@@ -445,7 +449,9 @@ impl Path2d {
                 commands.push(CMD_MOVE_TO);
                 vertices.extend_from_slice(&next.v);
             } else {
-                vertices.extend_from_slice(&next.v[1..]);
+                if next.v.len() > 1 {
+                    vertices.extend_from_slice(&next.v[1..]);
+                }
             }
             end = next.end()?;
             commands.extend_from_slice(&next.c);
@@ -473,11 +479,20 @@ pub fn clockwise_orientation(v: &[P2]) -> Result<bool, ShapeError> {
     let last = v.len() - 1;
     let closed = isclose(v[0].0, v[last].0, REL_TOL, ABS_TOL)
         && isclose(v[0].1, v[last].1, REL_TOL, ABS_TOL);
-    let (mut p1, start) = if closed { (v[0], 1) } else { (v[last], 0) };
+    let origin_x = v[0].0;
+    let origin_y = v[0].1;
+    let mut x1 = 0.0;
+    let mut y1 = 0.0;
     let mut s = 0.0;
-    for &p2 in &v[start..] {
-        s += (p2.0 - p1.0) * (p2.1 + p1.1);
-        p1 = p2;
+    for index in 1..v.len() {
+        let x2 = v[index].0 - origin_x;
+        let y2 = v[index].1 - origin_y;
+        s += (x2 - x1) * (y2 + y1);
+        x1 = x2;
+        y1 = y2;
+    }
+    if !closed {
+        s += (0.0 - x1) * (0.0 + y1);
     }
     Ok(s > 0.0)
 }

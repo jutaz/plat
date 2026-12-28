@@ -122,10 +122,8 @@ pub fn helix(radius: f64, pitch: f64, turns: f64, ccw: bool, segments: i64) -> R
         Ok(out)
     };
 
+    let segments = segments.max(4);
     let mut path = Path::new(Vec3::from_xyz(radius, 0.0, 0.0));
-    if segments == 0 {
-        return Err("ZeroDivisionError");
-    }
     let b = param_b(PI / segments as f64)?;
     let full_turns = turns.floor() as i64;
     if full_turns > 0 {

@@ -66,9 +66,6 @@ pub fn transform_paths_to_ocs(paths: &[Path], extrusion: Vec3) -> Result<Vec<Pat
         return Err("ValueError");
     }
     let ocs = Ocs::new(extrusion);
-    if !ocs.transform {
-        return Err("AttributeError");
-    }
     let m = ocs.matrix.as_array();
     let mut t = [0.0; 16];
     for i in 0..4 {
