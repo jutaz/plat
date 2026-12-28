@@ -559,18 +559,26 @@ impl InsertSystem {
             return Err(TransformSystemError::Value);
         }
         let ocs = Ocs::new(self.extrusion);
+        // rotation handling: if rotation != 0, rotate source OCS x/y axes
+        let (ux0, uy0) = if self.rotation != 0.0 {
+            let rotx = Vec3::from_deg_angle(self.rotation, 1.0);
+            let roty = Vec3::from_deg_angle(self.rotation + 90.0, 1.0);
+            (ocs.to_wcs(rotx), ocs.to_wcs(roty))
+        } else {
+            (ocs.ux(), ocs.uy())
+        };
         let t = |v: Vec3| {
             let r = m.transform_direction(v.x, v.y, v.z);
             Vec3::from_xyz(r[0], r[1], r[2])
         };
-        let (ux, uy, uz) = (t(ocs.ux()), t(ocs.uy()), t(ocs.uz()));
+        let (raw_ux, raw_uy, raw_uz) = (t(ux0), t(uy0), t(ocs.uz()));
+
         let (x_scale, mut y_scale, z_scale) =
-            (ux.magnitude() * self.scale[0], uy.magnitude() * self.scale[1], uz.magnitude() * self.scale[2]);
-        // Oracle: `normalize()` raises ZeroDivisionError on null vectors.
-        if ux.magnitude() == 0.0 || uy.magnitude() == 0.0 || uz.magnitude() == 0.0 {
+            (raw_ux.magnitude() * self.scale[0], raw_uy.magnitude() * self.scale[1], raw_uz.magnitude() * self.scale[2]);
+        if raw_ux.magnitude() == 0.0 || raw_uy.magnitude() == 0.0 || raw_uz.magnitude() == 0.0 {
             return Err(TransformSystemError::NonOrthogonal);
         }
-        let (ux, uy, uz) = (ux.normalize(1.0), uy.normalize(1.0), uz.normalize(1.0));
+        let (ux, uy, uz) = (raw_ux.normalize(1.0), raw_uy.normalize(1.0), raw_uz.normalize(1.0));
         if ux.dot(uz).abs() > tol || ux.dot(uy).abs() > tol || uz.dot(uy).abs() > tol {
             return Err(TransformSystemError::NonOrthogonal);
         }
@@ -578,11 +586,12 @@ impl InsertSystem {
         if expected_uy.magnitude().abs() <= 1e-12 {
             return Err(TransformSystemError::NonOrthogonal);
         }
-        if !expected_uy.isclose(uy, 1e-9, tol) {
+        let expected_uy = expected_uy.normalize(1.0);
+        if !expected_uy.isclose(uy, 0.0, tol) {
             y_scale = -y_scale;
         }
         let ot = OcsTransform {
-            old_ocs: Ocs::new(self.extrusion),
+            old_ocs: ocs,
             new_ocs: Ocs::new(uz),
             m: *m,
             scale_uniform: true,
