@@ -128,13 +128,13 @@ def python_expected(c: dict):
 
 def _close(a, b):
     if isinstance(a, bool) or isinstance(b, bool):
-        return a == b
+        return math.isclose(a, b, rel_tol=1e-14, abs_tol=1e-14)
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-        return math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-9)
+        return math.isclose(a, b, rel_tol=1e-14, abs_tol=1e-14)
     if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
         return len(a) == len(b) and all(_close(x, y) for x, y in zip(a, b))
     if isinstance(a, dict) and isinstance(b, dict):
-        return a == b
+        return math.isclose(a, b, rel_tol=1e-14, abs_tol=1e-14)
     return a == b
 
 
