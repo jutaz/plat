@@ -773,3 +773,60 @@ pub fn greiner_hormann_intersection(p1: &[P2], p2: &[P2], abs_tol: f64) -> Vec<V
 pub fn greiner_hormann_difference(p1: &[P2], p2: &[P2], abs_tol: f64) -> Vec<Vec<P2>> {
     gh_clip(p1, p2, false, true, abs_tol)
 }
+
+// ================= Part 1 helpers =================
+
+pub struct LocalSpace { pub ox: f64, pub oy: f64 }
+
+impl LocalSpace {
+    pub fn from_points(points: &[P2]) -> Self {
+        if points.is_empty() { return Self { ox: 0.0, oy: 0.0 }; }
+        let mut min_x = points[0].0; let mut max_x = points[0].0;
+        let mut min_y = points[0].1; let mut max_y = points[0].1;
+        for p in &points[1..] {
+            if p.0 < min_x { min_x = p.0; } else if p.0 > max_x { max_x = p.0; }
+            if p.1 < min_y { min_y = p.1; } else if p.1 > max_y { max_y = p.1; }
+        }
+        let first = points[0];
+        let ox = if min_x <= 0.0 && 0.0 <= max_x { 0.0 } else { first.0 };
+        let oy = if min_y <= 0.0 && 0.0 <= max_y { 0.0 } else { first.1 };
+        Self { ox, oy }
+    }
+    pub fn to_local(&self, p: P2) -> P2 { (p.0 - self.ox, p.1 - self.oy) }
+    pub fn to_world(&self, p: P2) -> P2 { (p.0 + self.ox, p.1 + self.oy) }
+}
+
+pub struct LocalLine { pub ux: f64, pub uy: f64, pub nx: f64, pub ny: f64, pub c: f64 }
+
+impl LocalLine {
+    pub fn from_points(start: P2, end: P2) -> Option<Self> {
+        let dx = end.0 - start.0; let dy = end.1 - start.1;
+        let length = (dx*dx + dy*dy).sqrt();
+        if length == 0.0 { return None; }
+        let ux = dx / length; let uy = dy / length;
+        let nx = -uy; let ny = ux;
+        let start_norm = start.0.abs().max(start.1.abs());
+        let end_norm = end.0.abs().max(end.1.abs());
+        let anchor = if start_norm <= end_norm { start } else { end };
+        let c = nx * anchor.0 + ny * anchor.1;
+        Some(Self { ux, uy, nx, ny, c })
+    }
+    pub fn parameter(&self, p: P2) -> f64 { self.ux * p.0 + self.uy * p.1 }
+    pub fn point(&self, t: f64) -> P2 { (self.nx * self.c + self.ux * t, self.ny * self.c + self.uy * t) }
+    pub fn signed_distance(&self, p: P2) -> f64 { self.nx * p.0 + self.ny * p.1 - self.c }
+}
+
+pub struct LineFrame { pub space: LocalSpace, pub line: Option<LocalLine>, pub s_start: f64, pub s_end: f64 }
+
+impl LineFrame {
+    pub fn new(start: P2, end: P2, extra: &[P2]) -> Self {
+        let space = if !extra.is_empty() { LocalSpace::from_points(extra) } else { LocalSpace::from_points(&[start, end]) };
+        let ls = space.to_local(start); let le = space.to_local(end);
+        let line = LocalLine::from_points(ls, le);
+        let (s_start, s_end) = match line { Some(l) => (l.parameter(ls), l.parameter(le)), None => (0.0, 0.0) };
+        Self { space, line, s_start, s_end }
+    }
+    pub fn signed_distance_local(&self, lp: P2) -> Result<f64, GeoError> {
+        match self.line { Some(l) => Ok(l.signed_distance(lp)), None => Err(GeoError::ZeroDivision) }
+    }
+}
