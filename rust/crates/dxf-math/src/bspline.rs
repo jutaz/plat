@@ -1086,20 +1086,27 @@ pub fn closed_uniform_bspline(
     order: i64,
     mut weights: Option<Vec<f64>>,
 ) -> Result<BSpline, GeoError> {
-    // Oracle: `extend(cps[:order - 1])` (negative wraps like Python).
-    let n = (order - 1).max(0) as usize;
-    let extra: Vec<Vec3> = (0..n).map(|i| cps[i % cps.len().max(1)]).collect();
-    cps.extend(extra);
+    if !(2..=12).contains(&order) {
+        return Err(GeoError::Value);
+    }
+    if (cps.len() as i64) < order {
+        return Err(GeoError::Value);
+    }
+    if let Some(w) = weights.as_ref() {
+        if w.len() != cps.len() {
+            return Err(GeoError::Value);
+        }
+    }
+    let extra_cps: Vec<Vec3> = cps[..(order - 1) as usize].to_vec();
+    cps.extend(extra_cps);
     if let Some(w) = weights.as_mut() {
-        let extra_w: Vec<f64> = (0..n).map(|i| w[i % w.len().max(1)]).collect();
+        let extra_w: Vec<f64> = w[..(order - 1) as usize].to_vec();
         w.extend(extra_w);
     }
     open_uniform_bspline(cps, order, weights)
 }
 
-/// Mirrors `nurbs_arc_parameters` (radians in, control points/weights/knots
-/// out). `required_knot_values` cannot fail here (count/order consistent
-/// by construction).
+/// Mirrors `nurbs_arc_parameters`.
 pub fn nurbs_arc_parameters(
     start_angle: f64,
     end_angle: f64,
@@ -1109,37 +1116,39 @@ pub fn nurbs_arc_parameters(
     if segments < 1 {
         return Err(GeoError::Value);
     }
-    let delta = end_angle - start_angle;
-    let arc_count = ((delta / PI_2).ceil() as i64).max(segments);
-    let seg = delta / arc_count as f64;
-    let seg2 = seg / 2.0;
-    let arc_weight = seg2.cos();
-    let mut cps = vec![Vec3::from_xyz(start_angle.cos(), start_angle.sin(), 0.0)];
+    let delta_angle = end_angle - start_angle;
+    let arc_count = ((delta_angle.abs() / PI_2).ceil() as i64).max(segments);
+    if arc_count > 1_000_000 {
+        return Err(GeoError::Value);
+    }
+    let segment_angle = delta_angle / arc_count as f64;
+    let segment_angle_2 = segment_angle / 2.0;
+    let arc_weight = segment_angle_2.cos();
+    if arc_weight <= 0.0 {
+        return Err(GeoError::Value);
+    }
+    let mut control_points = vec![Vec3::from_xyz(start_angle.cos(), start_angle.sin(), 0.0)];
     let mut weights = vec![1.0];
     let mut angle = start_angle;
-    // Oracle: `d = 1.0 / cos(seg / 2)` evaluated once.
-    let d = 1.0 / (seg / 2.0).cos();
-    for _ in 0..arc_count.max(0) {
-        angle += seg2;
-        cps.push(Vec3::from_xyz(angle.cos() * d, angle.sin() * d, 0.0));
+    let d = 1.0 / (segment_angle / 2.0).cos();
+    for _ in 0..arc_count {
+        angle += segment_angle_2;
+        control_points.push(Vec3::from_xyz(angle.cos() * d, angle.sin() * d, 0.0));
         weights.push(arc_weight);
-        angle += seg2;
-        cps.push(Vec3::from_xyz(angle.cos(), angle.sin(), 0.0));
+        angle += segment_angle_2;
+        control_points.push(Vec3::from_xyz(angle.cos(), angle.sin(), 0.0));
         weights.push(1.0);
     }
     let mut knots = vec![0.0, 0.0, 0.0];
-    // Oracle: `max(len + 1, 4)` — NOT `max(len, 4)` (off-by-one in the
-    // step divisor); float ops mirrored exactly.
-    let step = 1.0 / ((cps.len().max(3) as f64 + 1.0 - 4.0) / 2.0 + 1.0);
-    let mut g = step;
-    while g < 1.0 {
-        knots.extend([g, g]);
-        g += step;
+    for index in 1..arc_count {
+        let knot = index as f64 / arc_count as f64;
+        knots.extend([knot, knot]);
     }
-    let need =
-        required_knot_values(cps.len() as i64, 3)? as usize - knots.len();
-    knots.extend(std::iter::repeat(1.0).take(need));
-    Ok((cps, weights, knots))
+    knots.extend([1.0, 1.0, 1.0]);
+    if knots.len() as i64 != required_knot_values(control_points.len() as i64, 3)? {
+        return Err(GeoError::Value);
+    }
+    Ok((control_points, weights, knots))
 }
 
 /// Mirrors `rational_bspline_from_arc`.
@@ -1150,6 +1159,9 @@ pub fn rational_bspline_from_arc(
     end_deg: f64,
     segments: i64,
 ) -> Result<BSpline, GeoError> {
+    if radius <= 0.0 {
+        return Err(GeoError::Value);
+    }
     // Oracle: `start % 360` is Python modulo (sign of divisor).
     let start = crate::ocs::py_mod(start_deg, 360.0).to_radians();
     let span = crate::ocs::arc_angle_span_deg(start_deg, end_deg).to_radians();
