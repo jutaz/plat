@@ -2,15 +2,8 @@
 # License: MIT License
 """Parity: `ezdxf.math.bulge` (mirrors `test_601_bulge.py`) against Rust.
 
-Python is the oracle, including `ValueError`/`ZeroDivisionError` for a zero
-bulge, which are compared by exception name.
-
-Not run: the parity test is skipped with evidence until `rust/crates/dxf-math/src/
-bulge.rs` catches up with ezdxf v1.5.0b1. Rust still raises `ZeroDivisionError`
-for a zero bulge (upstream now raises `ValueError`), returns a huge value for
-collinear `bulge_3_points` (upstream returns 0), and uses the old
-`bulge_from_radius_and_chord`/`bulge_from_arc_angle` formulas; 42 of 128 cases
-mismatch. The upstream Python checks below stay active.
+Python is the oracle, including `ValueError` for a zero bulge, which is compared
+by exception name.
 """
 
 from __future__ import annotations

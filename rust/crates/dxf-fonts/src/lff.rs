@@ -60,7 +60,7 @@ fn bulge_to(path: &mut Path, p1: Vec3, p2: Vec3, bulge: f64) -> Result<(), E> {
     if p1.isclose(p2, IS_CLOSE_TOL, 0.0) {
         return Ok(());
     }
-    let (center, sa, ea, radius) = bulge_to_arc((p1.x, p1.y), (p2.x, p2.y), bulge).map_err(|_| "ZeroDivisionError")?;
+    let (center, sa, ea, radius) = bulge_to_arc((p1.x, p1.y), (p2.x, p2.y), bulge).map_err(|_| "ValueError")?;
     let start = py_mod(sa, TAU);
     let mut end = py_mod(ea, TAU);
     if start > end {

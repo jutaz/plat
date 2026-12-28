@@ -5,7 +5,7 @@
 //! Cases: `{"id", "fn", "args": [...]}`; errors are Python exception names.
 
 use dxf_math::bezier::{self, Bezier};
-use dxf_math::bulge::{self, Point, ZeroDivision};
+use dxf_math::bulge::{self, Point};
 use dxf_math::construct2d::{self as c2, MathError};
 use dxf_math::construct as c1;
 use dxf_math::construct3d as c3;
@@ -28,10 +28,6 @@ fn num(v: &Value) -> f64 {
 
 fn pt(p: Point) -> Value {
     json!([p.0, p.1])
-}
-
-fn zero(r: Result<Value, ZeroDivision>) -> Value {
-    r.unwrap_or_else(|_| json!({"error": "ZeroDivisionError"}))
 }
 
 fn vec3(v: &Value) -> Vec3 {
@@ -523,13 +519,13 @@ fn run(case: &Value) -> Value {
     let name = case["fn"].as_str().expect("fn");
     let a = case["args"].as_array().expect("args");
     match name {
-        "bulge_radius" => zero(bulge::bulge_radius(point(&a[0]), point(&a[1]), num(&a[2])).map(|v| json!(v))),
-        "bulge_center" => zero(bulge::bulge_center(point(&a[0]), point(&a[1]), num(&a[2])).map(pt)),
-        "bulge_3_points" => zero(bulge::bulge_3_points(point(&a[0]), point(&a[1]), point(&a[2])).map(|v| json!(v))),
-        "arc_to_bulge" => zero(
+        "bulge_radius" => checked(bulge::bulge_radius(point(&a[0]), point(&a[1]), num(&a[2])).map(|v| json!(v))),
+        "bulge_center" => checked(bulge::bulge_center(point(&a[0]), point(&a[1]), num(&a[2])).map(pt)),
+        "bulge_3_points" => checked(bulge::bulge_3_points(point(&a[0]), point(&a[1]), point(&a[2])).map(|v| json!(v))),
+        "arc_to_bulge" => checked(
             bulge::arc_to_bulge(point(&a[0]), num(&a[1]), num(&a[2]), num(&a[3])).map(|(s, e, b)| json!([pt(s), pt(e), b])),
         ),
-        "bulge_to_arc" => zero(
+        "bulge_to_arc" => checked(
             bulge::bulge_to_arc(point(&a[0]), point(&a[1]), num(&a[2])).map(|(c, s, e, r)| json!([pt(c), s, e, r])),
         ),
         "bulge_from_radius_and_chord" => json!(bulge::bulge_from_radius_and_chord(num(&a[0]), num(&a[1]))),

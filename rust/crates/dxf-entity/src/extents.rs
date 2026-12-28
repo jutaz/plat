@@ -292,7 +292,7 @@ fn bulge_to(path: &mut Path, p1: Vec3, p2: Vec3, b: f64) -> R<()> {
     if p1.isclose(p2, 1e-10, 0.0) {
         return Ok(());
     }
-    let (c, sa, ea, r) = bulge::bulge_to_arc((p1.x, p1.y), (p2.x, p2.y), b).map_err(|_| "ZeroDivisionError".to_string())?;
+    let (c, sa, ea, r) = bulge::bulge_to_arc((p1.x, p1.y), (p2.x, p2.y), b).map_err(|_| "ValueError".to_string())?;
     let sa = py_mod(sa, TAU);
     let mut ea = py_mod(ea, TAU);
     if sa > ea {

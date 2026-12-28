@@ -955,7 +955,7 @@ pub(crate) fn polyline_to_edges(path: &Value) -> Result<Value, String> {
         };
         if prev_bulge != 0.0 {
             let (c, sa, ea, r) =
-                bulge::bulge_to_arc(p, (x, y), prev_bulge).map_err(|_| "ZeroDivisionError".to_string())?;
+                bulge::bulge_to_arc(p, (x, y), prev_bulge).map_err(|_| "ValueError".to_string())?;
             let chk = Vec3::from_angle(sa, r);
             let ccw = py_isclose(c.0 + chk.x, p.0, 1e-9, 1e-9) && py_isclose(c.1 + chk.y, p.1, 1e-9, 1e-9);
             let start = sa.to_degrees().rem_euclid(360.0);
