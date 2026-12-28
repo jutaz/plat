@@ -63,7 +63,7 @@ pub fn transform_paths(paths: &[Path], m: &Matrix44) -> Vec<Path> {
 /// transform==True is NOT the case; see the parity test for the observed split.
 pub fn transform_paths_to_ocs(paths: &[Path], extrusion: Vec3) -> Result<Vec<Path>, PyErr> {
     if extrusion.magnitude() == 0.0 {
-        return Err("ZeroDivisionError");
+        return Err("ValueError");
     }
     let ocs = Ocs::new(extrusion);
     if !ocs.transform {

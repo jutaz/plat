@@ -46,7 +46,7 @@ fn is_z_axis(v: Vec3) -> bool {
 
 fn get_ocs(extrusion: Vec3, reference: Vec3) -> Res<f64> {
     if extrusion.magnitude() == 0.0 {
-        return Err("ZeroDivisionError");
+        return Err("ValueError");
     }
     Ok(Ocs::new(extrusion).from_wcs(reference).z)
 }
