@@ -538,16 +538,7 @@ pub fn transform_insert(state: InsertState, m: &Matrix44) -> Result<InsertState,
     if !expected_uy.isclose(uy, TOL, TOL) {
         y_scale = -y_scale;
     }
-    let ocs_t = OcsTransform {
-        old_ocs: ocs,
-        new_ocs: Ocs::new(uz),
-        m: *m,
-        scale_uniform: true,
-        matrix: Matrix44::identity(),
-        world_transform: Matrix44::identity(),
-        scale_vector_axes_cache: None,
-        combined: false,
-    };
+    let ocs_t = OcsTransform::from_ocs(ocs, Ocs::new(uz), m, true);
     Ok(InsertState {
         insert: ocs_t.transform_vertex(state.insert),
         scale: [scale[0], y_scale, scale[2]],

@@ -171,6 +171,17 @@ impl LinearTrace {
         }
         Ok(out)
     }
+
+    pub fn hairlines(&self) -> Vec<Vec<V>> {
+        let mut centerline: Vec<(V, V, bool)> = Vec::new();
+        for i in 0..self.stations.len().saturating_sub(1) {
+            let s = &self.stations[i];
+            let ns = &self.stations[i + 1];
+            let width = s.start_width.abs().max(s.end_width.abs());
+            centerline.push((s.vertex, ns.vertex, width <= ABS_TOL));
+        }
+        aggregate_hairlines(&centerline)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -231,6 +242,21 @@ impl CurvedTrace {
         }
         out
     }
+
+    pub fn hairlines(&self) -> Vec<Vec<V>> {
+        let has_width = |st: &(V, V)| -> bool {
+            let (a, b) = st;
+            !( (a.0 - b.0).abs() <= ABS_TOL && (a.1 - b.1).abs() <= ABS_TOL )
+        };
+        let mid = |st: &(V, V)| -> V { ( (st.0.0 + st.1.0) * 0.5, (st.0.1 + st.1.1) * 0.5 ) };
+        let mut centerline: Vec<(V, V, bool)> = Vec::new();
+        for i in 0..self.stations.len().saturating_sub(1) {
+            let s = &self.stations[i];
+            let ns = &self.stations[i + 1];
+            centerline.push((mid(s), mid(ns), !(has_width(s) || has_width(ns))));
+        }
+        aggregate_hairlines(&centerline)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -244,6 +270,13 @@ impl Trace {
         match self {
             Trace::Linear(t) => t.faces(),
             Trace::Curved(t) => Ok(t.faces()),
+        }
+    }
+
+    pub fn hairlines(&self) -> Vec<Vec<V>> {
+        match self {
+            Trace::Linear(t) => t.hairlines(),
+            Trace::Curved(t) => t.hairlines(),
         }
     }
 
@@ -303,6 +336,14 @@ impl TraceBuilder {
 
     pub fn polygons(&self) -> Result<Vec<Vec<V>>, GeoError> {
         self.traces.iter().map(|t| t.polygon()).collect()
+    }
+
+    pub fn hairlines(&self) -> Vec<Vec<V>> {
+        let mut out = Vec::new();
+        for t in &self.traces {
+            out.extend(t.hairlines());
+        }
+        out
     }
 
     pub fn polygons_wcs(&self, ocs: &Ocs, elevation: f64) -> Result<Vec<Vec<Vec3>>, GeoError> {
@@ -375,4 +416,23 @@ impl TraceBuilder {
         }
         Ok(trace)
     }
+}
+
+fn aggregate_hairlines(centerline: &[(V, V, bool)]) -> Vec<Vec<V>> {
+    let mut out = Vec::new();
+    let mut line: Vec<V> = Vec::new();
+    for (start, end, is_hair) in centerline {
+        if *is_hair {
+            if line.is_empty() {
+                line.push(*start);
+            }
+            line.push(*end);
+        } else if !line.is_empty() {
+            out.push(std::mem::take(&mut line));
+        }
+    }
+    if !line.is_empty() {
+        out.push(line);
+    }
+    out
 }

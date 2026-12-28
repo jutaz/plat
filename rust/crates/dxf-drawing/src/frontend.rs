@@ -889,6 +889,14 @@ impl<'a> Frontend<'a> {
         let ocs = Ocs::new(vattr(a, "extrusion", z_axis()));
         let tb = TraceBuilder::from_points(points, flags & 1 != 0, CIRCLE_APPROXIMATION_COUNT / 2)
             .map_err(geo_err)?;
+        for hairline in tb.hairlines() {
+            let pts: Vec<Vec3> = hairline
+                .iter()
+                .map(|v| ocs.to_wcs(Vec3::from_xyz(v.0, v.1, elevation)))
+                .collect();
+            let path = path_from_vertices(&pts, false);
+            self.p_path(to_path2d(&path), p)?;
+        }
         let polygons: Vec<Vec<P2>> = if ocs.transform {
             tb.polygons_wcs(&ocs, elevation)
                 .map_err(geo_err)?
