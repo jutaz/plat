@@ -37,7 +37,13 @@ pub fn checked_ocs(extrusion: Vec3) -> Result<Ocs, GeoError> {
 pub fn axis_rotate(axis: Vec3, angle: f64) -> Result<Matrix44, GeoError> {
     let (cos_a, sin_a) = (angle.cos(), angle.sin());
     let omc = 1.0 - cos_a;
-    let a = unit(axis)?;
+    if !axis.x.is_finite() || !axis.y.is_finite() || !axis.z.is_finite() {
+        return Err(GeoError::Value);
+    }
+    if axis.magnitude() == 0.0 {
+        return Err(GeoError::ZeroDivision);
+    }
+    let a = axis.normalize(1.0);
     let (x, y, z) = (a.x, a.y, a.z);
     Ok(Matrix44::from_rows([
         [x * x * omc + cos_a, y * x * omc + z * sin_a, x * z * omc - y * sin_a, 0.0],
@@ -132,6 +138,9 @@ impl Ucs {
     }
 
     pub fn rotate(&self, axis: Vec3, angle: f64) -> Result<Ucs, GeoError> {
+        if !axis.x.is_finite() || !axis.y.is_finite() || !axis.z.is_finite() || axis.magnitude() == 0.0 {
+            return Err(GeoError::Value);
+        }
         let t = axis_rotate(axis, angle)?;
         self.rebuilt(tf(&t, self.ux()), tf(&t, self.uy()), tf(&t, self.uz()))
     }

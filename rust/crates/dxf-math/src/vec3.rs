@@ -126,9 +126,28 @@ impl Vec3 {
         self.x * self.x + self.y * self.y + self.z * self.z
     }
 
-    /// Mirrors `v3_magnitude` (`sqrt(mag2)`, correctly rounded like C `sqrt`).
+    /// Mirrors `v3_magnitude` (scaled hypot, matching Python `_hypot3`).
     pub fn magnitude(self) -> f64 {
-        self.magnitude_square().sqrt()
+        if self.x.is_nan() || self.y.is_nan() || self.z.is_nan() {
+            return self.x + self.y + self.z;
+        }
+        let ax = self.x.abs();
+        let ay = self.y.abs();
+        let az = self.z.abs();
+        let mut m = if ax > ay { ax } else { ay };
+        if az > m {
+            m = az;
+        }
+        if m == 0.0 {
+            return 0.0;
+        }
+        if m.is_infinite() {
+            return m;
+        }
+        let x = self.x / m;
+        let y = self.y / m;
+        let z = self.z / m;
+        m * (x * x + y * y + z * z).sqrt()
     }
 
     /// Mirrors `math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)` per axis.
