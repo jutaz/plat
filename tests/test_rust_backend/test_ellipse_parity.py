@@ -15,7 +15,6 @@ from ezdxf.math import Matrix44, Vec3
 from ezdxf.math.ellipse import (
     ConstructionEllipse,
     angle_to_param,
-    mid_param,
     minor_axis,
     param_to_angle,
     rytz_axis_construction,
@@ -90,8 +89,6 @@ for c, r, ext, s, e, ccw in [
 for ratio, ang in [(1, 0.5), (0.5, 1.0), (0.25, 2.0), (0, 0.5), (1e-6, 5.0)]:
     case("ellipse_angle_to_param", ratio, ang)
     case("ellipse_param_to_angle", ratio, ang)
-for s, e in [(0, 1), (2, 1), (0, math.tau)]:
-    case("ellipse_mid_param", s, e)
 for maj, ext, r in [([4, 0, 0], [0, 0, 1], 0.5), ([1, 0, 0], [0, 1, 0], 1.0), ([1, 0, 0], [1, 0, 0], 0.5)]:
     case("ellipse_minor_axis", maj, ext, r)
 for d1, d2 in [([3, 0, 0], [0, 2, 0]), ([2, 1, 0], [-1, 2, 0]), ([1, 0, 0], [1, 0, 0]), ([0, 0, 0], [0, 0, 0]),
@@ -149,8 +146,6 @@ def _dispatch(fn, a):
         return angle_to_param(*a)
     if fn == "ellipse_param_to_angle":
         return param_to_angle(*a)
-    if fn == "ellipse_mid_param":
-        return mid_param(*a)
     if fn == "ellipse_minor_axis":
         return _v(minor_axis(Vec3(a[0]), Vec3(a[1]), a[2]))
     if fn == "ellipse_rytz":

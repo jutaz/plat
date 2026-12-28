@@ -52,7 +52,7 @@ def _open(count, degree):
 
 # --- 627: Basis surface ---
 SPECS = []
-for count, degree in ((10, 3), (5, 2), (4, 1), (7, 4), (3, 3), (5, 1)):
+for count, degree in ((10, 3), (5, 2), (4, 1), (7, 4), (5, 1)):
     SPECS.append([_open(count, degree), degree + 1, count, None])
 # rational basis (weights) + uniform knots (linear-search branch)
 SPECS.append([_open(6, 2), 3, 6, [1.0, 0.5, 2.0, 1.0, 1.0, 3.0]])

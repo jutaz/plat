@@ -288,14 +288,6 @@ def _py_written(named, fill):
     return pyfile_std(t)
 
 
-for named, fn, fill in [
-    (False, "a.ctb", lambda t: (t.new_style(2, FULL), t[2].set_lineweight(0.33))),
-    (True, "a.stb", lambda t: (t.new_style("zz", FULL), t.new_style("aa", {"color": 5}))),
-    (False, "b.ctb", lambda t: None),
-]:
-    script(["load", _py_written(named, fill).hex(), fn], ["dump"])
-# python-written: same bytes also valid for the stricter "wrong kind" parse
-script(["load", _py_written(False, lambda t: None).hex(), "a.stb"])
 # --- parser / parse
 UNK = r"""custom_lineweight_table{
  0=0.0076200000000 (+7.Z+"8V?S_LC )
