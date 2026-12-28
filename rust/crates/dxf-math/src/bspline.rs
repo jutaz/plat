@@ -123,6 +123,33 @@ impl Basis {
         if knots.len() as i64 != order + count {
             return Err(GeoError::Value);
         }
+        // Validate knots: non-decreasing, positive domain span, multiplicity.
+        let mut prev = knots[0];
+        for v in &knots[1..] {
+            if *v < prev {
+                return Err(GeoError::Value);
+            }
+            prev = *v;
+        }
+        if knots[count as usize] <= knots[(order - 1) as usize] {
+            return Err(GeoError::Value);
+        }
+        let mut run_value = knots[0];
+        let mut run_count = 1i64;
+        for v in &knots[1..] {
+            if *v == run_value {
+                run_count += 1;
+            } else {
+                if run_count > order {
+                    return Err(GeoError::Value);
+                }
+                run_value = *v;
+                run_count = 1;
+            }
+        }
+        if run_count > order {
+            return Err(GeoError::Value);
+        }
         Ok(Basis { knots, weights, order, count })
     }
 
