@@ -26,10 +26,10 @@ fn attr(db: &dxf_doc::entitydb::EntityDb, id: Id, key: &str) -> Res<Value> {
     db.alive(id)?.entity.ns.attr(key).map_err(ns_err)
 }
 fn int_attr(db: &dxf_doc::entitydb::EntityDb, id: Id, key: &str, default: i64) -> Res<i64> {
-    Ok(attr(db, id, key)?.as_i64().unwrap_or(default))
+    Ok(attr(db, id, key)?.as_i64().map_or(default, |v| v))
 }
 fn float_attr(db: &dxf_doc::entitydb::EntityDb, id: Id, key: &str, default: f64) -> Res<f64> {
-    Ok(attr(db, id, key)?.as_f64().unwrap_or(default))
+    Ok(attr(db, id, key)?.as_f64().map_or(default, |v| v))
 }
 fn str_attr(db: &dxf_doc::entitydb::EntityDb, id: Id, key: &str) -> Res<Option<String>> {
     Ok(attr(db, id, key)?.as_str().map(str::to_string))
@@ -129,9 +129,9 @@ impl StyleOverride {
             if let Some(arr) = mv.as_array() {
                 if arr.len() == 3 {
                     return Ok([
-                        arr[0].as_f64().unwrap_or(self.block_scale_vector[0]),
-                        arr[1].as_f64().unwrap_or(self.block_scale_vector[1]),
-                        arr[2].as_f64().unwrap_or(self.block_scale_vector[2]),
+                        arr[0].as_f64().map_or(self.block_scale_vector[0], |v| v),
+                        arr[1].as_f64().map_or(self.block_scale_vector[1], |v| v),
+                        arr[2].as_f64().map_or(self.block_scale_vector[2], |v| v),
                     ]);
                 }
             }
@@ -143,9 +143,9 @@ impl StyleOverride {
         if let Some(arr) = mv.as_array() {
             if arr.len() == 3 {
                 value = [
-                    arr[0].as_f64().unwrap_or(value[0]),
-                    arr[1].as_f64().unwrap_or(value[1]),
-                    arr[2].as_f64().unwrap_or(value[2]),
+                    arr[0].as_f64().map_or(value[0], |v| v),
+                    arr[1].as_f64().map_or(value[1], |v| v),
+                    arr[2].as_f64().map_or(value[2], |v| v),
                 ];
             }
         }
@@ -153,23 +153,25 @@ impl StyleOverride {
     }
 }
 
-fn find_standard_mleader_style(doc: &Drawing) -> Option<Id> {
+fn find_standard_mleader_style(doc: &Drawing) -> Res<Option<Id>> {
     for (id, rec) in doc.tables.db.records.iter().enumerate() {
         if rec.entity.alive && rec.entity.dxftype == "MLEADERSTYLE" {
-            if let Ok(v) = rec.entity.ns.attr("name") {
-                if v.as_str() == Some("Standard") { return Some(id); }
-            }
+            let v = rec.entity.ns.attr("name").map_err(ns_err)?;
+            if v.as_str() == Some("Standard") { return Ok(Some(id)); }
         }
     }
-    None
+    Ok(None)
 }
 
 fn get_style_id(doc: &Drawing, mleader_id: Id) -> Res<Option<Id>> {
-    let handle = str_attr(&doc.tables.db, mleader_id, "style_handle")?.unwrap_or_default();
+    let handle = match str_attr(&doc.tables.db, mleader_id, "style_handle")? {
+        Some(v) => v,
+        None => String::new(),
+    };
     if let Some(id) = doc.tables.db.get(&handle) {
         return Ok(Some(id));
     }
-    let standard = find_standard_mleader_style(doc);
+    let standard = find_standard_mleader_style(doc)?;
     if standard.is_none() {
         return Err(PyErr::AttributeError);
     }
@@ -178,14 +180,21 @@ fn get_style_id(doc: &Drawing, mleader_id: Id) -> Res<Option<Id>> {
 
 fn get_text_style_name(doc: &Drawing, handle: &str) -> Res<String> {
     if let Some(id) = doc.tables.db.get(handle) {
-        let name = str_attr(&doc.tables.db, id, "name")?.unwrap_or_else(|| "Standard".to_string());
+        let name = match str_attr(&doc.tables.db, id, "name")? {
+            Some(v) => v,
+            None => "Standard".to_string(),
+        };
         return Ok(name);
     }
-    // fallback Standard
-    let standard = doc.tables.get(dxf_doc::tables::STYLE, &dxf_doc::pyval::PyVal::Str("Standard".to_string()))
-        .ok().and_then(|ids| ids.into_iter().next());
+    let standard = match doc.tables.get(dxf_doc::tables::STYLE, &dxf_doc::pyval::PyVal::Str("Standard".to_string())) {
+        Ok(ids) => ids.into_iter().next(),
+        Err(_) => None,
+    };
     if let Some(sid) = standard {
-        let name = str_attr(&doc.tables.db, sid, "name")?.unwrap_or_else(|| "Standard".to_string());
+        let name = match str_attr(&doc.tables.db, sid, "name")? {
+            Some(v) => v,
+            None => "Standard".to_string(),
+        };
         return Ok(name);
     }
     Err(PyErr::AssertionError)
@@ -193,7 +202,10 @@ fn get_text_style_name(doc: &Drawing, handle: &str) -> Res<String> {
 
 fn get_block_name(doc: &Drawing, handle: &str) -> Option<String> {
     let id = doc.tables.db.get(handle)?;
-    str_attr(&doc.tables.db, id, "name").ok().flatten()
+    match str_attr(&doc.tables.db, id, "name") {
+        Ok(v) => v,
+        Err(_) => None,
+    }
 }
 
 fn arrow_block_name(doc: &Drawing, arrow_heads: &[(i64, String)], index: i64, default_handle: &str) -> String {
@@ -213,8 +225,9 @@ fn arrow_block_name(doc: &Drawing, arrow_heads: &[(i64, String)], index: i64, de
 
 fn linetype_name(doc: &Drawing, handle: &str) -> String {
     if let Some(id) = doc.tables.db.get(handle) {
-        if let Ok(Some(name)) = str_attr(&doc.tables.db, id, "name") {
-            return name;
+        match str_attr(&doc.tables.db, id, "name") {
+            Ok(Some(name)) => return name,
+            Ok(None) | Err(_) => {}
         }
     }
     "Continuous".to_string()
@@ -314,16 +327,23 @@ fn estimate_mtext_extents_for_render(doc: &Drawing, ctx: &dxf_doc::mleader::Cont
     let mut font_name = "txt".to_string();
     let mut width_factor = 1.0f64;
     if let Some(id) = doc.tables.db.get(&mt.style_handle) {
-        if let Ok(Some(n)) = str_attr(&doc.tables.db, id, "font") { font_name = n; }
-        if let Ok(w) = float_attr(&doc.tables.db, id, "width", 1.0) { width_factor = w; }
+        match str_attr(&doc.tables.db, id, "font") {
+            Ok(Some(n)) => font_name = n,
+            Ok(None) | Err(_) => {}
+        }
+        match float_attr(&doc.tables.db, id, "width", 1.0) {
+            Ok(w) => width_factor = w,
+            Err(_) => {}
+        }
     }
     let src = crate::mtext_size::FontSource::new(&font_name, &[]);
-    if let Ok(v) = src.estimate(content, cap_height, width_factor, column_width, spacing) {
-        return v;
+    match src.estimate(content, cap_height, width_factor, column_width, spacing) {
+        Ok(v) => return v,
+        Err(_) => {}
     }
     // rough fallback (no font files available)
     let lines: Vec<&str> = content.split("\\P").collect();
-    let max_chars = lines.iter().map(|s| s.chars().count()).max().unwrap_or(0) as f64;
+    let max_chars = lines.iter().map(|s| s.chars().count()).max().map_or(0usize, |v| v) as f64;
     let line_count = lines.len().max(1) as f64;
     let width = if column_width > 0.0 {
         column_width
@@ -338,7 +358,7 @@ fn estimate_mtext_extents_for_render(doc: &Drawing, ctx: &dxf_doc::mleader::Cont
 fn mtext_entity(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Context, style: &StyleOverride) -> Res<Option<Value>> {
     let Some(mtext) = &ctx.mtext else { return Ok(None); };
     let db = &doc.tables.db;
-    let layer = str_attr(db, mleader_id, "layer")?.unwrap_or_else(|| "0".to_string());
+    let layer = match str_attr(db, mleader_id, "layer")? { Some(v) => v, None => "0".to_string() };
     let mut a = Map::new();
     a.insert("layer".into(), json!(layer));
     a.insert("char_height".into(), json!(ctx.char_height));
@@ -379,14 +399,14 @@ fn add_block_content(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Cont
     let Some(handle) = block.block_record_handle.as_ref() else { return Ok(()); };
     let Some(name) = get_block_name(doc, handle) else { return Ok(()); };
     let mut location = block.insert;
-    let mut rotation = block.rotation.unwrap_or(0.0).to_degrees();
+    let mut rotation = block.rotation.map_or(0.0, |v| v).to_degrees();
     if let Some(o) = ocs {
         location = from_wcs(o, location);
     }
     let (aci, true_color) = decode_raw_color(block.color)?;
     let mut a = Map::new();
     let db = &doc.tables.db;
-    a.insert("layer".into(), json!(str_attr(db, mleader_id, "layer")?.unwrap_or_else(|| "0".to_string())));
+    a.insert("layer".into(), json!(match str_attr(db, mleader_id, "layer")? { Some(v) => v, None => "0".to_string() }));
     a.insert("name".into(), json!(name));
     a.insert("insert".into(), jv(location));
     a.insert("rotation".into(), json!(rotation));
@@ -404,7 +424,7 @@ fn add_block_content(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Cont
 
 fn ensure_arrow_block(doc: &mut Drawing, name: &str) -> Res<String> {
     let key = dxf_doc::pyval::PyVal::Str(name.to_string());
-    let exists = doc.blocks.contains(&doc.tables, &key).unwrap_or(false);
+    let exists = match doc.blocks.contains(&doc.tables, &key) { Ok(v) => v, Err(_) => false };
     if exists {
         return Ok(name.to_string());
     }
@@ -417,7 +437,8 @@ fn ensure_arrow_block(doc: &mut Drawing, name: &str) -> Res<String> {
     }
     let closed = "_CLOSEDFILLED".to_string();
     let key2 = dxf_doc::pyval::PyVal::Str(closed.clone());
-    if doc.blocks.contains(&doc.tables, &key2).unwrap_or(false) {
+    let exists2 = match doc.blocks.contains(&doc.tables, &key2) { Ok(v) => v, Err(_) => false };
+    if exists2 {
         return Ok(closed);
     }
     doc.arrow_create_block("_CLOSEDFILLED")
@@ -440,15 +461,15 @@ pub fn virtual_mleader_entities(doc: &mut Drawing, id: Id) -> Res<Vec<Value>> {
         return Ok(entities);
     }
 
-    let layer = str_attr(&doc.tables.db, id, "layer")?.unwrap_or_else(|| "0".to_string());
+    let layer = match str_attr(&doc.tables.db, id, "layer")? { Some(v) => v, None => "0".to_string() };
     let leader_type = style.get_int(doc, "leader_type", &ctx)?;
     let has_dogleg = style.get_int(doc, "has_dogleg", &ctx)? != 0;
-    let ltype_handle = style.get_handle(doc, "leader_linetype_handle")?.unwrap_or_default();
+    let ltype_handle = match style.get_handle(doc, "leader_linetype_handle")? { Some(v) => v, None => String::new() };
     let ltype = linetype_name(doc, &ltype_handle);
     let lineweight = style.get_int(doc, "leader_lineweight", &ctx)?;
     let leader_line_color = style.get_int(doc, "leader_line_color", &ctx)?;
     let (leader_aci, leader_true) = decode_raw_color(leader_line_color)?;
-    let arrow_head_handle = style.get_handle(doc, "arrow_head_handle")?.unwrap_or_default();
+    let arrow_head_handle = match style.get_handle(doc, "arrow_head_handle")? { Some(v) => v, None => String::new() };
     let text_attachment_direction = style.get_int(doc, "text_attachment_direction", &ctx)? != 0;
     let left_attachment_type = style.get_int(doc, "text_left_attachment_type", &ctx)?;
     let right_attachment_type = style.get_int(doc, "text_right_attachment_type", &ctx)?;
