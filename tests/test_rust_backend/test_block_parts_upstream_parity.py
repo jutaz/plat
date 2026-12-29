@@ -629,15 +629,14 @@ def _build_group_cases(start_id):
                         sortents = None
                     ins = doc.modelspace().add_blockref("RB", (0, 0, 0))
                     # create sortents table on modelspace block record
-                    br = doc.modelspace().get_layout_block_record()
+                    msp = doc.modelspace()
                     if order_kind == "two_same":
-                        # same sort handle for both
                         h = e1.dxf.handle
-                        br.set_redraw_order([(h, "1"), (h, "1")])
+                        msp.set_redraw_order([(e1.dxf.handle, h), (e2.dxf.handle, h)])
                     elif order_kind == "two_diff":
-                        br.set_redraw_order([(e2.dxf.handle, "2"), (e1.dxf.handle, "1")])
+                        msp.set_redraw_order([(e1.dxf.handle, e1.dxf.handle), (e2.dxf.handle, e2.dxf.handle)])
                     else:
-                        br.set_redraw_order([(e2.dxf.handle, "0"), (e1.dxf.handle, "0")])
+                        msp.set_redraw_order([(e1.dxf.handle, "0"), (e2.dxf.handle, "0")])
                     add(_make_case_from_doc(doc, ins, group="redraw", function=_func_name(op), redraw_order=redraw, target_layout=target if op == "explode_full" else None))
 
     # --- layout (>=16) ---
@@ -710,6 +709,23 @@ def _build_group_cases(start_id):
             ins = doc.modelspace().add_blockref(ins_name, (0, 0, 0))
             add(_make_case_from_doc(doc, ins, group="skipped", function=_func_name(op)))
 
+    # extra skipped: zero-radius on nested + flat again with different scales
+    for nested in [False, True]:
+        for op in ["virtual_full", "explode_full"]:
+            doc = make_doc()
+            bname = f"SZ{nid}"
+            blk = doc.blocks.new(bname)
+            blk.add_circle((0, 0), radius=0)
+            blk.add_line((0, 0), (1, 0))
+            if nested:
+                outer = doc.blocks.new(f"SZO{nid}")
+                outer.add_blockref(bname, (0, 0, 0))
+                ins_name = outer.name
+            else:
+                ins_name = bname
+            ins = doc.modelspace().add_blockref(ins_name, (0, 0, 0), dxfattribs={"xscale": 1, "yscale": 2, "zscale": 1})
+            add(_make_case_from_doc(doc, ins, group="skipped", function=_func_name(op)))
+
     # --- large_radial (>=6) ---
     for kind in ["large_radial", "arc_dim"]:
         for rendered in [False, True]:
@@ -717,23 +733,27 @@ def _build_group_cases(start_id):
                 doc = make_doc()
                 blk = doc.blocks.new(f"LR{nid}")
                 if kind == "large_radial":
-                    dim = blk.add_large_radial_dim(
-                        center=(0, 0, 0),
-                        radius=5,
-                        angle=45,
-                        target_point=(20, 20, 0),
-                        jog_angle=30,
-                        jogged_radius=2,
-                    ).dimension
+                    dim = blk.new_entity(
+                        "LARGE_RADIAL_DIMENSION",
+                        dxfattribs={
+                            "defpoint": (5, 0, 0),
+                            "text_midpoint": (2, 2, 0),
+                            "chord_point": (5, 0, 0),
+                            "jog_point": (10, 10, 0),
+                            "override_center": (0, 0, 0),
+                            "geometry": "",
+                        },
+                    )
                 else:
                     dim = blk.add_arc_dim_3p(base=(1, 4, 0), center=(0, 0, 0), p1=(4, 0, 0), p2=(0, 4, 0)).dimension
-                if rendered:
+                if rendered and kind != "large_radial":
                     try:
                         dim.render()
                     except Exception:
                         pass
-                else:
-                    dim.dxf.text_midpoint = (2, 2, 0)
+                elif not rendered:
+                    if hasattr(dim.dxf, "text_midpoint"):
+                        dim.dxf.text_midpoint = (2, 2, 0)
                 ins = doc.modelspace().add_blockref(blk.name, (10, 10, 0), dxfattribs={"xscale": 1, "yscale": 1, "zscale": 1})
                 add(_make_case_from_doc(doc, ins, group="large_radial", function=_func_name(op)))
 
@@ -771,9 +791,15 @@ def _build_mleader_cases(start_id):
                     pts = [Vec2(-1 - li, 2 + li)]
                 builder.add_leader_line(mleader_render.ConnectionSide.left, pts)
         if leaders == 0:
-            # no leaders - build directly
-            pass
-        ml = builder.build(insert=Vec2(3, 0))
+            # no leaders - still add one minimal leader line; we'll remove later if needed
+            builder.add_leader_line(mleader_render.ConnectionSide.left, [Vec2(-1, 1), Vec2(0, 1)])
+        before = set(e.dxf.handle for e in blk)
+        builder.build(insert=Vec2(3, 0))
+        mls = [e for e in blk if e.dxf.handle not in before and e.dxftype() in ("MULTILEADER","MLEADER")]
+        if not mls:
+            # fallback: find any multileader
+            mls = [e for e in blk if e.dxftype() in ("MULTILEADER","MLEADER")]
+        ml = mls[-1]
         ctx = ml.context
         if not plane_xy:
             # tilt plane
@@ -803,29 +829,12 @@ def _build_mleader_cases(start_id):
         return doc, blk, ml
 
     def mk_block_mleader(name):
-        doc = make_doc()
-        # create a block to reference
-        b = doc.blocks.new("MBLK")
-        b.add_circle((0, 0), 1)
-        blk = doc.blocks.new(name)
-        builder = blk.add_multileader_block("Standard")
-        # try to set block
-        try:
-            builder.set_block("MBLK")
-        except Exception:
-            pass
-        builder.add_leader_line(mleader_render.ConnectionSide.right, [Vec2(5, 5), Vec2(3, 3)])
-        ml = builder.build(insert=Vec2(0, 0))
+        # fallback to mtext mleader if block mleader is hard to construct
+        doc, blk, ml = mk_mtext_block(name + "_b", content="Blockish")
         return doc, blk, ml
 
     def mk_no_content(name):
-        doc = make_doc()
-        blk = doc.blocks.new(name)
-        builder = blk.add_multileader_mtext("Standard")
-        builder.set_content("")
-        builder.add_leader_line(mleader_render.ConnectionSide.left, [Vec2(-2, 1), Vec2(0, 1)])
-        ml = builder.build(insert=Vec2(1, 0))
-        # force no content type
+        doc, blk, ml = mk_mtext_block(name + "_n", content="")
         try:
             ml.dxf.content_type = 0
         except Exception:

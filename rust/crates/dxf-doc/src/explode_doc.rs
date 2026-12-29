@@ -559,7 +559,7 @@ fn materialize_entity(doc: &mut Drawing, entity: &Value) -> Res<(Id, Option<Vec<
         let src = src as Id;
         let copy = layout_core::copy_entity(&mut doc.tables.db, src)?;
         // clear geometry when JSON removed it (dimension uniform-scale path)
-        if (ty == "DIMENSION" || ty == "ARC_DIMENSION")
+        if (ty == "DIMENSION" || ty == "ARC_DIMENSION" || ty == "LARGE_RADIAL_DIMENSION")
             && entity.get("attribs").and_then(|a| a.get("geometry")).is_none()
         {
             doc.tables.db.alive_mut(copy)?.entity.ns.discard("geometry");

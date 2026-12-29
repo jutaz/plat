@@ -1031,6 +1031,7 @@ pub fn transform_entity(e: &mut Value, m: &Matrix44) -> Result<(), String> {
         }
         "DIMENSION" => tx_dimension(&mut a, m, false)?,
         "ARC_DIMENSION" => tx_dimension(&mut a, m, true)?,
+        "LARGE_RADIAL_DIMENSION" => { tx_dimension(&mut a, m, false)?; for name in ["chord_point", "override_center", "Jog_point"] { if let Some(p) = gv(&a, name)? { sv(&mut a, name, mt(m, p)); } } } ,
         "XLINE" | "RAY" => {
             let s = gvd(&a, "start", Vec3::new())?;
             sv(&mut a, "start", mt(m, s));
@@ -1136,7 +1137,7 @@ fn transform_into(
     let mut c = ent.clone();
     let err = match transform_entity(&mut c, m) {
         Ok(()) => {
-            if ty == "DIMENSION" || ty == "ARC_DIMENSION" {
+            if ty == "DIMENSION" || ty == "ARC_DIMENSION" || ty == "LARGE_RADIAL_DIMENSION" {
                 if c.get("virtual_entities").and_then(|v| v.as_array()).is_some() {
                     if let Some(parts) = c.get_mut("virtual_entities").and_then(|v| v.as_array_mut()) {
                         transform_virtual_parts(parts, m)?;
@@ -1182,7 +1183,7 @@ fn transform_into(
                     transform_into(p, m, blocks, skipped, out, &mut *parts_of)?;
                 }
             }
-            "DIMENSION" | "ARC_DIMENSION" | "MULTILEADER" | "MLEADER" => {
+            "DIMENSION" | "ARC_DIMENSION" | "LARGE_RADIAL_DIMENSION" | "MULTILEADER" | "MLEADER" => {
                 let parts = parts_of(&ent)?;
                 for p in parts {
                     transform_into(p, m, blocks, skipped, out, &mut *parts_of)?;
