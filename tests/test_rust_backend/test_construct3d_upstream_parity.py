@@ -734,6 +734,25 @@ def _maybe_vec(v):
     return _vec(v)
 
 
+def _random_vector(scale: float) -> list[float]:
+    return [rnd.uniform(-1, 1) * scale for _ in range(3)]
+
+
+for _ in range(40):
+    scale = rnd.choice([1e-3, 1.0, 1e3, 1e6])
+    n1, d1, d2 = _random_vector(scale), _random_vector(scale), _random_vector(1.0)
+    distance = rnd.uniform(-1, 1) * scale
+    # The copy normalizes the normal vector again.
+    case("plane_copy", n1, distance)
+    # Only the absolute tolerance counts for the distance of coplanar planes.
+    case("plane_is_coplanar_plane", n1, distance, n1, distance * (1 + 1e-10), 1e-9)
+    case("plane_is_coplanar_plane", n1, distance, [-x for x in n1], -distance * (1 + 1e-10), 1e-9)
+    # Angles are calculated from normalized vectors.
+    case("bending_angle_default", [d1[0], d1[1], 0.0], [d2[0], d2[1], 0.0])
+    case("inscribe_circle_tangent_length", d1, d2, distance)
+    case("inscribe_circle_tangent_length", d1, [-x for x in d1], distance)
+
+
 def python_expected(c: dict):
     op, a = c["args"][0], c["args"][1:]
     try:

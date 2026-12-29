@@ -1719,20 +1719,31 @@ fn run(case: &Value) -> Value {
 fn run_m7_curve(a: &[Value]) -> Value {
     use dxf_math::bezier_more as bm;
     use dxf_math::geom_more as gm;
-    let curve_err = |e: bm::CurveError| match e {
-        bm::CurveError::ZeroDivision => json!({"error": "ZeroDivisionError"}),
-        bm::CurveError::Value => json!({"error": "ValueError"}),
-    };
+    let curve_err = |e: bm::CurveError| json!({"error": e.name()});
     let arr = |v: &[Vec3]| Value::Array(v.iter().map(|p| v3j(*p)).collect());
+    let arr2 = |v: &[[f64;2]]| Value::Array(v.iter().map(|p| json!([jf(p[0]), jf(p[1])])).collect());
+    let v2 = |v: &Value| -> (f64,f64) { let a=v.as_array().unwrap(); (num(&a[0]), num(&a[1])) };
+    let cp2 = |v: &Value| -> Vec<[f64;2]> { v.as_array().unwrap().iter().map(|p| { let a=p.as_array().unwrap(); [num(&a[0]), num(&a[1])] }).collect() };
     match a[0].as_str().expect("op") {
-        "quadratic_to_cubic" => {
-            let p = vecs(&a[1]);
-            arr(&bm::quadratic_to_cubic_bezier([p[0], p[1], p[2]]))
-        }
-        "g1" => json!(bm::have_bezier_curves_g1_continuity(&vecs(&a[1]), &vecs(&a[2]), num(&a[3]))),
-        "split" => match bm::split_bezier(&vecs(&a[1]), num(&a[2])) {
-            Ok((l, r)) => json!([arr(&l), arr(&r)]),
+        "quadratic_to_cubic" => match bm::quadratic_to_cubic_bezier(&vecs(&a[1])) {
+            Ok(r) => arr(&r),
             Err(e) => curve_err(e),
+        },
+        "g1" => match bm::have_bezier_curves_g1_continuity(&vecs(&a[1]), &vecs(&a[2]), num(&a[3])) {
+            Ok(v) => json!(v),
+            Err(e) => curve_err(e),
+        },
+        "split" => {
+            let is2d = a[1].as_array().and_then(|v| v.first()).and_then(|p| p.as_array()).map(|p| p.len()==2).unwrap_or(false);
+            match bm::split_bezier(&vecs(&a[1]), num(&a[2])) {
+                Ok((l, r)) => if is2d {
+                    let arr2 = |v: &[Vec3]| Value::Array(v.iter().map(|p| json!([jf(p.x), jf(p.y)])).collect());
+                    json!([arr2(&l), arr2(&r)])
+                } else {
+                    json!([arr(&l), arr(&r)])
+                },
+                Err(e) => curve_err(e),
+            }
         },
         "quad_3p" => match bm::quadratic_bezier_from_3p(vec3(&a[1]), vec3(&a[2]), vec3(&a[3])) {
             Ok(c) => arr(&c),
@@ -1742,9 +1753,40 @@ fn run_m7_curve(a: &[Value]) -> Value {
             Ok(c) => arr(&c),
             Err(e) => curve_err(e),
         },
-        "ray_cubic" => match bm::intersection_ray_cubic_bezier_2d(vec3(&a[1]), vec3(&a[2]), &vecs(&a[3])) {
-            Ok(v) => json!(v.into_iter().map(|p| json!([p.0, p.1])).collect::<Vec<_>>()),
-            Err(e) => json!({"error": e.name()}),
+        "ray_cubic_params" => {
+            let p = cp2(&a[3]);
+            if p.len() != 4 { json!({"error":"ValueError"}) } else {
+                let cp = [p[0],p[1],p[2],p[3]];
+                match bm::intersection_params_ray_cubic_bezier(v2(&a[1]), v2(&a[2]), &cp) {
+                    Ok(v) => json!(v.iter().map(|x| jf(*x)).collect::<Vec<_>>()),
+                    Err(e) => curve_err(e),
+                }
+            }
+        }
+        "ray_cubic" => {
+            let p = cp2(&a[3]);
+            if p.len() != 4 { json!({"error":"ValueError"}) } else {
+                let cp = [p[0],p[1],p[2],p[3]];
+                match bm::intersection_ray_cubic_bezier_2d(v2(&a[1]), v2(&a[2]), &cp) {
+                    Ok(v) => arr2(&v),
+                    Err(e) => curve_err(e),
+                }
+            }
+        }
+        "reverse_bezier_curves" => {
+            let curves: Vec<Vec<Vec3>> = a[1].as_array().unwrap().iter().map(|c| vecs(c)).collect();
+            match bm::reverse_bezier_curves(&curves) {
+                Ok(cs) => Value::Array(cs.iter().map(|c| arr(c)).collect()),
+                Err(e) => curve_err(e),
+            }
+        }
+        "cubic_bezier_bbox" => match bm::cubic_bezier_bbox_points(&vecs(&a[1]), num(&a[2])) {
+            Ok(b) => json!([[jf(b.min[0]),jf(b.min[1]),jf(b.min[2])],[jf(b.max[0]),jf(b.max[1]),jf(b.max[2])]]),
+            Err(e) => curve_err(e),
+        },
+        "quadratic_bezier_bbox" => match bm::quadratic_bezier_bbox_points(&vecs(&a[1]), num(&a[2])) {
+            Ok(b) => json!([[jf(b.min[0]),jf(b.min[1]),jf(b.min[2])],[jf(b.max[0]),jf(b.max[1]),jf(b.max[2])]]),
+            Err(e) => curve_err(e),
         },
         "interpolation" => match dxf_math::parametrize::cubic_bezier_curves(&vecs(&a[1])) {
             Ok(cs) => Value::Array(cs.iter().map(|c| arr(&c.control_points())).collect()),
@@ -1994,8 +2036,8 @@ fn run_construct3d_upstream(a: &[Value]) -> Value {
             .map(|p| json!({"normal": v3j(p.normal()), "distance": jf(p.distance_from_origin())})).unwrap_or_else(err),
         "plane_from_vector" => c3::Plane::from_vector(vec3(&a[1]))
             .map(|p| json!({"normal": v3j(p.normal()), "distance": jf(p.distance_from_origin())})).unwrap_or_else(err),
-        "plane_copy" => c3::Plane::new(vec3(&a[1]), num(&a[2]))
-            .map(|p| { let p = p.copy(); json!({"normal": v3j(p.normal()), "distance": jf(p.distance_from_origin())}) }).unwrap_or_else(err),
+        "plane_copy" => c3::Plane::new(vec3(&a[1]), num(&a[2])).and_then(|p| p.copy())
+            .map(|p| json!({"normal": v3j(p.normal()), "distance": jf(p.distance_from_origin())})).unwrap_or_else(err),
         "plane_eq" => (|| {
             let p1 = c3::Plane::new(vec3(&a[1]), num(&a[2]))?;
             let p2 = c3::Plane::new(vec3(&a[3]), num(&a[4]))?;

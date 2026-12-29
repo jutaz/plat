@@ -2864,6 +2864,9 @@ pub fn bezier_to_bspline(curves: &[crate::bezier::Bezier]) -> Result<BSpline, Ge
     let mut all: Vec<Vec<Vec3>> = Vec::with_capacity(curves.len());
     for c in curves {
         let pts = c.control_points();
+        for p in &pts {
+            if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() { return Err(GeoError::Value); }
+        }
         if pts.len() >= 4 {
             all.push(pts);
             continue;

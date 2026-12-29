@@ -354,7 +354,8 @@ impl Plane {
     pub fn distance_from_origin(&self) -> f64 { self.distance }
     pub fn vector(&self) -> Vec3 { self.normal.mul(self.distance) }
 
-    pub fn copy(&self) -> Plane { *self }
+    /// Python creates the copy by the constructor, which normalizes the normal vector again.
+    pub fn copy(&self) -> Result<Plane, MathError> { Plane::new(self.normal, self.distance) }
 
     pub fn eq_plane(&self, other: &Plane) -> bool {
         self.vector() == other.vector()
@@ -378,11 +379,11 @@ impl Plane {
         let tolerance = as_tolerance(abs_tol)?;
         let same_direction = close3(self.normal, p.normal, tolerance);
         if same_direction {
-            return Ok(py_isclose(self.distance, p.distance, tolerance));
+            return Ok((self.distance - p.distance).abs() <= tolerance);
         }
         let opposite_direction = close3(self.normal, p.normal.neg(), tolerance);
         if opposite_direction {
-            return Ok(py_isclose(self.distance, -p.distance, tolerance));
+            return Ok((self.distance + p.distance).abs() <= tolerance);
         }
         Ok(false)
     }
@@ -705,12 +706,10 @@ pub fn inscribe_circle_tangent_length(dir1: Vec3, dir2: Vec3, radius: f64) -> Re
 pub fn angle_between(a: Vec3, b: Vec3) -> Result<f64, MathError> {
     let a = as_vec3(a, "a")?;
     let b = as_vec3(b, "b")?;
-    let ma = a.magnitude();
-    let mb = b.magnitude();
-    if ma == 0.0 || mb == 0.0 {
+    if a.magnitude() == 0.0 || b.magnitude() == 0.0 {
         return Err(MathError::ZeroDivision);
     }
-    let cos = (a.dot(b) / (ma * mb)).clamp(-1.0, 1.0);
+    let cos = a.normalize(1.0).dot(b.normalize(1.0)).clamp(-1.0, 1.0);
     Ok(cos.acos())
 }
 

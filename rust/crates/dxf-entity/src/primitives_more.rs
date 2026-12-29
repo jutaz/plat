@@ -50,7 +50,7 @@ fn from_path(path: Path) -> R<Out> {
     Ok(Out {
         empty: false,
         verts,
-        bbox: precise_bbox(&path),
+        bbox: precise_bbox(&path).map_err(|e| e.to_string())?,
         bbox_fast: bbox_of(&path.control_vertices()),
         nfaces: None,
     })
@@ -386,8 +386,8 @@ fn run_inner(case: &Value) -> R<Value> {
             Out {
                 empty: prim_is_empty(&p),
                 verts: vertices(&p)?,
-                bbox: prim_bbox(&p, false),
-                bbox_fast: prim_bbox(&p, true),
+                bbox: prim_bbox(&p, false)?,
+                bbox_fast: prim_bbox(&p, true)?,
                 nfaces: None,
             }
         }

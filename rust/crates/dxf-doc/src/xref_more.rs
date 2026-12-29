@@ -315,22 +315,11 @@ fn dim_ocs_to_wcs(db: &mut crate::entitydb::EntityDb, copy: Id, ocs: &dxf_math::
     Ok(())
 }
 
-/// `entity.transform(m)` through the shared entity transformation code; the
-/// attributes that changed are written back.
+/// `entity.transform(m)` through the shared entity transformation code.
 fn dim_translate(db: &mut crate::entitydb::EntityDb, copy: Id, m: &dxf_math::Matrix44) -> Res<()> {
-    let rec = db.alive(copy)?;
-    let before = rec.entity.ns.values_clone();
-    let mut e = json!({"type": rec.entity.dxftype, "attribs": Value::Object(before.clone())});
-    if rec.entity.dxftype == "MTEXT" {
-        e["text"] = json!(rec.extra.text.clone().unwrap_or_default());
-    }
+    let mut e = crate::entity_json::dump_entity(db, copy)?;
     dxf_entity::explode::transform_entity(&mut e, m).map_err(|name| crate::tables::py_err(&name))?;
-    for (key, value) in e["attribs"].as_object().cloned().unwrap_or_default() {
-        if before.get(&key) != Some(&value) {
-            db.set_ns(copy, &key, value)?;
-        }
-    }
-    Ok(())
+    crate::entity_json::write_back_entity(db, copy, &e)
 }
 
 /// `Dimension.virtual_entities()` of the source DIMENSION `dim`: copies of the

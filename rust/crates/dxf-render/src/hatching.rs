@@ -236,30 +236,10 @@ impl HatchLine {
     }
 }
 
-fn bezier4poly(a: f64, b: f64, c: f64, d: f64) -> [f64; 4] {
-    let a3 = a * 3.0;
-    let b3 = b * 3.0;
-    let c3 = c * 3.0;
-    [-a + b3 - c3 + d, a3 - b * 6.0 + c3, -a3 + b3, a]
-}
-
 fn intersection_params_ray_cubic_bezier(p0: Vec2, p1: Vec2, cp: &[Vec3; 4]) -> Result<Vec<f64>, dxf_math::constructions::GeoError> {
-    let a = p1.y - p0.y;
-    let b = p0.x - p1.x;
-    let c = p0.x * (p0.y - p1.y) + p0.y * (p1.x - p0.x);
-    let bx = bezier4poly(cp[0].x, cp[1].x, cp[2].x, cp[3].x);
-    let by = bezier4poly(cp[0].y, cp[1].y, cp[2].y, cp[3].y);
-    let mut r: Vec<f64> = cubic_equation(
-        a * bx[0] + b * by[0],
-        a * bx[1] + b * by[1],
-        a * bx[2] + b * by[2],
-        a * bx[3] + b * by[3] + c,
-    )?
-    .into_iter()
-    .filter(|v| 0.0 <= *v && *v <= 1.0)
-    .collect();
-    r.sort_by(|x, y| x.partial_cmp(y).unwrap());
-    Ok(r)
+    let pts = [[cp[0].x, cp[0].y], [cp[1].x, cp[1].y], [cp[2].x, cp[2].y], [cp[3].x, cp[3].y]];
+    dxf_math::bezier_more::intersection_params_ray_cubic_bezier((p0.x, p0.y), (p1.x, p1.y), &pts)
+        .map_err(|e| match e.name() { "ZeroDivisionError" => dxf_math::constructions::GeoError::ZeroDivision, _ => dxf_math::constructions::GeoError::Value })
 }
 
 pub type Seg = (Vec2, Vec2);
@@ -504,9 +484,7 @@ fn v3_scaled_third(v: Vec3) -> Vec3 {
 
 /// `quadratic_to_cubic_bezier`
 fn quadratic_to_cubic(start: Vec3, control: Vec3, end: Vec3) -> [Vec3; 4] {
-    let c1 = start.add(v3_scaled_third(control.sub(start)));
-    let c2 = end.add(v3_scaled_third(control.sub(end)));
-    [start, c1, c2, end]
+    dxf_math::bezier_more::quadratic_to_cubic_bezier(&[start, control, end]).expect("finite quadratic bezier")
 }
 
 fn v2(p: Vec3) -> Vec2 {

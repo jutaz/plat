@@ -94,9 +94,9 @@ fn bulge_to(path: &mut Path, p1: Vec3, p2: Vec3, b: f64) -> Res<()> {
     let mut curves = bezier_from_ellipse(&g)?;
     let first = curves.first().ok_or(PyErr::IndexError)?[0];
     if first.isclose(p2, IS_CLOSE_TOL, 0.0) {
-        curves = reverse_bezier_curves(&curves);
+        curves = reverse_bezier_curves(&curves).map_err(|e| named(e))?;
     }
-    add_bezier4p(path, &curves);
+    add_bezier4p(path, &curves).map_err(|e| named(e))?;
     Ok(())
 }
 

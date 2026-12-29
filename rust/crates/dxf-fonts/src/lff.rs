@@ -79,9 +79,9 @@ fn bulge_to(path: &mut Path, p1: Vec3, p2: Vec3, bulge: f64) -> Result<(), E> {
     let mut curves = ellipse_curves(&arc)?;
     let cp0 = *curves.first().ok_or(INDEX)?.first().ok_or(INDEX)?;
     if cp0.isclose(p2, IS_CLOSE_TOL, 0.0) {
-        curves = reverse_bezier_curves(&curves);
+        curves = reverse_bezier_curves(&curves)?;
     }
-    add_bezier4p(path, &curves);
+    add_bezier4p(path, &curves)?;
     Ok(())
 }
 
