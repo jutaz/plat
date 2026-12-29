@@ -643,7 +643,7 @@ fn run(case: &Value) -> Value {
                     .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>()),
                 "clip_polyline" => json!(c.clip_polyline(&points(&a[4])).map_err(mg)?
                     .into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
-                "clip_polygon" => json!(c.clip_polygon(&points(&a[4]))
+                "clip_polygon" => json!(c.clip_polygon(&points(&a[4])).map_err(mg)?
                     .into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
                 "is_inside" => json!(c.is_inside(point(&a[4])).map_err(mg)?),
                 q => panic!("clip_convex query {q}"),
