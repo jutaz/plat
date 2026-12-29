@@ -14,12 +14,38 @@ use dxf_math::ocs::{arc_angle_span_deg, arc_angle_span_rad, arc_segment_count};
 use serde_json::{json, Value};
 use std::fs;
 
+fn parse_f64(v: &Value) -> f64 {
+    if let Some(n) = v.as_f64() {
+        return n;
+    }
+    if let Some(s) = v.as_str() {
+        match s {
+            "inf" => f64::INFINITY,
+            "-inf" => f64::NEG_INFINITY,
+            "nan" => f64::NAN,
+            _ => s.parse().expect("number string"),
+        }
+    } else {
+        panic!("number");
+    }
+}
+
+fn jarr(a: [f64; 16]) -> Value {
+    json!([jf(a[0]),jf(a[1]),jf(a[2]),jf(a[3]),jf(a[4]),jf(a[5]),jf(a[6]),jf(a[7]),jf(a[8]),jf(a[9]),jf(a[10]),jf(a[11]),jf(a[12]),jf(a[13]),jf(a[14]),jf(a[15])])
+}
+
+fn jf(x: f64) -> Value {
+    if x.is_nan() { json!("nan") }
+    else if x.is_infinite() { if x > 0.0 { json!("inf") } else { json!("-inf") } }
+    else { json!(x) }
+}
+
 fn nums(value: &Value) -> Vec<f64> {
     value
         .as_array()
         .expect("vec as array")
         .iter()
-        .map(|x| x.as_f64().expect("number"))
+        .map(parse_f64)
         .collect()
 }
 
@@ -44,7 +70,7 @@ fn run_vec3_case(case: &Value) -> Value {
         "seq" => {
             let n = nums(case.get("seq").expect("seq field"));
             match Vec3::from_seq(&n) {
-                Ok(v) => json!([v.x, v.y, v.z]),
+                Ok(v) => json!([jf(v.x), jf(v.y), jf(v.z)]),
                 Err(_) => json!({"error": "TypeError"}),
             }
         }
@@ -54,99 +80,99 @@ fn run_vec3_case(case: &Value) -> Value {
         }
         "xyz" => {
             let v = to_vec3(case.get("a").expect("a field"));
-            json!([v.x, v.y, v.z])
+            json!([jf(v.x), jf(v.y), jf(v.z)])
         }
         "add" => {
             let v = to_vec3(case.get("a").expect("a")) + to_vec3(case.get("b").expect("b"));
-            json!([v.x, v.y, v.z])
+            json!([jf(v.x), jf(v.y), jf(v.z)])
         }
         "sub" => {
             let v = to_vec3(case.get("a").expect("a")) - to_vec3(case.get("b").expect("b"));
-            json!([v.x, v.y, v.z])
+            json!([jf(v.x), jf(v.y), jf(v.z)])
         }
         "mul" => {
-            let s = case.get("scalar").and_then(|v| v.as_f64()).expect("scalar");
+            let s = case.get("scalar").and_then(|v| Some(parse_f64(v))).expect("scalar");
             let v = to_vec3(case.get("a").expect("a")) * s;
-            json!([v.x, v.y, v.z])
+            json!([jf(v.x), jf(v.y), jf(v.z)])
         }
         "div" => {
-            let s = case.get("scalar").and_then(|v| v.as_f64()).expect("scalar");
+            let s = case.get("scalar").and_then(|v| Some(parse_f64(v))).expect("scalar");
             let v = to_vec3(case.get("a").expect("a")) / s;
-            json!([v.x, v.y, v.z])
+            json!([jf(v.x), jf(v.y), jf(v.z)])
         }
         "neg" => {
             let v = -to_vec3(case.get("a").expect("a"));
-            json!([v.x, v.y, v.z])
+            json!([jf(v.x), jf(v.y), jf(v.z)])
         }
         "from_deg_angle" => {
-            let angle = case.get("angle").and_then(|v| v.as_f64()).expect("angle");
-            let length = case.get("length").and_then(|v| v.as_f64()).unwrap_or(1.0);
+            let angle = case.get("angle").and_then(|v| Some(parse_f64(v))).expect("angle");
+            let length = case.get("length").and_then(|v| Some(parse_f64(v))).unwrap_or(1.0);
             let v = Vec3::from_deg_angle(angle, length);
-            json!([v.x, v.y, v.z])
+            json!([jf(v.x), jf(v.y), jf(v.z)])
         }
         "eq" => json!(to_vec3(case.get("a").expect("a")) == to_vec3(case.get("b").expect("b"))),
         "is_null" => json!(to_vec3(case.get("a").expect("a")).is_null()),
-        "abs" => json!(to_vec3(case.get("a").expect("a")).magnitude()),
-        "magnitude_square" => json!(to_vec3(case.get("a").expect("a")).magnitude_square()),
-        "dot" => json!(to_vec3(case.get("a").expect("a")).dot(to_vec3(case.get("b").expect("b")))),
+        "abs" => json!(jf(to_vec3(case.get("a").expect("a")).magnitude())),
+        "magnitude_square" => json!(jf(to_vec3(case.get("a").expect("a")).magnitude_square())),
+        "dot" => json!(jf(to_vec3(case.get("a").expect("a")).dot(to_vec3(case.get("b").expect("b"))))),
         "cross" => {
             let v = to_vec3(case.get("a").expect("a")).cross(to_vec3(case.get("b").expect("b")));
-            json!([v.x, v.y, v.z])
+            json!([jf(v.x), jf(v.y), jf(v.z)])
         }
-        "normalize" => match dxf_math::geom_more::v3_normalize(to_vec3(case.get("a").expect("a")), 1.0) { Ok(v)=>json!([v.x,v.y,v.z]), Err(_)=>json!({"error":"ZeroDivisionError"}) },
-        "distance" => json!(to_vec3(case.get("a").expect("a")).distance(to_vec3(case.get("b").expect("b")))),
+        "normalize" => match dxf_math::geom_more::v3_normalize(to_vec3(case.get("a").expect("a")), 1.0) { Ok(v)=>json!([jf(v.x), jf(v.y), jf(v.z)]), Err(_)=>json!({"error":"ZeroDivisionError"}) },
+        "distance" => json!(jf(to_vec3(case.get("a").expect("a")).distance(to_vec3(case.get("b").expect("b"))))),
         "isclose" => json!(to_vec3(case.get("a").expect("a")).isclose(
             to_vec3(case.get("b").expect("b")),
             1e-9,
             1e-12
         )),
         "lerp" => {
-            let f = case.get("factor").and_then(|v| v.as_f64()).expect("factor");
+            let f = case.get("factor").and_then(|v| Some(parse_f64(v))).expect("factor");
             let v = to_vec3(case.get("a").expect("a")).lerp(to_vec3(case.get("b").expect("b")), f);
-            json!([v.x, v.y, v.z])
+            json!([jf(v.x), jf(v.y), jf(v.z)])
         }
-        "project" => match dxf_math::geom_more::v3_project(to_vec3(case.get("a").expect("a")), to_vec3(case.get("b").expect("b"))) { Ok(v)=>json!([v.x,v.y,v.z]), Err(_)=>json!({"error":"ZeroDivisionError"}) },
+        "project" => match dxf_math::geom_more::v3_project(to_vec3(case.get("a").expect("a")), to_vec3(case.get("b").expect("b"))) { Ok(v)=>json!([jf(v.x), jf(v.y), jf(v.z)]), Err(_)=>json!({"error":"ZeroDivisionError"}) },
         "orthogonal" => {
             let v = to_vec3(case.get("a").expect("a"));
             let ccw = case.get("ccw").and_then(|x| x.as_bool()).unwrap_or(true);
             let r = dxf_math::geom_more::v3_orthogonal(v, ccw);
-            json!([r.x, r.y, r.z])
+            json!([jf(r.x), jf(r.y), jf(r.z)])
         }
         "rotate" => {
             let v = to_vec3(case.get("a").expect("a"));
-            let r = dxf_math::geom_more::v3_rotate(v, case.get("b").and_then(|x| x.as_f64()).unwrap_or(0.0));
-            json!([r.x, r.y, r.z])
+            let r = dxf_math::geom_more::v3_rotate(v, case.get("b").and_then(|x| Some(parse_f64(x))).unwrap_or(0.0));
+            json!([jf(r.x), jf(r.y), jf(r.z)])
         }
         "rotate_deg" => {
             let v = to_vec3(case.get("a").expect("a"));
-            let r = dxf_math::geom_more::v3_rotate(v, case.get("b").and_then(|x| x.as_f64()).unwrap_or(0.0) * (std::f64::consts::PI / 180.0));
-            json!([r.x, r.y, r.z])
+            let r = dxf_math::geom_more::v3_rotate(v, case.get("b").and_then(|x| Some(parse_f64(x))).unwrap_or(0.0) * (std::f64::consts::PI / 180.0));
+            json!([jf(r.x), jf(r.y), jf(r.z)])
         }
-        "spatial_angle" => match dxf_math::geom_more::v3_spatial_angle(to_vec3(case.get("a").expect("a"))) { Ok(x)=>json!(x), Err(_)=>json!({"error":"ZeroDivisionError"}) },
-        "spatial_angle_deg" => match dxf_math::geom_more::v3_spatial_angle(to_vec3(case.get("a").expect("a"))) { Ok(x)=>json!(x.to_degrees()), Err(_)=>json!({"error":"ZeroDivisionError"}) },
-        "angle_between" => match dxf_math::geom_more::v3_angle_between(to_vec3(case.get("a").expect("a")), to_vec3(case.get("b").expect("b"))) { Ok(x)=>json!(x), Err(_)=>json!({"error":"ZeroDivisionError"}) },
-        "angle_about" => match dxf_math::geom_more::v3_angle_about(to_vec3(case.get("a").expect("a")), to_vec3(case.get("b").expect("b")), to_vec3(case.get("c").expect("c"))) { Ok(x)=>json!(x), Err(_)=>json!({"error":"ZeroDivisionError"}) },
-        "angle" => json!(to_vec3(case.get("a").expect("a")).angle()),
-        "angle_deg" => json!(to_vec3(case.get("a").expect("a")).angle_deg()),
-        "magnitude" => json!(to_vec3(case.get("a").expect("a")).magnitude()),
+        "spatial_angle" => match dxf_math::geom_more::v3_spatial_angle(to_vec3(case.get("a").expect("a"))) { Ok(x)=>json!(jf(x)), Err(_)=>json!({"error":"ZeroDivisionError"}) },
+        "spatial_angle_deg" => match dxf_math::geom_more::v3_spatial_angle(to_vec3(case.get("a").expect("a"))) { Ok(x)=>json!(jf(x.to_degrees())), Err(_)=>json!({"error":"ZeroDivisionError"}) },
+        "angle_between" => match dxf_math::geom_more::v3_angle_between(to_vec3(case.get("a").expect("a")), to_vec3(case.get("b").expect("b"))) { Ok(x)=>json!(jf(x)), Err(_)=>json!({"error":"ZeroDivisionError"}) },
+        "angle_about" => match dxf_math::geom_more::v3_angle_about(to_vec3(case.get("a").expect("a")), to_vec3(case.get("b").expect("b")), to_vec3(case.get("c").expect("c"))) { Ok(x)=>json!(jf(x)), Err(_)=>json!({"error":"ZeroDivisionError"}) },
+        "angle" => json!(jf(to_vec3(case.get("a").expect("a")).angle())),
+        "angle_deg" => json!(jf(to_vec3(case.get("a").expect("a")).angle_deg())),
+        "magnitude" => json!(jf(to_vec3(case.get("a").expect("a")).magnitude())),
         "truediv" => {
-            let s = case.get("b").and_then(|v| v.as_f64()).unwrap_or(1.0);
-            match dxf_math::geom_more::v3_truediv(to_vec3(case.get("a").expect("a")), s) { Ok(v)=>json!([v.x,v.y,v.z]), Err(_)=>json!({"error":"ZeroDivisionError"}) }
+            let s = case.get("b").and_then(|v| Some(parse_f64(v))).unwrap_or(1.0);
+            match dxf_math::geom_more::v3_truediv(to_vec3(case.get("a").expect("a")), s) { Ok(v)=>json!([jf(v.x), jf(v.y), jf(v.z)]), Err(_)=>json!({"error":"ZeroDivisionError"}) }
         }
         "sum" => {
             let vs: Vec<Vec3> = case.get("a").expect("a").as_array().unwrap().iter().map(to_vec3).collect();
             let r = vs.into_iter().fold(Vec3::new(), |a,b| a+b);
-            json!([r.x, r.y, r.z])
+            json!([jf(r.x), jf(r.y), jf(r.z)])
         }
         "lt" => json!(to_vec3(case.get("a").expect("a")).lt(to_vec3(case.get("b").expect("b")))),
         "get" => {
             let v = to_vec3(case.get("a").expect("a"));
             let idx = case.get("index").and_then(|x| x.as_i64()).expect("index");
-            match v.get(idx) { Ok(x)=>json!(x), Err(e)=>json!({"error": e.to_string()}) }
+            match v.get(idx) { Ok(x)=>json!(jf(x)), Err(e)=>json!({"error": e.to_string()}) }
         }
         "ctor" => {
             let args = case.get("args").expect("args").as_array().cloned().unwrap_or_default();
-            match Vec3::from_call(&args) { Ok(v)=>json!([v.x,v.y,v.z]), Err(e)=>json!({"error": e.to_string()}) }
+            match Vec3::from_call(&args) { Ok(v)=>json!([jf(v.x), jf(v.y), jf(v.z)]), Err(e)=>json!({"error": e.to_string()}) }
         }
         _ => json!({"error": format!("unknown vec3 op: {op}")}),
     }
@@ -159,7 +185,7 @@ fn run_vec2_case(case: &Value) -> Value {
         "seq" => {
             let n = nums(case.get("seq").expect("seq field"));
             match Vec2::from_seq(&n) {
-                Ok(v) => json!([v.x, v.y]),
+                Ok(v) => json!([jf(v.x), jf(v.y)]),
                 Err(e) => json!({"error": e.to_string()}),
             }
         }
@@ -170,82 +196,82 @@ fn run_vec2_case(case: &Value) -> Value {
         }
         "add" => {
             let v = to_vec2(case.get("a").expect("a")) + to_vec2(case.get("b").expect("b"));
-            json!([v.x, v.y])
+            json!([jf(v.x), jf(v.y)])
         }
         "sub" => {
             let v = to_vec2(case.get("a").expect("a")) - to_vec2(case.get("b").expect("b"));
-            json!([v.x, v.y])
+            json!([jf(v.x), jf(v.y)])
         }
         "mul" => {
-            let s = case.get("scalar").and_then(|v| v.as_f64()).expect("scalar");
+            let s = case.get("scalar").and_then(|v| Some(parse_f64(v))).expect("scalar");
             let v = to_vec2(case.get("a").expect("a")) * s;
-            json!([v.x, v.y])
+            json!([jf(v.x), jf(v.y)])
         }
         "div" => {
-            let s = case.get("scalar").and_then(|v| v.as_f64()).expect("scalar");
+            let s = case.get("scalar").and_then(|v| Some(parse_f64(v))).expect("scalar");
             let v = to_vec2(case.get("a").expect("a")) / s;
-            json!([v.x, v.y])
+            json!([jf(v.x), jf(v.y)])
         }
         "neg" => {
             let v = -to_vec2(case.get("a").expect("a"));
-            json!([v.x, v.y])
+            json!([jf(v.x), jf(v.y)])
         }
         "eq" => json!(to_vec2(case.get("a").expect("a")) == to_vec2(case.get("b").expect("b"))),
         "is_null" => json!(to_vec2(case.get("a").expect("a")).is_null()),
         "vec3" => {
             let v = to_vec2(case.get("a").expect("a"));
-            json!([v.x, v.y, 0.0])
+            json!([jf(v.x), jf(v.y), 0.0])
         }
         "get" => {
             let v = to_vec2(case.get("a").expect("a"));
             let index = case.get("index").and_then(|v| v.as_i64()).expect("index");
             match v.get(index) {
-                Ok(x) => json!(x),
+                Ok(x) => json!(jf(x)),
                 Err(e) => json!({"error": e.to_string()}),
             }
         }
-        "angle" => json!(dxf_math::geom_more::v2_angle((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y))),
-        "angle_deg" => json!(dxf_math::geom_more::v2_angle_deg((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y))),
+        "angle" => json!(jf(dxf_math::geom_more::v2_angle((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y)))),
+        "angle_deg" => json!(jf(dxf_math::geom_more::v2_angle_deg((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y)))),
         "from_angle" => {
-            let r = dxf_math::geom_more::v2_from_angle(case.get("a").and_then(|x| x.as_f64()).unwrap_or(0.0), case.get("b").and_then(|x| x.as_f64()).unwrap_or(1.0));
-            json!([r.0, r.1])
+            let r = dxf_math::geom_more::v2_from_angle(case.get("a").and_then(|x| Some(parse_f64(x))).unwrap_or(0.0), case.get("b").and_then(|x| Some(parse_f64(x))).unwrap_or(1.0));
+            json!([jf(r.0), jf(r.1)])
         }
         "from_deg_angle" => {
-            let r = dxf_math::geom_more::v2_from_deg_angle(case.get("a").and_then(|x| x.as_f64()).unwrap_or(0.0), case.get("b").and_then(|x| x.as_f64()).unwrap_or(1.0));
-            json!([r.0, r.1])
+            let r = dxf_math::geom_more::v2_from_deg_angle(case.get("a").and_then(|x| Some(parse_f64(x))).unwrap_or(0.0), case.get("b").and_then(|x| Some(parse_f64(x))).unwrap_or(1.0));
+            json!([jf(r.0), jf(r.1)])
         }
-        "det" => json!(dxf_math::geom_more::v2_det((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), (to_vec2(case.get("b").expect("b")).x, to_vec2(case.get("b").expect("b")).y))),
-        "angle_between" => match dxf_math::geom_more::v2_angle_between((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), (to_vec2(case.get("b").expect("b")).x, to_vec2(case.get("b").expect("b")).y)) { Ok(x)=>json!(x), Err(_)=>json!({"error":"ZeroDivisionError"}) },
+        "det" => json!(jf(dxf_math::geom_more::v2_det((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), (to_vec2(case.get("b").expect("b")).x, to_vec2(case.get("b").expect("b")).y)))),
+        "angle_between" => match dxf_math::geom_more::v2_angle_between((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), (to_vec2(case.get("b").expect("b")).x, to_vec2(case.get("b").expect("b")).y)) { Ok(x)=>json!(jf(x)), Err(_)=>json!({"error":"ZeroDivisionError"}) },
         "orthogonal" => {
             let ccw = case.get("ccw").and_then(|x| x.as_bool()).unwrap_or(true);
             let r = dxf_math::geom_more::v2_orthogonal((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), ccw);
-            json!([r.0, r.1])
+            json!([jf(r.0), jf(r.1)])
         }
         "rotate" => {
-            let r = dxf_math::geom_more::v2_rotate((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), case.get("b").and_then(|x| x.as_f64()).unwrap_or(0.0));
-            json!([r.0, r.1])
+            let r = dxf_math::geom_more::v2_rotate((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), case.get("b").and_then(|x| Some(parse_f64(x))).unwrap_or(0.0));
+            json!([jf(r.0), jf(r.1)])
         }
         "rotate_deg" => {
-            let r = dxf_math::geom_more::v2_rotate_deg((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), case.get("b").and_then(|x| x.as_f64()).unwrap_or(0.0));
-            json!([r.0, r.1])
+            let r = dxf_math::geom_more::v2_rotate_deg((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), case.get("b").and_then(|x| Some(parse_f64(x))).unwrap_or(0.0));
+            json!([jf(r.0), jf(r.1)])
         }
         "lerp" => {
-            let f = case.get("factor").and_then(|x| x.as_f64()).unwrap_or(0.5);
+            let f = case.get("factor").and_then(|x| Some(parse_f64(x))).unwrap_or(0.5);
             let r = dxf_math::geom_more::v2_lerp((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), (to_vec2(case.get("b").expect("b")).x, to_vec2(case.get("b").expect("b")).y), f);
-            json!([r.0, r.1])
+            json!([jf(r.0), jf(r.1)])
         }
-        "project" => match dxf_math::geom_more::v2_project((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), (to_vec2(case.get("b").expect("b")).x, to_vec2(case.get("b").expect("b")).y)) { Ok(r)=>json!([r.0,r.1]), Err(_)=>json!({"error":"ZeroDivisionError"}) },
+        "project" => match dxf_math::geom_more::v2_project((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), (to_vec2(case.get("b").expect("b")).x, to_vec2(case.get("b").expect("b")).y)) { Ok(r)=>json!([jf(r.0), jf(r.1)]), Err(_)=>json!({"error":"ZeroDivisionError"}) },
         "normalize" => {
-            let len = case.get("b").and_then(|x| x.as_f64()).unwrap_or(1.0);
-            match dxf_math::geom_more::v2_normalize((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), len) { Ok(r)=>json!([r.0,r.1]), Err(_)=>json!({"error":"ZeroDivisionError"}) }
+            let len = case.get("b").and_then(|x| Some(parse_f64(x))).unwrap_or(1.0);
+            match dxf_math::geom_more::v2_normalize((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), len) { Ok(r)=>json!([jf(r.0), jf(r.1)]), Err(_)=>json!({"error":"ZeroDivisionError"}) }
         }
-        "truediv" => match dxf_math::geom_more::v2_truediv((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), case.get("b").and_then(|x| x.as_f64()).unwrap_or(1.0)) { Ok(r)=>json!([r.0,r.1]), Err(_)=>json!({"error":"ZeroDivisionError"}) },
-        "magnitude" => json!(to_vec2(case.get("a").expect("a")).magnitude()),
+        "truediv" => match dxf_math::geom_more::v2_truediv((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), case.get("b").and_then(|x| Some(parse_f64(x))).unwrap_or(1.0)) { Ok(r)=>json!([jf(r.0), jf(r.1)]), Err(_)=>json!({"error":"ZeroDivisionError"}) },
+        "magnitude" => json!(jf(to_vec2(case.get("a").expect("a")).magnitude())),
         "is_close" => json!(to_vec2(case.get("a").expect("a")).isclose(to_vec2(case.get("b").expect("b")), 1e-9, 1e-12)),
         "lt" => json!(to_vec2(case.get("a").expect("a")).lt(to_vec2(case.get("b").expect("b")))),
         "ctor" => {
             let args = case.get("args").expect("args").as_array().cloned().unwrap_or_default();
-            match Vec2::from_call(&args) { Ok(v)=>json!([v.x,v.y]), Err(e)=>json!({"error": e.to_string()}) }
+            match Vec2::from_call(&args) { Ok(v)=>json!([jf(v.x), jf(v.y)]), Err(e)=>json!({"error": e.to_string()}) }
         }
         _ => json!({"error": format!("unknown vec2 op: {op}")}),
     }
@@ -262,9 +288,9 @@ fn to_mat4(v: &Value) -> Result<Matrix44, Value> {
 fn run_mat4_case(case: &Value) -> Value {
     let op = case.get("op").and_then(|v| v.as_str()).unwrap_or("?");
     match op {
-        "new" => json!(Matrix44::identity().as_array()),
+        "new" => jarr(Matrix44::identity().as_array()),
         "from16" | "bad_count" => match to_mat4(case.get("a").expect("a field")) {
-            Ok(m) => json!(m.as_array()),
+            Ok(m) => jarr(m.as_array()),
             Err(e) => e,
         },
         "from_rows" => {
@@ -276,7 +302,7 @@ fn run_mat4_case(case: &Value) -> Value {
                     fixed[i][j] = *x;
                 }
             }
-            json!(Matrix44::from_rows(fixed).as_array())
+            jarr(Matrix44::from_rows(fixed).as_array())
         }
         // Encodes the `Matrix44(row1, row2)` 2-arg call, which the oracle
         // rejects with ValueError.
@@ -286,7 +312,7 @@ fn run_mat4_case(case: &Value) -> Value {
             let col = case.get("col").and_then(|v| v.as_i64()).expect("col");
             match to_mat4(case.get("a").expect("a")) {
                 Ok(m) => match m.get(row, col) {
-                    Ok(x) => json!(x),
+                    Ok(x) => json!(jf(x)),
                     Err(e) => json!({"error": e.to_string()}),
                 },
                 Err(e) => e,
@@ -295,10 +321,10 @@ fn run_mat4_case(case: &Value) -> Value {
         "set" => {
             let row = case.get("row").and_then(|v| v.as_i64()).expect("row");
             let col = case.get("col").and_then(|v| v.as_i64()).expect("col");
-            let value = case.get("value").and_then(|v| v.as_f64()).expect("value");
+            let value = case.get("value").and_then(|v| Some(parse_f64(v))).expect("value");
             match to_mat4(case.get("a").expect("a")) {
                 Ok(mut m) => match m.set(row, col, value) {
-                    Ok(()) => json!(m.as_array()),
+                    Ok(()) => jarr(m.as_array()),
                     Err(e) => json!({"error": e.to_string()}),
                 },
                 Err(e) => e,
@@ -318,45 +344,45 @@ fn run_mat4_case(case: &Value) -> Value {
             let a = to_mat4(case.get("a").expect("a"));
             let b = to_mat4(case.get("b").expect("b"));
             match (a, b) {
-                (Ok(a), Ok(b)) => json!((a * b).as_array()),
+                (Ok(a), Ok(b)) => jarr((a * b).as_array()),
                 (Err(e), _) | (_, Err(e)) => e,
             }
         }
         "transform" => {
             let v = nums(case.get("v").expect("v"));
             match to_mat4(case.get("a").expect("a")) {
-                Ok(m) => json!(m.transform(v[0], v[1], v[2])),
+                Ok(m) => { let r = m.transform(v[0], v[1], v[2]); json!([jf(r[0]), jf(r[1]), jf(r[2])]) },
                 Err(e) => e,
             }
         }
         "direction" => {
             let v = nums(case.get("v").expect("v"));
             match to_mat4(case.get("a").expect("a")) {
-                Ok(m) => json!(m.transform_direction(v[0], v[1], v[2])),
+                Ok(m) => { let r = m.transform_direction(v[0], v[1], v[2]); json!([jf(r[0]), jf(r[1]), jf(r[2])]) },
                 Err(e) => e,
             }
         }
         "translate" => {
             let v = nums(case.get("v").expect("v"));
-            json!(Matrix44::translate(v[0], v[1], v[2]).as_array())
+            jarr(Matrix44::translate(v[0], v[1], v[2]).as_array())
         }
         "scale" => {
             let v = nums(case.get("v").expect("v"));
             // The bridge omits sz to mirror scale(sx, sy, None): sz falls
             // back to sx, matching the test_200 scaling case.
-            let opt = |key: &str| case.get(key).and_then(|x| x.as_f64());
+            let opt = |key: &str| case.get(key).and_then(|x| Some(parse_f64(x)));
             let has_sz = case.get("sz").is_some();
-            json!(Matrix44::scale(v[0], opt("sy"), if has_sz { opt("sz") } else { None }).as_array())
+            jarr(Matrix44::scale(v[0], opt("sy"), if has_sz { opt("sz") } else { None }).as_array())
         }
         "z_rotate" => {
-            let angle = case.get("angle").and_then(|v| v.as_f64()).expect("angle");
-            json!(Matrix44::z_rotate(angle).as_array())
+            let angle = case.get("angle").and_then(|v| Some(parse_f64(v))).expect("angle");
+            jarr(Matrix44::z_rotate(angle).as_array())
         }
         "chain" => {
             let a = to_mat4(case.get("a").expect("a"));
             let b = to_mat4(case.get("b").expect("b"));
             match (a, b) {
-                (Ok(a), Ok(b)) => json!(Matrix44::chain(&[a, b]).as_array()),
+                (Ok(a), Ok(b)) => jarr(Matrix44::chain(&[a, b]).as_array()),
                 (Err(e), _) | (_, Err(e)) => e,
             }
         }
@@ -364,6 +390,93 @@ fn run_mat4_case(case: &Value) -> Value {
             match to_mat4(case.get("a").expect("a")) {
                 Ok(m) => json!(m.is_finite()),
                 Err(e) => e,
+            }
+        }
+        "x_rotate" => {
+            let angle = case.get("angle").and_then(|v| Some(parse_f64(v))).unwrap_or(0.0);
+            jarr(dxf_math::geom_more::x_rotate(angle).as_array())
+        }
+        "y_rotate" => {
+            let angle = case.get("angle").and_then(|v| Some(parse_f64(v))).unwrap_or(0.0);
+            jarr(dxf_math::geom_more::y_rotate(angle).as_array())
+        }
+        "shear_xy" => {
+            let ax = case.get("angle_x").and_then(|v| Some(parse_f64(v))).unwrap_or(0.0);
+            let ay = case.get("angle_y").and_then(|v| Some(parse_f64(v))).unwrap_or(0.0);
+            jarr(dxf_math::geom_more::shear_xy(ax, ay).as_array())
+        }
+        "from_2d_transformation" => {
+            let c = nums(case.get("c").expect("c"));
+            match dxf_math::geom_more::from_2d_transformation(&c) {
+                Ok(m) => jarr(m.as_array()),
+                Err(dxf_math::construct2d::MathError::Value) => json!({"error": "ValueError"}),
+                Err(dxf_math::construct2d::MathError::ZeroDivision) => json!({"error": "ZeroDivisionError"}),
+                Err(dxf_math::construct2d::MathError::Assertion) => json!({"error": "AssertionError"}),
+            }
+        }
+        "transpose" => {
+            match to_mat4(case.get("a").expect("a")) {
+                Ok(m) => jarr(dxf_math::geom_more::transpose(&m).as_array()),
+                Err(e) => e,
+            }
+        }
+        "determinant" => {
+            match to_mat4(case.get("a").expect("a")) {
+                Ok(m) => json!(jf(dxf_math::geom_more::determinant(&m))),
+                Err(e) => e,
+            }
+        }
+        "inverse" => {
+            match to_mat4(case.get("a").expect("a")) {
+                Ok(m) => match dxf_math::geom_more::inverse(&m) {
+                    Ok(r) => jarr(r.as_array()),
+                    Err(dxf_math::construct2d::MathError::ZeroDivision) => json!({"error": "ZeroDivisionError"}),
+                    Err(dxf_math::construct2d::MathError::Value) => json!({"error": "ValueError"}),
+                    Err(dxf_math::construct2d::MathError::Assertion) => json!({"error": "AssertionError"}),
+                },
+                Err(e) => e,
+            }
+        }
+        "is_cartesian" => {
+            match to_mat4(case.get("a").expect("a")) {
+                Ok(m) => match dxf_math::geom_more::is_cartesian(&m) {
+                    Ok(b) => json!(b),
+                    Err(dxf_math::construct2d::MathError::ZeroDivision) => json!({"error": "ZeroDivisionError"}),
+                    Err(dxf_math::construct2d::MathError::Value) => json!({"error": "ValueError"}),
+                    Err(dxf_math::construct2d::MathError::Assertion) => json!({"error": "AssertionError"}),
+                },
+                Err(e) => e,
+            }
+        }
+        "is_orthogonal" => {
+            match to_mat4(case.get("a").expect("a")) {
+                Ok(m) => match dxf_math::geom_more::is_orthogonal(&m) {
+                    Ok(b) => json!(b),
+                    Err(dxf_math::construct2d::MathError::ZeroDivision) => json!({"error": "ZeroDivisionError"}),
+                    Err(dxf_math::construct2d::MathError::Value) => json!({"error": "ValueError"}),
+                    Err(dxf_math::construct2d::MathError::Assertion) => json!({"error": "AssertionError"}),
+                },
+                Err(e) => e,
+            }
+        }
+        "has_2d_stretching" => {
+            match to_mat4(case.get("a").expect("a")) {
+                Ok(m) => json!(dxf_math::geom_more::has_matrix_2d_stretching(&m)),
+                Err(e) => e,
+            }
+        }
+        "has_3d_stretching" => {
+            match to_mat4(case.get("a").expect("a")) {
+                Ok(m) => json!(dxf_math::geom_more::has_matrix_3d_stretching(&m)),
+                Err(e) => e,
+            }
+        }
+        "axis_rotate" => {
+            let axis = to_vec3(case.get("axis").expect("axis"));
+            let angle = case.get("angle").and_then(|v| Some(parse_f64(v))).unwrap_or(0.0);
+            match dxf_math::ucs::axis_rotate(axis, angle) {
+                Ok(m) => jarr(m.as_array()),
+                Err(e) => json!({"error": e.name()}),
             }
         }
         _ => json!({"error": format!("unknown mat4 op: {op}")}),
@@ -389,7 +502,7 @@ fn run_case(case: &Value) -> Value {
 }
 
 fn vec_json(v: Vec3) -> Value {
-    json!([v.x, v.y, v.z])
+    json!([jf(v.x), jf(v.y), jf(v.z)])
 }
 
 fn run_text_math_case(case: &Value) -> Value {
@@ -419,7 +532,7 @@ fn run_text_math_case(case: &Value) -> Value {
         "align_flags" => {
             let name = case.get("align").and_then(|v| v.as_str()).expect("align");
             match align_flags(name) {
-                Some((h, vv)) => json!([h, vv]),
+                Some((h, vv)) => json!([jf(h as f64), jf(vv as f64)]),
                 None => json!({"error": "KeyError"}),
             }
         }
@@ -495,14 +608,14 @@ fn run_arc_case(case: &Value) -> Value {
     let op = case.get("op").and_then(|v| v.as_str()).unwrap_or("?");
     match op {
         "segment_count" => {
-            let radius = case.get("radius").and_then(|v| v.as_f64()).expect("radius");
-            let sagitta = case.get("sagitta").and_then(|v| v.as_f64()).expect("sagitta");
+            let radius = case.get("radius").and_then(|v| Some(parse_f64(v))).expect("radius");
+            let sagitta = case.get("sagitta").and_then(|v| Some(parse_f64(v))).expect("sagitta");
             json!(arc_segment_count(radius, std::f64::consts::TAU, sagitta))
         }
         "angles" => {
             // Mirrors Arc.angles(num): normalized linspace with wrap.
-            let start = case.get("start").and_then(|v| v.as_f64()).expect("start");
-            let end = case.get("end").and_then(|v| v.as_f64()).expect("end");
+            let start = case.get("start").and_then(|v| Some(parse_f64(v))).expect("start");
+            let end = case.get("end").and_then(|v| Some(parse_f64(v))).expect("end");
             let num = case.get("num").and_then(|v| v.as_u64()).expect("num") as usize;
             if num < 2 {
                 return json!({"error": "ValueError"});
@@ -525,8 +638,8 @@ fn run_arc_case(case: &Value) -> Value {
                 .map(|p| {
                     let a = p.as_array().expect("pair");
                     json!(arc_angle_span_deg(
-                        a[0].as_f64().expect("start"),
-                        a[1].as_f64().expect("end"),
+                        parse_f64(&a[0]),
+                        parse_f64(&a[1]),
                     ))
                 })
                 .collect();
@@ -543,11 +656,11 @@ fn run_ellipse_case(case: &Value) -> Value {
     let op = case.get("op").and_then(|v| v.as_str()).unwrap_or("?");
     match op {
         "ratio_check" => {
-            let r = case.get("ratio").and_then(|v| v.as_f64()).expect("ratio");
+            let r = case.get("ratio").and_then(|v| Some(parse_f64(v))).expect("ratio");
             json!(ellipse::is_valid_ratio(r))
         }
         "ratio_fix" => {
-            let r = case.get("ratio").and_then(|v| v.as_f64()).expect("ratio");
+            let r = case.get("ratio").and_then(|v| Some(parse_f64(v))).expect("ratio");
             json!(ellipse::clamp_axis_ratio(r))
         }
         "vertices" => {
@@ -556,8 +669,8 @@ fn run_ellipse_case(case: &Value) -> Value {
             let out: Vec<Value> = params
                 .iter()
                 .map(|p| {
-                    let v = ellipse::ellipse_vertex(&e, p.as_f64().expect("param"));
-                    json!([v.x, v.y, v.z])
+                    let v = ellipse::ellipse_vertex(&e, parse_f64(&p));
+                    json!([jf(v.x), jf(v.y), jf(v.z)])
                 })
                 .collect();
             Value::Array(out)
@@ -587,9 +700,9 @@ fn construction_ellipse(case: &Value) -> ellipse::ConstructionEllipse {
         center: to_vec3(case.get("center").expect("center")),
         major_axis: to_vec3(case.get("major_axis").expect("major_axis")),
         extrusion: to_vec3(case.get("extrusion").expect("extrusion")),
-        ratio: case.get("ratio").and_then(|v| v.as_f64()).expect("ratio"),
-        start_param: case.get("start_param").and_then(|v| v.as_f64()).unwrap_or(0.0),
-        end_param: case.get("end_param").and_then(|v| v.as_f64()).unwrap_or(std::f64::consts::TAU),
+        ratio: case.get("ratio").and_then(|v| Some(parse_f64(v))).expect("ratio"),
+        start_param: case.get("start_param").and_then(|v| Some(parse_f64(v))).unwrap_or(0.0),
+        end_param: case.get("end_param").and_then(|v| Some(parse_f64(v))).unwrap_or(std::f64::consts::TAU),
     }
 }
 
@@ -626,8 +739,8 @@ fn run_arc_angle_transform(case: &Value) -> Value {
         Some(v) => to_vec3(v),
         None => Vec3::new(),
     };
-    let start = case.get("start").and_then(|v| v.as_f64()).expect("start");
-    let end = case.get("end").and_then(|v| v.as_f64()).expect("end");
+    let start = case.get("start").and_then(|v| Some(parse_f64(v))).expect("start");
+    let end = case.get("end").and_then(|v| Some(parse_f64(v))).expect("end");
     let m = match to_mat4(case.get("matrix").expect("matrix")) {
         Ok(m) => m,
         Err(e) => return e,
@@ -717,7 +830,7 @@ fn run_circle_case(case: &Value) -> Value {
     let op = case.get("op").and_then(|v| v.as_str()).unwrap_or("?");
     let ocs = Ocs::new(to_vec3(case.get("extrusion").expect("extrusion")));
     let center = to_vec3(case.get("center").expect("center"));
-    let radius: f64 = case.get("radius").and_then(|v| v.as_f64()).expect("radius");
+    let radius: f64 = case.get("radius").and_then(|v| Some(parse_f64(v))).expect("radius");
     match op {
         "vertices" => {
             let angles = case.get("angles").and_then(|v| v.as_array()).expect("angles");
@@ -725,7 +838,7 @@ fn run_circle_case(case: &Value) -> Value {
             let out: Vec<Value> = angles
                 .iter()
                 .map(|a| {
-                    let deg = a.as_f64().expect("angle");
+                    let deg = parse_f64(&a);
                     let p = Vec3::from_deg_angle(deg, r) + center;
                     vec_json(ocs.to_wcs(p))
                 })
@@ -773,7 +886,7 @@ fn run_circle_transform(case: &Value, ocs: &Ocs, center: Vec3, radius: f64) -> V
     let tr = m.transform_direction(rv.x, rv.y, rv.z);
     let new_radius = Vec3::from_xyz(tr[0], tr[1], tr[2]).magnitude();
     // thickness: z of thickness vector in the new OCS (may go negative).
-    let thickness = case.get("thickness").and_then(|v| v.as_f64());
+    let thickness = case.get("thickness").and_then(|v| Some(parse_f64(v)));
     let new_thickness = thickness.map(|t| {
         let tv = ocs.to_wcs(Vec3::from_xyz(0.0, 0.0, t));
         let tw = m.transform_direction(tv.x, tv.y, tv.z);
