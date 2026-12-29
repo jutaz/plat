@@ -622,14 +622,21 @@ fn tx_shape(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
     let yt = ocs.transform_direction(vrot90);
     let x_axis = (xt.x, xt.y);
     let y_axis = (yt.x, yt.y);
-    let width_factor = (x_axis.0*x_axis.0 + x_axis.1*x_axis.1).sqrt();
+    let width_factor = dxf_math::Vec2 { x: x_axis.0, y: x_axis.1 }.magnitude();
     let det = x_axis.0 * y_axis.1 - x_axis.1 * y_axis.0;
     let height_factor = if width_factor == 0.0 { 0.0 } else { det / width_factor };
     if !ocs.scale_uniform {
         let slant = ocs.transform_deg_angle(rot + 90.0 - oblique);
         let x_angle = x_axis.1.atan2(x_axis.0).to_degrees();
         let new_oblique = x_angle + 90.0 - slant;
-        let q = (new_oblique / 360.0).round();
+        let r = new_oblique / 360.0;
+        let q = if (r - r.floor()).abs() == 0.5 || (r.ceil() - r).abs() == 0.5 {
+            // round half to even
+            let t = r.trunc();
+            if t.rem_euclid(2.0) == 0.0 { t } else { t + r.signum() }
+        } else {
+            r.round()
+        };
         sf(a, "oblique", new_oblique - q * 360.0);
     }
     sf(a, "rotation", x_axis.1.atan2(x_axis.0).to_degrees());
@@ -808,7 +815,7 @@ fn tx_hatch(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> 
         for (n, o) in scaled.iter_mut().zip(&lines) {
             let ang = o.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0);
             let dir = ocs.transform_direction(Vec3::from_deg_angle(ang, 1.0));
-            let stretch = (dir.x * dir.x + dir.y * dir.y).sqrt();
+            let stretch = dxf_math::Vec2 { x: dir.x, y: dir.y }.magnitude();
             if stretch > 1e-12 {
                 n[0] = json!(dir.y.atan2(dir.x).to_degrees().rem_euclid(360.0));
             }

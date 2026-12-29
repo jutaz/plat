@@ -56,7 +56,7 @@ pub fn transform_thickness_and_extrusion(
     let new_extrusion = if mag == 0.0 {
         Vec3::from_xyz(0.0, 0.0, 1.0)
     } else {
-        Vec3::from_xyz(dir[0] / mag, dir[1] / mag, dir[2] / mag)
+        Vec3::from_xyz(dir[0], dir[1], dir[2]).normalize(1.0)
     };
     let new_extrusion = if new_extrusion.x.is_finite()
         && new_extrusion.y.is_finite()

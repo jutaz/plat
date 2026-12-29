@@ -471,7 +471,6 @@ CASES = [
         "steps": [
             {"op": "transform", "matrix": as_floats(Matrix44.translate(1, 1, 1))},
         ],
-        "oracle_only": True,
     },
 ]
 
@@ -518,7 +517,7 @@ def test_rust_shape_matches_python_oracle(tmp_path):
                     shape.transform(
                         Matrix44(case["steps"][0]["matrix"])
                     )
-                except ZeroDivisionError:
+                except ValueError:
                     pass
                 else:
                     raise AssertionError("expected ZeroDivisionError")

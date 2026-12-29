@@ -351,16 +351,8 @@ pub fn transform_extrusion(extrusion: Vec3, m: &Matrix44) -> (Vec3, bool) {
     if mag_x == 0.0 || mag_y == 0.0 {
         // Degenerate; Python raises TransformError. Rust returns best-effort.
     }
-    let unit_x = if mag_x == 0.0 {
-        x_axis
-    } else {
-        Vec3::from_xyz(x_axis.x / mag_x, x_axis.y / mag_x, x_axis.z / mag_x)
-    };
-    let unit_y = if mag_y == 0.0 {
-        y_axis
-    } else {
-        Vec3::from_xyz(y_axis.x / mag_y, y_axis.y / mag_y, y_axis.z / mag_y)
-    };
+    let unit_x = if mag_x == 0.0 { x_axis } else { x_axis.normalize(1.0) };
+    let unit_y = if mag_y == 0.0 { y_axis } else { y_axis.normalize(1.0) };
     let scale = mag_x.max(mag_y);
     let abs_tol = 1e-12 * scale;
     let mags_close = py_isclose(mag_x, mag_y, abs_tol);
@@ -372,7 +364,7 @@ pub fn transform_extrusion(extrusion: Vec3, m: &Matrix44) -> (Vec3, bool) {
     let new_extrusion = if nm == 0.0 {
         Vec3::from_xyz(0.0, 0.0, 1.0)
     } else {
-        Vec3::from_xyz(normal.x / nm, normal.y / nm, normal.z / nm)
+        normal.normalize(1.0)
     };
     (new_extrusion, uniform)
 }

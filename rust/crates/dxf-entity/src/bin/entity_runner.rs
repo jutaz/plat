@@ -9104,7 +9104,7 @@ fn run_shape_step(
                 let insert = json_vec(&entity.ns.attr("insert").map_err(|e| e.to_string())?);
                 let extrusion = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
                 if extrusion.x.abs() <= 1e-12 && extrusion.y.abs() <= 1e-12 && extrusion.z.abs() <= 1e-12 {
-                    return Err("ZeroDivisionError".to_string());
+                    return Err("ValueError".to_string());
                 }
                 let ocs = dxf_math::OcsTransform::new(dxf_math::Ocs::new(extrusion), &m);
                 // insert through the matrix (WCS), not OCS.
