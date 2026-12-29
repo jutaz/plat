@@ -740,7 +740,7 @@ for _ in range(15):
     # build a simple orthonormal frame via reference_frame_z when possible
     h = [RNG.uniform(-1, 1), RNG.uniform(-1, 1), RNG.uniform(-1, 1)]
     # avoid degenerate
-    if h[0]*h[0] + h[1]*h[1] < 1e-12:
+    if h[0] == 0.0 and h[1] == 0.0:
         h[0] = 1.0
     case("reference_frame_ext", F_ID, rvec())
     # random frame from z reference
@@ -777,7 +777,7 @@ case("make_next_reference_frame", F1, [-0.001, 0, 1], [0, 0, 1])
 for _ in range(15):
     # random but valid-ish frame
     h = rvec()
-    if h[0]*h[0] + h[1]*h[1] + h[2]*h[2] < 1e-18:
+    if h[0] == 0.0 and h[1] == 0.0 and h[2] == 0.0:
         h[2] = 1.0
     case("make_next_reference_frame", F0, h, rvec())
 
