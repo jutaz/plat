@@ -20,7 +20,7 @@ pub fn virtual_entities(
 ) -> Result<Vec<PointPrimitive>, GeoError> {
     // Oracle quirk: `Point.ocs()` is a pass-through OCS, the extrusion attribute is
     // ignored for orientation and only its presence is observable.
-    let ocs = Ocs::new(Vec3::from_xyz(0.0, 0.0, 1.0))?;
+    let ocs = Ocs::new(Vec3::from_xyz(0.0, 0.0, 1.0));
     let ucs = Ucs::new(location, Some(ocs.ux()), None, Some(ocs.uz()))?;
     let ucs = ucs.rotate_local_z((-angle).to_radians())?;
     let mut out = vec![];

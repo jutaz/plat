@@ -54,7 +54,7 @@ fn v3(a: [f64; 3]) -> Vec3 {
 }
 
 pub fn checked_ocs(extrusion: Vec3) -> Result<Ocs, GeoError> {
-    Ocs::new(extrusion)
+    Ocs::try_new(extrusion)
 }
 
 /// Mirrors `Matrix44.axis_rotate` of the Cython oracle.
@@ -184,12 +184,12 @@ impl Ucs {
 
     pub fn to_ocs(&self, p: Vec3) -> Result<Vec3, GeoError> {
         let wpoint = self.to_wcs(p)?;
-        Ok(Ocs::new(self.uz())?.from_wcs(wpoint))
+        Ok(Ocs::try_new(self.uz())?.from_wcs(wpoint))
     }
 
     pub fn points_to_ocs(&self, points: &[Vec3]) -> Result<Vec<Vec3>, GeoError> {
         let pts: Vec<Vec3> = points.iter().map(|p| checked_vec(*p)).collect::<Result<_, _>>()?;
-        let ocs = Ocs::new(self.uz())?;
+        let ocs = Ocs::try_new(self.uz())?;
         let ocs_inverse = ocs.matrix.transpose();
         let combined = self.matrix.mul(ocs_inverse);
         Ok(pts.into_iter().map(|p| {
@@ -213,7 +213,7 @@ impl Ucs {
     pub fn ucs_direction_to_ocs_direction(&self, direction: Vec3) -> Result<Vec3, GeoError> {
         let direction = checked_vec(direction)?;
         let wcs = v3(self.matrix.transform_direction(direction.x, direction.y, direction.z));
-        Ok(Ocs::new(self.uz())?.from_wcs(wcs))
+        Ok(Ocs::try_new(self.uz())?.from_wcs(wcs))
     }
 
     pub fn direction_to_ocs(&self, d: Vec3) -> Result<Vec3, GeoError> {

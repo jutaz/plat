@@ -65,7 +65,7 @@ pub fn transform_paths_to_ocs(paths: &[Path], extrusion: Vec3) -> Result<Vec<Pat
     if extrusion.magnitude() == 0.0 {
         return Err("ValueError");
     }
-    let ocs = Ocs::new(extrusion).map_err(|_| "ValueError")?;
+    let ocs = Ocs::new(extrusion);
     let m = ocs.matrix.as_array();
     let mut t = [0.0; 16];
     for i in 0..4 {

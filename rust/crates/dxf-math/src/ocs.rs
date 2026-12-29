@@ -50,8 +50,8 @@ pub struct Ocs {
 }
 
 impl Ocs {
-    /// Mirrors `OCS(extrusion)`.
-    pub fn new(extrusion: Vec3) -> Result<Self, GeoError> {
+    /// Mirrors `OCS(extrusion)`. Returns `ValueError` on invalid extrusion.
+    pub fn try_new(extrusion: Vec3) -> Result<Self, GeoError> {
         let extrusion = checked_non_null("extrusion", extrusion)?;
         let az = extrusion.normalize(1.0);
         let z = Vec3::from_xyz(0.0, 0.0, 1.0);
@@ -72,6 +72,15 @@ impl Ocs {
             transform: true,
             matrix: Matrix44::ucs(ax.as_tuple().into(), ay.as_tuple().into(), az.as_tuple().into(), [0.0, 0.0, 0.0]),
         })
+    }
+
+    /// Compat constructor: invalid extrusion returns the identity OCS.
+    /// Use `try_new` when callers must observe validation errors.
+    pub fn new(extrusion: Vec3) -> Self {
+        match Self::try_new(extrusion) {
+            Ok(v) => v,
+            Err(_) => Self { transform: false, matrix: Matrix44::identity() },
+        }
     }
 
     pub fn ux(&self) -> Vec3 {
@@ -602,7 +611,7 @@ impl InsertSystem {
             GeoError::ZeroDivision => TransformSystemError::ZeroDivision,
             _ => TransformSystemError::Value,
         };
-        let ocs = Ocs::new(self.extrusion).map_err(map_err)?;
+        let ocs = Ocs::try_new(self.extrusion).map_err(map_err)?;
         // rotation handling: if rotation != 0, rotate source OCS x/y axes
         let (ux0, uy0) = if self.rotation != 0.0 {
             let rotx = Vec3::from_deg_angle(self.rotation, 1.0);
@@ -634,7 +643,7 @@ impl InsertSystem {
         if !expected_uy.isclose(uy, 0.0, tol) {
             y_scale = -y_scale;
         }
-        let ot = OcsTransform::from_ocs(ocs, Ocs::new(uz).map_err(map_err)?, m, true);
+        let ot = OcsTransform::from_ocs(ocs, Ocs::try_new(uz).map_err(map_err)?, m, true);
         // Check transformed rotation direction doesn't collapse.
         let rot_dir = if self.rotation == 0.0 {
             Vec3::from_xyz(1.0, 0.0, 0.0)
@@ -643,7 +652,7 @@ impl InsertSystem {
         };
         let wcs_rot = ocs.to_wcs(rot_dir);
         let t_rot = m.transform_direction(wcs_rot.x, wcs_rot.y, wcs_rot.z);
-        let new_rot = Ocs::new(uz).map_err(map_err)?.from_wcs(Vec3::from_xyz(t_rot[0], t_rot[1], t_rot[2]));
+        let new_rot = Ocs::try_new(uz).map_err(map_err)?.from_wcs(Vec3::from_xyz(t_rot[0], t_rot[1], t_rot[2]));
         if new_rot.x == 0.0 && new_rot.y == 0.0 && new_rot.z == 0.0 {
             return Err(TransformSystemError::NonOrthogonal);
         }

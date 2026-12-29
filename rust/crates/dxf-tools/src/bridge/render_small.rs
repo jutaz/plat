@@ -212,7 +212,7 @@ fn trace_builder(a: &[Value]) -> Value {
             })
             .collect();
         let tb = TraceBuilder::from_points(pts, a[1].as_bool().expect("closed"), int(&a[2]))?;
-        let ocs = Ocs::new(v3(&a[3]))?;
+        let ocs = Ocs::new(v3(&a[3]));
         let elev = num(&a[4]);
         let w = |vs: Vec<Vec<Vec3>>| json!(vs.into_iter().map(|f| f.into_iter().map(j3).collect::<Vec<_>>()).collect::<Vec<_>>());
         Ok(json!({

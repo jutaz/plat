@@ -585,7 +585,7 @@ fn align_flags(name: &str) -> Option<(i64, i64)> {
     }
 }
 
-fn ocs_new(v: Vec3) -> Ocs { Ocs::new(v).expect("ocs") }
+fn ocs_new(v: Vec3) -> Ocs { Ocs::new(v) }
 
 fn run_ocs_case(case: &Value) -> Value {
     let op = case.get("op").and_then(|v| v.as_str()).unwrap_or("?");
