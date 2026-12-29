@@ -222,11 +222,19 @@ pub fn have_close_control_vertices(a: &Path, b: &Path, rel_tol: f64, abs_tol: f6
     a.control_vertices().iter().zip(b.control_vertices().iter()).all(|(x, y)| x.isclose(*y, rel_tol, abs_tol))
 }
 
-fn all_lines_to_curve(path: &Path, count: i64) -> Path {
+fn map_me(e: dxf_math::construct2d::MathError) -> PyErr {
+    match e {
+        dxf_math::construct2d::MathError::ZeroDivision => "ZeroDivisionError",
+        dxf_math::construct2d::MathError::Value => "ValueError",
+        dxf_math::construct2d::MathError::Assertion => "AssertionError",
+    }
+}
+
+fn all_lines_to_curve(path: &Path, count: i64) -> Result<Path, PyErr> {
     let els = path.elements();
     let size = els.len();
     if size == 0 {
-        return Path::default();
+        return Ok(Path::default());
     }
     let mut start = path.start();
     let mut np = Path::new(path.start());
@@ -234,11 +242,11 @@ fn all_lines_to_curve(path: &Path, count: i64) -> Path {
         if e.cmd == LINE_TO {
             if close(start, e.end()) {
                 if size == 1 {
-                    np.append_element(e).unwrap();
-                    return np;
+                    np.append_element(e)?;
+                    return Ok(np);
                 }
             } else {
-                let v = linear_vertex_spacing(start, e.end(), count);
+                let v = linear_vertex_spacing(start, e.end(), count).map_err(map_me)?;
                 if count == 3 {
                     np.curve3_to(v[2], v[1]);
                 } else {
@@ -246,18 +254,18 @@ fn all_lines_to_curve(path: &Path, count: i64) -> Path {
                 }
             }
         } else {
-            np.append_element(e).unwrap();
+            np.append_element(e)?;
         }
         start = e.end();
     }
-    np
+    Ok(np)
 }
 
-pub fn lines_to_curve3(path: &Path) -> Path {
+pub fn lines_to_curve3(path: &Path) -> Result<Path, PyErr> {
     all_lines_to_curve(path, 3)
 }
 
-pub fn lines_to_curve4(path: &Path) -> Path {
+pub fn lines_to_curve4(path: &Path) -> Result<Path, PyErr> {
     all_lines_to_curve(path, 4)
 }
 
@@ -535,8 +543,8 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
         "have_close_control_vertices" => {
             Ok(json!(have_close_control_vertices(&path_from_json(&a[0]), &path_from_json(&a[1]), f(2), f(3))))
         }
-        "lines_to_curve3" => Ok(path_to_json(&lines_to_curve3(&path_from_json(&a[0])))),
-        "lines_to_curve4" => Ok(path_to_json(&lines_to_curve4(&path_from_json(&a[0])))),
+        "lines_to_curve3" => lines_to_curve3(&path_from_json(&a[0])).map(|p| path_to_json(&p)),
+        "lines_to_curve4" => lines_to_curve4(&path_from_json(&a[0])).map(|p| path_to_json(&p)),
         "fillet" => fillet(&vecs_from(&a[0]), f(1)).map(|p| path_to_json(&p)),
         "polygonal_fillet" => polygonal_fillet(&vecs_from(&a[0]), f(1), n(2)).map(|p| path_to_json(&p)),
         "chamfer" => chamfer(&vecs_from(&a[0]), f(1)).map(|p| path_to_json(&p)),

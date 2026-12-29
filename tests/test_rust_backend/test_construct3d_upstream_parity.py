@@ -18,6 +18,7 @@ from ezdxf.math import (
     Z_AXIS,
     bending_angle,
     best_fit_normal,
+    basic_transformation,
     distance_point_line_3d,
     has_matrix_3d_stretching,
     inscribe_circle_tangent_length,

@@ -1,75 +1,240 @@
-//! Port of the pure-vector subset of `ezdxf.math.construct3d`.
+//! Port of `ezdxf.math.construct3d`.
 
-use crate::construct::{intersection_ray_ray_3d, unit};
+use crate::construct::intersection_ray_ray_3d;
 use crate::construct2d::{MathError, P2};
-use crate::ocs::py_isclose;
+use crate::ocs::{Ocs, py_isclose};
 use crate::vec3::Vec3;
-use std::collections::HashSet;
+use std::f64::consts::FRAC_PI_2;
 
-const PI2: f64 = std::f64::consts::FRAC_PI_2;
+pub const PLANE_EPSILON: f64 = 1e-9;
+const DEGENERATE_TRIANGLE_TOLERANCE: f64 = 1e-12;
+const COLLINEAR_DIRECTION_TOLERANCE: f64 = 1e-12;
+const NORMAL_DIRECTION_TOLERANCE: f64 = 1e-9;
 
-fn close3(a: Vec3, b: Vec3, abs_tol: f64) -> bool {
-    a.isclose(b, 1e-9, abs_tol)
+fn as_vec3(v: Vec3, _name: &str) -> Result<Vec3, MathError> {
+    if v.x.is_finite() && v.y.is_finite() && v.z.is_finite() {
+        Ok(v)
+    } else {
+        Err(MathError::Value)
+    }
 }
 
-pub fn is_planar_face(face: &[Vec3], abs_tol: f64) -> bool {
-    if face.len() < 3 {
-        return false;
+fn as_vec3_list(vertices: &[Vec3], name: &str) -> Result<Vec<Vec3>, MathError> {
+    vertices.iter().map(|&v| as_vec3(v, name)).collect()
+}
+
+fn as_tolerance(abs_tol: f64) -> Result<f64, MathError> {
+    if !abs_tol.is_finite() || abs_tol < 0.0 {
+        return Err(MathError::Value);
     }
-    if face.len() == 3 {
-        return true;
+    Ok(abs_tol)
+}
+
+fn as_float(value: f64) -> Result<f64, MathError> {
+    if value.is_finite() { Ok(value) } else { Err(MathError::Value) }
+}
+
+fn close3(a: Vec3, b: Vec3, abs_tol: f64) -> bool {
+    // rel_tol 0.0 like Python isclose(rel_tol=0.0, abs_tol=...)
+    let dx = (a.x - b.x).abs();
+    let dy = (a.y - b.y).abs();
+    let dz = (a.z - b.z).abs();
+    dx <= abs_tol && dy <= abs_tol && dz <= abs_tol
+}
+
+fn is_null(v: Vec3) -> bool {
+    v.is_null()
+}
+
+pub fn is_planar_face(face: &[Vec3], abs_tol: f64) -> Result<bool, MathError> {
+    let tolerance = as_tolerance(abs_tol)?;
+    let vertices = as_vec3_list(face, "vertex")?;
+    if vertices.len() < 3 {
+        return Ok(false);
     }
-    let mut first: Option<Vec3> = None;
-    for w in face.windows(3) {
-        let Ok(normal) = unit(w[1].sub(w[0]).cross(w[2].sub(w[1]))) else {
-            continue;
-        };
-        match first {
-            None => first = Some(normal),
+    if vertices.len() == 3 {
+        return Ok(true);
+    }
+    let mut first_normal: Option<Vec3> = None;
+    for index in 0..(vertices.len() - 2) {
+        let a = vertices[index];
+        let b = vertices[index + 1];
+        let c = vertices[index + 2];
+        let n = b.sub(a).cross(c.sub(b));
+        let mag = n.magnitude();
+        if mag == 0.0 {
+            continue; // colinear edge
+        }
+        let normal = n.div(mag);
+        match first_normal {
+            None => first_normal = Some(normal),
             Some(f) => {
-                if !close3(f, normal, abs_tol) {
-                    return false;
+                if !close3(f, normal, tolerance) {
+                    return Ok(false);
                 }
             }
         }
     }
-    first.is_some()
+    Ok(first_normal.is_some())
+}
+
+fn open_face(vertices: &[Vec3]) -> Vec<Vec3> {
+    if vertices.len() > 3 && vertices[0] == vertices[vertices.len() - 1] {
+        vertices[..vertices.len() - 1].to_vec()
+    } else {
+        vertices.to_vec()
+    }
+}
+
+pub fn subdivide_face(face: &[Vec3], quads: bool) -> Result<Vec<Vec<Vec3>>, MathError> {
+    let vertices = open_face(&as_vec3_list(face, "vertex")?);
+    let len_face = vertices.len();
+    if len_face < 3 {
+        return Err(MathError::Value);
+    }
+    let mut sum = Vec3::from_xyz(0.0, 0.0, 0.0);
+    for &v in &vertices {
+        sum = sum.add(v);
+    }
+    let mid_pos = sum.div(len_face as f64);
+    let subdiv_location: Vec<Vec3> = (0..len_face)
+        .map(|i| vertices[i].lerp(vertices[(i + 1) % len_face], 0.5))
+        .collect();
+    let mut out = Vec::new();
+    for (index, &vertex) in vertices.iter().enumerate() {
+        if quads {
+            let prev = subdiv_location[(index + len_face - 1) % len_face];
+            out.push(vec![vertex, subdiv_location[index], mid_pos, prev]);
+        } else {
+            let prev = subdiv_location[(index + len_face - 1) % len_face];
+            out.push(vec![prev, vertex, mid_pos]);
+            out.push(vec![vertex, subdiv_location[index], mid_pos]);
+        }
+    }
+    Ok(out)
+}
+
+pub fn subdivide_ngons(faces: &[Vec<Vec3>], max_vertex_count: i64) -> Result<Vec<Vec<Vec3>>, MathError> {
+    if max_vertex_count < 3 {
+        return Err(MathError::Value);
+    }
+    let mut out = Vec::new();
+    for face in faces {
+        let vertices = open_face(&as_vec3_list(face, "vertex")?);
+        if (vertices.len() as i64) <= max_vertex_count {
+            out.push(vertices);
+        } else if is_convex_face(&vertices)? {
+            let mut sum = Vec3::from_xyz(0.0, 0.0, 0.0);
+            for &v in &vertices { sum = sum.add(v); }
+            let mid_pos = sum.div(vertices.len() as f64);
+            for index in 0..vertices.len() {
+                let prev = vertices[(index + vertices.len() - 1) % vertices.len()];
+                out.push(vec![prev, vertices[index], mid_pos]);
+            }
+        } else {
+            // concave: earcut triangulation
+            let tris = crate::earcut::earcut_3d(&vertices, &[])?;
+            for tri in tris {
+                out.push(tri.to_vec());
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn is_convex_face(vertices: &[Vec3]) -> Result<bool, MathError> {
+    let normal = match safe_normal_vector(vertices) {
+        Ok(n) => n,
+        Err(MathError::ZeroDivision) => return Err(MathError::Value), // "cannot subdivide a degenerate face"
+        Err(e) => return Err(e),
+    };
+    let ocs = Ocs::try_new(normal).map_err(|_| MathError::Value)?;
+    let projected: Vec<P2> = vertices.iter().map(|&v| {
+        let p = ocs.from_wcs_checked(v).map_err(|_| MathError::Value)?;
+        Ok((p.x, p.y))
+    }).collect::<Result<_, MathError>>()?;
+    Ok(crate::construct2d::is_convex_polygon_2d(&projected, false, 1e-6))
 }
 
 pub fn normal_vector_3p(a: Vec3, b: Vec3, c: Vec3) -> Result<Vec3, MathError> {
-    unit(b.sub(a).cross(c.sub(a)))
-}
-
-pub fn best_fit_normal(vertices: &[Vec3]) -> Result<Vec3, MathError> {
-    if vertices.len() < 3 {
-        return Err(MathError::Value);
+    let a = as_vec3(a, "a")?;
+    let b = as_vec3(b, "b")?;
+    let c = as_vec3(c, "c")?;
+    let n = b.sub(a).cross(c.sub(a));
+    let mag = n.magnitude();
+    if mag == 0.0 {
+        return Err(MathError::ZeroDivision);
     }
-    let mut v = vertices.to_vec();
-    let first = v[0];
-    if !close3(first, v[v.len() - 1], 1e-12) {
-        v.push(first);
-    }
-    let (mut px, mut py, mut pz) = (first.x, first.y, first.z);
-    let (mut nx, mut ny, mut nz) = (0.0, 0.0, 0.0);
-    for p in &v[1..] {
-        nx += (pz + p.z) * (py - p.y);
-        ny += (px + p.x) * (pz - p.z);
-        nz += (py + p.y) * (px - p.x);
-        px = p.x;
-        py = p.y;
-        pz = p.z;
-    }
-    unit(Vec3::from_xyz(nx, ny, nz))
+    Ok(n.normalize(1.0))
 }
 
 pub fn safe_normal_vector(vertices: &[Vec3]) -> Result<Vec3, MathError> {
+    let vertices = as_vec3_list(vertices, "vertex")?;
     if vertices.len() < 3 {
         return Err(MathError::Value);
     }
-    normal_vector_3p(vertices[0], vertices[1], vertices[2]).or_else(|_| best_fit_normal(vertices))
+    // fast path
+    let (a, b, c) = (vertices[0], vertices[1], vertices[2]);
+    let n = b.sub(a).cross(c.sub(a));
+    let mag = n.magnitude();
+    if mag != 0.0 {
+        return Ok(n.normalize(1.0));
+    }
+    best_fit_normal(&vertices)
+}
+
+fn best_fit_normal_vec3(mut vertices: Vec<Vec3>) -> Result<Vec3, MathError> {
+    let origin = vertices[0];
+    if origin != *vertices.last().unwrap() {
+        vertices.push(origin);
+    }
+    let relative: Vec<(f64, f64, f64)> = vertices.iter().map(|p| (p.x - origin.x, p.y - origin.y, p.z - origin.z)).collect();
+    accumulate_best_fit_normal(&relative)
+}
+
+fn accumulate_best_fit_normal(relative: &[(f64, f64, f64)]) -> Result<Vec3, MathError> {
+    let mut coordinate_scale = 0.0f64;
+    for &(rx, ry, rz) in relative {
+        coordinate_scale = coordinate_scale.max(rx.abs()).max(ry.abs()).max(rz.abs());
+    }
+    let mut prev_x = 0.0;
+    let mut prev_y = 0.0;
+    let mut prev_z = 0.0;
+    let mut nx = 0.0;
+    let mut ny = 0.0;
+    let mut nz = 0.0;
+    for &(rx, ry, rz) in relative.iter().skip(1) {
+        let (x, y, z) = if coordinate_scale > 0.0 {
+            (rx / coordinate_scale, ry / coordinate_scale, rz / coordinate_scale)
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+        nx += (prev_z + z) * (prev_y - y);
+        ny += (prev_x + x) * (prev_z - z);
+        nz += (prev_y + y) * (prev_x - x);
+        prev_x = x; prev_y = y; prev_z = z;
+    }
+    let n = Vec3::from_xyz(nx, ny, nz);
+    let mag = n.magnitude();
+    if mag == 0.0 {
+        return Err(MathError::ZeroDivision);
+    }
+    Ok(n.normalize(1.0))
+}
+
+pub fn best_fit_normal(vertices: &[Vec3]) -> Result<Vec3, MathError> {
+    let points = as_vec3_list(vertices, "vertex")?;
+    if points.len() < 3 {
+        return Err(MathError::Value);
+    }
+    // Python: for list input uses vec3/list path. We port list path.
+    best_fit_normal_vec3(points)
 }
 
 pub fn distance_point_line_3d(point: Vec3, start: Vec3, end: Vec3) -> Result<f64, MathError> {
+    let point = as_vec3(point, "point")?;
+    let start = as_vec3(start, "start")?;
+    let end = as_vec3(end, "end")?;
     let line = end.sub(start);
     let length = line.magnitude();
     if length == 0.0 {
@@ -78,130 +243,69 @@ pub fn distance_point_line_3d(point: Vec3, start: Vec3, end: Vec3) -> Result<f64
     Ok(point.sub(start).cross(line).magnitude() / length)
 }
 
-pub fn intersection_line_line_3d(line1: [Vec3; 2], line2: [Vec3; 2], virtual_: bool, abs_tol: f64) -> Result<Option<Vec3>, MathError> {
-    let res = intersection_ray_ray_3d(line1, line2, abs_tol)?;
+pub fn intersection_line_line_3d(
+    line1: [Vec3; 2],
+    line2: [Vec3; 2],
+    virtual_: bool,
+    abs_tol: f64,
+) -> Result<Option<Vec3>, MathError> {
+    let tolerance = as_tolerance(abs_tol)?;
+    // Python validates line lengths == 2 (we get arrays) and validates points.
+    let p0 = as_vec3(line1[0], "point")?;
+    let p1 = as_vec3(line1[1], "point")?;
+    let q0 = as_vec3(line2[0], "point")?;
+    let q1 = as_vec3(line2[1], "point")?;
+    let res = intersection_ray_ray_3d([p0, p1], [q0, q1], tolerance)?;
     if res.len() != 1 {
         return Ok(None);
     }
-    let p = res[0];
+    let point = res[0];
     if virtual_ {
-        return Ok(Some(p));
+        return Ok(Some(point));
     }
-    let inside = |line: [Vec3; 2]| {
-        let lo = Vec3::from_xyz(line[0].x.min(line[1].x), line[0].y.min(line[1].y), line[0].z.min(line[1].z));
-        let hi = Vec3::from_xyz(line[0].x.max(line[1].x), line[0].y.max(line[1].y), line[0].z.max(line[1].z));
-        lo.x <= p.x && p.x <= hi.x && lo.y <= p.y && p.y <= hi.y && lo.z <= p.z && p.z <= hi.z
+    // BoundingBox inside check: point must be within bbox of both segments
+    let inside = |a: Vec3, b: Vec3, p: Vec3| {
+        let (minx, maxx) = if a.x <= b.x { (a.x, b.x) } else { (b.x, a.x) };
+        let (miny, maxy) = if a.y <= b.y { (a.y, b.y) } else { (b.y, a.y) };
+        let (minz, maxz) = if a.z <= b.z { (a.z, b.z) } else { (b.z, a.z) };
+        minx <= p.x && p.x <= maxx && miny <= p.y && p.y <= maxy && minz <= p.z && p.z <= maxz
     };
-    Ok(if inside(line1) && inside(line2) { Some(p) } else { None })
-}
-
-pub fn linear_vertex_spacing(start: Vec3, end: Vec3, count: i64) -> Vec<Vec3> {
-    if count <= 2 {
-        return vec![start, end];
-    }
-    let distance = end.sub(start);
-    if distance.is_null() {
-        return vec![start; count as usize];
-    }
-    let mut out = vec![start];
-    for index in 1..count - 1 {
-        out.push(start.lerp(end, index as f64 / (count - 1) as f64));
-    }
-    out.push(end);
-    out
-}
-
-pub fn spherical_envelope(points: &[Vec3]) -> Result<(Vec3, f64), MathError> {
-    if points.is_empty() {
-        return Err(MathError::Value);
-    }
-    let origin = points[0];
-    let count = points.len() as f64;
-    let mut sx = 0.0;
-    let mut sy = 0.0;
-    let mut sz = 0.0;
-    for p in points {
-        sx += p.x - origin.x;
-        sy += p.y - origin.y;
-        sz += p.z - origin.z;
-    }
-    let cx = sx / count;
-    let cy = sy / count;
-    let cz = sz / count;
-    let mut max_sq = 0.0;
-    for p in points {
-        let dx = p.x - origin.x - cx;
-        let dy = p.y - origin.y - cy;
-        let dz = p.z - origin.z - cz;
-        let dist_sq = dx * dx + dy * dy + dz * dz;
-        if dist_sq > max_sq {
-            max_sq = dist_sq;
-        }
-    }
-    Ok((Vec3::from_xyz(origin.x + cx, origin.y + cy, origin.z + cz), max_sq.sqrt()))
-}
-
-pub fn angle_between(a: Vec3, b: Vec3) -> Result<f64, MathError> {
-    let cos = unit(a)?.dot(unit(b)?).clamp(-1.0, 1.0);
-    Ok(cos.acos())
-}
-
-pub fn inscribe_circle_tangent_length(dir1: Vec3, dir2: Vec3, radius: f64) -> Result<f64, MathError> {
-    let alpha = angle_between(dir1, dir2)?;
-    let beta = PI2 - alpha / 2.0;
-    if py_isclose(beta.abs(), PI2, 0.0) {
-        return Ok(0.0);
-    }
-    Ok((beta.tan() * radius).abs())
-}
-
-pub fn bending_angle(dir1: Vec3, dir2: Vec3, normal: Vec3) -> Result<f64, MathError> {
-    if dir1.magnitude() == 0.0 || dir2.magnitude() == 0.0 {
-        return Err(MathError::Value);
-    }
-    if normal.magnitude() == 0.0 {
-        return Err(MathError::Value);
-    }
-    let angle = angle_between(dir1, dir2)?;
-    let nn = dir1.cross(dir2);
-    let cross_magnitude = nn.magnitude();
-    if cross_magnitude <= 1e-12 {
-        return Ok(angle);
-    }
-    let cross_unit = nn.normalize(1.0);
-    let normal_unit = normal.normalize(1.0);
-    if cross_unit.isclose(normal_unit, 0.0, 1e-12) {
-        Ok(angle)
-    } else if cross_unit.isclose(normal_unit.neg(), 0.0, 1e-12) {
-        Ok(-angle)
+    if inside(p0, p1, point) && inside(q0, q1, point) {
+        Ok(Some(point))
     } else {
-        Err(MathError::Value)
+        Ok(None)
     }
 }
 
-pub fn is_axes_aligned_rectangle_2d(points: &[P2]) -> bool {
-    let h = |a: P2, b: P2| py_isclose(a.1, b.1, 0.0);
-    let v = |a: P2, b: P2| py_isclose(a.0, b.0, 0.0);
-    let close = |a: P2, b: P2| py_isclose(a.0, b.0, 1e-12) && py_isclose(a.1, b.1, 1e-12);
-    let mut count = points.len();
-    if close(points[0], points[points.len() - 1]) {
-        count -= 1;
+pub fn basic_transformation(move_vec: Vec3, scale: Vec3, z_rotation: f64) -> Result<crate::Matrix44, MathError> {
+    let move_vec = as_vec3(move_vec, "move")?;
+    let scale = as_vec3(scale, "scale")?;
+    let rotation = as_float(z_rotation)?;
+    let mut m = crate::Matrix44::scale(scale.x, Some(scale.y), Some(scale.z));
+    if rotation != 0.0 {
+        m = m.mul(crate::Matrix44::z_rotate(rotation));
     }
-    if count != 4 {
-        return false;
+    if !is_null(move_vec) {
+        m = m.mul(crate::Matrix44::translate(move_vec.x, move_vec.y, move_vec.z));
     }
-    let (p0, p1, p2, p3) = (points[0], points[1], points[2], points[3]);
-    (h(p0, p1) && v(p1, p2) && h(p2, p3) && v(p3, p0)) || (h(p1, p2) && v(p2, p3) && h(p3, p0) && v(p0, p1))
+    Ok(m)
 }
 
-/// `PlaneLocationState` codes: COPLANAR=0, FRONT=1, BACK=2, SPANNING=3.
-pub const COPLANAR: i64 = 0;
-pub const FRONT: i64 = 1;
-pub const BACK: i64 = 2;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaneLocationState {
+    Coplanar = 0,
+    Front = 1,
+    Back = 2,
+    Spanning = 3,
+}
 
-pub const PLANE_EPSILON: f64 = 1e-9;
+impl PlaneLocationState {
+    pub fn from_i64(v: i64) -> Option<Self> {
+        match v { 0 => Some(Self::Coplanar), 1 => Some(Self::Front), 2 => Some(Self::Back), 3 => Some(Self::Spanning), _ => None }
+    }
+    pub fn as_i64(self) -> i64 { self as i64 }
+}
 
-/// Port of `ezdxf.math.construct3d.Plane`.
 #[derive(Debug, Clone, Copy)]
 pub struct Plane {
     normal: Vec3,
@@ -210,179 +314,206 @@ pub struct Plane {
 
 impl Plane {
     pub fn new(normal: Vec3, distance: f64) -> Result<Plane, MathError> {
-        if normal.magnitude() == 0.0 {
+        let n = as_vec3(normal, "normal")?;
+        if n.magnitude() == 0.0 {
             return Err(MathError::Value);
         }
-        if !normal.x.is_finite() || !normal.y.is_finite() || !normal.z.is_finite() || !distance.is_finite() {
+        let unit_normal = n.normalize(1.0);
+        if !(unit_normal.x.is_finite() && unit_normal.y.is_finite() && unit_normal.z.is_finite()) {
             return Err(MathError::Value);
         }
-        Ok(Plane { normal: normal.normalize(1.0), distance })
+        let distance = as_float(distance)?;
+        Ok(Plane { normal: unit_normal, distance })
     }
 
     pub fn from_3p(a: Vec3, b: Vec3, c: Vec3) -> Result<Plane, MathError> {
-        // Oracle catches ZeroDivisionError and raises ValueError.
-        let n = unit(b.sub(a).cross(c.sub(a))).map_err(|_| MathError::Value)?;
+        let a = as_vec3(a, "a")?;
+        let b = as_vec3(b, "b")?;
+        let c = as_vec3(c, "c")?;
+        let cross = b.sub(a).cross(c.sub(a));
+        if cross.magnitude() == 0.0 {
+            return Err(MathError::Value);
+        }
+        if !(cross.x.is_finite() && cross.y.is_finite() && cross.z.is_finite()) {
+            return Err(MathError::Value);
+        }
+        let n = cross.normalize(1.0);
         Plane::new(n, n.dot(a))
     }
 
-    pub fn from_vector(v: Vec3) -> Result<Plane, MathError> {
-        // Oracle catches ZeroDivisionError and raises ValueError.
-        if v.magnitude() == 0.0 {
+    pub fn from_vector(vector: Vec3) -> Result<Plane, MathError> {
+        let v = as_vec3(vector, "vector")?;
+        let length = v.magnitude();
+        if length == 0.0 {
             return Err(MathError::Value);
         }
-        Ok(Plane { normal: v.normalize(1.0), distance: v.magnitude() })
+        Plane::new(v.normalize(1.0), length)
     }
 
-    pub fn normal(self) -> Vec3 {
-        self.normal
-    }
+    pub fn normal(&self) -> Vec3 { self.normal }
+    pub fn distance_from_origin(&self) -> f64 { self.distance }
+    pub fn vector(&self) -> Vec3 { self.normal.mul(self.distance) }
 
-    pub fn distance_from_origin(self) -> f64 {
-        self.distance
-    }
+    pub fn copy(&self) -> Plane { *self }
 
-    pub fn vector(self) -> Vec3 {
-        self.normal.mul(self.distance)
-    }
-
-    pub fn eq_plane(self, other: Plane) -> bool {
+    pub fn eq_plane(&self, other: &Plane) -> bool {
         self.vector() == other.vector()
     }
 
-    pub fn signed_distance_to(self, v: Vec3) -> f64 {
-        self.normal.dot(v) - self.distance
+    pub fn signed_distance_to(&self, v: Vec3) -> Result<f64, MathError> {
+        let vertex = as_vec3(v, "vertex")?;
+        Ok(self.normal.dot(vertex) - self.distance)
     }
 
-    pub fn distance_to(self, v: Vec3) -> f64 {
-        self.signed_distance_to(v).abs()
+    pub fn distance_to(&self, v: Vec3) -> Result<f64, MathError> {
+        Ok(self.signed_distance_to(v)?.abs())
     }
 
-    pub fn is_coplanar_vertex(self, v: Vec3, abs_tol: f64) -> bool {
-        self.distance_to(v) < abs_tol
+    pub fn is_coplanar_vertex(&self, v: Vec3, abs_tol: f64) -> Result<bool, MathError> {
+        let tolerance = as_tolerance(abs_tol)?;
+        Ok(self.distance_to(v)? < tolerance)
     }
 
-    pub fn is_coplanar_plane(self, other: Plane, abs_tol: f64) -> bool {
-        let tol = abs_tol;
-        let same = self.normal.isclose(other.normal, 0.0, tol);
-        if same {
-            return (self.distance - other.distance).abs() < tol;
+    pub fn is_coplanar_plane(&self, p: &Plane, abs_tol: f64) -> Result<bool, MathError> {
+        let tolerance = as_tolerance(abs_tol)?;
+        let same_direction = close3(self.normal, p.normal, tolerance);
+        if same_direction {
+            return Ok(py_isclose(self.distance, p.distance, tolerance));
         }
-        let opp = self.normal.isclose(other.normal.mul(-1.0), 0.0, tol);
-        if opp {
-            return (self.distance + other.distance).abs() < tol;
+        let opposite_direction = close3(self.normal, p.normal.neg(), tolerance);
+        if opposite_direction {
+            return Ok(py_isclose(self.distance, -p.distance, tolerance));
         }
-        false
+        Ok(false)
     }
 
-    pub fn vertex_location_state(self, v: Vec3, abs_tol: f64) -> i64 {
-        let d = self.signed_distance_to(v);
-        if d < -abs_tol {
-            BACK
-        } else if d > abs_tol {
-            FRONT
+    pub fn intersect_line(&self, start: Vec3, end: Vec3, coplanar: bool, abs_tol: f64) -> Result<Option<Vec3>, MathError> {
+        let start = as_vec3(start, "start")?;
+        let end = as_vec3(end, "end")?;
+        let tolerance = as_tolerance(abs_tol)?;
+        let state0 = self.vertex_location_state(start, tolerance)?;
+        let state1 = self.vertex_location_state(end, tolerance)?;
+        if state0 == state1 {
+            return Ok(None);
+        }
+        if !coplanar && (state0 == PlaneLocationState::Coplanar || state1 == PlaneLocationState::Coplanar) {
+            return Ok(None);
+        }
+        let n = self.normal;
+        let denominator = n.dot(end.sub(start));
+        if denominator == 0.0 {
+            return Ok(None);
+        }
+        let weight = (self.distance - n.dot(start)) / denominator;
+        Ok(Some(start.lerp(end, weight)))
+    }
+
+    pub fn intersect_ray(&self, origin: Vec3, direction: Vec3) -> Result<Option<Vec3>, MathError> {
+        let origin = as_vec3(origin, "origin")?;
+        let direction = as_vec3(direction, "direction")?;
+        let n = self.normal;
+        let denominator = n.dot(direction);
+        if denominator == 0.0 {
+            return Ok(None);
+        }
+        let weight = (self.distance - n.dot(origin)) / denominator;
+        Ok(Some(origin.add(direction.mul(weight))))
+    }
+
+    pub fn vertex_location_state(&self, vertex: Vec3, abs_tol: f64) -> Result<PlaneLocationState, MathError> {
+        let vertex = as_vec3(vertex, "vertex")?;
+        let tolerance = as_tolerance(abs_tol)?;
+        let distance = self.normal.dot(vertex) - self.distance;
+        if distance < -tolerance {
+            Ok(PlaneLocationState::Back)
+        } else if distance > tolerance {
+            Ok(PlaneLocationState::Front)
         } else {
-            COPLANAR
+            Ok(PlaneLocationState::Coplanar)
         }
-    }
-
-    pub fn intersect_line(self, start: Vec3, end: Vec3, coplanar: bool, abs_tol: f64) -> Option<Vec3> {
-        let s0 = self.vertex_location_state(start, abs_tol);
-        let s1 = self.vertex_location_state(end, abs_tol);
-        if s0 == s1 {
-            return None;
-        }
-        if !coplanar && (s0 == COPLANAR || s1 == COPLANAR) {
-            return None;
-        }
-        let denom = self.normal.dot(end.sub(start));
-        if denom == 0.0 {
-            return None;
-        }
-        Some(start.lerp(end, (self.distance - self.normal.dot(start)) / denom))
-    }
-
-    pub fn intersect_ray(self, origin: Vec3, direction: Vec3) -> Option<Vec3> {
-        // Oracle: ZeroDivisionError -> None.
-        let denom = self.normal.dot(direction);
-        if denom == 0.0 {
-            return None;
-        }
-        Some(origin.add(direction.mul((self.distance - self.normal.dot(origin)) / denom)))
     }
 }
 
 pub fn split_polygon_by_plane(
     polygon: &[Vec3],
-    plane: Plane,
+    plane: &Plane,
     coplanar: bool,
     abs_tol: f64,
 ) -> Result<(Vec<Vec3>, Vec<Vec3>), MathError> {
-    let mut poly_type = COPLANAR;
-    let mut types = Vec::with_capacity(polygon.len());
-    for v in polygon {
-        let t = plane.vertex_location_state(*v, abs_tol);
-        poly_type |= t;
-        types.push(t);
+    let tolerance = as_tolerance(abs_tol)?;
+    let vertices = as_vec3_list(polygon, "vertex")?;
+    if vertices.len() < 3 {
+        return Err(MathError::Value);
     }
-    let (mut front, mut back) = (vec![], vec![]);
-    if poly_type == COPLANAR {
+    let mut polygon_type: i64 = PlaneLocationState::Coplanar.as_i64();
+    let mut vertex_types: Vec<PlaneLocationState> = Vec::with_capacity(vertices.len());
+    let mut front_vertices: Vec<Vec3> = Vec::new();
+    let mut back_vertices: Vec<Vec3> = Vec::new();
+    let w = plane.distance_from_origin();
+    let normal = plane.normal();
+
+    for &vertex in &vertices {
+        let vertex_type = plane.vertex_location_state(vertex, tolerance)?;
+        polygon_type |= vertex_type.as_i64();
+        vertex_types.push(vertex_type);
+    }
+
+    if polygon_type == PlaneLocationState::Coplanar.as_i64() {
         if coplanar {
-            let pn = best_fit_normal(polygon)?;
-            if plane.normal.dot(pn) > 0.0 {
-                front = polygon.to_vec();
+            let polygon_normal = best_fit_normal(&vertices)?;
+            if normal.dot(polygon_normal) > 0.0 {
+                front_vertices = vertices.clone();
             } else {
-                back = polygon.to_vec();
+                back_vertices = vertices.clone();
             }
         }
-    } else if poly_type == FRONT {
-        front = polygon.to_vec();
-    } else if poly_type == BACK {
-        back = polygon.to_vec();
+    } else if polygon_type == PlaneLocationState::Front.as_i64() {
+        front_vertices = vertices.clone();
+    } else if polygon_type == PlaneLocationState::Back.as_i64() {
+        back_vertices = vertices.clone();
     } else {
-        let n = polygon.len();
-        for (i, v) in polygon.iter().enumerate() {
-            let ni = (i + 1) % n;
-            let (t, nt) = (types[i], types[ni]);
-            if t != BACK {
-                front.push(*v);
+        let len_vertices = vertices.len();
+        for index in 0..len_vertices {
+            let next_index = (index + 1) % len_vertices;
+            let vertex_type = vertex_types[index];
+            let next_vertex_type = vertex_types[next_index];
+            let vertex = vertices[index];
+            let next_vertex = vertices[next_index];
+            if vertex_type != PlaneLocationState::Back {
+                front_vertices.push(vertex);
             }
-            if t != FRONT {
-                back.push(*v);
+            if vertex_type != PlaneLocationState::Front {
+                back_vertices.push(vertex);
             }
-            if t | nt == BACK | FRONT {
-                let nv = polygon[ni];
-                let w = (plane.distance - plane.normal.dot(*v)) / plane.normal.dot(nv.sub(*v));
-                let ip = v.lerp(nv, w);
-                front.push(ip);
-                back.push(ip);
+            if (vertex_type.as_i64() | next_vertex_type.as_i64()) == PlaneLocationState::Spanning.as_i64() {
+                let interpolation_weight = (w - normal.dot(vertex)) / normal.dot(next_vertex.sub(vertex));
+                let plane_intersection_point = vertex.lerp(next_vertex, interpolation_weight);
+                front_vertices.push(plane_intersection_point);
+                back_vertices.push(plane_intersection_point);
             }
         }
-        if front.len() < 3 {
-            front.clear();
+        if front_vertices.len() < 3 {
+            front_vertices.clear();
         }
-        if back.len() < 3 {
-            back.clear();
+        if back_vertices.len() < 3 {
+            back_vertices.clear();
         }
     }
-    Ok((front, back))
+    Ok((front_vertices, back_vertices))
 }
 
-fn inside_3d_polygon(ip: Vec3, vertices: &[Vec3], normal: Vec3, boundary: bool, abs_tol: f64) -> Option<Vec3> {
-    use crate::construct::is_point_in_polygon_2d;
-    use crate::ucs::checked_ocs;
-    let ocs = checked_ocs(normal).ok()?;
-    let mut poly: Vec<(f64, f64)> = Vec::with_capacity(vertices.len());
-    for v in vertices {
-        let w = ocs.from_wcs(*v);
-        poly.push((w.x, w.y));
+fn polygon_plane(polygon: &[Vec3]) -> Result<Option<(Vec<Vec3>, Vec3, Plane)>, MathError> {
+    let vertices = as_vec3_list(polygon, "vertex")?;
+    if vertices.len() < 3 {
+        return Err(MathError::Value);
     }
-    let q = ocs.from_wcs(ip);
-    let state = is_point_in_polygon_2d((q.x, q.y), &poly, abs_tol);
-    if state > 0 || (boundary && state == 0) {
-        Some(ip)
-    } else {
-        None
-    }
+    let normal = match safe_normal_vector(&vertices) {
+        Ok(n) => n,
+        Err(MathError::ZeroDivision) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let plane = Plane::new(normal, normal.dot(vertices[0]))?;
+    Ok(Some((vertices, normal, plane)))
 }
 
 pub fn intersection_line_polygon_3d(
@@ -393,19 +524,14 @@ pub fn intersection_line_polygon_3d(
     boundary: bool,
     abs_tol: f64,
 ) -> Result<Option<Vec3>, MathError> {
-    if polygon.len() < 3 {
-        return Err(MathError::Value);
-    }
-    // Oracle catches ZeroDivisionError and returns None.
-    let normal = match safe_normal_vector(polygon) {
-        Ok(n) => n,
-        Err(_) => return Ok(None),
-    };
-    let plane = Plane { normal, distance: normal.dot(polygon[0]) };
-    match plane.intersect_line(start, end, coplanar, abs_tol) {
-        None => Ok(None),
-        Some(ip) => Ok(inside_3d_polygon(ip, polygon, normal, boundary, abs_tol)),
-    }
+    let start = as_vec3(start, "start")?;
+    let end = as_vec3(end, "end")?;
+    let tolerance = as_tolerance(abs_tol)?;
+    let prepared = polygon_plane(polygon)?;
+    let Some((vertices, normal, plane)) = prepared else { return Ok(None); };
+    let ip = plane.intersect_line(start, end, coplanar, tolerance)?;
+    let Some(ip) = ip else { return Ok(None); };
+    is_intersection_point_inside_3d_polygon(ip, &vertices, normal, boundary, tolerance)
 }
 
 pub fn intersection_ray_polygon_3d(
@@ -415,23 +541,39 @@ pub fn intersection_ray_polygon_3d(
     boundary: bool,
     abs_tol: f64,
 ) -> Result<Option<Vec3>, MathError> {
-    if polygon.len() < 3 {
-        return Err(MathError::Value);
+    let origin = as_vec3(origin, "origin")?;
+    let direction = as_vec3(direction, "direction")?;
+    let tolerance = as_tolerance(abs_tol)?;
+    let prepared = polygon_plane(polygon)?;
+    let Some((vertices, normal, plane)) = prepared else { return Ok(None); };
+    let ip = plane.intersect_ray(origin, direction)?;
+    let Some(ip) = ip else { return Ok(None); };
+    is_intersection_point_inside_3d_polygon(ip, &vertices, normal, boundary, tolerance)
+}
+
+fn is_intersection_point_inside_3d_polygon(
+    ip: Vec3,
+    vertices: &[Vec3],
+    normal: Vec3,
+    boundary: bool,
+    abs_tol: f64,
+) -> Result<Option<Vec3>, MathError> {
+    let ocs = Ocs::try_new(normal).map_err(|_| MathError::Value)?;
+    let mut ocs_vertices: Vec<P2> = Vec::with_capacity(vertices.len());
+    for &v in vertices {
+        let p = ocs.from_wcs_checked(v).map_err(|_| MathError::Value)?;
+        ocs_vertices.push((p.x, p.y));
     }
-    let normal = match safe_normal_vector(polygon) {
-        Ok(n) => n,
-        Err(_) => return Ok(None),
-    };
-    let plane = Plane { normal, distance: normal.dot(polygon[0]) };
-    match plane.intersect_ray(origin, direction) {
-        None => Ok(None),
-        Some(ip) => Ok(inside_3d_polygon(ip, polygon, normal, boundary, abs_tol)),
+    let ip_ocs = ocs.from_wcs_checked(ip).map_err(|_| MathError::Value)?;
+    let state = crate::construct::is_point_in_polygon_2d((ip_ocs.x, ip_ocs.y), &ocs_vertices, abs_tol);
+    if state > 0 || (boundary && state == 0) {
+        Ok(Some(ip))
+    } else {
+        Ok(None)
     }
 }
 
-/// Port of `ezdxf.math.construct3d.BarycentricCoordinates`.
-#[derive(Debug, Clone, Copy)]
-pub struct Barycentric {
+pub struct BarycentricCoordinates {
     a: Vec3,
     b: Vec3,
     c: Vec3,
@@ -442,112 +584,270 @@ pub struct Barycentric {
     denom: f64,
 }
 
-impl Barycentric {
-    pub fn new(a: Vec3, b: Vec3, c: Vec3) -> Result<Barycentric, MathError> {
-        let (e1, e2, e3) = (c.sub(b), a.sub(c), b.sub(a));
-        let cross = e1.cross(e2);
-        // Oracle: degenerate triangle raises ValueError.
-        if cross.magnitude() == 0.0 {
+impl BarycentricCoordinates {
+    pub fn new(a: Vec3, b: Vec3, c: Vec3) -> Result<Self, MathError> {
+        let a = as_vec3(a, "a")?;
+        let b = as_vec3(b, "b")?;
+        let c = as_vec3(c, "c")?;
+        let e1 = c.sub(b);
+        let e2 = a.sub(c);
+        let e3 = b.sub(a);
+        let e1xe2 = e1.cross(e2);
+        let magnitude = e1xe2.magnitude();
+        let scale = e1.magnitude() * e2.magnitude();
+        if magnitude <= DEGENERATE_TRIANGLE_TOLERANCE * scale {
             return Err(MathError::Value);
         }
-        let n = cross.normalize(1.0);
-        let denom = cross.dot(n);
-        if denom.abs() < 1e-9 {
-            return Err(MathError::Value);
-        }
-        Ok(Barycentric { a, b, c, e1, e2, e3, n, denom })
+        let n = e1xe2.normalize(1.0);
+        let denom = e1xe2.dot(n);
+        Ok(Self { a, b, c, e1, e2, e3, n, denom })
     }
 
-    pub fn from_cartesian(&self, p: Vec3) -> Vec3 {
-        let b1 = self.e1.cross(p.sub(self.c)).dot(self.n) / self.denom;
-        let b2 = self.e2.cross(p.sub(self.a)).dot(self.n) / self.denom;
-        let b3 = self.e3.cross(p.sub(self.b)).dot(self.n) / self.denom;
-        Vec3::from_xyz(b1, b2, b3)
+    pub fn from_cartesian(&self, p: Vec3) -> Result<Vec3, MathError> {
+        let p = as_vec3(p, "p")?;
+        let n = self.n;
+        let denom = self.denom;
+        let d1 = p.sub(self.a);
+        let d2 = p.sub(self.b);
+        let d3 = p.sub(self.c);
+        let b1 = self.e1.cross(d3).dot(n) / denom;
+        let b2 = self.e2.cross(d1).dot(n) / denom;
+        let b3 = self.e3.cross(d2).dot(n) / denom;
+        Ok(Vec3::from_xyz(b1, b2, b3))
     }
 
-    pub fn to_cartesian(&self, b: Vec3) -> Vec3 {
-        self.a.mul(b.x).add(self.b.mul(b.y)).add(self.c.mul(b.z))
+    pub fn to_cartesian(&self, b: Vec3) -> Result<Vec3, MathError> {
+        let b = as_vec3(b, "b")?;
+        Ok(self.a.mul(b.x).add(self.b.mul(b.y)).add(self.c.mul(b.z)))
     }
 }
 
-/// CPython `round(v, 6)`: format/parse is bit-identical (probed over
-/// 200k values plus halfway cases like 2.675 and 1.5e-6).
-fn round6(v: f64) -> f64 {
-    format!("{:.6}", v).parse().unwrap_or(v)
+pub fn linear_vertex_spacing(start: Vec3, end: Vec3, count: i64) -> Result<Vec<Vec3>, MathError> {
+    let start = as_vec3(start, "start")?;
+    let end = as_vec3(end, "end")?;
+    if count <= 2 {
+        return Ok(vec![start, end]);
+    }
+    let distance = end.sub(start);
+    if is_null(distance) {
+        return Ok(vec![start; count as usize]);
+    }
+    let mut out = Vec::with_capacity(count as usize);
+    out.push(start);
+    for index in 1..(count - 1) {
+        out.push(start.lerp(end, index as f64 / (count - 1) as f64));
+    }
+    out.push(end);
+    Ok(out)
 }
 
-fn round6_bits(p: Vec3) -> [u64; 3] {
-    [round6(p.x).to_bits(), round6(p.y).to_bits(), round6(p.z).to_bits()]
+pub fn has_matrix_3d_stretching(m: &crate::Matrix44) -> Result<bool, MathError> {
+    let ux = m.transform_direction(1.0, 0.0, 0.0);
+    let uy = m.transform_direction(0.0, 1.0, 0.0);
+    let uz = m.transform_direction(0.0, 0.0, 1.0);
+    let ux = Vec3::from_xyz(ux[0], ux[1], ux[2]);
+    let uy = Vec3::from_xyz(uy[0], uy[1], uy[2]);
+    let uz = Vec3::from_xyz(uz[0], uz[1], uz[2]);
+    if !(ux.x.is_finite() && ux.y.is_finite() && ux.z.is_finite()
+        && uy.x.is_finite() && uy.y.is_finite() && uy.z.is_finite()
+        && uz.x.is_finite() && uz.y.is_finite() && uz.z.is_finite()) {
+        return Err(MathError::Value);
+    }
+    let ux_mag_sqr = ux.magnitude_square();
+    let uy_mag_sqr = uy.magnitude_square();
+    let uz_mag_sqr = uz.magnitude_square();
+    let is_different = |a: f64, b: f64| !py_isclose(a, b, 0.0);
+    Ok(is_different(ux_mag_sqr, uy_mag_sqr) || is_different(ux_mag_sqr, uz_mag_sqr) || is_different(uy_mag_sqr, uz_mag_sqr))
 }
 
-/// Mirrors `any_vertex_inside_face` (first earcut triangle centroid).
+pub fn spherical_envelope(points: &[Vec3]) -> Result<(Vec3, f64), MathError> {
+    let vertices = as_vec3_list(points, "points")?;
+    if vertices.is_empty() {
+        return Err(MathError::Value);
+    }
+    // Python list path
+    let origin = vertices[0];
+    let count = vertices.len() as f64;
+    let mut sx = 0.0;
+    let mut sy = 0.0;
+    let mut sz = 0.0;
+    for p in &vertices {
+        sx += p.x - origin.x;
+        sy += p.y - origin.y;
+        sz += p.z - origin.z;
+    }
+    let cx = sx / count;
+    let cy = sy / count;
+    let cz = sz / count;
+    let mut max_sq = 0.0;
+    for p in &vertices {
+        let dx = p.x - origin.x - cx;
+        let dy = p.y - origin.y - cy;
+        let dz = p.z - origin.z - cz;
+        let dist_sq = dx * dx + dy * dy + dz * dz;
+        if dist_sq > max_sq { max_sq = dist_sq; }
+    }
+    Ok((Vec3::from_xyz(origin.x + cx, origin.y + cy, origin.z + cz), max_sq.sqrt()))
+}
+
+pub fn inscribe_circle_tangent_length(dir1: Vec3, dir2: Vec3, radius: f64) -> Result<f64, MathError> {
+    let d1 = as_vec3(dir1, "dir1")?;
+    let d2 = as_vec3(dir2, "dir2")?;
+    let r = as_float(radius)?;
+    let alpha = angle_between(d1, d2)?;
+    let beta = FRAC_PI_2 - (alpha / 2.0);
+    if py_isclose(beta.abs(), FRAC_PI_2, 0.0) {
+        return Ok(0.0);
+    }
+    Ok((beta.tan() * r).abs())
+}
+
+pub fn angle_between(a: Vec3, b: Vec3) -> Result<f64, MathError> {
+    let a = as_vec3(a, "a")?;
+    let b = as_vec3(b, "b")?;
+    let ma = a.magnitude();
+    let mb = b.magnitude();
+    if ma == 0.0 || mb == 0.0 {
+        return Err(MathError::ZeroDivision);
+    }
+    let cos = (a.dot(b) / (ma * mb)).clamp(-1.0, 1.0);
+    Ok(cos.acos())
+}
+
+pub fn bending_angle(dir1: Vec3, dir2: Vec3, normal: Vec3) -> Result<f64, MathError> {
+    let d1 = as_vec3(dir1, "dir1")?;
+    let d2 = as_vec3(dir2, "dir2")?;
+    let n = as_vec3(normal, "normal")?;
+    if d1.magnitude() == 0.0 || d2.magnitude() == 0.0 {
+        return Err(MathError::Value);
+    }
+    if n.magnitude() == 0.0 {
+        return Err(MathError::Value);
+    }
+    let angle = angle_between(d1, d2)?;
+    let cross = d1.normalize(1.0).cross(d2.normalize(1.0));
+    let cross_magnitude = cross.magnitude();
+    if cross_magnitude <= COLLINEAR_DIRECTION_TOLERANCE {
+        return Ok(angle);
+    }
+    let cross_unit = cross.div(cross_magnitude);
+    let normal_unit = n.normalize(1.0);
+    if close3(cross_unit, normal_unit, NORMAL_DIRECTION_TOLERANCE) {
+        return Ok(angle);
+    }
+    if close3(cross_unit, normal_unit.neg(), NORMAL_DIRECTION_TOLERANCE) {
+        return Ok(-angle);
+    }
+    Err(MathError::Value)
+}
+
+fn _signed_area_vec3(points: &[Vec3], i0: usize, i1: usize) -> f64 {
+    let origin = points[0];
+    let get = |v: Vec3, i: usize| match i { 0 => v.x, 1 => v.y, _ => v.z };
+    let ox = get(origin, i0);
+    let oy = get(origin, i1);
+    let mut x1 = 0.0;
+    let mut y1 = 0.0;
+    let mut area2 = 0.0;
+    for index in 1..points.len() {
+        let point = points[index];
+        let x2 = get(point, i0) - ox;
+        let y2 = get(point, i1) - oy;
+        area2 += x1 * y2 - y1 * x2;
+        x1 = x2;
+        y1 = y2;
+    }
+    area2
+}
+
+pub fn is_vertex_order_ccw_3d(vertices: &[Vec3], normal: Vec3) -> Result<bool, MathError> {
+    let points = as_vec3_list(vertices, "vertex")?;
+    if points.len() < 3 {
+        return Err(MathError::Value);
+    }
+    let normal = as_vec3(normal, "normal")?;
+    if normal.magnitude() == 0.0 {
+        return Err(MathError::Value);
+    }
+    let abs_axis = [normal.x.abs(), normal.y.abs(), normal.z.abs()];
+    let mut dom = 0usize;
+    for i in 1..3 { if abs_axis[i] > abs_axis[dom] { dom = i; } }
+    let (i0, i1) = match dom { 0 => (1usize, 2usize), 1 => (2, 0), _ => (0, 1) };
+    let signed_area = _signed_area_vec3(&points, i0, i1);
+    let ccw = signed_area > 0.0;
+    let dom_axis = match dom { 0 => normal.x, 1 => normal.y, _ => normal.z };
+    Ok(if ccw { dom_axis > 0.0 } else { dom_axis < 0.0 })
+}
+
 pub fn any_vertex_inside_face(vertices: &[Vec3]) -> Result<Vec3, MathError> {
-    let t = crate::earcut::earcut_3d(vertices, &[])?;
-    // Oracle `next(it)` raises StopIteration on an empty triangulation;
-    // that needs a degenerate-yet-normal-safe face, unreachable through
-    // the callers (safe_normal_vector fails first).
-    let tri = t.into_iter().next().ok_or(MathError::Value)?;
-    let mut s = Vec3::new();
-    for p in tri {
-        s = s.add(p);
-    }
-    Ok(s.div(3.0))
+    let vertices = as_vec3_list(vertices, "vertex")?;
+    let tris = crate::earcut::earcut_3d(&vertices, &[])?;
+    let tri = tris.into_iter().next().ok_or(MathError::Value)?;
+    let a = tri[0];
+    let b = tri[1];
+    let c = tri[2];
+    Ok(a.add(b).add(c).div(3.0))
 }
 
-/// Mirrors `front_faces_intersect_face_normal` (unique-hit count).
 pub fn front_faces_intersect_face_normal(
     faces: &[Vec<Vec3>],
     face: &[Vec3],
     abs_tol: f64,
-) -> Result<usize, MathError> {
-    let face_normal = safe_normal_vector(face)?;
-    let origin = any_vertex_inside_face(face)?;
-    let detector = Plane::new(face_normal, face_normal.dot(origin))?;
-    let mut hits: HashSet<[u64; 3]> = HashSet::new();
-    for f in faces {
-        if f.len() < 3 {
-            continue;
+) -> Result<i64, MathError> {
+    let tolerance = as_tolerance(abs_tol)?;
+    let face_vertices = as_vec3_list(face, "vertex")?;
+    let face_normal = safe_normal_vector(&face_vertices)?;
+    let origin = any_vertex_inside_face(&face_vertices)?;
+    let detector_plane = Plane::new(face_normal, face_normal.dot(origin))?;
+
+    let mut intersection_points: Vec<Vec3> = Vec::new();
+    for other_face in faces {
+        let other = match as_vec3_list(other_face, "vertex") {
+            Ok(v) => v,
+            Err(e) => return Err(e),
+        };
+        if other.len() < 3 { continue; }
+        let mut in_front = false;
+        for &v in &other {
+            if detector_plane.signed_distance_to(v)? > tolerance { in_front = true; break; }
         }
-        if !f.iter().any(|v| detector.signed_distance_to(*v) > abs_tol) {
-            continue;
-        }
-        if let Some(ip) = intersection_ray_polygon_3d(origin, face_normal, f, true, abs_tol)? {
-            if detector.signed_distance_to(ip) > abs_tol {
-                hits.insert(round6_bits(ip));
+        if !in_front { continue; }
+        let ip = intersection_ray_polygon_3d(origin, face_normal, &other, true, tolerance)?;
+        let Some(ip) = ip else { continue; };
+        if detector_plane.signed_distance_to(ip)? > tolerance {
+            let mut exists = false;
+            for &p in &intersection_points {
+                if close3(ip, p, tolerance) { exists = true; break; }
             }
+            if !exists { intersection_points.push(ip); }
         }
     }
-    Ok(hits.len())
+    Ok(intersection_points.len() as i64)
 }
 
-/// Mirrors `is_face_normal_pointing_outwards`.
 pub fn is_face_normal_pointing_outwards(
     faces: &[Vec<Vec3>],
     face: &[Vec3],
     abs_tol: f64,
 ) -> Result<bool, MathError> {
-    Ok(front_faces_intersect_face_normal(faces, face, abs_tol)? % 2 == 0)
+    let tolerance = as_tolerance(abs_tol)?;
+    Ok(front_faces_intersect_face_normal(faces, face, tolerance)? % 2 == 0)
 }
 
-#[cfg(test)]
-mod face_round_tests {
-    use super::round6;
 
-    #[test]
-    fn round6_matches_python_probes() {
-        for (v, w) in [
-            (2.675, 2.675),
-            (-2.675, -2.675),
-            (0.0000005, 0.0),
-            (0.0000015, 0.000002),
-            (123.4567895, 123.456789),
-            (1000000000000000.5, 1000000000000000.5),
-            (1.0, 1.0),
-            (-0.0, 0.0),
-        ] {
-            assert_eq!(round6(v), w, "v={v}");
-        }
-        assert!(round6(f64::INFINITY).is_infinite());
-        assert!(round6(f64::NAN).is_nan());
+pub type Barycentric = BarycentricCoordinates;
+
+pub fn is_axes_aligned_rectangle_2d(points: &[P2]) -> bool {
+    let h = |a: P2, b: P2| py_isclose(a.1, b.1, 0.0);
+    let v = |a: P2, b: P2| py_isclose(a.0, b.0, 0.0);
+    let close = |a: P2, b: P2| py_isclose(a.0, b.0, 1e-12) && py_isclose(a.1, b.1, 1e-12);
+    let mut count = points.len();
+    if count >= 2 && close(points[0], points[points.len() - 1]) {
+        count -= 1;
     }
+    if count != 4 || points.len() < 4 {
+        return false;
+    }
+    let (p0, p1, p2, p3) = (points[0], points[1], points[2], points[3]);
+    (h(p0, p1) && v(p1, p2) && h(p2, p3) && v(p3, p0)) || (h(p1, p2) && v(p2, p3) && h(p3, p0) && v(p0, p1))
 }
