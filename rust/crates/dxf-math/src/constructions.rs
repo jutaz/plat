@@ -572,6 +572,19 @@ fn axis_tolerance(dimension: f64, axis: V, x_scale: f64, y_scale: f64) -> f64 {
     ABS_TOL * (1.0f64).max(dimension.abs()) + coord_tol
 }
 
+/// Port of `_clip_interval`: returns 0, 1, or 2 values.
+fn clip_interval(seg_min: f64, seg_max: f64, border_min: f64, border_max: f64, tol: f64) -> Vec<f64> {
+    let lo = seg_min.max(border_min);
+    let hi = seg_max.min(border_max);
+    if lo > hi {
+        if lo - hi > tol {
+            return vec![];
+        }
+        return vec![lo.min(border_max).max(border_min)];
+    }
+    vec![lo, hi]
+}
+
 /// `ezdxf.math.ConstructionBox`; corners are recomputed on demand.
 #[derive(Debug, Clone, Copy)]
 pub struct BBox {
@@ -740,24 +753,9 @@ impl BBox {
         } else {
             for &x in &[-w2, w2] {
                 if (p0.0 - x).abs() <= tol_u && (p1.0 - x).abs() <= tol_u {
-                    // clip interval y
-                    let lo = p0.1.min(p1.1);
-                    let hi = p0.1.max(p1.1);
-                    // _clip_interval(lo,hi,-h2,h2,tol_v)
-                    let mut a = lo.max(-h2);
-                    let mut b = hi.min(h2);
-                    // handle tolerance
-                    if a > b {
-                        if a - b > tol_v { continue; }
-                        let y = a.min(b).max(-h2).min(h2);
+                    let ys = clip_interval(p0.1.min(p1.1), p0.1.max(p1.1), -h2, h2, tol_v);
+                    for y in ys {
                         local_points.push((x, y));
-                    } else {
-                        // produce endpoints? Python yields lo,hi clipped? Actually _clip_interval returns (lo,hi) possibly single.
-                        // For collinear overlap, intersection points are the clipped endpoints.
-                        local_points.push((x, lo.max(-h2).min(h2)));
-                        if (hi.min(h2) - lo.max(-h2)).abs() > tol_v {
-                            local_points.push((x, hi.max(-h2).min(h2)));
-                        }
                     }
                 }
             }
@@ -776,19 +774,9 @@ impl BBox {
         } else {
             for &y in &[-h2, h2] {
                 if (p0.1 - y).abs() <= tol_v && (p1.1 - y).abs() <= tol_v {
-                    let lo = p0.0.min(p1.0);
-                    let hi = p0.0.max(p1.0);
-                    let mut a = lo.max(-w2);
-                    let mut b = hi.min(w2);
-                    if a > b {
-                        if a - b > tol_u { continue; }
-                        let x = a.min(b).max(-w2).min(w2);
+                    let xs = clip_interval(p0.0.min(p1.0), p0.0.max(p1.0), -w2, w2, tol_u);
+                    for x in xs {
                         local_points.push((x, y));
-                    } else {
-                        local_points.push((lo.max(-w2).min(w2), y));
-                        if (hi.min(w2) - lo.max(-w2)).abs() > tol_u {
-                            local_points.push((hi.max(-w2).min(w2), y));
-                        }
                     }
                 }
             }
@@ -801,7 +789,7 @@ impl BBox {
                 unique.push(*lp);
             }
         }
-        let mut result: Vec<V> = unique.iter().map(|lp| add(center, add(mul(u, lp.0), mul(v, lp.1)))).collect();
+        let mut result: Vec<V> = unique.iter().map(|lp| add(add(center, mul(u, lp.0)), mul(v, lp.1))).collect();
         result.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.partial_cmp(&b.1).unwrap()));
         result
     }
