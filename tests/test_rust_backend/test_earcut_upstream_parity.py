@@ -20,8 +20,19 @@ from ._bridge import assert_parity
 CASES: list[dict] = []
 
 
+def _j(v):
+    if isinstance(v, float):
+        if math.isnan(v):
+            return "nan"
+        if math.isinf(v):
+            return "inf" if v > 0 else "-inf"
+    if isinstance(v, list):
+        return [_j(x) for x in v]
+    return v
+
+
 def case(ext, holes, op):
-    CASES.append({"id": f"earcut:{len(CASES)}", "fn": "earcut", "args": [ext, holes, op]})
+    CASES.append({"id": f"earcut:{len(CASES)}", "fn": "earcut", "args": [_j(ext), _j(holes), op]})
 
 
 def v2list(pts):
@@ -40,16 +51,29 @@ def _tri3(tris):
     return [[[p.x, p.y, p.z] for p in t] for t in tris]
 
 
+def _f(v):
+    if isinstance(v, str):
+        if v == "nan":
+            return float("nan")
+        if v == "inf":
+            return float("inf")
+        if v == "-inf":
+            return float("-inf")
+    if isinstance(v, list):
+        return [_f(x) for x in v]
+    return v
+
+
 def python_expected(c: dict):
     a = c["args"]
     op = a[2]
     try:
         if op == "triangles":
-            ext = Vec2.list(a[0])
-            holes = [Vec2.list(h) for h in a[1]] if a[1] else None
+            ext = Vec2.list(_f(a[0]))
+            holes = [Vec2.list(_f(h)) for h in a[1]] if a[1] else None
             return _tri(mapbox_earcut_2d(ext, holes))
-        ext3 = Vec3.list(a[0])
-        holes3 = [Vec3.list(h) for h in a[1]] if a[1] else None
+        ext3 = Vec3.list(_f(a[0]))
+        holes3 = [Vec3.list(_f(h)) for h in a[1]] if a[1] else None
         return _tri3(list(mapbox_earcut_3d(ext3, holes3)))
     except (ValueError, TypeError, ZeroDivisionError) as e:
         return {"error": type(e).__name__}
