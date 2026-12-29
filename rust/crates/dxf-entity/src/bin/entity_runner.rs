@@ -790,7 +790,7 @@ fn run_leader_step(
                 *vertices = graphic::transform_leader(vertices, &m);
                 // normal_vector via transform_extrusion, horizontal via direction.
                 let nv = json_vec(&entity.ns.attr("normal_vector").map_err(|e| e.to_string())?);
-                let (new_nv, _) = dxf_math::ocs::transform_extrusion(nv, &m);
+                let (new_nv, _) = dxf_math::ocs::transform_extrusion(nv, &m).map_err(|e| e.name().to_string())?;
                 entity.ns.unprotected_set("normal_vector", json!([new_nv.x, new_nv.y, new_nv.z]));
                 let hd = json_vec(&entity.ns.attr("horizontal_direction").map_err(|e| e.to_string())?);
                 let ht = m.transform_direction(hd.x, hd.y, hd.z);
@@ -991,7 +991,7 @@ fn run_hatch_step(
                 .map_err(|e| e.to_string())?;
                 let elevation: f64 = json_vec(&entity.ns.attr("elevation").unwrap_or(Value::Null)).z;
                 let extrusion = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
-                let out = graphic::transform_hatch(data, elevation, extrusion, &m);
+                let out = graphic::transform_hatch(data, elevation, extrusion, &m)?;
                 data.paths = out.paths.clone();
                 entity.ns.unprotected_set("elevation", json!([0.0, 0.0, out.elevation]));
                 entity.ns.unprotected_set(
@@ -1221,7 +1221,7 @@ fn run_mpolygon_step(
                 .map_err(|e| e.to_string())?;
                 let elevation: f64 = json_vec(&entity.ns.attr("elevation").unwrap_or(Value::Null)).z;
                 let extrusion = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
-                let out = graphic::transform_hatch(data, elevation, extrusion, &m);
+                let out = graphic::transform_hatch(data, elevation, extrusion, &m)?;
                 data.paths = out.paths.clone();
                 entity.ns.unprotected_set("elevation", json!([0.0, 0.0, out.elevation]));
                 entity.ns.unprotected_set(
@@ -1405,7 +1405,7 @@ fn run_dimension_step(
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
-                let out = graphic::transform_dimension(dimension_state(entity)?, &m);
+                let out = graphic::transform_dimension(dimension_state(entity)?, &m)?;
                 apply_dimension_state(entity, out);
                 let opt_get = |key: &str| {
                     if entity.ns.hasattr(key) {
@@ -1769,7 +1769,7 @@ fn run_tolerance_step(
                 let xt = m.transform_direction(xav.x, xav.y, xav.z);
                 entity.ns.unprotected_set("x_axis_vector", json!([xt[0], xt[1], xt[2]]));
                 let ext = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
-                let (new_ext, _) = dxf_math::ocs::transform_extrusion(ext, &m);
+                let (new_ext, _) = dxf_math::ocs::transform_extrusion(ext, &m).map_err(|e| e.name().to_string())?;
                 entity.ns.unprotected_set("extrusion", json!([new_ext.x, new_ext.y, new_ext.z]));
                 Ok(json!({
                     "insert": [it[0], it[1], it[2]],

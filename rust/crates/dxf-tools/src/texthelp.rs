@@ -379,7 +379,6 @@ pub fn scale_mtext_inline_commands(content: &str, factor: f64) -> String {
                     for k in i..=j {
                         out.push(chars[k]);
                     }
-                    out.push('x');
                     i = j + 1;
                     continue;
                 }

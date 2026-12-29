@@ -36,11 +36,37 @@ pub use vec3::Vec3;
 
 /// Mirrors Python `math.remainder`: round half to even.
 pub fn remainder(x: f64, y: f64) -> f64 {
-    if y == 0.0 {
+    if x.is_nan() || y.is_nan() {
         return f64::NAN;
     }
-    let q = (x / y).round_ties_even();
-    x - q * y
+    if y == 0.0 {
+        // Python raises ValueError; Rust has no error channel here.
+        return f64::NAN;
+    }
+    if x.is_infinite() {
+        // Python raises ValueError for remainder(inf, y).
+        return f64::NAN;
+    }
+    if y.is_infinite() {
+        return x;
+    }
+    let absx = x.abs();
+    let absy = y.abs();
+    let mut r = absx % absy;
+    if r > absy / 2.0 {
+        r -= absy;
+    } else if r == absy / 2.0 {
+        // round half to even
+        let q = (absx - r) / absy;
+        if q % 2.0 != 0.0 {
+            r -= absy;
+        }
+    }
+    if x < 0.0 {
+        -r
+    } else {
+        r
+    }
 }
 
 #[cfg(test)]
@@ -51,10 +77,7 @@ mod remainder_tests {
         assert_eq!(remainder(180.0, 360.0), 180.0);
         assert_eq!(remainder(-180.0, 360.0), -180.0);
         assert_eq!(remainder(540.0, 360.0), -180.0);
-    }
-    #[test]
-    fn large() {
-        // Python: math.remainder(1e17, 1.0) == 0.0
-        assert_eq!(remainder(1e17, 1.0), 0.0);
+        assert_eq!(remainder(1e17, 360.0), -80.0);
+        assert_eq!(remainder(1e300, 360.0), 0.0);
     }
 }

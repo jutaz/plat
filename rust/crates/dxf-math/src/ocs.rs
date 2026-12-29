@@ -94,8 +94,8 @@ impl Ocs {
     }
 
     /// An OCSTransform over this OCS as the old system and a matrix.
-    pub fn ocs_transform(&self, m: &Matrix44) -> OcsTransform {
-        OcsTransform::new(*self, m)
+    pub fn ocs_transform(&self, m: &Matrix44) -> Result<OcsTransform, GeoError> {
+        OcsTransform::from_extrusion(self.uz(), m)
     }
 }
 
@@ -115,25 +115,6 @@ pub struct OcsTransform {
 }
 
 impl OcsTransform {
-    /// Legacy entity-lane constructor: takes an already-built OCS, so the
-    /// extrusion is normalized twice (a rare 1-ulp deviation from the oracle,
-    /// preserved to keep entity-lane output byte-identical). Degenerate input
-    /// yields NaN, as before.
-    pub fn new(old_ocs: Ocs, m: &Matrix44) -> Self {
-        let (new_extrusion, scale_uniform) = transform_extrusion(old_ocs.uz(), m);
-        let new_ocs = Ocs::new(new_extrusion);
-        Self {
-            old_ocs,
-            new_ocs,
-            m: *m,
-            scale_uniform,
-            matrix: Matrix44::identity(),
-            world_transform: Matrix44::identity(),
-            scale_vector_axes_cache: None,
-            combined: false,
-        }
-    }
-
     /// Exact port of `OCSTransform(extrusion, m)`: the raw extrusion vector
     /// is used throughout (no double normalization), and degenerate input
     /// raises like the oracle instead of producing NaN.
@@ -143,33 +124,7 @@ impl OcsTransform {
             return Err(GeoError::Value);
         }
         let old_ocs = Ocs::new(extrusion);
-        let ux = old_ocs.ux();
-        let uy = old_ocs.uy();
-        let xt = m.transform_direction(ux.x, ux.y, ux.z);
-        let yt = m.transform_direction(uy.x, uy.y, uy.z);
-        let x_axis = Vec3::from_xyz(xt[0], xt[1], xt[2]);
-        let y_axis = Vec3::from_xyz(yt[0], yt[1], yt[2]);
-        let mag_x = x_axis.magnitude();
-        let mag_y = y_axis.magnitude();
-        if mag_x == 0.0 || mag_y == 0.0 {
-            return Err(GeoError::Transform);
-        }
-        let unit_x = x_axis.normalize(1.0);
-        let unit_y = y_axis.normalize(1.0);
-        // _magnitudes_close(mag_x, mag_y): math.isclose(mag_x^2, mag_y^2, rel=1e-9, abs=1e-12*scale^2)
-        let scale = if mag_x > mag_y { mag_x } else { mag_y };
-        let magnitudes_close = py_isclose(mag_x * mag_x, mag_y * mag_y, 1e-12 * scale * scale);
-        let orthogonal = (unit_x.dot(unit_y)).abs() <= 1e-9;
-        let scale_uniform = magnitudes_close && orthogonal;
-        let normal = unit_x.cross(unit_y);
-        let normal_magnitude = normal.magnitude();
-        if normal_magnitude == 0.0 || normal_magnitude <= 1e-12 {
-            // degenerate cross (Oracle _is_degenerate_cross uses isclose 0 abs_tol 1e-12)
-            if normal_magnitude.abs() <= 1e-12 {
-                return Err(GeoError::Transform);
-            }
-        }
-        let new_extrusion = normal.normalize(1.0);
+        let (new_extrusion, scale_uniform) = transform_extrusion(extrusion, m)?;
         let new_ocs = Ocs::new(new_extrusion);
         // Combined matrices as in Python _reset_ocs.
         let world_transform = old_ocs.matrix.mul(*m);
@@ -338,7 +293,17 @@ impl OcsTransform {
 
 /// Mirrors `transform_extrusion(extrusion, m)`: new extrusion from the
 /// transformed OCS axes plus the uniform-xy-scale flag.
-pub fn transform_extrusion(extrusion: Vec3, m: &Matrix44) -> (Vec3, bool) {
+pub fn transform_extrusion(extrusion: Vec3, m: &Matrix44) -> Result<(Vec3, bool), GeoError> {
+    // finite checks
+    if !(extrusion.x.is_finite() && extrusion.y.is_finite() && extrusion.z.is_finite()) {
+        return Err(GeoError::Value);
+    }
+    if extrusion.magnitude() == 0.0 {
+        return Err(GeoError::Value);
+    }
+    if !m.is_finite() {
+        return Err(GeoError::Value);
+    }
     let ocs = Ocs::new(extrusion);
     let xa = ocs.ux();
     let ya = ocs.uy();
@@ -349,10 +314,10 @@ pub fn transform_extrusion(extrusion: Vec3, m: &Matrix44) -> (Vec3, bool) {
     let mag_x = x_axis.magnitude();
     let mag_y = y_axis.magnitude();
     if mag_x == 0.0 || mag_y == 0.0 {
-        // Degenerate; Python raises TransformError. Rust returns best-effort.
+        return Err(GeoError::Transform);
     }
-    let unit_x = if mag_x == 0.0 { x_axis } else { x_axis.normalize(1.0) };
-    let unit_y = if mag_y == 0.0 { y_axis } else { y_axis.normalize(1.0) };
+    let unit_x = x_axis.normalize(1.0);
+    let unit_y = y_axis.normalize(1.0);
     let scale = mag_x.max(mag_y);
     let abs_tol = 1e-12 * scale;
     let mags_close = py_isclose(mag_x, mag_y, abs_tol);
@@ -361,12 +326,11 @@ pub fn transform_extrusion(extrusion: Vec3, m: &Matrix44) -> (Vec3, bool) {
     let uniform = mags_close && orth;
     let normal = unit_x.cross(unit_y);
     let nm = normal.magnitude();
-    let new_extrusion = if nm == 0.0 {
-        Vec3::from_xyz(0.0, 0.0, 1.0)
-    } else {
-        normal.normalize(1.0)
-    };
-    (new_extrusion, uniform)
+    if nm.abs() <= 1e-12 {
+        return Err(GeoError::Transform);
+    }
+    let new_extrusion = normal.normalize(1.0);
+    Ok((new_extrusion, uniform))
 }
 
 /// Mirrors `arc_segment_count(radius, angle, sagitta)` in `math/arc.py`.
@@ -439,11 +403,11 @@ mod tests {
     fn width_remap_matches_oracle() {
         use crate::Matrix44;
         // Uniform scale(2,2,2): width 3 -> 6 on both axes.
-        let ocs = OcsTransform::new(Ocs::new(Vec3::from_xyz(0.0, 0.0, 1.0)), &Matrix44::scale(2.0, Some(2.0), Some(2.0)));
+        let ocs = OcsTransform::from_extrusion(Vec3::from_xyz(0.0, 0.0, 1.0), &Matrix44::scale(2.0, Some(2.0), Some(2.0))).expect("valid");
         assert_eq!(ocs.transform_width(3.0), 6.0);
         assert_eq!(ocs.transform_width(0.0), 0.0);
         // Non-uniform scale(2,4,1): max axis wins.
-        let ocs2 = OcsTransform::new(Ocs::new(Vec3::from_xyz(0.0, 0.0, 1.0)), &Matrix44::scale(2.0, Some(4.0), Some(1.0)));
+        let ocs2 = OcsTransform::from_extrusion(Vec3::from_xyz(0.0, 0.0, 1.0), &Matrix44::scale(2.0, Some(4.0), Some(1.0))).expect("valid");
         assert_eq!(ocs2.transform_width(1.0), 4.0);
     }
 }

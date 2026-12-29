@@ -421,7 +421,7 @@ pub fn transform_solid(state: SolidState, m: &Matrix44) -> Result<SolidState, St
         }
     }
     let extrusion = state.extrusion.unwrap_or(Vec3::from_xyz(0.0, 0.0, 1.0));
-    let ocs = OcsTransform::new(dxf_math::Ocs::new(extrusion), m);
+    let ocs = OcsTransform::from_extrusion(extrusion, m).map_err(|e| e.name().to_string())?;
     let mut vtx = state.vtx;
     for i in 0..4 {
         if state.present[i] {
@@ -673,7 +673,7 @@ pub fn transform_mtext(
             ocs.to_wcs(Vec3::from_deg_angle(deg, 1.0))
         }
     };
-    let (new_extrusion, _) = transform_extrusion(state.extrusion, m);
+    let (new_extrusion, _) = transform_extrusion(state.extrusion, m).map_err(|e| e.name().to_string())?;
     let t = m.transform_direction(old_dir.x, old_dir.y, old_dir.z);
     let new_dir = Vec3::from_xyz(t[0], t[1], t[2]);
     // Vertical = extrusion x direction; char height along it.
@@ -1437,9 +1437,9 @@ pub fn transform_hatch(
     elevation: f64,
     extrusion: Vec3,
     m: &Matrix44,
-) -> HatchTransform {
+) -> Result<HatchTransform, String> {
     use dxf_math::{Ocs, OcsTransform};
-    let ocs = OcsTransform::new(Ocs::new(extrusion), m);
+    let ocs = OcsTransform::from_extrusion(extrusion, m).map_err(|e| e.name().to_string())?;
     let vtx = |x: f64, y: f64| {
         let v = ocs.transform_vertex(Vec3::from_xyz(x, y, elevation));
         (v.x, v.y)
@@ -1516,11 +1516,11 @@ pub fn transform_hatch(
         }
     }
     let ev = ocs.transform_vertex(Vec3::from_xyz(0.0, 0.0, elevation));
-    HatchTransform {
+    Ok(HatchTransform {
         paths,
         elevation: ev.z,
         extrusion: ocs.new_extrusion(),
-    }
+    })
 }
 
 /// DIMENSION state for the OCS/WCS split transform.
@@ -1542,15 +1542,15 @@ pub struct DimensionState {
 /// Mirrors `Dimension.transform(m)`: OCS remap of text_midpoint,
 /// defpoint5, insert + angles; WCS remap of defpoints; extrusion update.
 /// Block-content transform needs a document and is out of scope.
-pub fn transform_dimension(state: DimensionState, m: &Matrix44) -> DimensionState {
+pub fn transform_dimension(state: DimensionState, m: &Matrix44) -> Result<DimensionState, String> {
     use dxf_math::{Ocs, OcsTransform};
-    let ocs = OcsTransform::new(Ocs::new(state.extrusion), m);
+    let ocs = OcsTransform::from_extrusion(state.extrusion, m).map_err(|e| e.name().to_string())?;
     let vtx = |p: Vec3| ocs.transform_vertex(p);
     let wcs = |p: Vec3| {
         let t = m.transform(p.x, p.y, p.z);
         Vec3::from_xyz(t[0], t[1], t[2])
     };
-    DimensionState {
+    Ok(DimensionState {
         text_midpoint: state.text_midpoint.map(vtx),
         defpoint5: state.defpoint5.map(vtx),
         insert: state.insert.map(vtx),
@@ -1562,7 +1562,7 @@ pub fn transform_dimension(state: DimensionState, m: &Matrix44) -> DimensionStat
         defpoint3: state.defpoint3.map(wcs),
         defpoint4: state.defpoint4.map(wcs),
         extrusion: ocs.new_extrusion(),
-    }
+    })
 }
 
 /// POLYLINE vertex: OCS location plus optional widths/bulge.
@@ -1611,7 +1611,7 @@ pub fn transform_polyline_2d(
     m: &Matrix44,
 ) -> Result<Polyline2dTransform, String> {
     use dxf_math::{Ocs, OcsTransform};
-    let ocs = OcsTransform::new(Ocs::new(extrusion), m);
+    let ocs = OcsTransform::from_extrusion(extrusion, m).map_err(|e| e.name().to_string())?;
     let has_arc = vertices.iter().any(|v| v.bulge.is_some_and(|b| b != 0.0));
     if !ocs.scale_uniform && has_arc {
         return Err("NonUniformScalingError".to_string());
@@ -2293,7 +2293,7 @@ pub fn transform_lwpolyline(
     m: &Matrix44,
 ) -> Result<LwPolylineTransform, String> {
     use dxf_math::OcsTransform;
-    let ocs = OcsTransform::new(dxf_math::Ocs::new(extrusion), m);
+    let ocs = OcsTransform::from_extrusion(extrusion, m).map_err(|e| e.name().to_string())?;
     let has_arc = points.iter().any(|p| p.bulge != 0.0);
     if !ocs.scale_uniform && has_arc {
         return Err("NonUniformScalingError".to_string());
