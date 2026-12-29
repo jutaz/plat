@@ -1638,7 +1638,8 @@ fn run(case: &Value) -> Value {
                     box_split(vecs(&a[0]), mns).iter().map(shape).collect(),
                 ));
             }
-            let t = RTree::new(vecs(&a[0]), mns)?;
+            let is_2d = a[0].as_array().map(|arr| arr.iter().all(|v| v.as_array().map(|a| a.len() == 2).unwrap_or(false))).unwrap_or(false);
+            let t = RTree::new_with_dim(vecs(&a[0]), mns, is_2d)?;
             Ok(match query {
                 "len" => json!(t.len()),
                 "iter" => Value::Array(t.iter_points().into_iter().map(v3j).collect()),

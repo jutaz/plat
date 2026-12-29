@@ -47,7 +47,7 @@ impl BBox {
     }
 
     pub fn has_data(&self) -> bool {
-        self.min[0].is_finite()
+        (0..self.dim).all(|i| self.min[i].is_finite())
     }
 
     pub fn size(&self) -> P {
@@ -167,6 +167,9 @@ impl BBox {
     }
 
     pub fn grow(&mut self, value: f64) -> Result<(), GeoError> {
+        if !value.is_finite() {
+            return Err(GeoError::Value);
+        }
         if !self.has_data() {
             return Ok(());
         }
