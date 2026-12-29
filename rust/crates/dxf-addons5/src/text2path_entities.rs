@@ -156,7 +156,7 @@ pub fn make_path_from_entity(e: &TextEntity) -> Result<Path, E> {
     check_entity_type(e.dxftype.as_deref())?;
     let text = plain_text(&e.text);
     let p = make_path_from_str(&text, &e.font, e.height, e.align_name(), e.fit_length(), None)?;
-    Ok(p.transform(&e.wcs_transformation_matrix()?))
+    p.transform(&e.wcs_transformation_matrix()?).map_err(|e| e.to_string())
 }
 
 pub fn make_paths_from_entity(e: &TextEntity) -> Result<Vec<Path>, E> {

@@ -53,7 +53,7 @@ pub fn single_paths(paths: &[Path]) -> Vec<Path> {
 }
 
 pub fn transform_paths(paths: &[Path], m: &Matrix44) -> Result<Vec<Path>, PyErr> {
-    paths.iter().map(|p| p.transform_checked(m)).collect()
+    paths.iter().map(|p| p.transform(m)).collect()
 }
 
 /// Oracle quirk: upstream reads `ocs.matrix`, which `ezdxf.math.OCS` only sets

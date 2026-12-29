@@ -37,7 +37,7 @@ fn script(start: &Value, ops: &[Value]) -> Result<Value, PyErr> {
             "to_wcs" => path.to_wcs(&Ocs::new(v(1)), f(2))?,
             "transform" => {
                 let vals: Vec<f64> = op[1].as_array().unwrap().iter().map(|x| f64_tok(x)).collect();
-                path = path.transform_checked(&Matrix44::from_slice(&vals).expect("matrix"))?;
+                path = path.transform(&Matrix44::from_slice(&vals).map_err(|_| "ValueError")?)?;
             }
             "reversed" => path = path.reversed(),
             "clockwise" => path = path.clockwise()?,
