@@ -765,7 +765,7 @@ impl ConcaveClip {
                 add_candidate(line.parameter((point_x, point_y)));
             }
         }
-        candidates.sort_by(|a,b| a.total_cmp(b));
+        candidates.sort_by(|a, b| a.partial_cmp(b).unwrap_or_else(|| a.total_cmp(b)));
         let mut intervals: Vec<(f64,f64)> = vec![];
         let mut interval_start: Option<f64> = None;
         let mut interval_end = 0.0f64;
@@ -992,7 +992,7 @@ pub fn polygon_line_intersections_validated(polygon: &[P2], line: (P2, P2), abs_
         }
         intersections.push((line_parameter, ip));
     }
-    intersections.sort_by(|a,b| a.0.total_cmp(&b.0));
+    intersections.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or_else(|| a.0.total_cmp(&b.0)));
     intersections.into_iter().map(|(_,p)| p).collect()
 }
 
