@@ -56,17 +56,13 @@ pub fn euler_spiral(count: i64, length: f64, curvature: f64, elevation: f64) -> 
     if count < 2 {
         return Err(VALUE_ERROR);
     }
-    if !length.is_finite() || !elevation.is_finite() || !curvature.is_finite() {
-        // match Python as_float / EulerSpiral validation errors
-        if !length.is_finite() {
-            return Err(VALUE_ERROR);
-        }
-        if !elevation.is_finite() {
-            return Err(VALUE_ERROR);
-        }
+    if !length.is_finite() {
         return Err(VALUE_ERROR);
     }
     if length < 0.0 {
+        return Err(VALUE_ERROR);
+    }
+    if !elevation.is_finite() {
         return Err(VALUE_ERROR);
     }
     let spiral = EulerSpiral::new(curvature).map_err(geo)?;
