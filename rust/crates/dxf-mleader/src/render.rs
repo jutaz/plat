@@ -200,37 +200,33 @@ fn get_text_style_name(doc: &Drawing, handle: &str) -> Res<String> {
     Err(PyErr::AssertionError)
 }
 
-fn get_block_name(doc: &Drawing, handle: &str) -> Option<String> {
-    let id = doc.tables.db.get(handle)?;
-    match str_attr(&doc.tables.db, id, "name") {
-        Ok(v) => v,
-        Err(_) => None,
-    }
+fn get_block_name(doc: &Drawing, handle: &str) -> Res<Option<String>> {
+    let Some(id) = doc.tables.db.get(handle) else { return Ok(None); };
+    str_attr(&doc.tables.db, id, "name")
 }
 
-fn arrow_block_name(doc: &Drawing, arrow_heads: &[(i64, String)], index: i64, default_handle: &str) -> String {
+fn arrow_block_name(doc: &Drawing, arrow_heads: &[(i64, String)], index: i64, default_handle: &str) -> Res<String> {
     let closed = "_CLOSED_FILLED".to_string();
     let mut handle = default_handle.to_string();
     for (i, h) in arrow_heads {
         if *i == index { handle = h.clone(); break; }
     }
     if handle.is_empty() || handle == "0" {
-        return closed;
+        return Ok(closed);
     }
-    match get_block_name(doc, &handle) {
-        Some(name) => name,
-        None => closed,
+    match get_block_name(doc, &handle)? {
+        Some(name) => Ok(name),
+        None => Ok(closed),
     }
 }
 
-fn linetype_name(doc: &Drawing, handle: &str) -> String {
+fn linetype_name(doc: &Drawing, handle: &str) -> Res<String> {
     if let Some(id) = doc.tables.db.get(handle) {
-        match str_attr(&doc.tables.db, id, "name") {
-            Ok(Some(name)) => return name,
-            Ok(None) | Err(_) => {}
+        if let Some(name) = str_attr(&doc.tables.db, id, "name")? {
+            return Ok(name);
         }
     }
-    "Continuous".to_string()
+    Ok("Continuous".to_string())
 }
 
 fn leader_line_attribs(layer: &str, ltype: &str, lineweight: i64, leader_aci: i64, leader_true: Option<i64>, raw_color: Option<i64>) -> Res<Map<String, Value>> {
@@ -319,29 +315,11 @@ fn is_point_left_of_line(p:[f64;2], s:[f64;2], e:[f64;2]) -> Res<bool> {
         .map_err(|_| PyErr::Named("ZeroDivisionError"))
 }
 
-fn estimate_mtext_extents_for_render(doc: &Drawing, ctx: &dxf_doc::mleader::Context, mt: &dxf_doc::mleader::MTextData) -> (f64, f64) {
+fn estimate_mtext_extents_for_render(_doc: &Drawing, ctx: &dxf_doc::mleader::Context, mt: &dxf_doc::mleader::MTextData) -> (f64, f64) {
     let content = &mt.default_content;
     let cap_height = ctx.char_height;
     let spacing = mt.line_spacing_factor;
     let column_width = if mt.width * ctx.scale > 0.0 { mt.width * ctx.scale } else { 0.0 };
-    let mut font_name = "txt".to_string();
-    let mut width_factor = 1.0f64;
-    if let Some(id) = doc.tables.db.get(&mt.style_handle) {
-        match str_attr(&doc.tables.db, id, "font") {
-            Ok(Some(n)) => font_name = n,
-            Ok(None) | Err(_) => {}
-        }
-        match float_attr(&doc.tables.db, id, "width", 1.0) {
-            Ok(w) => width_factor = w,
-            Err(_) => {}
-        }
-    }
-    let src = crate::mtext_size::FontSource::new(&font_name, &[]);
-    match src.estimate(content, cap_height, width_factor, column_width, spacing) {
-        Ok(v) => return v,
-        Err(_) => {}
-    }
-    // rough fallback (no font files available)
     let lines: Vec<&str> = content.split("\\P").collect();
     let max_chars = lines.iter().map(|s| s.chars().count()).max().map_or(0usize, |v| v) as f64;
     let line_count = lines.len().max(1) as f64;
@@ -397,7 +375,7 @@ fn mtext_entity(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Context, 
 fn add_block_content(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Context, ocs: &Option<Ocs>, entities: &mut Vec<Value>) -> Res<()> {
     let Some(block) = &ctx.block else { return Ok(()); };
     let Some(handle) = block.block_record_handle.as_ref() else { return Ok(()); };
-    let Some(name) = get_block_name(doc, handle) else { return Ok(()); };
+    let Some(name) = get_block_name(doc, handle)? else { return Ok(()); };
     let mut location = block.insert;
     let mut rotation = block.rotation.map_or(0.0, |v| v).to_degrees();
     if let Some(o) = ocs {
@@ -465,7 +443,7 @@ pub fn virtual_mleader_entities(doc: &mut Drawing, id: Id) -> Res<Vec<Value>> {
     let leader_type = style.get_int(doc, "leader_type", &ctx)?;
     let has_dogleg = style.get_int(doc, "has_dogleg", &ctx)? != 0;
     let ltype_handle = match style.get_handle(doc, "leader_linetype_handle")? { Some(v) => v, None => String::new() };
-    let ltype = linetype_name(doc, &ltype_handle);
+    let ltype = linetype_name(doc, &ltype_handle)?;
     let lineweight = style.get_int(doc, "leader_lineweight", &ctx)?;
     let leader_line_color = style.get_int(doc, "leader_line_color", &ctx)?;
     let (leader_aci, leader_true) = decode_raw_color(leader_line_color)?;
@@ -518,7 +496,7 @@ pub fn virtual_mleader_entities(doc: &mut Drawing, id: Id) -> Res<Vec<Value>> {
             let raw_color = Some(line.color);
             let arrow_size = ctx.arrow_head_size;
             if length * arrow_size > 0.0 && length > arrow_size * 2.0 {
-                let raw_name = arrow_block_name(doc, &arrow_heads, line.index, &arrow_head_handle);
+                let raw_name = arrow_block_name(doc, &arrow_heads, line.index, &arrow_head_handle)?;
                 let block_name = ensure_arrow_block(doc, &raw_name)?;
                 // add arrow
                 let mut aa = leader_line_attribs(&layer, &ltype, lineweight, leader_aci, leader_true, raw_color)?;
