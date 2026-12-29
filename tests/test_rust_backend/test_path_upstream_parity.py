@@ -1031,6 +1031,8 @@ for n in ("path","path1","multi","curve3","g1","nested","empty"):
     _add_conv("to_bsplines_and_vertices", [n])
     _add_conv("to_bsplines_and_vertices", [n], g1_tol=0.2)
     _add_conv("to_bsplines_and_vertices", [n], g1_tol=1.0)
+    _add_conv("to_bsplines_and_vertices", [n], g1_tol=0.0)
+    _add_conv("to_bsplines_and_vertices", [n], g1_tol=2.0)
     _add_conv("to_polylines3d", [n], segments=8)
     _add_conv("to_polylines3d", [n], distance=0.2)
     _add_conv("to_lines", [n], segments=8)
