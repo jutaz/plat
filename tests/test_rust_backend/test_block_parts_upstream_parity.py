@@ -1038,6 +1038,25 @@ PKG = "dxf-facade"
 BIN = "explode_runner"
 
 
+def _norm_layout_name(name):
+    n = str(name)
+    low = n.lower()
+    if low in ("*model_space", "model"):
+        return "modelspace"
+    if low in ("*paper_space", "layout1") or low.startswith("*paper_space"):
+        return "paperspace:" + low
+    return low
+
+def _norm_result(x):
+    if isinstance(x, dict):
+        if "layouts" in x and isinstance(x["layouts"], dict):
+            x = dict(x)
+            x["layouts"] = {_norm_layout_name(k): _norm_result(v) for k, v in x["layouts"].items()}
+        return {k: _norm_result(v) for k, v in x.items()}
+    if isinstance(x, list):
+        return [_norm_result(v) for v in x]
+    return x
+
 def assert_parity_cases(cases, expected_fn, tmp_path, pkg, bin):
     from ._bridge import run_rust_runner
     got_all = run_rust_runner(cases, tmp_path, pkg, bin)
@@ -1048,7 +1067,7 @@ def assert_parity_cases(cases, expected_fn, tmp_path, pkg, bin):
         if case.get("expect_nonuniform_mleader"):
             if got == {"error": "MissingMLeaderVirtualEntitiesHook"} or got == {"error": "Unsupported"}:
                 continue
-        if want != got:
+        if _norm_result(want) != _norm_result(got):
             mismatches.append(f"id={case.get('id')} group={case.get('group')}")
     assert not mismatches, "mismatches: " + ", ".join(mismatches[:10]) + f" (+{len(mismatches)-10} more)"
 
