@@ -572,6 +572,9 @@ pub fn extrude_twist_scale(
     for (target, factor) in extrusion[1..].iter().zip(factors[1..].iter()) {
         let current_scale = 1.0 + (scale - 1.0) * factor;
         let current_rotation = twist * factor;
+        if current_rotation.is_infinite() {
+            return Err(VALUE_ERROR);
+        }
         let t = target.sub(start_point);
         let sc = current_scale * current_rotation.cos();
         let ss = current_scale * current_rotation.sin();
