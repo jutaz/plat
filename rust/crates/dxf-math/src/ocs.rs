@@ -481,6 +481,12 @@ pub fn arc_angle_span_rad(start: f64, end: f64) -> f64 {
     arc_angle_span(start, end, std::f64::consts::TAU, 1e-15)
 }
 
+/// Mirrors `_magnitudes_close`.
+fn magnitudes_close(a: f64, b: f64) -> bool {
+    let scale = if a > b { a } else { b };
+    py_isclose(a, b, 1e-12 * scale)
+}
+
 /// Mirrors `transformtools.WCSTransform`.
 #[derive(Debug, Clone, Copy)]
 pub struct WcsTransform {
@@ -488,10 +494,11 @@ pub struct WcsTransform {
     pub has_uniform_xy_scaling: bool,
     pub has_uniform_xyz_scaling: bool,
     pub uniform_scale: f64,
+    pub axis_magnitudes: (f64, f64, f64),
 }
 
 impl WcsTransform {
-    pub fn new(m: &Matrix44) -> WcsTransform {
+    pub fn new(m: &Matrix44) -> Result<WcsTransform, GeoError> {
         let t = |v: Vec3| {
             let r = m.transform_direction(v.x, v.y, v.z);
             Vec3::from_xyz(r[0], r[1], r[2])
@@ -501,24 +508,43 @@ impl WcsTransform {
             t(Vec3::from_xyz(0.0, 1.0, 0.0)),
             t(Vec3::from_xyz(0.0, 0.0, 1.0)),
         );
-        // Oracle: math.isclose with defaults (rel 1e-9, abs 0).
-        let xy = py_isclose(nx.magnitude_square(), ny.magnitude_square(), 0.0);
-        let xyz = xy && py_isclose(nx.magnitude_square(), nz.magnitude_square(), 0.0);
-        let r = m.transform_direction(1.0, 0.0, 0.0);
-        let uniform_scale = Vec3::from_xyz(r[0], r[1], r[2]).magnitude();
-        WcsTransform { m: *m, has_uniform_xy_scaling: xy, has_uniform_xyz_scaling: xyz, uniform_scale }
+        let magnitudes = (nx.magnitude(), ny.magnitude(), nz.magnitude());
+        if magnitudes.0 == 0.0 || magnitudes.1 == 0.0 || magnitudes.2 == 0.0 {
+            return Err(GeoError::Transform);
+        }
+        let (ux, uy, uz) = (nx.normalize(1.0), ny.normalize(1.0), nz.normalize(1.0));
+        let determinant = ux.cross(uy).dot(uz).abs();
+        if determinant <= 1e-12 {
+            return Err(GeoError::Transform);
+        }
+        let dot_xy = ux.dot(uy);
+        let dot_xz = ux.dot(uz);
+        let dot_yz = uy.dot(uz);
+        let has_uniform_xy_scaling = magnitudes_close(magnitudes.0, magnitudes.1)
+            && dot_xy.abs() <= 1e-9;
+        let has_uniform_xyz_scaling = has_uniform_xy_scaling
+            && magnitudes_close(magnitudes.0, magnitudes.2)
+            && dot_xz.abs() <= 1e-9
+            && dot_yz.abs() <= 1e-9;
+        let uniform_scale = magnitudes.0;
+        Ok(WcsTransform {
+            m: *m,
+            has_uniform_xy_scaling,
+            has_uniform_xyz_scaling,
+            uniform_scale,
+            axis_magnitudes: magnitudes,
+        })
     }
 
     /// Mirrors `transform_length(value, axis)`; invalid axis is ValueError.
     pub fn transform_length(&self, value: f64, axis: &str) -> Result<f64, GeoError> {
-        let v = match axis {
-            "x" => Vec3::from_xyz(value, 0.0, 0.0),
-            "y" => Vec3::from_xyz(0.0, value, 0.0),
-            "z" => Vec3::from_xyz(0.0, 0.0, value),
+        let scale = match axis {
+            "x" => self.axis_magnitudes.0,
+            "y" => self.axis_magnitudes.1,
+            "z" => self.axis_magnitudes.2,
             _ => return Err(GeoError::Value),
         };
-        let r = self.m.transform_direction(v.x, v.y, v.z);
-        Ok(Vec3::from_xyz(r[0], r[1], r[2]).magnitude())
+        Ok(value.abs() * scale)
     }
 }
 
@@ -559,18 +585,26 @@ impl InsertSystem {
             return Err(TransformSystemError::Value);
         }
         let ocs = Ocs::new(self.extrusion);
+        // rotation handling: if rotation != 0, rotate source OCS x/y axes
+        let (ux0, uy0) = if self.rotation != 0.0 {
+            let rotx = Vec3::from_deg_angle(self.rotation, 1.0);
+            let roty = Vec3::from_deg_angle(self.rotation + 90.0, 1.0);
+            (ocs.to_wcs(rotx), ocs.to_wcs(roty))
+        } else {
+            (ocs.ux(), ocs.uy())
+        };
         let t = |v: Vec3| {
             let r = m.transform_direction(v.x, v.y, v.z);
             Vec3::from_xyz(r[0], r[1], r[2])
         };
-        let (ux, uy, uz) = (t(ocs.ux()), t(ocs.uy()), t(ocs.uz()));
+        let (raw_ux, raw_uy, raw_uz) = (t(ux0), t(uy0), t(ocs.uz()));
+
         let (x_scale, mut y_scale, z_scale) =
-            (ux.magnitude() * self.scale[0], uy.magnitude() * self.scale[1], uz.magnitude() * self.scale[2]);
-        // Oracle: `normalize()` raises ZeroDivisionError on null vectors.
-        if ux.magnitude() == 0.0 || uy.magnitude() == 0.0 || uz.magnitude() == 0.0 {
+            (raw_ux.magnitude() * self.scale[0], raw_uy.magnitude() * self.scale[1], raw_uz.magnitude() * self.scale[2]);
+        if raw_ux.magnitude() == 0.0 || raw_uy.magnitude() == 0.0 || raw_uz.magnitude() == 0.0 {
             return Err(TransformSystemError::NonOrthogonal);
         }
-        let (ux, uy, uz) = (ux.normalize(1.0), uy.normalize(1.0), uz.normalize(1.0));
+        let (ux, uy, uz) = (raw_ux.normalize(1.0), raw_uy.normalize(1.0), raw_uz.normalize(1.0));
         if ux.dot(uz).abs() > tol || ux.dot(uy).abs() > tol || uz.dot(uy).abs() > tol {
             return Err(TransformSystemError::NonOrthogonal);
         }
@@ -578,19 +612,23 @@ impl InsertSystem {
         if expected_uy.magnitude().abs() <= 1e-12 {
             return Err(TransformSystemError::NonOrthogonal);
         }
-        if !expected_uy.isclose(uy, 1e-9, tol) {
+        let expected_uy = expected_uy.normalize(1.0);
+        if !expected_uy.isclose(uy, 0.0, tol) {
             y_scale = -y_scale;
         }
-        let ot = OcsTransform {
-            old_ocs: Ocs::new(self.extrusion),
-            new_ocs: Ocs::new(uz),
-            m: *m,
-            scale_uniform: true,
-            matrix: Matrix44::identity(),
-            world_transform: Matrix44::identity(),
-            scale_vector_axes_cache: None,
-            combined: false,
+        let ot = OcsTransform::from_ocs(ocs, Ocs::new(uz), m, true);
+        // Check transformed rotation direction doesn't collapse.
+        let rot_dir = if self.rotation == 0.0 {
+            Vec3::from_xyz(1.0, 0.0, 0.0)
+        } else {
+            Vec3::from_angle(self.rotation.to_radians(), 1.0)
         };
+        let wcs_rot = ocs.to_wcs(rot_dir);
+        let t_rot = m.transform_direction(wcs_rot.x, wcs_rot.y, wcs_rot.z);
+        let new_rot = Ocs::new(uz).from_wcs(Vec3::from_xyz(t_rot[0], t_rot[1], t_rot[2]));
+        if new_rot.x == 0.0 && new_rot.y == 0.0 && new_rot.z == 0.0 {
+            return Err(TransformSystemError::NonOrthogonal);
+        }
         Ok(InsertSystem {
             insert: ot.transform_vertex(self.insert),
             scale: [x_scale, y_scale, z_scale],

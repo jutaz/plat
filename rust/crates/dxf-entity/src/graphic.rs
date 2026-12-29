@@ -409,8 +409,13 @@ pub struct SolidState {
 
 /// Mirrors `Solid.transform` / `Face3d.transform`: OCS vertex remap plus
 /// the shared thickness/extrusion handling. Always writes extrusion back.
-pub fn transform_solid(state: SolidState, m: &Matrix44) -> SolidState {
+pub fn transform_solid(state: SolidState, m: &Matrix44) -> Result<SolidState, String> {
     use dxf_math::OcsTransform;
+    if let Some(e) = state.extrusion {
+        if e.x.abs() <= 1e-12 && e.y.abs() <= 1e-12 && e.z.abs() <= 1e-12 {
+            return Err("ValueError".to_string());
+        }
+    }
     let extrusion = state.extrusion.unwrap_or(Vec3::from_xyz(0.0, 0.0, 1.0));
     let ocs = OcsTransform::new(dxf_math::Ocs::new(extrusion), m);
     let mut vtx = state.vtx;
@@ -421,12 +426,12 @@ pub fn transform_solid(state: SolidState, m: &Matrix44) -> SolidState {
     }
     let (thickness, new_extrusion) =
         transform_thickness_and_extrusion(state.thickness, state.extrusion, m);
-    SolidState {
+    Ok(SolidState {
         vtx,
         present: state.present,
         thickness,
         extrusion: Some(new_extrusion),
-    }
+    })
 }
 
 /// Mirrors `Solid.translate` / `Face3d.translate`: plain vertex addition.
@@ -512,38 +517,20 @@ pub struct InsertState {
 /// The new OCS is built from the normalized transformed extrusion exactly
 /// like the oracle (`OCS(uz)`), not from the cross-product path.
 pub fn transform_insert(state: InsertState, m: &Matrix44) -> Result<InsertState, String> {
-    use dxf_math::{Ocs, OcsTransform};
-    const TOL: f64 = 1e-9;
-    let ocs = Ocs::new(state.extrusion);
-    let axis = |v: Vec3| {
-        let t = m.transform_direction(v.x, v.y, v.z);
-        Vec3::from_xyz(t[0], t[1], t[2])
+    use dxf_math::InsertSystem;
+    let is = InsertSystem {
+        insert: state.insert,
+        scale: state.scale,
+        rotation: state.rotation,
+        extrusion: state.extrusion,
     };
-    let (ux, uy, uz) = (axis(ocs.ux()), axis(ocs.uy()), axis(ocs.uz()));
-    let scale = [
-        ux.magnitude() * state.scale[0],
-        uy.magnitude() * state.scale[1],
-        uz.magnitude() * state.scale[2],
-    ];
-    let (ux, uy, uz) = (
-        ux.normalize(1.0),
-        uy.normalize(1.0),
-        uz.normalize(1.0),
-    );
-    if ux.dot(uz).abs() > TOL || ux.dot(uy).abs() > TOL || uz.dot(uy).abs() > TOL {
-        return Err("InsertTransformationError".to_string());
-    }
-    let mut y_scale = scale[1];
-    let expected_uy = uz.cross(ux);
-    if !expected_uy.isclose(uy, TOL, TOL) {
-        y_scale = -y_scale;
-    }
-    let ocs_t = OcsTransform::from_ocs(ocs, Ocs::new(uz), m, true);
+    let tol = 1e-9;
+    let res = is.transform(m, tol).map_err(|e| e.name().to_string())?;
     Ok(InsertState {
-        insert: ocs_t.transform_vertex(state.insert),
-        scale: [scale[0], y_scale, scale[2]],
-        rotation: ocs_t.transform_deg_angle(state.rotation),
-        extrusion: uz,
+        insert: res.insert,
+        scale: res.scale,
+        rotation: res.rotation,
+        extrusion: res.extrusion,
     })
 }
 

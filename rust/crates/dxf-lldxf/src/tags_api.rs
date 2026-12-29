@@ -312,9 +312,7 @@ fn dxf_encode(points: &Value, encoding: &Value) -> R {
         let mut s = String::new();
         let mut escape = false;
         for &x in &cps[i..j] {
-            if x <= 0xFF {
-                s.push_str(&format!("\\x{x:02x}"));
-            } else if (0xDC80..=0xDCFF).contains(&x) {
+            if (0xDC80..=0xDCFF).contains(&x) {
                 escape = true;
                 break;
             } else if x <= 0xFFFF {

@@ -8,8 +8,7 @@ use crate::constructions::GeoError;
 // multiplication and Rust `powf` by 1 ulp on some inputs. Call libm `pow`
 // directly for bit-exact parity. The exponent goes through `black_box`:
 // LLVM folds a literal `pow(x, 2.0)` call into `x * x`.
-#[cfg(not(target_os = "windows"))]
-#[link(name = "m")]
+#[cfg_attr(not(target_os = "windows"), link(name = "m"))]
 extern "C" {
     fn pow(x: f64, y: f64) -> f64;
 }

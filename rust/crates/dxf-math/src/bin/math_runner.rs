@@ -1377,7 +1377,7 @@ fn run(case: &Value) -> Value {
         }
         "wcs" => geo((|| {
             let m = dxf_math::Matrix44::from_slice(&nums(&a[0])).map_err(|_| GeoError::Value)?;
-            let t = dxf_math::ocs::WcsTransform::new(&m);
+            let t = dxf_math::ocs::WcsTransform::new(&m)?;
             Ok(match a[1].as_str().expect("query") {
                 "props" => json!([t.has_uniform_xy_scaling, t.has_uniform_xyz_scaling, t.uniform_scale]),
                 "transform_length" => json!(t.transform_length(num(&a[2][0]), a[2][1].as_str().expect("axis"))?),
