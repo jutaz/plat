@@ -615,7 +615,7 @@ impl<'a> Frontend<'a> {
 
     fn p_line(&mut self, s: P2, e: P2, p: &Props) -> R<()> {
         if self.portal.is_active() {
-            for (a, b) in self.portal.clip_line(s, e)? {
+            for (a, b) in self.portal.clip_line(s, e).map_err(shape_err)? {
                 self.l_line(a, b, p);
             }
             return Ok(());
@@ -703,10 +703,7 @@ impl<'a> Frontend<'a> {
         }
         match text(spec, "type", "") {
             "POINT" => self.draw_point_entity(spec, p),
-            "LINE" | "XLINE" | "RAY" => {
-                self.draw_line_entity(spec, p);
-                Ok(())
-            }
+            "LINE" | "XLINE" | "RAY" => self.draw_line_entity(spec, p),
             "CIRCLE" | "ARC" | "ELLIPSE" | "SPLINE" => {
                 let path = to_path2d(&make_path(spec)?);
                 self.p_path(path, p)
@@ -726,7 +723,7 @@ impl<'a> Frontend<'a> {
         }
     }
 
-    fn draw_line_entity(&mut self, spec: &Value, p: &Props) {
+    fn draw_line_entity(&mut self, spec: &Value, p: &Props) -> R<()> {
         let a = &spec["attribs"];
         let start = vattr(a, "start", Vec3::new());
         match text(spec, "type", "") {
@@ -741,6 +738,7 @@ impl<'a> Frontend<'a> {
                 }
             }
         }
+        Ok(())
     }
 
     fn draw_point_entity(&mut self, spec: &Value, p: &Props) -> R<()> {
@@ -1073,7 +1071,7 @@ impl<'a> Frontend<'a> {
         let lines = if self.portal.is_active() {
             let mut out = Vec::new();
             for (s, e) in lines {
-                out.extend(self.portal.clip_line(s, e)?);
+                out.extend(self.portal.clip_line(s, e).map_err(shape_err)?);
             }
             out
         } else {
