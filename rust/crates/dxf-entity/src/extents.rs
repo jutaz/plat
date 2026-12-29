@@ -259,78 +259,13 @@ pub(crate) fn parse_blocks(case: &Value) -> R<Blocks> {
 // path construction (ezdxf.path.converter / tools)
 // ---------------------------------------------------------------------
 
-fn bezier_from_ellipse(g: &EllipseGeom, segments: i64) -> R<Vec<Vec<Vec3>>> {
-    let curves = dxf_math::bezier::cubic_bezier_from_ellipse(
-        g.center, g.major_axis, g.extrusion, g.ratio, g.start_param, g.end_param, segments,
-    )
-    .map_err(ge)?;
-    Ok(curves.iter().map(|c| c.to_vec()).collect())
-}
-
 fn add_ellipse(path: &mut Path, g: &EllipseGeom) -> R<()> {
-    if g.param_span().abs() < 1e-9 {
-        return Ok(());
-    }
-    if path.len() == 0 {
-        path.set_start(g.start_point().map_err(ge)?).map_err(pe)?;
-    }
-    add_bezier4p(path, &bezier_from_ellipse(g, 1)?)?;
-    Ok(())
-}
-
-fn bulge_to(path: &mut Path, p1: Vec3, p2: Vec3, b: f64) -> R<()> {
-    if p1.isclose(p2, 1e-10, 0.0) {
-        return Ok(());
-    }
-    let (c, sa, ea, r) = bulge::bulge_to_arc((p1.x, p1.y), (p2.x, p2.y), b).map_err(|_| "ValueError".to_string())?;
-    let sa = py_mod(sa, TAU);
-    let mut ea = py_mod(ea, TAU);
-    if sa > ea {
-        ea += TAU;
-    }
-    let angles = linspace(sa, ea, 2);
-    let g = EllipseGeom::from_arc(Vec3::from_xyz(c.0, c.1, 0.0), r, Z_AXIS, angles[0].to_degrees(), angles[1].to_degrees(), true)
-        .map_err(ge)?;
-    let mut curves = bezier_from_ellipse(&g, 1)?;
-    let first = curves.first().ok_or("IndexError")?[0];
-    if first.isclose(p2, 1e-10, 0.0) {
-        curves = reverse_bezier_curves(&curves)?;
-    }
-    add_bezier4p(path, &curves)?;
-    Ok(())
+    dxf_path::tools::add_ellipse(path, g, 1, true).map_err(|e| e.to_string())
 }
 
 fn add_2d_polyline(path: &mut Path, points: &[(f64, f64, f64)], close: bool, ocs: &Ocs, elevation: f64) -> R<()> {
-    let mut prev: Option<Vec3> = None;
-    let mut prev_bulge = 0.0;
-    for &(x, y, b) in points {
-        let b = if b.abs() < 1e-6 { 0.0 } else { b };
-        let point = Vec3::from_xyz(x, y, 0.0);
-        let Some(p) = prev else {
-            path.set_start(point).map_err(pe)?;
-            prev = Some(point);
-            prev_bulge = b;
-            continue;
-        };
-        if prev_bulge != 0.0 {
-            bulge_to(path, p, point, prev_bulge)?;
-        } else {
-            path.line_to(point).map_err(pe)?;
-        }
-        prev = Some(point);
-        prev_bulge = b;
-    }
-    if close && !path.start().isclose(path.end(), 1e-10, 0.0) {
-        if prev_bulge != 0.0 {
-            bulge_to(path, path.end(), path.start(), prev_bulge)?;
-        } else {
-            path.line_to(path.start()).map_err(pe)?;
-        }
-    }
-    if ocs.transform || elevation != 0.0 {
-        path.to_wcs(ocs, elevation).map_err(pe)?;
-    }
-    Ok(())
+    let pts: Vec<[f64; 3]> = points.iter().map(|&(x, y, b)| [x, y, b]).collect();
+    dxf_path::tools::add_2d_polyline(path, &pts, close, ocs, elevation, 1).map_err(|e| e.to_string())
 }
 
 fn solid_ocs_vertices(vtx: &[Option<Vec3>; 4]) -> Vec<Vec3> {

@@ -751,8 +751,7 @@ pub(crate) fn ellipse_curves(arc: &EllipseGeom) -> Result<Vec<Vec<Vec3>>, E> {
 
 /// `path.add_ellipse(p, arc, reset=False)` with a single segment.
 fn add_ellipse(p: &mut Path, arc: &EllipseGeom) -> Result<(), E> {
-    add_bezier4p(p, &ellipse_curves(arc)?)?;
-    Ok(())
+    dxf_path::tools::add_ellipse(p, arc, 1, false)
 }
 
 /// CPython >= 3.12 `sum()` of floats (Neumaier compensated, int 0 start).

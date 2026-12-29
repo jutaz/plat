@@ -3,7 +3,7 @@
 use crate::nesting::group_paths;
 use crate::*;
 use dxf_math::bbox::BBox;
-use dxf_math::bezier::{cubic_bezier_arc_parameters, Bezier};
+use dxf_math::bezier::cubic_bezier_arc_parameters;
 use dxf_math::construct3d::{angle_between, inscribe_circle_tangent_length, linear_vertex_spacing};
 use dxf_math::earcut::earcut_2d;
 use dxf_math::ucs::Ucs;
@@ -488,44 +488,79 @@ pub fn add_bezier3p(path: &mut Path, curves: &[Vec<Vec3>]) -> Result<(), PyErr> 
     Ok(())
 }
 
-pub fn add_ellipse(path: &mut Path, ellipse: &Value, segments: i64, reset: bool) -> Result<(), PyErr> {
-    let center = vec_from_json(&ellipse["center"])?;
-    let major_axis = vec_from_json(&ellipse["major_axis"])?;
-    let ratio = f64_tok(&ellipse["ratio"])?;
-    let start_param = match ellipse.get("start_param") { Some(v) => f64_tok(v)?, None => 0.0 };
-    let end_param = match ellipse.get("end_param") { Some(v) => f64_tok(v)?, None => std::f64::consts::TAU };
-    let extrusion = match ellipse.get("extrusion") { Some(v) => vec_from_json(v)?, None => Vec3::from_xyz(0.0, 0.0, 1.0) };
-    let span = (end_param - start_param).abs();
-    if span < 1e-9 { return Ok(()); }
-    let curves = dxf_math::bezier::cubic_bezier_from_ellipse(center, major_axis, extrusion, ratio, start_param, end_param, segments)
-        .map_err(|e| e.name())?;
-    if path.is_empty() && reset {
-        let minor = dxf_math::ellipse::minor_axis(major_axis, extrusion, ratio);
-        let (s, c) = (start_param.sin(), start_param.cos());
-        let sp = Vec3::from_xyz(
-            center.x + major_axis.x * c + minor.x * s,
-            center.y + major_axis.y * c + minor.y * s,
-            center.z + major_axis.z * c + minor.z * s,
-        );
-        path.set_start(sp)?;
-    }
-    let curves_vec: Vec<Vec<Vec3>> = curves.into_iter().map(|c| vec![c[0], c[1], c[2], c[3]]).collect();
-    add_bezier4p(path, &curves_vec)
+const IS_CLOSE_TOL: f64 = 1e-10;
+
+fn py_mod(a: f64, m: f64) -> f64 {
+    ((a % m) + m) % m
 }
 
-pub fn add_2d_polyline(path: &mut Path, points: &[Value], close: bool, ocs_vec: Vec3, elevation: f64, segments: i64) -> Result<(), PyErr> {
+fn linspace(start: f64, end: f64, n: i64) -> Result<Vec<f64>, PyErr> {
+    if n <= 0 {
+        return Err("ValueError");
+    }
+    if n == 1 {
+        return Ok(vec![start]);
+    }
+    let step = (end - start) / ((n - 1) as f64);
+    Ok((0..n).map(|i| start + step * (i as f64)).collect())
+}
+
+pub fn add_ellipse(
+    path: &mut Path,
+    ellipse: &dxf_math::ellipse::EllipseGeom,
+    segments: i64,
+    reset: bool,
+) -> Result<(), PyErr> {
+    let raw_span = ellipse.end_param - ellipse.start_param;
+    if raw_span.is_infinite() {
+        return Err("OverflowError");
+    }
+    if raw_span.is_nan() {
+        return Err("ValueError");
+    }
+    if ellipse.param_span().abs() < 1e-9 {
+        return Ok(());
+    }
+    if path.is_empty() && reset {
+        path.set_start(ellipse.start_point().map_err(|e| e.name())?)?;
+    }
+    let curves = dxf_math::bezier::cubic_bezier_from_ellipse(
+        ellipse.center,
+        ellipse.major_axis,
+        ellipse.extrusion,
+        ellipse.ratio,
+        ellipse.start_param,
+        ellipse.end_param,
+        segments,
+    )
+    .map_err(|e| e.name())?;
+    let curves: Vec<Vec<Vec3>> = curves
+        .into_iter()
+        .map(|c| vec![c[0], c[1], c[2], c[3]])
+        .collect();
+    add_bezier4p(path, &curves)
+}
+
+pub fn add_2d_polyline(
+    path: &mut Path,
+    points: &[[f64; 3]],
+    close: bool,
+    ocs: &Ocs,
+    elevation: f64,
+    segments: i64,
+) -> Result<(), PyErr> {
     if !path.is_empty() {
         return Err("ValueError");
     }
-    let ocs = dxf_math::Ocs::new(ocs_vec);
+
     let mut prev_point: Option<Vec3> = None;
     let mut prev_bulge: f64 = 0.0;
-    for pt in points {
-        let arr = pt.as_array().ok_or("TypeError")?;
-        let x = f64_tok(&arr[0])?;
-        let y = f64_tok(&arr[1])?;
-        let mut bulge = f64_tok(&arr[2])?;
-        if bulge.abs() < 1e-6 { bulge = 0.0; }
+    for &[x, y, b] in points {
+        // Bulge values near 0 but != 0 cause crashes! #329
+        let mut bulge = b;
+        if bulge.abs() < 1e-6 {
+            bulge = 0.0;
+        }
         let point = Vec3::from_xyz(x, y, 0.0);
         if prev_point.is_none() {
             path.set_start(point)?;
@@ -533,6 +568,7 @@ pub fn add_2d_polyline(path: &mut Path, points: &[Value], close: bool, ocs_vec: 
             prev_bulge = bulge;
             continue;
         }
+
         let p0 = prev_point.unwrap();
         if prev_bulge != 0.0 {
             bulge_to(path, p0, point, prev_bulge, segments)?;
@@ -542,59 +578,67 @@ pub fn add_2d_polyline(path: &mut Path, points: &[Value], close: bool, ocs_vec: 
         prev_point = Some(point);
         prev_bulge = bulge;
     }
-    if close {
-        let start = path.start();
-        let end = path.end();
-        if !start.isclose(end, 1e-9, 0.0) {
-            if prev_bulge != 0.0 {
-                bulge_to(path, end, start, prev_bulge, segments)?;
-            } else {
-                path.line_to(start)?;
-            }
+
+    if close && !path.start().isclose(path.end(), IS_CLOSE_TOL, 0.0) {
+        if prev_bulge != 0.0 {
+            bulge_to(path, path.end(), path.start(), prev_bulge, segments)?;
+        } else {
+            path.line_to(path.start())?;
         }
-        path.close()?;
-    } else if prev_bulge != 0.0 {
-        // no next point: trailing bulge has no segment to apply
     }
-    if ocs.uz() != Vec3::from_xyz(0.0, 0.0, 1.0) || elevation != 0.0 {
-        path.to_wcs(&ocs, elevation)?;
+
+    if ocs.transform || elevation != 0.0 {
+        path.to_wcs(ocs, elevation)?;
     }
     Ok(())
 }
 
 fn bulge_to(path: &mut Path, p1: Vec3, p2: Vec3, bulge: f64, segments: i64) -> Result<(), PyErr> {
-    if p1.isclose(p2, 1e-9, 0.0) { return Ok(()); }
-    let num_bez = ((segments as f64) / 3.0).ceil() as i64;
-    let num_bez = if num_bez < 1 { 1 } else { num_bez };
-    let (center, start_angle, end_angle, radius) = dxf_math::bulge::bulge_to_arc((p1.x, p1.y), (p2.x, p2.y), bulge)
-        .map_err(|_| "ValueError")?;
-    let tau = std::f64::consts::TAU;
-    let mut start_angle = ((start_angle % tau) + tau) % tau;
-    let mut end_angle = ((end_angle % tau) + tau) % tau;
-    if start_angle > end_angle { end_angle += tau; }
-    let mut curves: Vec<[Vec3; 4]> = Vec::new();
-    for i in 0..num_bez {
-        let a0 = start_angle + (end_angle - start_angle) * (i as f64) / (num_bez as f64);
-        let a1 = start_angle + (end_angle - start_angle) * ((i + 1) as f64) / (num_bez as f64);
-        let segs = dxf_math::bezier::cubic_bezier_from_ellipse(
-            Vec3::from_xyz(center.0, center.1, 0.0),
-            Vec3::from_xyz(radius, 0.0, 0.0),
-            Vec3::from_xyz(0.0, 0.0, 1.0),
-            1.0,
-            a0,
-            a1,
-            1,
-        ).map_err(|e| e.name())?;
-        curves.extend(segs);
+    if p1.isclose(p2, IS_CLOSE_TOL, 0.0) {
+        return Ok(());
     }
-    if curves.is_empty() { return Ok(()); }
-    let cp0 = curves[0][0];
-    let curves_vec: Vec<Vec<Vec3>> = if cp0.isclose(p2, 1e-9, 0.0) {
-        curves.into_iter().rev().map(|c| vec![c[3], c[2], c[1], c[0]]).collect()
-    } else {
-        curves.into_iter().map(|c| vec![c[0], c[1], c[2], c[3]]).collect()
-    };
-    add_bezier4p(path, &curves_vec)
+    // each cubic_bezier adds 3 segments, need 1 minimum
+    let num_bez = (segments as f64 / 3.0).ceil() as i64;
+    let (center, start_angle, end_angle, radius) =
+        dxf_math::bulge::bulge_to_arc((p1.x, p1.y), (p2.x, p2.y), bulge).map_err(|_| "ValueError")?;
+    // normalize angles into range 0 .. 2pi
+    let start_angle = py_mod(start_angle, TAU);
+    let mut end_angle = py_mod(end_angle, TAU);
+    if start_angle > end_angle {
+        end_angle += TAU;
+    }
+    let angles = linspace(start_angle, end_angle, num_bez + 1)?;
+    let mut curves: Vec<Vec<Vec3>> = Vec::new();
+    for i in 0..num_bez {
+        let ellipse = dxf_math::ellipse::EllipseGeom::from_arc(
+            Vec3::from_xyz(center.0, center.1, 0.0),
+            radius,
+            Vec3::from_xyz(0.0, 0.0, 1.0),
+            angles[i as usize].to_degrees(),
+            angles[(i + 1) as usize].to_degrees(),
+            true,
+        )
+        .map_err(|e| e.name())?;
+        let segs = dxf_math::bezier::cubic_bezier_from_ellipse(
+            ellipse.center,
+            ellipse.major_axis,
+            ellipse.extrusion,
+            ellipse.ratio,
+            ellipse.start_param,
+            ellipse.end_param,
+            1,
+        )
+        .map_err(|e| e.name())?;
+        for c in segs {
+            curves.push(vec![c[0], c[1], c[2], c[3]]);
+        }
+    }
+    let curve0 = curves.first().ok_or("IndexError")?;
+    let cp0 = curve0[0];
+    if cp0.isclose(p2, IS_CLOSE_TOL, 0.0) {
+        curves = reverse_bezier_curves(&curves)?;
+    }
+    add_bezier4p(path, &curves)
 }
 
 // ---- runner dispatch ----
@@ -730,17 +774,36 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
             }
             "add_ellipse" => {
                 let mut p = path_from_json(&a[0])?;
-                add_ellipse(&mut p, &a[1], n(2)?, flag(3)?)?;
+                let e = &a[1];
+                let center = vec_from_json(&e["center"])?;
+                let major_axis = vec_from_json(&e["major_axis"])?;
+                let ratio = f64_tok(&e["ratio"])?;
+                let start_param = match e.get("start_param") { Some(v) => f64_tok(v)?, None => 0.0 };
+                let end_param = match e.get("end_param") { Some(v) => f64_tok(v)?, None => TAU };
+                let extrusion = match e.get("extrusion") { Some(v) => vec_from_json(v)?, None => Vec3::from_xyz(0.0, 0.0, 1.0) };
+                let ellipse = dxf_math::ellipse::EllipseGeom::new(
+                    center, major_axis, extrusion, ratio, start_param, end_param, true,
+                )
+                .map_err(|e| e.name())?;
+                add_ellipse(&mut p, &ellipse, n(2)?, flag(3)?)?;
                 path_to_json(&p)
             }
             "add_2d_polyline" => {
                 let mut p = path_from_json(&a[0])?;
-                let pts = a[1].as_array().ok_or("TypeError")?;
+                let pts_arr = a[1].as_array().ok_or("TypeError")?;
+                let mut pts: Vec<[f64; 3]> = Vec::with_capacity(pts_arr.len());
+                for pt in pts_arr {
+                    let arr = pt.as_array().ok_or("TypeError")?;
+                    if arr.len() != 3 {
+                        return Err("ValueError");
+                    }
+                    pts.push([f64_tok(&arr[0])?, f64_tok(&arr[1])?, f64_tok(&arr[2])?]);
+                }
                 let close = flag(2)?;
-                let ocs = vec_from_json(&a[3])?;
+                let ocs = Ocs::try_new(vec_from_json(&a[3])?).map_err(|e| e.name())?;
                 let elevation = f(4)?;
                 let segments = if a.len() > 5 { n(5)? } else { 1 };
-                add_2d_polyline(&mut p, pts, close, ocs, elevation, segments)?;
+                add_2d_polyline(&mut p, &pts, close, &ocs, elevation, segments)?;
                 path_to_json(&p)
             }
             "cubic_bezier_bbox" => {
