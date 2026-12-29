@@ -182,7 +182,7 @@ pub fn ellipse_vertex(e: &ConstructionEllipse, param: f64) -> Vec3 {
     let radius_y = radius_x * e.ratio;
     let x = x_axis.mul(cos_libm(param) * radius_x);
     let y = y_axis.mul(sin_libm(param) * radius_y);
-    e.center + x + y
+    e.center + (x + y)
 }
 
 #[cfg(test)]
@@ -335,12 +335,13 @@ impl EllipseGeom {
     fn axes(&self) -> Result<(Vec3, Vec3, f64, f64), GeoError> {
         let x = norm(self.major_axis, 1.0)?;
         let y = norm(self.minor_axis, 1.0)?;
+        eprintln!("RUST axes x={:?} y={:?}", x, y);
         let rx = self.major_axis.magnitude();
         Ok((x, y, rx, rx * self.ratio))
     }
 
     fn vertex_at(&self, p: f64, x: Vec3, y: Vec3, rx: f64, ry: f64) -> Vec3 {
-        self.center.add(x.mul(cos_libm(p) * rx)).add(y.mul(sin_libm(p) * ry))
+        self.center.add(x.mul(cos_libm(p) * rx).add(y.mul(sin_libm(p) * ry)))
     }
 
     pub fn start_point(&self) -> Result<Vec3, GeoError> {
