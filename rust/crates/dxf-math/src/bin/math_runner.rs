@@ -1798,11 +1798,8 @@ fn m7_ctor(args: &[Value], is3: bool) -> Value {
         _ => args.to_vec(),
     };
     let count = items.len();
-    if count > 3 || (is3 && count < 2) {
+    if count > 3 || count < 2 {
         return err("TypeError");
-    }
-    if count < 2 {
-        return err("IndexError");
     }
     let z = items.get(2).map_or(0.0, num);
     if is3 { json!([num(&items[0]), num(&items[1]), z]) } else { json!([num(&items[0]), num(&items[1])]) }
@@ -1820,9 +1817,17 @@ fn m7_vec_common(op: &str, a: &[Value], n: usize) -> Option<Value> {
             Some(if (0..n as i64).contains(&i) { json!(c[i as usize]) } else { json!({"error": "IndexError"}) })
         }
         "lt" => {
-            // Cython `__lt__` compares x, then y only (z is ignored for Vec3).
+            // Cython `__lt__`: x, then y, then z (Vec3); x then y (Vec2).
             let (p, q) = (comps(&a[1]), comps(&a[2]));
-            Some(json!(if p[0] == q[0] { p[1] < q[1] } else { p[0] < q[0] }))
+            Some(json!(if p[0] != q[0] {
+                p[0] < q[0]
+            } else if p[1] != q[1] {
+                p[1] < q[1]
+            } else if n == 3 {
+                p[2] < q[2]
+            } else {
+                false
+            }))
         }
         "eq" => Some(json!(comps(&a[1])[..n] == comps(&a[2])[..n])),
         _ => None,

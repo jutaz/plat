@@ -69,16 +69,22 @@ impl Ucs {
             (None, Some(uy), uz) => {
                 // Oracle: Vec3(None) raises TypeError.
                 let uz = uz.ok_or(GeoError::Value)?;
-                (unit(uy.cross(uz))?, unit(uy)?, unit(uz)?)
+                let y = unit(uy)?;
+                let z = unit(uz)?;
+                (unit(y.cross(z))?, y, z)
             }
             (Some(ux), None, uz) => {
                 // Oracle: Vec3(None) raises TypeError.
                 let uz = uz.ok_or(GeoError::Value)?;
                 let x = unit(ux)?;
                 let z = unit(uz)?;
-                (x, unit(uz.cross(ux))?, z)
+                (x, unit(z.cross(x))?, z)
             }
-            (Some(ux), Some(uy), None) => (unit(ux)?, unit(uy)?, unit(ux.cross(uy))?),
+            (Some(ux), Some(uy), None) => {
+                let x = unit(ux)?;
+                let y = unit(uy)?;
+                (x, y, unit(x.cross(y))?)
+            }
             (Some(ux), Some(uy), Some(uz)) => (unit(ux)?, unit(uy)?, unit(uz)?),
         };
         Ok(Ucs { matrix: Matrix44::ucs(arr(x), arr(y), arr(z), arr(origin)) })
