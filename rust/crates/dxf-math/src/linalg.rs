@@ -774,7 +774,15 @@ fn cbrt_ffi(x: f64) -> f64 {
     }
     // Fallback (no system cbrt available): should not happen on supported
     // targets.
-    x.abs().powf(1.0 / 3.0).copysign(x)
+    x.cbrt()
+}
+
+/// `a / b` for whole numbers `0 < b <= a < 2**63`, rounded once like Python's
+/// int division. Converting both to f64 first would round up to three times.
+fn div_round_once(a: i128, b: i128) -> f64 {
+    let scaled = a << 64;
+    let sticky = i128::from(scaled % b != 0);
+    ((scaled / b) | sticky) as f64 / 2f64.powi(64)
 }
 
 /// Mirrors `linalg.binomial_coefficient`.
@@ -782,16 +790,15 @@ pub fn binomial_coefficient(k: i64, i: i64) -> Result<f64, GeoError> {
     if k < 0 || i < 0 {
         return Err(GeoError::Value);
     }
-    let mut k_value = k;
-    let mut i_value = i;
+    let mut k_value: i128 = k as i128;
+    let mut i_value: i128 = i as i128;
     if i_value > k_value {
         return Ok(0.0);
     }
     i_value = i_value.min(k_value - i_value);
     let mut result = 1.0;
     for j in 1..=i_value {
-        let numerator = k_value - i_value + j;
-        let factor = (numerator as f64) / (j as f64);
+        let factor = div_round_once(k_value - i_value + j, j);
         if !factor.is_finite() {
             return Err(GeoError::Overflow);
         }
