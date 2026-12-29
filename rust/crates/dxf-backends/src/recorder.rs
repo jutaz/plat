@@ -281,14 +281,13 @@ fn crop_records_rect(records: &[RecordRef], crop: &BBox, distance: f64) -> Resul
     let rect = crop.rect_vertices().map_err(|_| ShapeError::Value)?;
     let rect: Vec<P2> = rect.iter().map(|p| (p[0], p[1])).collect();
     let clipper = ClippingShape::rect(&rect)?;
-    let inside = |p: [f64; 3]| crop.inside(p).expect("point is finite by construction");
 
     for record in records {
         let rb = record.borrow().bbox();
         if !crop.has_intersection(&rb) {
             continue;
         }
-        if inside(rb.min) && inside(rb.max) {
+        if crop.inside(rb.min).map_err(|_| ShapeError::Value)? && crop.inside(rb.max).map_err(|_| ShapeError::Value)? {
             out.push(Rc::clone(record));
             continue;
         }
@@ -306,7 +305,7 @@ fn crop_records_rect(records: &[RecordRef], crop: &BBox, distance: f64) -> Resul
                             continue;
                         }
                         let b3 = |q: P2| [q.0, q.1, 0.0];
-                        if inside(b3(lo)) && inside(b3(hi)) {
+                        if crop.inside(b3(lo)).map_err(|_| ShapeError::Value)? && crop.inside(b3(hi)).map_err(|_| ShapeError::Value)? {
                             inside_paths.push(Rc::clone(p));
                         } else {
                             to_crop.push(p.borrow().clone());

@@ -319,7 +319,8 @@ fn run_ucs(a: &[Value]) -> Value {
 
 fn p3(v: &Value) -> bbox::P {
     let a = v.as_array().expect("p3");
-    [num(&a[0]), num(&a[1]), num(&a[2])]
+    let z = if a.len() >= 3 { num(&a[2]) } else { 0.0 };
+    [num(&a[0]), num(&a[1]), z]
 }
 
 fn p3s(v: &Value) -> Vec<bbox::P> {
@@ -1652,9 +1653,9 @@ fn run(case: &Value) -> Value {
             Ok(match query {
                 "len" => json!(t.len()),
                 "iter" => Value::Array(t.iter_points().into_iter().map(v3j).collect()),
-                "contains" => json!(t.contains(vec3(&a[3]))),
+                "contains" => json!(t.contains(vec3(&a[3]))?),
                 "nearest" => {
-                    let (p, d) = t.nearest_neighbor(vec3(&a[3]));
+                    let (p, d) = t.nearest_neighbor(vec3(&a[3]))?;
                     json!([v3j(p), d])
                 }
                 "sphere" => Value::Array(

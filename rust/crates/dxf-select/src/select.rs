@@ -251,7 +251,7 @@ fn planar_index(case: &Value, boxes: &[Option<BBox>]) -> R<Value> {
     let hits = match case.get("ty").and_then(|t| t.as_str()) {
         Some("psi_circle") => {
             let c = p2(case.get("center").ok_or("TypeError")?)?;
-            tree.points_in_sphere(Vec3::from_xyz(c.0, c.1, 0.0), num(case.get("radius").ok_or("TypeError")?)?).unwrap_or_default()
+            tree.points_in_sphere(Vec3::from_xyz(c.0, c.1, 0.0), num(case.get("radius").ok_or("TypeError")?)?).map_err(|_| "ValueError".to_string())?
         }
         Some("psi_rect") => {
             let a = p2(case.get("p1").ok_or("TypeError")?)?;

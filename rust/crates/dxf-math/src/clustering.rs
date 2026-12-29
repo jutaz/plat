@@ -40,11 +40,11 @@ pub fn dbscan(
     let index_of: HashMap<[u64; 3], usize> =
         uniq.iter().enumerate().map(|(i, p)| (bits(*p), i)).collect();
 
-    let neighbors = |chk: Vec3| -> HashSet<usize> {
-        tree.points_in_sphere(chk, radius).unwrap_or_default()
+    let neighbors = |chk: Vec3| -> Result<HashSet<usize>, GeoError> {
+        Ok(tree.points_in_sphere(chk, radius)?
             .into_iter()
             .map(|p| index_of[&bits(p)])
-            .collect()
+            .collect())
     };
 
     let mut remaining: BTreeSet<usize> = (0..uniq.len()).collect();
@@ -55,7 +55,7 @@ pub fn dbscan(
         let mut cluster: BTreeSet<usize> = [seed].into_iter().collect();
         while let Some(&chk) = todo.iter().next() {
             todo.remove(&chk);
-            let nbrs = neighbors(uniq[chk]);
+            let nbrs = neighbors(uniq[chk])?;
             if nbrs.len() < min_points {
                 continue;
             }
@@ -128,7 +128,7 @@ pub fn k_means(
             centroids.iter().map(|c| (bits(*c), bits(*c))).collect();
         let mut groups = Groups::new();
         for (pi, p) in points.iter().enumerate() {
-            let (nn, _) = tree.nearest_neighbor(*p);
+            let (nn, _) = match tree.nearest_neighbor(*p) { Ok(v) => v, Err(e) => return groups };
             groups.add(by_bits[&bits(nn)], pi);
         }
         groups

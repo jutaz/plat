@@ -437,14 +437,20 @@ impl RTree {
         out
     }
 
-    pub fn contains(&self, point: Vec3) -> bool {
+    pub fn contains(&self, point: Vec3) -> Result<bool, GeoError> {
+        if !point.x.is_finite() || !point.y.is_finite() || !point.z.is_finite() {
+            return Err(GeoError::Value);
+        }
         let p = if self.is_2d { Vec3::from_xyz(point.x, point.y, 0.0) } else { point };
-        self.root.contains(p)
+        Ok(self.root.contains(p))
     }
 
-    pub fn nearest_neighbor(&self, target: Vec3) -> (Vec3, f64) {
+    pub fn nearest_neighbor(&self, target: Vec3) -> Result<(Vec3, f64), GeoError> {
+        if !target.x.is_finite() || !target.y.is_finite() || !target.z.is_finite() {
+            return Err(GeoError::Value);
+        }
         let t = if self.is_2d { Vec3::from_xyz(target.x, target.y, 0.0) } else { target };
-        self.root.nearest_neighbor(t)
+        Ok(self.root.nearest_neighbor(t))
     }
 
     pub fn points_in_sphere(&self, center: Vec3, radius: f64) -> Result<Vec<Vec3>, GeoError> {

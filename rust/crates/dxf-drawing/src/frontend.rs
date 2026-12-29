@@ -605,7 +605,7 @@ impl<'a> Frontend<'a> {
             match self.portal.clip_point(pos) {
                 Ok(Some(q)) => pos = q,
                 Ok(None) => return,
-                Err(_) => return,
+                Err(e) => return,
             }
         }
         let bp = self.bprops(p);

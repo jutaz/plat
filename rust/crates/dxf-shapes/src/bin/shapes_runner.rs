@@ -242,7 +242,14 @@ fn foreach_stage_op(p: &ClippingPortal, spec: &Value) -> Value {
     let name = spec[0].as_str().expect("callable name");
     let mut visits: Vec<Value> = Vec::new();
     p.foreach_stage(|shape, tf| {
-        let probe = if name == "probe" { shape.clip_point(pt2(&spec[1])).ok().flatten() } else { None };
+        let probe = if name == "probe" {
+            match shape.clip_point(pt2(&spec[1])) {
+                Ok(v) => v,
+                Err(e) => None,
+            }
+        } else {
+            None
+        };
         visits.push(json!([
             shape.kind_name(),
             tf.map_or(Value::Null, |m| json!(m.as_array())),
