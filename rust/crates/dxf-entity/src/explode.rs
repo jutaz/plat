@@ -429,8 +429,8 @@ fn tx_insert(e: &mut Value, m: &Matrix44) -> Result<(), String> {
     // _transformed_grid_spacing
     let row_spacing = gfd(&a, "row_spacing", 0.0)?;
     let col_spacing = gfd(&a, "column_spacing", 0.0)?;
-    let has_row = row_spacing.abs() > 1e-12;
-    let has_col = col_spacing.abs() > 1e-12;
+    let has_row = row_spacing.abs() > 1e-9;
+    let has_col = col_spacing.abs() > 1e-9;
     let row_count = gfd(&a, "row_count", 1.0)? as i64;
     let col_count = gfd(&a, "column_count", 1.0)? as i64;
     let use_rows = row_count > 1 && has_row;
@@ -464,7 +464,7 @@ fn tx_insert(e: &mut Value, m: &Matrix44) -> Result<(), String> {
             } else {
                 (local.y, Vec3::from_xyz(0.0, local.y, 0.0))
             };
-            let tol = 1e-12 * step.magnitude().max(1.0);
+            let tol = 1e-9 * step.magnitude().max(1.0);
             if !local.isclose(projected, 1e-9, tol) {
                 if used {
                     return Err("InsertTransformationError".into());
@@ -1085,8 +1085,18 @@ fn transform_into(
             _ => skipped.push(json!([ty, "unsupported non-uniform scaling"])),
         },
         "InsertTransformationError" => {
-            for p in virtual_block_ref(&ent, blocks, skipped)? {
-                transform_into(p, m, blocks, skipped, out)?;
+            let aa = ent["attribs"].as_object().cloned().unwrap_or_default();
+            let mcount = (if gfd(&aa, "row_spacing", 0.0)?.abs() > 1e-9 { gfd(&aa, "row_count", 1.0)? } else { 1.0 })
+                * (if gfd(&aa, "column_spacing", 0.0)?.abs() > 1e-9 { gfd(&aa, "column_count", 1.0)? } else { 1.0 });
+            let singles = if mcount > 1.0 {
+                multi_insert(&ent)?
+            } else {
+                vec![ent.clone()]
+            };
+            for s in singles {
+                for p in virtual_block_ref(&s, blocks, skipped)? {
+                    transform_into(p, m, blocks, skipped, out)?;
+                }
             }
         }
         _ => return Err(err),
@@ -1153,10 +1163,15 @@ fn multi_insert(ins: &Value) -> Result<Vec<Value>, String> {
             }
             copy["attribs"] = Value::Object(ca);
             if let Some(list) = copy.get_mut("attrib_entities").and_then(|v| v.as_array_mut()) {
+                let ocs = Ocs::new(gvd(&a, "extrusion", Z_AXIS)?);
                 for at in list.iter_mut() {
                     let mut aa = at.as_object().cloned().unwrap_or_default();
-                    let ai = gvd(&aa, "insert", Vec3::new())?.add(offset);
-                    sv(&mut aa, "insert", ai);
+                    let ae = gvd(&aa, "extrusion", Z_AXIS)?;
+                    let aocs = Ocs::new(ae);
+                    let old_insert = gvd(&aa, "insert", Vec3::new())?;
+                    let delta = ocs.to_wcs(offset);
+                    let new_insert = aocs.from_wcs(delta.add(aocs.to_wcs(old_insert)));
+                    sv(&mut aa, "insert", new_insert);
                     *at = Value::Object(aa);
                 }
             }
@@ -1183,8 +1198,8 @@ fn virtual_case(case: &Value) -> Res {
 fn explode_case(case: &Value) -> Res {
     let ins = &case["insert"];
     let a = ins["attribs"].as_object().cloned().unwrap_or_default();
-    let mcount = (if gfd(&a, "row_spacing", 0.0)? != 0.0 { gfd(&a, "row_count", 1.0)? } else { 1.0 })
-        * (if gfd(&a, "column_spacing", 0.0)? != 0.0 { gfd(&a, "column_count", 1.0)? } else { 1.0 });
+    let mcount = (if gfd(&a, "row_spacing", 0.0)?.abs() > 1e-9 { gfd(&a, "row_count", 1.0)? } else { 1.0 })
+        * (if gfd(&a, "column_spacing", 0.0)?.abs() > 1e-9 { gfd(&a, "column_count", 1.0)? } else { 1.0 });
     let singles = if mcount > 1.0 { multi_insert(ins)? } else { vec![ins.clone()] };
     let mut out = Vec::new();
     for s in &singles {
