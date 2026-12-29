@@ -19,7 +19,7 @@ use std::fs;
 
 fn point(v: &Value) -> Point {
     let a = v.as_array().expect("point");
-    (a[0].as_f64().expect("x"), a[1].as_f64().expect("y"))
+    (num(&a[0]), num(&a[1]))
 }
 
 fn num(v: &Value) -> f64 {
@@ -564,6 +564,8 @@ fn run(case: &Value) -> Value {
             json!([d, m, s])
         }
         "ellipse_param_span" => json!(c2::ellipse_param_span(num(&a[0]), num(&a[1]))),
+        "arc_angle_span_deg" => jf(dxf_math::ocs::arc_angle_span_deg(num(&a[0]), num(&a[1]))),
+        "arc_angle_span_rad" => jf(dxf_math::ocs::arc_angle_span_rad(num(&a[0]), num(&a[1]))),
         "enclosing_angles" => json!(c2::enclosing_angles(num(&a[0]), num(&a[1]), num(&a[2]), flag(a.get(3), true), a.get(4).map_or(c2::TOLERANCE, num))),
         "is_point_on_line_2d" => json!(c2::is_point_on_line_2d(point(&a[0]), point(&a[1]), point(&a[2]), flag(a.get(3), true), a.get(4).map_or(c2::TOLERANCE, num))),
                 "point_to_line_relation" => checked(c2::point_to_line_relation(point(&a[0]), point(&a[1]), point(&a[2]), a.get(3).map_or(c2::TOLERANCE, num)).map(|v| json!(v))),
