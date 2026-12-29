@@ -9,23 +9,9 @@ import os
 import random
 import sys
 
-import importlib.util
-
-_legacy_path = "/home/dev/Repos/jutaz/ezdxf/src/ezdxf/math/legacy.py"
-_src = open(_legacy_path).read()
-_src = _src.replace("from .linalg import Matrix, MatrixData, NDArray, Solver",
-                    "from ezdxf.math.linalg import Matrix, MatrixData, NDArray, Solver")
-legacy_mod = type("legacy_mod", (), {})()
-exec(compile(_src, _legacy_path, "exec"), legacy_mod.__dict__)
-
-from ezdxf.math.linalg import Matrix
-LUDecomposition = legacy_mod.LUDecomposition
-gauss_jordan_inverse = legacy_mod.gauss_jordan_inverse
-gauss_jordan_solver = legacy_mod.gauss_jordan_solver
-gauss_matrix_solver = legacy_mod.gauss_matrix_solver
-gauss_vector_solver = legacy_mod.gauss_vector_solver
 from ezdxf.math.linalg import (
     BandedMatrixLU,
+    Matrix,
     banded_matrix,
     binomial_coefficient,
     compact_banded_matrix,
@@ -37,6 +23,13 @@ from ezdxf.math.linalg import (
 )
 
 from ._bridge import assert_parity
+from ._legacy_linalg import (
+    LUDecomposition,
+    gauss_jordan_inverse,
+    gauss_jordan_solver,
+    gauss_matrix_solver,
+    gauss_vector_solver,
+)
 
 CASES: list[dict] = []
 
