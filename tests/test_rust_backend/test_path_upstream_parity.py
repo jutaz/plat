@@ -995,3 +995,61 @@ _add_conv("to_hatches", ["path"], extrusion=["nan",0,1])
 _add_conv("to_hatches", ["path"], extrusion=["inf",0,1])
 _add_conv("to_lwpolylines", ["path"], extrusion=[0,0,"nan"])
 
+
+# make_path cases (one call per case)
+def _add_make(kind, dxf=None, **kw):
+    spec = {"kind": kind, "dxf": dxf or {}, **kw}
+    CASES.append({"id": f"make_path:{len(CASES)}", "fn": "make_path", "args": [spec]})
+
+_add_make("line", {"start": (0,0,0), "end": (1,2,3)})
+_add_make("line", {"start": (0,0,0), "end": (0,0,0)})
+_add_make("line", {"start": (-5,-5,-5), "end": (5,5,5)})
+_add_make("line", {"start": (1,1,1), "end": (1,1,1)})
+_add_make("arc", {"center": (0,0,0), "radius": 5, "start_angle": 0, "end_angle": 180})
+_add_make("arc", {"center": (1,2,0), "radius": 3, "start_angle": 45, "end_angle": 90})
+_add_make("arc", {"center": (0,0,0), "radius": 0, "start_angle": 0, "end_angle": 180})
+_add_make("arc", {"center": (0,0,0), "radius": 1, "start_angle": 360, "end_angle": 0})
+_add_make("arc", {"center": (0,0,0), "radius": 2, "start_angle": -30, "end_angle": 30})
+_add_make("circle", {"center": (0,0,0), "radius": 5})
+_add_make("circle", {"center": (1,2,3), "radius": 0.1})
+_add_make("circle", {"center": (0,0,0), "radius": 0})
+_add_make("circle", {"center": (-1,-1,0), "radius": 10})
+_add_make("ellipse", {"center": (0,0,0), "major_axis": (5,0,0), "ratio": 0.5, "start_param": 0, "end_param": math.tau})
+_add_make("ellipse", {"center": (0,0,0), "major_axis": (3,1,0), "ratio": 0.25, "start_param": 0, "end_param": math.pi})
+_add_make("ellipse", {"center": (0,0,0), "major_axis": (1,0,0), "ratio": 1.0, "start_param": 0, "end_param": math.tau})
+_add_make("lwpolyline", points=[(0,0,0,0,0),(1,0,0,0,0),(1,1,0,0,0)], closed=False)
+_add_make("lwpolyline", points=[(0,0,0,0,0),(2,0,0.5,0,0),(2,2,0,0,0)], closed=True)
+_add_make("lwpolyline", points=[(0,0,0,0,0)], closed=False)
+_add_make("lwpolyline", points=[], closed=False)
+_add_make("polyline2d", points=[(0,0,0),(1,0,0),(1,1,0)], closed=False)
+_add_make("polyline2d", points=[(0,0,0),(2,0,0.5),(2,2,0)], closed=True)
+_add_make("polyline2d", points=[(0,0,0)], closed=False)
+_add_make("polyline3d", points=[(0,0,0),(1,0,0),(2,1,1)], closed=False, flags=8)
+_add_make("polyline3d", points=[(0,0,0),(1,0,0),(1,1,0),(0,1,0)], closed=True, flags=8)
+_add_make("spline", dxf={"degree":3}, control_points=[(0,0,0),(1,1,0),(2,-1,0),(3,0,0)], knots=[0,0,0,0,1,1,1,1])
+_add_make("solid", vtx=[(0,0,0),(1,0,0),(1,1,0),(0,1,0)])
+_add_make("trace", vtx=[(0,0,0),(2,0,0),(2,1,0),(0,1,0)])
+_add_make("3dface", vtx=[(0,0,0),(1,0,0),(1,1,0),(0,1,0)])
+
+# top-up converter counts
+for n in ("path","path1","multi","curve3","g1","nested","empty"):
+    _add_conv("to_mpolygons", [n])
+    _add_conv("to_mpolygons", [n], distance=0.2)
+    _add_conv("to_bsplines_and_vertices", [n], g1_tol=0.01)
+    _add_conv("to_splines_and_polylines", [n])
+for n in ("path","path1","multi","curve3","g1","nested","empty"):
+    _add_conv("to_lines", [n])
+    _add_conv("to_lines", [n], distance=0.05)
+    _add_conv("to_polylines3d", [n])
+    _add_conv("to_polylines3d", [n], distance=0.05)
+    _add_conv("to_polylines2d", [n])
+    _add_conv("to_polylines2d", [n], distance=0.05)
+    _add_conv("to_lwpolylines", [n])
+    _add_conv("to_lwpolylines", [n], distance=0.05)
+    _add_conv("to_hatches", [n])
+for ps in [[P([0,0,0],[1,[1,0,0]],[1,[1,1,0]],[1,[0,1,0]],[1,[0,0,0]])],
+           [P([0,0,0],[2,[2,0,0],[1,1,0]])],
+           [P([0,0,0],[3,[3,0,0],[1,1,0],[2,-1,0]])],
+           [P([1,2,3])]]:
+    case("to_multi_path", ps)
+    case("single_paths", ps)

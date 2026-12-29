@@ -81,7 +81,7 @@ fn run(c: &Value) -> Value {
             .or_else(|| spline::run(other, a))
             .or_else(|| tools::run(other, a))
             .or_else(|| entity_convert::run(other, a))
-            .unwrap_or_else(|| panic!("unknown fn {other}")),
+            .unwrap_or(Err("NotImplementedError")),
     };
     res.unwrap_or_else(|e| json!({"error": e}))
 }
