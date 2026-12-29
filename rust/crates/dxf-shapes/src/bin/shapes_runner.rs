@@ -337,8 +337,119 @@ fn portal_op(p: &mut ClippingPortal, op: &[Value]) -> Value {
     }
 }
 
+
+fn jpts(v: &Value) -> Vec<P2> { v.as_array().expect("pts").iter().map(pt2).collect() }
+fn jpaths(v: &Value) -> Vec<Path2d> { v.as_array().expect("paths").iter().map(build_path).collect() }
+fn jmat_opt(v: &Value) -> Option<dxf_math::Matrix44> {
+    if v.is_null() { None } else { Some(matrix44(&matrix(v)).expect("matrix")) }
+}
+fn shape_from_spec(spec: &Value) -> Result<ClippingShape, ShapeError> { make_shape(spec) }
+
+fn run_cp_upstream(shape: &str, op: &str, c: &Value) -> Value {
+    match shape {
+        "rect" | "convex" | "concave" | "inverted" => {
+            let s = match shape_from_spec(&c["spec"]) { Ok(s) => s, Err(e) => return err(e) };
+            match op {
+                "clip_point" => match s.clip_point(pt2(&c["point"])) {
+                    Ok(Some(pt)) => j2(pt), Ok(None) => Value::Null, Err(e) => err(e),
+                },
+                "clip_line" => line_list(s.clip_line(pt2(&c["a"]), pt2(&c["b"]))),
+                "clip_polyline" => {
+                    let input = pts(jpts(&c["points"]));
+                    res(s.clip_polyline(&input).map(|r| json!([pts_list(&r), j2s(&input.borrow().v)])))
+                }
+                "clip_polygon" => {
+                    let input = pts(jpts(&c["points"]));
+                    res(s.clip_polygon(&input).map(|r| json!([pts_list(&r), j2s(&input.borrow().v)])))
+                }
+                "clip_paths" => path_list(s.clip_paths(&jpaths(&c["paths"]), num(&c["max_sagitta"]))),
+                "clip_filled_paths" => path_list(s.clip_filled_paths(&jpaths(&c["paths"]), num(&c["max_sagitta"]))),
+                "is_completely_inside" => json!(s.is_completely_inside(&bbox_of(&jpts(&c["box"])))),
+                "is_completely_outside" => json!(s.is_completely_outside(&bbox_of(&jpts(&c["box"])))),
+                other => panic!("shape op {other}"),
+            }
+        }
+        "best" => match op {
+            "find_best_clipping_shape" => match ClippingShape::best(&jpts(&c["points"])) {
+                Ok(s) => json!({"kind": s.kind_name(), "bbox": bbox_json(&s.bbox())}),
+                Err(e) => err(e),
+            },
+            other => panic!("best op {other}"),
+        },
+        "portal" => {
+            let mut p = ClippingPortal::new();
+            for stage in c["stages"].as_array().expect("stages") {
+                let s = match shape_from_spec(&stage[0]) { Ok(s) => s, Err(e) => return err(e) };
+                let m = jmat_opt(&stage[1]);
+                p.push(s, m);
+            }
+            match op {
+                "clip_point" => match p.clip_point(pt2(&c["point"])) {
+                    Ok(Some(pt)) => j2(pt), Ok(None) => Value::Null, Err(e) => err(e),
+                },
+                "clip_line" => line_list(p.clip_line(pt2(&c["a"]), pt2(&c["b"]))),
+                "clip_polyline" => {
+                    let input = pts(jpts(&c["points"]));
+                    res(p.clip_polyline(&input).map(|r| json!([pts_list(&r), j2s(&input.borrow().v)])))
+                }
+                "clip_polygon" => {
+                    let input = pts(jpts(&c["points"]));
+                    res(p.clip_polygon(&input).map(|r| json!([pts_list(&r), j2s(&input.borrow().v)])))
+                }
+                "clip_paths" => path_list(p.clip_paths(jpaths(&c["paths"]), num(&c["max_sagitta"]))),
+                "clip_filled_paths" => path_list(p.clip_filled_paths(jpaths(&c["paths"]), num(&c["max_sagitta"]))),
+                other => panic!("portal op {other}"),
+            }
+        }
+        "rect2d" => run_rect2d_upstream(op, c),
+        "inverted2d" => run_inverted2d_upstream(op, c),
+        other => panic!("cp_upstream shape {other}"),
+    }
+}
+
+fn run_rect2d_upstream(op: &str, c: &Value) -> Value {
+    use dxf_math::clipping::ClippingRect2d;
+    let min = pt2(&c["min"]);
+    let max = pt2(&c["max"]);
+    let abs_tol = num(&c["abs_tol"]);
+    let r = ClippingRect2d::new(min, max, abs_tol);
+    match op {
+        "new" => match r {
+            Ok(rr) => json!({"ok": true, "bbox": [j2(rr.extmin()), j2(rr.extmax())]}),
+            Err(e) => json!({"error": e.name()}),
+        },
+        "is_inside" => match r { Ok(rr) => match rr.is_inside(pt2(&c["point"])) { Ok(v) => json!(v), Err(e) => json!({"error": e.name()}) }, Err(e) => json!({"error": e.name()}) },
+        "clip_line" => match r { Ok(rr) => match rr.clip_line(pt2(&c["a"]), pt2(&c["b"])) { Ok(v) => Value::Array(v.into_iter().map(|(a,b)| json!([j2(a),j2(b)])).collect()), Err(e) => json!({"error": e.name()}) }, Err(e) => json!({"error": e.name()}) },
+        "clip_polyline" => match r { Ok(rr) => { let key = if c.get("polyline").is_some() { "polyline" } else { "points" }; match rr.clip_polyline(&jpts(&c[key])) { Ok(v) => Value::Array(v.into_iter().map(|part| j2s(&part)).collect()), Err(e) => json!({"error": e.name()}) } }, Err(e) => json!({"error": e.name()}) },
+        "clip_polygon" => match r { Ok(rr) => { let key = if c.get("polygon").is_some() { "polygon" } else { "points" }; match rr.clip_polygon(&jpts(&c[key])) { Ok(v) => Value::Array(v.into_iter().map(|part| j2s(&part)).collect()), Err(e) => json!({"error": e.name()}) } }, Err(e) => json!({"error": e.name()}) },
+        "has_intersection" => match r { Ok(rr) => {
+            let b0 = pt2(&c["box"][0]); let b1 = pt2(&c["box"][1]);
+            json!(rr.has_intersection(dxf_math::bbox::BBox::new(2, &[[b0.0,b0.1,0.0],[b1.0,b1.1,0.0]])))
+        }, Err(e) => json!({"error": e.name()}) },
+        other => panic!("rect2d op {other}"),
+    }
+}
+
+fn run_inverted2d_upstream(op: &str, c: &Value) -> Value {
+    use dxf_math::clipping::InvertedClippingPolygon2d;
+    let points = jpts(&c["points"]);
+    let outer = jpts(&c["outer"]);
+    let abs_tol = num(&c["abs_tol"]);
+    let r = InvertedClippingPolygon2d::new(points, (outer[0], outer[1]), abs_tol);
+    match op {
+        "new" => match r { Ok(_) => json!({"ok": true}), Err(e) => json!({"error": e.name()}) },
+        "is_inside" => match r { Ok(rr) => match rr.is_inside(pt2(&c["point"])) { Ok(v) => json!(v), Err(e) => json!({"error": e.name()}) }, Err(e) => json!({"error": e.name()}) },
+        "clip_line" => match r { Ok(rr) => match rr.clip_line(pt2(&c["a"]), pt2(&c["b"])) { Ok(v) => Value::Array(v.into_iter().map(|(a,b)| json!([j2(a),j2(b)])).collect()), Err(e) => json!({"error": e.name()}) }, Err(e) => json!({"error": e.name()}) },
+        "clip_polyline" => match r { Ok(rr) => { let key = if c.get("polyline").is_some() { "polyline" } else { "points" }; match rr.clip_polyline(&jpts(&c[key])) { Ok(v) => Value::Array(v.into_iter().map(|part| j2s(&part)).collect()), Err(e) => json!({"error": e.name()}) } }, Err(e) => json!({"error": e.name()}) },
+        "clip_polygon" => match r { Ok(rr) => { let key = if c.get("polygon").is_some() { "polygon" } else { "points" }; match rr.clip_polygon(&jpts(&c[key])) { Ok(v) => Value::Array(v.into_iter().map(|part| j2s(&part)).collect()), Err(e) => json!({"error": e.name()}) } }, Err(e) => json!({"error": e.name()}) },
+        other => panic!("inverted2d op {other}"),
+    }
+}
 fn run(c: &Value) -> Value {
     let fn_ = c["fn"].as_str().expect("fn");
+    if let Some(shape) = c.get("shape").and_then(Value::as_str) {
+        return run_cp_upstream(shape, fn_, c);
+    }
     let a = c["args"].as_array().expect("args");
     match fn_ {
         "points2d" => {

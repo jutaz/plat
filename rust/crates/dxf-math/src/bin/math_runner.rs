@@ -650,27 +650,18 @@ fn run(case: &Value) -> Value {
             })
         })()),
         "clip_rect" => geo((|| {
-            // Args: [lo, hi, abs_tol, query, arg]. Polygon path via
-            // ConvexClip, line path via Cohen-Sutherland (like oracle).
+            // Args: [lo, hi, abs_tol, query, arg].
             let tol = a.get(2).map_or(c2::TOLERANCE, num);
-            let (lo, hi) = (point(&a[0]), point(&a[1]));
-            let (x0, y0) = (lo.0.min(hi.0), lo.1.min(hi.1));
-            let (x1, y1) = (hi.0.max(lo.0), hi.1.max(lo.1));
-            let poly = dxf_math::clipping::ConvexClip::new(
-                vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)], false, tol,
-            )?;
-            let cs = dxf_math::clipping::CohenSutherland { x_min: x0, x_max: x1, y_min: y0, y_max: y1 };
+            let c = dxf_math::clipping::ClippingRect2d::new(point(&a[0]), point(&a[1]), tol)?;
             let mg = GeoError::from;
             Ok(match a[3].as_str().expect("query") {
-                "clip_line" => json!(cs.clip_line(point(&a[4][0]), point(&a[4][1]))
+                "clip_line" => json!(c.clip_line(point(&a[4][0]), point(&a[4][1])).map_err(mg)?
                     .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>()),
-                "clip_polyline" => json!(dxf_math::clipping::clip_polyline_with(
-                    &points(&a[4]), tol,
-                    |s, e| cs.clip_line(s, e),
-                ).into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
-                "clip_polygon" => json!(poly.clip_polygon(&points(&a[4]))
+                "clip_polyline" => json!(c.clip_polyline(&points(&a[4])).map_err(mg)?
                     .into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
-                "is_inside" => json!(poly.is_inside(point(&a[4])).map_err(mg)?),
+                "clip_polygon" => json!(c.clip_polygon(&points(&a[4])).map_err(mg)?
+                    .into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
+                "is_inside" => json!(c.is_inside(point(&a[4])).map_err(mg)?),
                 q => panic!("clip_rect query {q}"),
             })
         })()),
@@ -759,14 +750,13 @@ fn run(case: &Value) -> Value {
                 lo = (lo.0.min(p.0), lo.1.min(p.1));
                 hi = (hi.0.max(p.0), hi.1.max(p.1));
             }
-            let c = dxf_math::clipping::ConcaveClip::inverted(&points(&a[0]), (lo, hi), num(&a[2]))?;
-            let mg = GeoError::from;
+            let c = dxf_math::clipping::InvertedClippingPolygon2d::new(points(&a[0]), (lo, hi), num(&a[2]))?;
             Ok(match a[3].as_str().expect("query") {
                 "polygon" => poly_list(c.clip_polygon(&points(&a[4]))?),
-                "clip_line" => json!(c.clip_line(point(&a[4][0]), point(&a[4][1])).map_err(mg)?
+                "clip_line" => json!(c.clip_line(point(&a[4][0]), point(&a[4][1])).map_err(GeoError::from)?
                     .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>()),
-                "clip_polyline" => poly_list(c.clip_polyline(&points(&a[4])).map_err(mg)?),
-                "is_inside" => json!(c.is_inside(point(&a[4])).map_err(mg)?),
+                "clip_polyline" => poly_list(c.clip_polyline(&points(&a[4])).map_err(GeoError::from)?),
+                "is_inside" => json!(c.is_inside(point(&a[4])).map_err(GeoError::from)?),
                 q => panic!("clip_inverted query {q}"),
             })
         })()),

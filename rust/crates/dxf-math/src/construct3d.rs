@@ -1,7 +1,7 @@
 //! Port of `ezdxf.math.construct3d`.
 
 use crate::construct::intersection_ray_ray_3d;
-use crate::construct2d::{MathError, P2};
+use crate::construct2d::{MathError, P2, TOLERANCE};
 use crate::ocs::{Ocs, py_isclose};
 use crate::vec3::Vec3;
 use std::f64::consts::FRAC_PI_2;
@@ -838,16 +838,40 @@ pub fn is_face_normal_pointing_outwards(
 pub type Barycentric = BarycentricCoordinates;
 
 pub fn is_axes_aligned_rectangle_2d(points: &[P2]) -> bool {
-    let h = |a: P2, b: P2| py_isclose(a.1, b.1, 0.0);
-    let v = |a: P2, b: P2| py_isclose(a.0, b.0, 0.0);
-    let close = |a: P2, b: P2| py_isclose(a.0, b.0, 1e-12) && py_isclose(a.1, b.1, 1e-12);
-    let mut count = points.len();
-    if count >= 2 && close(points[0], points[points.len() - 1]) {
-        count -= 1;
-    }
-    if count != 4 || points.len() < 4 {
+    let tol = TOLERANCE;
+    if points.len() != 4 && points.len() != 5 {
         return false;
     }
-    let (p0, p1, p2, p3) = (points[0], points[1], points[2], points[3]);
-    (h(p0, p1) && v(p1, p2) && h(p2, p3) && v(p3, p0)) || (h(p1, p2) && v(p2, p3) && h(p3, p0) && v(p0, p1))
+    let mut vertices: Vec<P2> = Vec::with_capacity(points.len());
+    for &p in points {
+        if !p.0.is_finite() || !p.1.is_finite() {
+            return false;
+        }
+        vertices.push(p);
+    }
+    let mut count = vertices.len();
+    let dx = vertices[0].0 - vertices[vertices.len() - 1].0;
+    let dy = vertices[0].1 - vertices[vertices.len() - 1].1;
+    if (dx * dx + dy * dy).sqrt() <= tol {
+        count -= 1;
+    }
+    if count != 4 {
+        return false;
+    }
+    let (p0, p1, p2, p3) = (vertices[0], vertices[1], vertices[2], vertices[3]);
+    let is_horizontal = |a: P2, b: P2| (a.1 - b.1).abs() <= tol;
+    let is_vertical = |a: P2, b: P2| (a.0 - b.0).abs() <= tol;
+    let is_rectangle = |p0: P2, p1: P2, p2: P2, p3: P2| {
+        if !(is_horizontal(p0, p1)
+            && is_vertical(p1, p2)
+            && is_horizontal(p2, p3)
+            && is_vertical(p3, p0))
+        {
+            return false;
+        }
+        let width = (p1.0 - p0.0).abs();
+        let height = (p2.1 - p1.1).abs();
+        width > tol && height > tol
+    };
+    is_rectangle(p0, p1, p2, p3) || is_rectangle(p1, p2, p3, p0)
 }

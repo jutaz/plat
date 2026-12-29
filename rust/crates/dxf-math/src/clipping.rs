@@ -284,6 +284,135 @@ pub fn make_inverted_polygon(
 /// Re-exports of the Greiner-Hormann implementation (see `greiner`).
 pub use crate::greiner::{gh_clip, gh_line_intersection, greiner_hormann_union, greiner_hormann_intersection, greiner_hormann_difference};
 
+#[derive(Debug, Clone)]
+pub struct ClippingRect2d {
+    abs_tol: f64,
+    boundary_tolerance: f64,
+    bbox: crate::bbox::BBox,
+    clipping_polygon: Option<ConvexClip>,
+    line_clipper: CohenSutherland,
+}
+
+impl ClippingRect2d {
+    pub fn new(bottom_left: P2, top_right: P2, abs_tol: f64) -> Result<Self, GeoError> {
+        if !bottom_left.0.is_finite() || !bottom_left.1.is_finite() || !top_right.0.is_finite() || !top_right.1.is_finite() {
+            return Err(GeoError::Value);
+        }
+        if !abs_tol.is_finite() || abs_tol < 0.0 { return Err(GeoError::Value); }
+        let boundary_tolerance = if abs_tol == TOLERANCE { 0.0 } else { abs_tol };
+        let min = (bottom_left.0.min(top_right.0), bottom_left.1.min(top_right.1));
+        let max = (bottom_left.0.max(top_right.0), bottom_left.1.max(top_right.1));
+        let bbox = crate::bbox::BBox::new(2, &[[min.0, min.1, 0.0], [max.0, max.1, 0.0]]);
+        let mut clipping_polygon = None;
+        if min.0 != max.0 && min.1 != max.1 {
+            clipping_polygon = Some(ConvexClip::new(vec![min, (max.0, min.1), max, (min.0, max.1)], false, abs_tol)?);
+        } else if boundary_tolerance > 0.0 {
+            let extmin = (min.0 - boundary_tolerance, min.1 - boundary_tolerance);
+            let extmax = (max.0 + boundary_tolerance, max.1 + boundary_tolerance);
+            clipping_polygon = Some(ConvexClip::new(vec![extmin, (extmax.0, extmin.1), extmax, (extmin.0, extmax.1)], false, 0.0)?);
+        }
+        let line_clipper = CohenSutherland { x_min: min.0, x_max: max.0, y_min: min.1, y_max: max.1 };
+        Ok(Self { abs_tol, boundary_tolerance, bbox, clipping_polygon, line_clipper: line_clipper })
+    }
+
+    pub fn extmin(&self) -> P2 { (self.bbox.min[0], self.bbox.min[1]) }
+    pub fn extmax(&self) -> P2 { (self.bbox.max[0], self.bbox.max[1]) }
+
+    pub fn clip_polygon(&self, polygon: &[P2]) -> Result<Vec<Vec<P2>>, GeoError> {
+        for p in polygon { if !p.0.is_finite() || !p.1.is_finite() { return Err(GeoError::Value); } }
+        match &self.clipping_polygon {
+            None => Ok(vec![vec![]]),
+            Some(cp) => Ok(cp.clip_polygon(polygon)),
+        }
+    }
+
+    pub fn clip_polyline(&self, polyline: &[P2]) -> Result<Vec<Vec<P2>>, GeoError> {
+        for p in polyline { if !p.0.is_finite() || !p.1.is_finite() { return Err(GeoError::Value); } }
+        Ok(clip_polyline_with(polyline, self.abs_tol, |s, e| self.clip_line_internal(s, e)))
+    }
+
+    fn clip_line_internal(&self, start: P2, end: P2) -> Vec<(P2, P2)> {
+        if self.boundary_tolerance > 0.0 && self.clipping_polygon.is_some() {
+            if let Some(cp) = &self.clipping_polygon {
+                return cp.clip_line(start, end).unwrap_or_default();
+            }
+        }
+        self.line_clipper.clip_line(start, end)
+    }
+
+    pub fn clip_line(&self, start: P2, end: P2) -> Result<Vec<(P2, P2)>, GeoError> {
+        if !start.0.is_finite() || !start.1.is_finite() || !end.0.is_finite() || !end.1.is_finite() { return Err(GeoError::Value); }
+        Ok(self.clip_line_internal(start, end))
+    }
+
+    pub fn is_inside(&self, point: P2) -> Result<bool, GeoError> {
+        if !point.0.is_finite() || !point.1.is_finite() { return Err(GeoError::Value); }
+        let extmin = self.extmin();
+        let extmax = self.extmax();
+        Ok(point.0 >= extmin.0 - self.abs_tol && point.0 <= extmax.0 + self.abs_tol && point.1 >= extmin.1 - self.abs_tol && point.1 <= extmax.1 + self.abs_tol)
+    }
+
+    pub fn has_intersection(&self, other: crate::bbox::BBox) -> bool {
+        if self.boundary_tolerance == 0.0 {
+            return self.bbox.has_intersection(&other);
+        }
+        let extmin = self.extmin();
+        let extmax = self.extmax();
+        let t = self.boundary_tolerance;
+        let expanded = crate::bbox::BBox::new(2, &[[extmin.0 - t, extmin.1 - t, 0.0], [extmax.0 + t, extmax.1 + t, 0.0]]);
+        expanded.has_intersection(&other)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct InvertedClippingPolygon2d {
+    inner: ConcaveClip,
+}
+
+impl InvertedClippingPolygon2d {
+    pub fn new(inner_polygon: Vec<P2>, outer_bounds: (P2, P2), abs_tol: f64) -> Result<Self, GeoError> {
+        if !abs_tol.is_finite() || abs_tol < 0.0 { return Err(GeoError::Value); }
+        let clip = {
+            let mut v = inner_polygon.clone();
+            // validate points
+            for p in &v { if !p.0.is_finite() || !p.1.is_finite() { return Err(GeoError::Value); } }
+            // outer bounds validation
+            let (extmin, extmax) = outer_bounds;
+            if !extmin.0.is_finite() || !extmin.1.is_finite() || !extmax.0.is_finite() || !extmax.1.is_finite() { return Err(GeoError::Value); }
+            if extmin.0 >= extmax.0 || extmin.1 >= extmax.1 { return Err(GeoError::Value); }
+            make_inverted_polygon(&v, extmin, extmax, abs_tol)?
+        };
+        // Build ConcaveClip from the closed inverted polygon, preserving as Python does.
+        // Python sets _clipping_polygon = make_inverted_clipping_polygon(...) (closed),
+        // _local_polygon = local of open_clip (without last duplicate)
+        // but uses ConcaveClip logic. We'll construct via a special path.
+        let mut open_clip = clip.clone();
+        if open_clip.len() > 1 && v2_isclose(open_clip[0], *open_clip.last().unwrap(), 0.0, dedupe_tolerance(&open_clip)) {
+            open_clip.pop();
+        }
+        let space = LocalSpace::from_points(&clip);
+        let local: Vec<P2> = open_clip.iter().map(|v| space.to_local(*v)).collect();
+        let local_topology_tol = local_topology_tolerance(&local);
+        let (extmin, extmax) = outer_bounds;
+        let bbox = crate::bbox::BBox::new(2, &[[extmin.0, extmin.1, 0.0], [extmax.0, extmax.1, 0.0]]);
+        // store bbox override in ConcaveClip-like structure by reusing ConcaveClip fields
+        // We'll make a ConcaveClip directly.
+        let inner = ConcaveClip { poly: open_clip, abs_tol, space, local_poly: local, local_topology_tol, bbox_override: Some(((extmin.0, extmin.1),(extmax.0, extmax.1))) };
+        // but wait: Python keeps bbox as outer_bounds (a BoundingBox2d). And is_inside uses that bbox.
+        // Also _clipping_polygon is the closed one? Python stores closed in _clipping_polygon but uses open for local.
+        // Our ConcaveClip stores poly as open (normalized). That matches.
+        // bbox override is (min,max)
+        let _ = bbox;
+        Ok(Self { inner })
+    }
+
+    pub fn is_inside(&self, point: P2) -> Result<bool, MathError> { self.inner.is_inside(point) }
+    pub fn clip_line(&self, start: P2, end: P2) -> Result<Vec<(P2, P2)>, MathError> { self.inner.clip_line(start, end) }
+    pub fn clip_polyline(&self, polyline: &[P2]) -> Result<Vec<Vec<P2>>, MathError> { self.inner.clip_polyline(polyline) }
+    pub fn clip_polygon(&self, polygon: &[P2]) -> Result<Vec<Vec<P2>>, GeoError> { self.inner.clip_polygon(polygon) }
+}
+
+
 // ================= Part 1 helpers =================
 
 #[derive(Debug, Clone, Copy)]
@@ -494,6 +623,7 @@ where F: FnMut(P2, P2) -> Vec<(P2, P2)>
     parts
 }
 
+#[derive(Debug, Clone)]
 pub struct ConcaveClip {
     pub(crate) poly: Vec<P2>,
     pub(crate) abs_tol: f64,
