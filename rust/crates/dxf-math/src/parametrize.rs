@@ -8,6 +8,7 @@
 
 use crate::constructions::GeoError;
 use crate::vec3::Vec3;
+use crate::bspline::{localize_points, LocalMapping};
 
 pub fn uniform_t_vector(length: i64) -> Result<Vec<f64>, GeoError> {
     // Oracle: `n = float(length - 1)` raises ZeroDivisionError for length 1.
@@ -132,10 +133,22 @@ pub fn tangents_3_point(
     method: &str,
     normalize: bool,
 ) -> Result<Vec<Vec3>, GeoError> {
-    let t = create_t_vector(points, method)?;
-    let q: Vec<Vec3> = points.windows(2).map(|w| w[1].sub(w[0])).collect();
+    // validate count >=3 and distinct consecutive
+    if points.len() < 3 {
+        return Err(GeoError::Value);
+    }
+    for w in points.windows(2) {
+        if w[0] == w[1] {
+            return Err(GeoError::Value);
+        }
+    }
+    let (local_points, mapping) = localize_points(points);
+    let t = create_t_vector(&local_points, method)?;
+    if t.len() != local_points.len() {
+        return Err(GeoError::Value);
+    }
+    let q: Vec<Vec3> = local_points.windows(2).map(|w| w[1].sub(w[0])).collect();
     let dt: Vec<f64> = t.windows(2).map(|w| w[1] - w[0]).collect();
-    // Oracle: `qk / dtk` is true Vec3 division; zero gap raises.
     let mut d = vec![];
     for (qk, dtk) in q.iter().zip(dt.iter()) {
         if *dtk == 0.0 {
@@ -144,31 +157,33 @@ pub fn tangents_3_point(
         d.push(qk.div(*dtk));
     }
     let alpha: Vec<f64> =
-        dt.windows(2).map(|w| w[0] / (w[0] + w[1])).collect();
-    // Oracle: bare indexing — empty/short inputs raise IndexError.
-    let d0 = d.first().copied().ok_or(GeoError::Index)?;
-    let mut tangents = vec![Vec3::new()];
+        dt.windows(2).map(|w| {
+            let denom = w[0] + w[1];
+            if denom == 0.0 { 0.5 } else { w[0] / denom }
+        }).collect();
+    let mut tangents: Vec<Vec3> = vec![Vec3::new()];
     for k in 0..d.len().saturating_sub(1) {
         tangents.push(d[k].mul(1.0 - alpha[k]).add(d[k + 1].mul(alpha[k])));
     }
+    let d0 = d.first().copied().ok_or(GeoError::Index)?;
     let t1 = tangents.get(1).copied().ok_or(GeoError::Index)?;
     tangents[0] = d0.mul(2.0).sub(t1);
     let last = tangents[tangents.len() - 1];
     tangents.push(d[d.len() - 1].mul(2.0).sub(last));
+    // finish
     if normalize {
-        // Oracle: `.normalize()` raises on zero vectors.
-        tangents
-            .into_iter()
-            .map(|v| {
-                if v.magnitude() == 0.0 {
-                    Err(GeoError::ZeroDivision)
-                } else {
-                    Ok(v.normalize(1.0))
-                }
-            })
-            .collect()
+        let mut out = vec![];
+        for tangent in tangents {
+            if tangent.magnitude() == 0.0 {
+                return Err(GeoError::ZeroDivision);
+            }
+            out.push(tangent.normalize(1.0));
+        }
+        // map back? normalize unit vectors in local space? Python _finish normalizes local then? Actually _finish_tangents normalizes local_tangents then? Let's check: if normalize, normalize local tangent (unit), not scaled. Python returns unit vectors (local normalized) but not mapped to world? Wait _finish_tangents: if normalize, append tangent.normalize() (local unit). No mapping.vector_to_world. So world unit not scaled. So keep local normalized.
+        Ok(out)
     } else {
-        Ok(tangents)
+        // map to world
+        Ok(tangents.into_iter().map(|v| mapping.vector_to_world(v)).collect())
     }
 }
 

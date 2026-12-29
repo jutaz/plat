@@ -35,6 +35,325 @@ fn binom_float(k: usize, i: usize) -> f64 {
     r as f64
 }
 
+pub struct LocalMapping {
+    origin: Vec3,
+    scale: f64,
+}
+
+impl LocalMapping {
+    pub fn to_world(&self, point: Vec3) -> Vec3 {
+        self.origin.add(point.mul(self.scale))
+    }
+
+    pub fn vector_to_world(&self, vector: Vec3) -> Vec3 {
+        vector.mul(self.scale)
+    }
+
+    pub fn point_to_local(&self, point: Vec3) -> Vec3 {
+        let mut result = point.sub(self.origin);
+        if self.scale != 0.0 {
+            result = Vec3::from_xyz(
+                result.x / self.scale,
+                result.y / self.scale,
+                result.z / self.scale,
+            );
+        }
+        result
+    }
+
+    pub fn vector_to_local(&self, vector: Vec3) -> Vec3 {
+        if self.scale != 0.0 {
+            Vec3::from_xyz(vector.x / self.scale, vector.y / self.scale, vector.z / self.scale)
+        } else {
+            vector
+        }
+    }
+
+    pub fn scalar_to_world(&self, value: f64) -> f64 {
+        value * self.scale
+    }
+
+    pub fn scalar_to_local(&self, value: f64) -> f64 {
+        if self.scale != 0.0 {
+            value / self.scale
+        } else {
+            value
+        }
+    }
+}
+
+pub fn localize_points(points: &[Vec3]) -> (Vec<Vec3>, LocalMapping) {
+    if points.is_empty() {
+        return (vec![], LocalMapping { origin: Vec3::new(), scale: 0.0 });
+    }
+    let origin = points[0];
+    let local: Vec<Vec3> = points.iter().map(|p| p.sub(origin)).collect();
+    let mut scale = 0.0_f64;
+    for point in &local {
+        scale = scale.max(point.x.abs()).max(point.y.abs()).max(point.z.abs());
+    }
+    if scale == 0.0 {
+        return (
+            vec![Vec3::new(); points.len()],
+            LocalMapping { origin, scale: 0.0 },
+        );
+    }
+    let local = local
+        .into_iter()
+        .map(|p| Vec3::from_xyz(p.x / scale, p.y / scale, p.z / scale))
+        .collect();
+    (local, LocalMapping { origin, scale })
+}
+
+fn validate_order(order: i64) -> Result<i64, GeoError> {
+    if !(2..=12).contains(&order) {
+        return Err(GeoError::Value);
+    }
+    Ok(order)
+}
+
+fn validate_degree(degree: i64) -> Result<i64, GeoError> {
+    if !(1..=11).contains(&degree) {
+        return Err(GeoError::Value);
+    }
+    Ok(degree)
+}
+
+fn validate_bounded_count(count: i64, minimum: i64) -> Result<i64, GeoError> {
+    if count < minimum {
+        return Err(GeoError::Value);
+    }
+    if count > 1_000_000 {
+        return Err(GeoError::Value);
+    }
+    Ok(count)
+}
+
+fn validate_fit_points(
+    points: &[Vec3],
+    min_count: usize,
+    distinct_consecutive: bool,
+) -> Result<Vec<Vec3>, GeoError> {
+    for p in points {
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+            return Err(GeoError::Value);
+        }
+    }
+    if points.len() < min_count {
+        return Err(GeoError::Value);
+    }
+    if points.len() > 1 && points[1..].iter().all(|p| *p == points[0]) {
+        return Err(GeoError::Value);
+    }
+    if distinct_consecutive
+        && points.windows(2).any(|w| w[0] == w[1])
+    {
+        return Err(GeoError::Value);
+    }
+    Ok(points.to_vec())
+}
+
+fn validate_t_vector(t: &[f64], expected_length: i64) -> Result<Vec<f64>, GeoError> {
+    if t.iter().any(|v| !v.is_finite()) {
+        return Err(GeoError::Value);
+    }
+    if t.len() as i64 != expected_length {
+        return Err(GeoError::Value);
+    }
+    if t.len() < 2 {
+        return Err(GeoError::Value);
+    }
+    if t[0] != 0.0 || !crate::ocs::py_isclose(t[t.len() - 1], 1.0, 0.0) {
+        return Err(GeoError::Value);
+    }
+    for pair in t.windows(2) {
+        if pair[1] <= pair[0] {
+            return Err(GeoError::Value);
+        }
+    }
+    Ok(t.to_vec())
+}
+
+fn validate_knot_helper_args(
+    n: i64,
+    p: i64,
+    t: &[f64],
+    t_offset: i64,
+    min_degree: i64,
+) -> Result<(i64, i64, Vec<f64>), GeoError> {
+    if p < min_degree || p >= 12 || p > n {
+        return Err(GeoError::Value);
+    }
+    let expected_length = n + t_offset;
+    if expected_length < 2 {
+        return Err(GeoError::Value);
+    }
+    let values = validate_t_vector(t, expected_length)?;
+    Ok((n, p, values))
+}
+
+fn validate_tangent_method(method: &str) -> Result<(), GeoError> {
+    let name = method.to_lowercase();
+    if name.starts_with("bez")
+        || name.starts_with("3-p")
+        || name.starts_with("5-p")
+        || name.starts_with("dif")
+    {
+        Ok(())
+    } else {
+        Err(GeoError::Value)
+    }
+}
+
+fn py_fsum(values: &[f64]) -> f64 {
+    crate::constructions::py_sum(values)
+}
+
+fn linear_distances(points: &[Vec3]) -> Vec<f64> {
+    points.windows(2).map(|w| w[0].distance(w[1])).collect()
+}
+
+fn normalize_distances(distances: &[f64]) -> Vec<f64> {
+    if distances.is_empty() {
+        return vec![];
+    }
+    let total_length = py_fsum(distances);
+    if total_length == 0.0 {
+        return vec![];
+    }
+    let mut params = vec![0.0];
+    let mut s = 0.0;
+    for distance in &distances[..distances.len() - 1] {
+        s += *distance;
+        let mut value = s / total_length;
+        let previous = *params.last().unwrap();
+        if value < previous {
+            value = previous;
+        } else if value > 1.0 {
+            value = 1.0;
+        }
+        params.push(value);
+    }
+    params.push(1.0);
+    params
+}
+
+fn uniform_t_vector(length: usize) -> Vec<f64> {
+    if length < 2 {
+        return vec![];
+    }
+    let n = (length - 1) as f64;
+    (0..length).map(|t| t as f64 / n).collect()
+}
+
+fn unit_delta(p0: Vec3, p1: Vec3) -> Option<Vec3> {
+    let delta = p1.sub(p0);
+    if delta.is_exact_zero() {
+        return None;
+    }
+    Some(delta.normalize(1.0))
+}
+
+fn arc_distance_world(a: Vec3, b: Vec3, opposite: Vec3) -> f64 {
+    let chord = a.distance(b);
+    if chord == 0.0 {
+        return 0.0;
+    }
+    let u = unit_delta(opposite, a);
+    let v = unit_delta(opposite, b);
+    let (u, v) = match (u, v) {
+        (Some(u), Some(v)) => (u, v),
+        _ => return chord,
+    };
+    let mut ratio = u.cross(v).magnitude();
+    if ratio < 1e-8 {
+        return chord;
+    }
+    if ratio > 1.0 {
+        ratio = 1.0;
+    }
+    chord * ratio.asin() / ratio
+}
+
+fn arc_distances_world(points: &[Vec3]) -> Vec<f64> {
+    let n = points.len();
+    if n < 2 {
+        return vec![];
+    }
+    if n == 2 {
+        return vec![points[0].distance(points[1])];
+    }
+    let mut out = Vec::with_capacity(n - 1);
+    for k in 0..n - 2 {
+        out.push(arc_distance_world(points[k], points[k + 1], points[k + 2]));
+    }
+    out.push(arc_distance_world(
+        points[n - 2],
+        points[n - 1],
+        points[n - 3],
+    ));
+    out
+}
+
+fn create_t_vector(points: &[Vec3], method: &str) -> Result<Vec<f64>, GeoError> {
+    for p in points {
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+            return Err(GeoError::Value);
+        }
+    }
+    match method {
+        "uniform" => Ok(uniform_t_vector(points.len())),
+        "distance" | "chord" => {
+            let (local_points, _) = localize_points(points);
+            Ok(normalize_distances(&linear_distances(&local_points)))
+        }
+        "centripetal" | "sqrt_chord" => {
+            let distances: Vec<f64> = points
+                .windows(2)
+                .map(|w| w[1].sub(w[0]).magnitude().sqrt())
+                .collect();
+            Ok(normalize_distances(&distances))
+        }
+        "arc" => Ok(normalize_distances(&arc_distances_world(points))),
+        _ => Err(GeoError::Value),
+    }
+}
+
+fn create_validated_t_vector(points: &[Vec3], method: &str) -> Result<Vec<f64>, GeoError> {
+    let values = create_t_vector(points, method)?;
+    if values.len() != points.len() {
+        return Err(GeoError::Value);
+    }
+    Ok(values)
+}
+
+fn solve_local_points(rows: &[Vec<f64>], rhs: &[Vec3]) -> Result<Vec<Vec3>, GeoError> {
+    let rhs_cols: Vec<Vec<f64>> = rhs.iter().map(|v| vec![v.x, v.y, v.z]).collect();
+    let sol = if rows.len() < 20 {
+        crate::linalg::gauss_matrix_solver(rows, &rhs_cols)?
+    } else {
+        let (m1, m2) = crate::linalg::detect_banded_matrix(rows, false);
+        let cm = crate::linalg::compact_banded_matrix(rows, m1, m2)?;
+        let (upper, lower, index) = crate::linalg::lu_decompose_band(&cm, m1, m2)?;
+        let cols = rhs_cols.first().map_or(0, |r| r.len());
+        let mut solved: Vec<Vec<f64>> = Vec::with_capacity(cols);
+        for c in 0..cols {
+            let col: Vec<f64> = rhs_cols.iter().map(|r| r[c]).collect();
+            solved.push(crate::linalg::solve_banded_vector(
+                &col, &upper, &lower, &index, m1, m2,
+            )?);
+        }
+        let n = rows.len();
+        (0..n)
+            .map(|r| solved.iter().map(|c| c[r]).collect())
+            .collect()
+    };
+    Ok(sol
+        .into_iter()
+        .map(|r| Vec3::from_xyz(r[0], r[1], r[2]))
+        .collect())
+}
+
 /// Mirrors `DXFValueError` as an error name; it subclasses `ValueError`.
 pub fn required_knot_values(count: i64, order: i64) -> Result<i64, GeoError> {
     let (k, n) = (order, count - 1);
@@ -70,6 +389,9 @@ pub fn open_uniform_knot_vector(
         return Err(GeoError::Value);
     }
     if !(2..=12).contains(&order) {
+        return Err(GeoError::Value);
+    }
+    if count < order {
         return Err(GeoError::Value);
     }
     let k = count - order;
@@ -121,6 +443,33 @@ impl Basis {
             return Err(GeoError::Value);
         }
         if knots.len() as i64 != order + count {
+            return Err(GeoError::Value);
+        }
+        // Validate knots: non-decreasing, positive domain span, multiplicity.
+        let mut prev = knots[0];
+        for v in &knots[1..] {
+            if *v < prev {
+                return Err(GeoError::Value);
+            }
+            prev = *v;
+        }
+        if knots[count as usize] <= knots[(order - 1) as usize] {
+            return Err(GeoError::Value);
+        }
+        let mut run_value = knots[0];
+        let mut run_count = 1i64;
+        for v in &knots[1..] {
+            if *v == run_value {
+                run_count += 1;
+            } else {
+                if run_count > order {
+                    return Err(GeoError::Value);
+                }
+                run_value = *v;
+                run_count = 1;
+            }
+        }
+        if run_count > order {
             return Err(GeoError::Value);
         }
         Ok(Basis { knots, weights, order, count })
@@ -221,56 +570,42 @@ impl Basis {
             }
             n[j] = saved;
         }
-        // Oracle BUG (Cython): `if self.is_rational:` tests the bound
-        // METHOD, not the property — always truthy! So `span_weighting`
-        // runs even for non-rational bases (with `weights_ == ()` the
-        // slice is short and `nbasis` comes back unchanged).
-        Ok(self.apply_weights(&n, span))
+        if self.is_rational() {
+            return self.span_weighting(&n, span);
+        }
+        Ok(n)
     }
 
-    fn apply_weights(&self, n: &[f64], span: i64) -> Vec<f64> {
+    pub fn span_weighting(&self, nbasis: &[f64], span: i64) -> Result<Vec<f64>, GeoError> {
+        let degree = self.order - 1;
+        if span < degree || span >= self.count {
+            return Err(GeoError::Value);
+        }
         if self.weights.is_empty() {
-            return n.to_vec();
+            return Err(GeoError::Value);
         }
-        self.span_weighting(n, span)
-    }
-
-    pub fn span_weighting(&self, nbasis: &[f64], span: i64) -> Vec<f64> {
-        // Oracle: `weights[span - order + 1 : span + 1]` with Python slice
-        // semantics (negative start wraps once; over-long end truncates;
-        // a short slice returns `nbasis` unchanged).
-        let size = nbasis.len();
-        let len = self.weights.len() as i64;
-        let mut start = span - self.order + 1;
-        let mut end = span + 1;
-        if start < 0 {
-            start += len;
+        let start = span - self.order + 1;
+        let end = span + 1;
+        if start < 0 || end > self.weights.len() as i64 || start > end {
+            return Err(GeoError::Value);
         }
-        if end > len {
-            end = len;
+        let weights = &self.weights[start as usize..end as usize];
+        if weights.len() != nbasis.len() {
+            return Err(GeoError::Value);
         }
-        let weights: Vec<f64> = if start < 0 || start >= end {
-            vec![]
-        } else {
-            self.weights[start as usize..end as usize].to_vec()
-        };
-        let products: Vec<f64> =
-            nbasis.iter().zip(weights.iter()).map(|(a, b)| a * b).collect();
-        // Oracle: short slice returns `nbasis` UNCHANGED (not the short
-        // products).
-        if products.len() != size {
-            return nbasis.to_vec();
+        let products: Vec<f64> = nbasis
+            .iter()
+            .zip(weights.iter())
+            .map(|(nb, w)| nb * w)
+            .collect();
+        let mut s = 0.0;
+        for product in &products {
+            s += *product;
         }
-        // Oracle: C `sum()` on the products list. Empirically the
-        // oracle matches Neumaier-compensated summation bit-for-bit
-        // while left-to-right `+` differs by 1 ulp (verified on 627
-        // weights and two independent inputs: fsum==oracle, l2r!=oracle).
-        let s: f64 = fsum(&products);
-        if s != 0.0 {
-            products.iter().map(|p| p / s).collect()
-        } else {
-            products
+        if s == 0.0 {
+            return Err(GeoError::Value);
         }
+        Ok(products.iter().map(|p| p / s).collect())
     }
 
     pub fn basis_funcs_derivatives(
@@ -279,25 +614,24 @@ impl Basis {
         u: f64,
         n: i64,
     ) -> Result<Vec<Vec<f64>>, GeoError> {
-        // Oracle: `n = min(n, p)` up front; the triangle below always
-        // executes (and can raise) even when the final slice is empty.
-        // NOTE: `derivatives[:n + 1]` slices with the ORIGINAL `n`.
-        let order = self.order.max(0) as usize;
-        let p = self.degree().max(0) as i64;
+        let order = self.order as usize;
+        let p = self.order - 1;
         if span < p || span >= self.count {
             return Err(GeoError::Value);
         }
-        let nn = n.min(p);
+        if n < 0 {
+            return Err(GeoError::Value);
+        }
+        let nn = n.min(p) as usize;
         let mut ndu = vec![vec![1.0; order]; order];
         let (mut left, mut right) = (vec![1.0; order], vec![1.0; order]);
         for j in 1..order {
-            // Oracle: `max(0, ...)` clamps (no negative wraparound here).
-            left[j] = u - self.knot((span + 1 - j as i64).max(0))?;
+            let i1 = (span + 1 - j as i64).max(0);
+            left[j] = u - self.knot(i1)?;
             right[j] = self.knot(span + j as i64)? - u;
             let mut saved = 0.0;
             for r in 0..j {
                 ndu[j][r] = right[r + 1] + left[j - r];
-                // Oracle: float division raises on a zero denominator.
                 if ndu[j][r] == 0.0 {
                     return Err(GeoError::ZeroDivision);
                 }
@@ -307,21 +641,20 @@ impl Basis {
             }
             ndu[j][j] = saved;
         }
-        let p = p as usize;
+        let pu = p as usize;
         let mut der = vec![vec![0.0; order]; order];
         for j in 0..order {
-            der[0][j] = ndu[j][p.min(order.saturating_sub(1))];
+            der[0][j] = ndu[j][pu];
         }
         let mut a = vec![vec![1.0; order]; 2];
         for r in 0..order {
             let (mut s1, mut s2) = (0usize, 1usize);
             a[0][0] = 1.0;
-            // Signed range: empty when `nn < 1`, exactly like the oracle.
             for k in 1..=nn {
-                let rk = r as i64 - k;
-                let pk = p as i64 - k;
+                let rk = r as i64 - k as i64;
+                let pk = p - k as i64;
                 let mut d = 0.0;
-                if r as i64 >= k {
+                if r as i64 >= k as i64 {
                     let denom = ndu[(pk + 1) as usize][rk as usize];
                     if denom == 0.0 {
                         return Err(GeoError::ZeroDivision);
@@ -331,9 +664,9 @@ impl Basis {
                 }
                 let j1 = if rk >= -1 { 1 } else { -rk };
                 let j2 = if (r as i64 - 1) <= pk {
-                    k - 1
+                    k as i64 - 1
                 } else {
-                    p as i64 - r as i64
+                    p - r as i64
                 };
                 for j in j1..=j2 {
                     let denom = ndu[(pk + 1) as usize][(rk + j) as usize];
@@ -349,24 +682,22 @@ impl Basis {
                     if denom == 0.0 {
                         return Err(GeoError::ZeroDivision);
                     }
-                    a[s2][k as usize] = -a[s1][k as usize - 1] / denom;
-                    d += a[s2][k as usize] * ndu[r][pk as usize];
+                    a[s2][k] = -a[s1][k - 1] / denom;
+                    d += a[s2][k] * ndu[r][pk as usize];
                 }
-                der[k as usize][r] = d;
+                der[k][r] = d;
                 std::mem::swap(&mut s1, &mut s2);
             }
         }
-        let mut r = p as f64;
-        for k in 1..=nn.max(0) {
-            for row in der[k as usize].iter_mut() {
-                *row *= r;
+        let mut factor = p as f64;
+        for k in 1..=nn {
+            for j in 0..order {
+                der[k][j] *= factor;
             }
-            r *= p as f64 - k as f64;
+            factor *= p as f64 - k as f64;
         }
-        // Oracle: `derivatives[:n + 1]` with the ORIGINAL `n` (not the
-        // clamped `nn`); negative clamps to empty via Python slicing.
-        let take = if n + 1 < 0 { 0 } else { (n + 1) as usize };
-        Ok(der.into_iter().take(take).collect())
+        der.truncate(nn + 1);
+        Ok(der)
     }
 
     pub fn basis_vector(&self, t: f64) -> Result<Vec<f64>, GeoError> {
@@ -381,9 +712,7 @@ impl Basis {
     }
 }
 
-/// Recursive `bspline_basis` with memoization. Knot indexing mirrors Python
-/// (negative wraps, out-of-range raises); negative degree cannot terminate
-/// in the oracle either and surfaces as `RecursionError` here.
+/// Recursive `bspline_basis` with memoization.
 pub fn bspline_basis(
     u: f64,
     index: i64,
@@ -396,11 +725,13 @@ pub fn bspline_basis(
     if degree < 0 {
         return Err(GeoError::Value);
     }
-    if knots.len() < (index + degree + 2) as usize {
+    if (knots.len() as i64) < index + degree + 2 {
         return Err(GeoError::Value);
     }
-    fn at(knots: &[f64], i: i64) -> Result<f64, GeoError> {
-        knots.get(py_idx(knots.len(), i)?).copied().ok_or(GeoError::Value)
+    for pair in knots.windows(2) {
+        if pair[1] < pair[0] {
+            return Err(GeoError::Value);
+        }
     }
     fn n(
         u: f64,
@@ -408,56 +739,56 @@ pub fn bspline_basis(
         p: i64,
         knots: &[f64],
         cache: &mut HashMap<(i64, i64), f64>,
-        depth: i64,
-    ) -> Result<f64, GeoError> {
-        if depth > 1000 {
-            return Err(GeoError::Recursion);
-        }
+    ) -> f64 {
         if let Some(v) = cache.get(&(i, p)) {
-            return Ok(*v);
+            return *v;
         }
-        if p < 0 {
-            return Err(GeoError::Recursion);
-        }
-        let v = if p == 0 {
-            if at(knots, i)? <= u && u < at(knots, i + 1)? {
+        let retval = if p == 0 {
+            if knots[i as usize] <= u && u < knots[(i + 1) as usize] {
                 1.0
             } else {
                 0.0
             }
         } else {
-            let d1 = at(knots, i + p)? - at(knots, i)?;
-            let f1 = if d1 != 0.0 {
-                (u - at(knots, i)?) / d1 * n(u, i, p - 1, knots, cache, depth + 1)?
+            let dominator = knots[(i + p) as usize] - knots[i as usize];
+            let f1 = if dominator != 0.0 {
+                (u - knots[i as usize]) / dominator * n(u, i, p - 1, knots, cache)
             } else {
                 0.0
             };
-            let d2 = at(knots, i + p + 1)? - at(knots, i + 1)?;
-            let f2 = if d2 != 0.0 {
-                (at(knots, i + p + 1)? - u) / d2 * n(u, i + 1, p - 1, knots, cache, depth + 1)?
+            let dominator = knots[(i + p + 1) as usize] - knots[(i + 1) as usize];
+            let f2 = if dominator != 0.0 {
+                (knots[(i + p + 1) as usize] - u) / dominator
+                    * n(u, i + 1, p - 1, knots, cache)
             } else {
                 0.0
             };
             f1 + f2
         };
-        cache.insert((i, p), v);
-        Ok(v)
+        cache.insert((i, p), retval);
+        retval
     }
-    n(u, index, degree, knots, &mut HashMap::new(), 0)
+    Ok(n(u, index, degree, knots, &mut HashMap::new()))
 }
 
-/// Mirrors `bspline_basis_vector` (the `assert` becomes `AssertionError`).
+/// Mirrors `bspline_basis_vector`.
 pub fn bspline_basis_vector(
     u: f64,
     count: i64,
     degree: i64,
     knots: &[f64],
 ) -> Result<Vec<f64>, GeoError> {
-    if knots.len() as i64 != count + degree + 1 {
-        return Err(GeoError::Assertion);
+    if count < 1 {
+        return Err(GeoError::Value);
     }
-    let mut basis: Vec<f64> = Vec::with_capacity(count.max(0) as usize);
-    for i in 0..count.max(0) {
+    if degree < 0 {
+        return Err(GeoError::Value);
+    }
+    if knots.len() as i64 != count + degree + 1 {
+        return Err(GeoError::Value);
+    }
+    let mut basis: Vec<f64> = Vec::with_capacity(count as usize);
+    for i in 0..count {
         basis.push(bspline_basis(u, i, degree, knots)?);
     }
     if crate::ocs::py_isclose(u, knots.last().copied().ok_or(GeoError::Index)?, 0.0) {
@@ -490,86 +821,86 @@ impl Evaluator {
     }
 
     pub fn point(&self, u: f64) -> Result<Vec3, GeoError> {
-        let u = if crate::ocs::py_isclose(u, self.basis.max_t()?, 0.0) {
-            self.basis.max_t()?
-        } else {
-            u
-        };
-        let p = self.basis.degree().max(0);
+        let max_t = self.basis.max_t()?;
+        let u = if crate::ocs::py_isclose(u, max_t, 1e-12) { max_t } else { u };
+        let p = self.basis.degree();
         let span = self.basis.find_span(u)?;
         let n = self.basis.basis_funcs(span, u)?;
-        if (p + 1) as usize > n.len() {
-            self.at(span - p + n.len() as i64)?;
-        }
         let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
-        for (i, b) in n.iter().enumerate().take((p + 1) as usize) {
-            let cp = self.at(span - p + i as i64)?;
-            x += cp.x * b;
-            y += cp.y * b;
-            z += cp.z * b;
+        for i in 0..=p {
+            let factor = n.get(i as usize).copied().ok_or(GeoError::Index)?;
+            let cpoint = self.at(span - p + i)?;
+            x += cpoint.x * factor;
+            y += cpoint.y * factor;
+            z += cpoint.z * factor;
         }
         Ok(Vec3::from_xyz(x, y, z))
     }
 
     pub fn derivative(&self, u: f64, n: i64) -> Result<Vec<Vec3>, GeoError> {
-        let u = if crate::ocs::py_isclose(u, self.basis.max_t()?, 0.0) {
-            self.basis.max_t()?
-        } else {
-            u
-        };
-        let p = self.basis.degree().max(0);
+        if n < 0 {
+            return Err(GeoError::Value);
+        }
+        let p = self.basis.degree();
+        let n = n.min(p);
+        self.derivative_clamped(u, n)
+    }
+
+    fn derivative_clamped(&self, u: f64, n: i64) -> Result<Vec<Vec3>, GeoError> {
+        let max_t = self.basis.max_t()?;
+        let u = if crate::ocs::py_isclose(u, max_t, 1e-12) { max_t } else { u };
+        let p = self.basis.degree();
         let span = self.basis.find_span(u)?;
         let ders = self.basis.basis_funcs_derivatives(span, u, n)?;
-        // Oracle loops `for k in range(n + 1)` over the *original* `n`
-        // (not the `min(n, p)` used inside), so `n > degree` raises
-        // IndexError here instead of truncating.
-        if n < 0 {
-            return Ok(vec![]);
-        }
-        let row = |k: usize| ders.get(k).ok_or(GeoError::Index);
-        if !self.basis.weights.is_empty() {
-            let mut ck = vec![];
+        if self.basis.is_rational() {
+            let weights = &self.basis.weights;
+            let mut ckw = vec![];
             let mut wders = vec![];
-            for k in 0..=(n as usize) {
-                let rk = row(k)?;
-                // Oracle (Cython): `v3_sum = v3_add(v3_sum, v3_mul(cpoint,
-                // bas_func_weight))` — the add and the mul each round once,
-                // like here; `wder += bas_func_weight` likewise.
-                let (mut acc, mut wder) = (Vec3::new(), 0.0);
-                for j in 0..=(p as usize) {
-                    let index = span - p + j as i64;
-                    let bw = rk.get(j).copied().ok_or(GeoError::Index)?
-                        * self.basis.weights[py_idx(self.basis.weights.len(), index)?];
-                    acc = acc.add(self.at(index)?.mul(bw));
+            for k in 0..=n as usize {
+                let row = ders.get(k).ok_or(GeoError::Index)?;
+                let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
+                let mut wder = 0.0;
+                for j in 0..=p {
+                    let index = span - p + j;
+                    let w = weights[py_idx(weights.len(), index)?];
+                    let bw = row.get(j as usize).copied().ok_or(GeoError::Index)? * w;
+                    let cpoint = self.at(index)?;
+                    x += cpoint.x * bw;
+                    y += cpoint.y * bw;
+                    z += cpoint.z * bw;
                     wder += bw;
                 }
-                ck.push(acc);
+                ckw.push(Vec3::from_xyz(x, y, z));
                 wders.push(wder);
             }
+            if wders[0] == 0.0 {
+                return Err(GeoError::Value);
+            }
             let mut out: Vec<Vec3> = vec![];
-            for (k, v) in ck.into_iter().enumerate() {
-                let mut v = v;
-                for i in 1..=k {
-                    v = v.sub(out[k - i].mul(binom_float(k, i) * wders[i]));
+            for k in 0..=n as usize {
+                let mut v = ckw[k];
+                for j in 1..=k {
+                    let coefficient = binom_float(k, j) * wders[j];
+                    v = v.sub(out[k - j].mul(coefficient));
                 }
-                // Oracle (Cython): `v3_sum / wders[0]` is reciprocal
-                // multiply (`v3_mul(self, 1.0 / factor)`), NOT true
-                // division — 1-ulp difference on rational curves.
-                out.push(v.div(wders[0]));
+                if wders[0] == 0.0 {
+                    return Err(GeoError::ZeroDivision);
+                }
+                v = Vec3::from_xyz(v.x / wders[0], v.y / wders[0], v.z / wders[0]);
+                out.push(v);
             }
             return Ok(out);
         }
         let mut out = vec![];
-        for k in 0..=(n as usize) {
-            let rk = row(k)?;
-            // Oracle (Cython): per-axis `v3_sum.x += cpoint.x * bas_func`.
+        for k in 0..=n as usize {
+            let row = ders.get(k).ok_or(GeoError::Index)?;
             let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
-            for j in 0..=(p as usize) {
-                let cp = self.at(span - p + j as i64)?;
-                let f = rk.get(j).copied().ok_or(GeoError::Index)?;
-                x += cp.x * f;
-                y += cp.y * f;
-                z += cp.z * f;
+            for j in 0..=p {
+                let cpoint = self.at(span - p + j)?;
+                let factor = row.get(j as usize).copied().ok_or(GeoError::Index)?;
+                x += cpoint.x * factor;
+                y += cpoint.y * factor;
+                z += cpoint.z * factor;
             }
             out.push(Vec3::from_xyz(x, y, z));
         }
@@ -579,13 +910,21 @@ impl Evaluator {
 
 /// Mirrors `normalize_knots`.
 pub fn normalize_knots(knots: &[f64]) -> Result<Vec<f64>, GeoError> {
-    let min = knots.first().copied().ok_or(GeoError::Index)?;
-    let max = knots.last().copied().ok_or(GeoError::Index)? - min;
-    // Oracle: float division, zero divisor raises ZeroDivisionError.
-    if max == 0.0 {
-        return Err(GeoError::ZeroDivision);
+    if knots.len() < 2 {
+        return Err(GeoError::Value);
     }
-    Ok(knots.iter().map(|v| (v - min) / max).collect())
+    for pair in knots.windows(2) {
+        if pair[1] < pair[0] {
+            return Err(GeoError::Value);
+        }
+    }
+    let min_val = knots[0];
+    let max_val = knots[knots.len() - 1];
+    let span = max_val - min_val;
+    if span <= 0.0 {
+        return Err(GeoError::Value);
+    }
+    Ok(knots.iter().map(|v| (v - min_val) / span).collect())
 }
 
 /// Mirrors `round_knots`. The same-object identity for invalid `t` is a
@@ -640,13 +979,11 @@ impl BSpline {
         weights: Option<Vec<f64>>,
     ) -> Result<BSpline, GeoError> {
         let count = cps.len() as i64;
+        if !(2..=12).contains(&order) {
+            return Err(GeoError::Value);
+        }
         if order > count {
             return Err(GeoError::DxfValue);
-        }
-        // Oracle: `Basis` (Cython) requires `2 <= order < 12` and
-        // `count >= 2` — surfaced here since `BSpline` owns construction.
-        if order < 2 || order >= 12 || count < 2 {
-            return Err(GeoError::Value);
         }
         let knots = match knots {
             None => open_uniform_knot_vector(count, order, true)?,
@@ -654,31 +991,7 @@ impl BSpline {
                 if knots.len() as i64 != count + order {
                     return Err(GeoError::Value);
                 }
-                for i in 1..knots.len() {
-                    if knots[i] < knots[i - 1] {
-                        return Err(GeoError::Value);
-                    }
-                }
-                if knots[count as usize] <= knots[(order - 1) as usize] {
-                    return Err(GeoError::Value);
-                }
-                let mut run_value = knots[0];
-                let mut run_count = 1usize;
-                for i in 1..knots.len() {
-                    if knots[i] == run_value {
-                        run_count += 1;
-                    } else {
-                        if run_count > order as usize {
-                            return Err(GeoError::Value);
-                        }
-                        run_value = knots[i];
-                        run_count = 1;
-                    }
-                }
-                if run_count > order as usize {
-                    return Err(GeoError::Value);
-                }
-                if knots.first().copied().ok_or(GeoError::Index)? != 0.0 {
+                if knots[0] != 0.0 {
                     normalize_knots(&knots)?
                 } else {
                     knots
@@ -773,7 +1086,9 @@ impl BSpline {
     }
 
     pub fn params(&self, segments: i64) -> Result<Vec<f64>, GeoError> {
-        // Oracle: `np.linspace` endpoint-pinned.
+        if segments < 0 || segments > 1_000_000 {
+            return Err(GeoError::Value);
+        }
         let knots = self.basis.knots();
         let lower = knots[py_idx(knots.len(), self.basis.order() - 1)?];
         let upper = knots[py_idx(knots.len(), self.count())?];
@@ -795,7 +1110,21 @@ impl BSpline {
         self.params(segments)?.into_iter().map(|t| e.point(t)).collect()
     }
 
-    fn subdiv(
+    fn point_line_distance(point: Vec3, start: Vec3, end: Vec3) -> f64 {
+        let (local, mapping) = localize_points(&[start, end, point]);
+        let (s_point, e_point, p_point) = (local[0], local[1], local[2]);
+        let line = e_point.sub(s_point);
+        let offset = p_point.sub(s_point);
+        let length = line.magnitude();
+        let local_distance = if length == 0.0 {
+            offset.magnitude()
+        } else {
+            offset.cross(line).magnitude() / length
+        };
+        local_distance * mapping.scale
+    }
+
+    fn flatten_segment(
         e: &Evaluator,
         out: &mut Vec<Vec3>,
         distance: f64,
@@ -804,44 +1133,58 @@ impl BSpline {
         st: f64,
         et: f64,
     ) -> Result<(), GeoError> {
-        let mt = (st + et) * 0.5;
-        let m = e.point(mt)?;
-        // Oracle: ZeroDivisionError (s == e) means distance 0.
-        let d = crate::construct3d::distance_point_line_3d(m, s, en).unwrap_or(0.0);
-        if d < distance {
-            out.push(en);
-        } else {
-            Self::subdiv(e, out, distance, s, m, st, mt)?;
-            Self::subdiv(e, out, distance, m, en, mt, et)?;
+        let mut stack = vec![(s, en, st, et, 0usize)];
+        while let Some((s_point, e_point, t0, t1, depth)) = stack.pop() {
+            if depth >= 1000 {
+                return Err(GeoError::Recursion);
+            }
+            let mid_t = (t0 + t1) * 0.5;
+            let m = e.point(mid_t)?;
+            let dist = Self::point_line_distance(m, s_point, e_point);
+            if dist < distance {
+                out.push(e_point);
+            } else {
+                let next_depth = depth + 1;
+                stack.push((m, e_point, mid_t, t1, next_depth));
+                stack.push((s_point, m, t0, mid_t, next_depth));
+            }
         }
         Ok(())
     }
 
     pub fn flattening(&self, distance: f64, segments: i64) -> Result<Vec<Vec3>, GeoError> {
-        // Oracle: `np.unique` (sorted exact-dedup). Zero/negative segment
-        // counts cannot terminate in the oracle (infinite
-        // subdivision/loop) and are not testable via the bridge.
-        if segments <= 0 {
+        if distance <= 0.0 {
             return Err(GeoError::Value);
         }
-        let mut knots = self.basis.knots();
-        knots.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        knots.dedup();
+        if segments < 1 || segments > 1_000_000 {
+            return Err(GeoError::Value);
+        }
         let e = self.evaluator();
-        let mut t = *knots.first().ok_or(GeoError::Index)?;
-        let mut start = e.point(t)?;
-        let mut out = vec![start];
-        for &t1 in knots.iter().skip(1) {
-            let delta = (t1 - t) / segments as f64;
-            while t < t1 {
-                let mut next = t + delta;
-                if np_isclose(next, t1) {
-                    next = t1;
-                }
-                let end = e.point(next)?;
-                Self::subdiv(&e, &mut out, distance, start, end, t, next)?;
-                t = next;
-                start = end;
+        let knots = self.basis.knots();
+        let start_t = knots[py_idx(knots.len(), self.basis.order() - 1)?];
+        let end_t = knots[py_idx(knots.len(), self.count())?];
+        let mut active: Vec<f64> = knots
+            .into_iter()
+            .filter(|k| start_t <= *k && *k <= end_t)
+            .collect();
+        active.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        active.dedup();
+        let mut t = *active.first().ok_or(GeoError::Index)?;
+        let mut start_point = e.point(t)?;
+        let mut out = vec![start_point];
+        for end_t in active.into_iter().skip(1) {
+            let interval_start = t;
+            let interval_span = end_t - interval_start;
+            for step in 1..=segments {
+                let next_t = if step == segments {
+                    end_t
+                } else {
+                    interval_start + interval_span * step as f64 / segments as f64
+                };
+                let end_point = e.point(next_t)?;
+                Self::flatten_segment(&e, &mut out, distance, start_point, end_point, t, next_t)?;
+                t = next_t;
+                start_point = end_point;
             }
         }
         Ok(out)
@@ -855,117 +1198,127 @@ impl BSpline {
         self.evaluator().derivative(t, n)
     }
 
+    fn spline_domain(&self) -> Result<(f64, f64), GeoError> {
+        let knots = self.basis.knots();
+        Ok((
+            knots[py_idx(knots.len(), self.basis.order() - 1)?],
+            knots[py_idx(knots.len(), self.count())?],
+        ))
+    }
+
     pub fn insert_knot(&self, t: f64) -> Result<BSpline, GeoError> {
         if self.basis.is_rational() {
             return self.insert_knot_rational(t);
         }
-        let knots = self.basis.knots();
-        let mut cps = self.cps.clone();
-        let p = self.basis.degree();
-        let kval = |i: i64| -> Result<f64, GeoError> { Ok(knots[py_idx(knots.len(), i)?]) };
-        let new_point = |index: i64| -> Result<Vec3, GeoError> {
-            let denom = kval(index + p)? - kval(index)?;
-            // Oracle: float division raises on a zero denominator.
-            if denom == 0.0 {
-                return Err(GeoError::ZeroDivision);
-            }
-            let a = (t - kval(index)?) / denom;
-            Ok(cps[py_idx(cps.len(), index - 1)?]
-                .mul(1.0 - a)
-                .add(cps[py_idx(cps.len(), index)?].mul(a)))
-        };
-        if t <= 0.0 || t >= self.basis.max_t()? {
+        let (start_t, end_t) = self.spline_domain()?;
+        if t <= start_t || t >= end_t {
             return Err(GeoError::DxfValue);
         }
         let k = self.basis.find_span(t)?;
+        let p = self.basis.degree();
         if k < p {
             return Err(GeoError::DxfValue);
         }
+        let knots = self.basis.knots();
+        let mut cpoints = self.cps.clone();
+        let (local_points, mapping) = localize_points(&cpoints);
+        let knot = |i: i64| -> Result<f64, GeoError> {
+            Ok(knots[py_idx(knots.len(), i)?])
+        };
+        let new_point = |index: i64| -> Result<Vec3, GeoError> {
+            let denominator = knot(index + p)? - knot(index)?;
+            if denominator == 0.0 {
+                return Err(GeoError::Value);
+            }
+            let alpha = (t - knot(index)?) / denominator;
+            let previous = local_points[py_idx(local_points.len(), index - 1)?];
+            let current = local_points[py_idx(local_points.len(), index)?];
+            Ok(mapping.to_world(previous.add(current.sub(previous).mul(alpha))))
+        };
         let fresh: Result<Vec<Vec3>, GeoError> =
-            ((k - p + 1)..(k + 1)).map(new_point).collect();
-        // Oracle assigns the full computed list even when the slice bounds
-        // are degenerate (e.g. `k - p + 1 == k` on order-1 curves).
-        let lo = (k - p + 1).max(0).min(cps.len() as i64) as usize;
-        let hi = k.max(0).min(cps.len() as i64) as usize;
+            ((k - p + 1)..=(k)).map(new_point).collect();
+        let fresh = fresh?;
+        let lo = (k - p + 1).max(0).min(cpoints.len() as i64) as usize;
+        let hi = k.max(0).min(cpoints.len() as i64) as usize;
         if lo <= hi {
-            cps.splice(lo..hi, fresh?);
-        } else {
-            fresh?;
+            cpoints.splice(lo..hi, fresh);
         }
         let mut knots = knots;
-        knots.insert(((k + 1).max(0) as usize).min(knots.len()), t);
-        BSpline::new(cps, self.basis.order(), Some(knots), None)
+        let insert_at = ((k + 1).max(0) as usize).min(knots.len());
+        knots.insert(insert_at, t);
+        BSpline::new(cpoints, self.basis.order(), Some(knots), None)
     }
 
     fn insert_knot_rational(&self, t: f64) -> Result<BSpline, GeoError> {
         if !self.basis.is_rational() {
             return Err(GeoError::Type);
         }
-        let knots = self.basis.knots();
-        let weights = self.basis.weights();
-        let mut hg: Vec<[f64; 4]> = self
-            .cps
-            .iter()
-            .zip(weights.iter())
-            .map(|(v, w)| [v.x * w, v.y * w, v.z * w, *w])
-            .collect();
-        let p = self.basis.degree();
-        let kval = |i: i64| -> Result<f64, GeoError> { Ok(knots[py_idx(knots.len(), i)?]) };
-        if t <= 0.0 || t >= self.basis.max_t()? {
+        let (start_t, end_t) = self.spline_domain()?;
+        if t <= start_t || t >= end_t {
             return Err(GeoError::DxfValue);
         }
         let k = self.basis.find_span(t)?;
+        let p = self.basis.degree();
         if k < p {
             return Err(GeoError::DxfValue);
         }
-        // Oracle: `new_point(i)` reads the LIVE `hg_points` ndarray
-        // (updated in place as `i` advances), and the slice assignment
-        // `new_points[k-p+1 : k] = [... range(k-p+1, k+1)]` inserts the
-        // LONGER list (net +1 point). So: update in place, then splice
-        // the freshly computed points [k-p+1 .. k] over [k-p+1 .. k-1].
-        // Oracle: `new_point(i)` reads the ORIGINAL `hg_points` ndarray
-        // (never modified in the loop); only the `new_points` *list copy*
-        // receives the slice assignment afterwards. So: compute fresh from
-        // the originals, then splice over [k-p+1 .. k-1] (net +1 point).
-        let orig = hg.clone();
-        let fresh: Vec<[f64; 4]> = ((k - p + 1)..(k + 1))
-            .map(|i| {
-                let denom = kval(i + p)? - kval(i)?;
-                if denom == 0.0 {
-                    return Err(GeoError::ZeroDivision);
-                }
-                let a = (t - kval(i)?) / denom;
-                let (lo, hi) = (
-                    orig[py_idx(orig.len(), i - 1)?],
-                    orig[py_idx(orig.len(), i)?],
-                );
-                Ok([
-                    lo[0] * (1.0 - a) + hi[0] * a,
-                    lo[1] * (1.0 - a) + hi[1] * a,
-                    lo[2] * (1.0 - a) + hi[2] * a,
-                    lo[3] * (1.0 - a) + hi[3] * a,
-                ])
+        let knots = self.basis.knots();
+        let mut points = self.cps.clone();
+        let mut weights = self.basis.weights();
+        let (local_points, mapping) = localize_points(&points);
+        let hg_points: Vec<[f64; 4]> = local_points
+            .iter()
+            .zip(weights.iter())
+            .map(|(point, weight)| {
+                [point.x * *weight, point.y * *weight, point.z * *weight, *weight]
             })
-            .collect::<Result<Vec<[f64; 4]>, GeoError>>()?;
-        // Apply the slice assignment to a copy of the point list, then
-        // split THAT list homogeneously (the oracle splits new_points,
-        // not `hg` — same contents here except at the splice seam).
-        let (lo, hi) = (
-            (k - p + 1).max(0).min(hg.len() as i64) as usize,
-            k.max(0).min(hg.len() as i64) as usize,
-        );
-        let mut pts = hg.clone();
-        pts.splice(lo..hi, fresh);
-        // Oracle splice + homogeneous split (Cython `Vec3 / w` semantics).
-        let mut new_cps: Vec<Vec3> = Vec::with_capacity(pts.len());
-        let mut new_w: Vec<f64> = Vec::with_capacity(pts.len());
-        for h in &pts {
-            new_cps.push(Vec3::from_xyz(h[0], h[1], h[2]).div(h[3]));
-            new_w.push(h[3]);
+            .collect();
+        let knot = |i: i64| -> Result<f64, GeoError> {
+            Ok(knots[py_idx(knots.len(), i)?])
+        };
+        let new_hg_point = |index: i64| -> Result<[f64; 4], GeoError> {
+            let denominator = knot(index + p)? - knot(index)?;
+            if denominator == 0.0 {
+                return Err(GeoError::Value);
+            }
+            let alpha = (t - knot(index)?) / denominator;
+            let previous = hg_points[py_idx(hg_points.len(), index - 1)?];
+            let current = hg_points[py_idx(hg_points.len(), index)?];
+            Ok([
+                previous[0] + (current[0] - previous[0]) * alpha,
+                previous[1] + (current[1] - previous[1]) * alpha,
+                previous[2] + (current[2] - previous[2]) * alpha,
+                previous[3] + (current[3] - previous[3]) * alpha,
+            ])
+        };
+        let new_hg_points: Vec<[f64; 4]> = ((k - p + 1)..=(k))
+            .map(new_hg_point)
+            .collect::<Result<_, _>>()?;
+        let mut new_points = vec![];
+        let mut new_weights = vec![];
+        for hg_point in new_hg_points {
+            let weight = hg_point[3];
+            if weight == 0.0 {
+                return Err(GeoError::Value);
+            }
+            let local_point = Vec3::from_xyz(
+                hg_point[0] / weight,
+                hg_point[1] / weight,
+                hg_point[2] / weight,
+            );
+            new_points.push(mapping.to_world(local_point));
+            new_weights.push(weight);
+        }
+        let lo = (k - p + 1).max(0).min(points.len() as i64) as usize;
+        let hi = k.max(0).min(points.len() as i64) as usize;
+        if lo <= hi {
+            points.splice(lo..hi, new_points);
+            weights.splice(lo..hi, new_weights);
         }
         let mut knots = knots;
-        knots.insert(((k + 1).max(0) as usize).min(knots.len()), t);
-        BSpline::new(new_cps, self.basis.order(), Some(knots), Some(new_w))
+        let insert_at = ((k + 1).max(0) as usize).min(knots.len());
+        knots.insert(insert_at, t);
+        BSpline::new(points, self.basis.order(), Some(knots), Some(weights))
     }
 
     pub fn knot_refinement(&self, u: &[f64]) -> Result<BSpline, GeoError> {
@@ -994,20 +1347,27 @@ pub fn closed_uniform_bspline(
     order: i64,
     mut weights: Option<Vec<f64>>,
 ) -> Result<BSpline, GeoError> {
-    // Oracle: `extend(cps[:order - 1])` (negative wraps like Python).
-    let n = (order - 1).max(0) as usize;
-    let extra: Vec<Vec3> = (0..n).map(|i| cps[i % cps.len().max(1)]).collect();
-    cps.extend(extra);
+    if !(2..=12).contains(&order) {
+        return Err(GeoError::Value);
+    }
+    if (cps.len() as i64) < order {
+        return Err(GeoError::Value);
+    }
+    if let Some(w) = weights.as_ref() {
+        if w.len() != cps.len() {
+            return Err(GeoError::Value);
+        }
+    }
+    let extra_cps: Vec<Vec3> = cps[..(order - 1) as usize].to_vec();
+    cps.extend(extra_cps);
     if let Some(w) = weights.as_mut() {
-        let extra_w: Vec<f64> = (0..n).map(|i| w[i % w.len().max(1)]).collect();
+        let extra_w: Vec<f64> = w[..(order - 1) as usize].to_vec();
         w.extend(extra_w);
     }
     open_uniform_bspline(cps, order, weights)
 }
 
-/// Mirrors `nurbs_arc_parameters` (radians in, control points/weights/knots
-/// out). `required_knot_values` cannot fail here (count/order consistent
-/// by construction).
+/// Mirrors `nurbs_arc_parameters`.
 pub fn nurbs_arc_parameters(
     start_angle: f64,
     end_angle: f64,
@@ -1017,37 +1377,39 @@ pub fn nurbs_arc_parameters(
     if segments < 1 {
         return Err(GeoError::Value);
     }
-    let delta = end_angle - start_angle;
-    let arc_count = ((delta / PI_2).ceil() as i64).max(segments);
-    let seg = delta / arc_count as f64;
-    let seg2 = seg / 2.0;
-    let arc_weight = seg2.cos();
-    let mut cps = vec![Vec3::from_xyz(start_angle.cos(), start_angle.sin(), 0.0)];
+    let delta_angle = end_angle - start_angle;
+    let arc_count = ((delta_angle.abs() / PI_2).ceil() as i64).max(segments);
+    if arc_count > 1_000_000 {
+        return Err(GeoError::Value);
+    }
+    let segment_angle = delta_angle / arc_count as f64;
+    let segment_angle_2 = segment_angle / 2.0;
+    let arc_weight = segment_angle_2.cos();
+    if arc_weight <= 0.0 {
+        return Err(GeoError::Value);
+    }
+    let mut control_points = vec![Vec3::from_xyz(start_angle.cos(), start_angle.sin(), 0.0)];
     let mut weights = vec![1.0];
     let mut angle = start_angle;
-    // Oracle: `d = 1.0 / cos(seg / 2)` evaluated once.
-    let d = 1.0 / (seg / 2.0).cos();
-    for _ in 0..arc_count.max(0) {
-        angle += seg2;
-        cps.push(Vec3::from_xyz(angle.cos() * d, angle.sin() * d, 0.0));
+    let d = 1.0 / (segment_angle / 2.0).cos();
+    for _ in 0..arc_count {
+        angle += segment_angle_2;
+        control_points.push(Vec3::from_xyz(angle.cos() * d, angle.sin() * d, 0.0));
         weights.push(arc_weight);
-        angle += seg2;
-        cps.push(Vec3::from_xyz(angle.cos(), angle.sin(), 0.0));
+        angle += segment_angle_2;
+        control_points.push(Vec3::from_xyz(angle.cos(), angle.sin(), 0.0));
         weights.push(1.0);
     }
     let mut knots = vec![0.0, 0.0, 0.0];
-    // Oracle: `max(len + 1, 4)` — NOT `max(len, 4)` (off-by-one in the
-    // step divisor); float ops mirrored exactly.
-    let step = 1.0 / ((cps.len().max(3) as f64 + 1.0 - 4.0) / 2.0 + 1.0);
-    let mut g = step;
-    while g < 1.0 {
-        knots.extend([g, g]);
-        g += step;
+    for index in 1..arc_count {
+        let knot = index as f64 / arc_count as f64;
+        knots.extend([knot, knot]);
     }
-    let need =
-        required_knot_values(cps.len() as i64, 3)? as usize - knots.len();
-    knots.extend(std::iter::repeat(1.0).take(need));
-    Ok((cps, weights, knots))
+    knots.extend([1.0, 1.0, 1.0]);
+    if knots.len() as i64 != required_knot_values(control_points.len() as i64, 3)? {
+        return Err(GeoError::Value);
+    }
+    Ok((control_points, weights, knots))
 }
 
 /// Mirrors `rational_bspline_from_arc`.
@@ -1058,6 +1420,9 @@ pub fn rational_bspline_from_arc(
     end_deg: f64,
     segments: i64,
 ) -> Result<BSpline, GeoError> {
+    if radius <= 0.0 {
+        return Err(GeoError::Value);
+    }
     // Oracle: `start % 360` is Python modulo (sign of divisor).
     let start = crate::ocs::py_mod(start_deg, 360.0).to_radians();
     let span = crate::ocs::arc_angle_span_deg(start_deg, end_deg).to_radians();
@@ -1102,154 +1467,107 @@ pub fn knots_from_parametrization(
     constrained: bool,
 ) -> Result<Vec<f64>, GeoError> {
     let order = p + 1;
-    if order > n + 1 {
+    if order < 2 || order > 12 || order > n + 1 {
         return Err(GeoError::DxfValue);
     }
-    // Oracle: `t[0]` / `t[-1]` IndexError on empty; `!= 0.0` ValueError;
-    // `not isclose(t[-1], 1.0)` ValueError.
-    let first = t.first().copied().ok_or(GeoError::Index)?;
-    let last = t.last().copied().ok_or(GeoError::Index)?;
-    if first != 0.0 || !crate::ocs::py_isclose(last, 1.0, 0.0) {
+    let expected_length = if constrained { n - 1 } else { n + 1 };
+    if expected_length < 2 {
         return Err(GeoError::Value);
     }
+    let t = validate_t_vector(t, expected_length)?;
     match method {
-        "average" => Ok(if constrained {
-            averaged_knots_constrained(n, p, t)?
-        } else {
-            averaged_knots_unconstrained(n, p, t)?
-        }),
-        "natural" => Ok(if constrained {
-            natural_knots_constrained(n, p, t)?
-        } else {
-            natural_knots_unconstrained(n, p, t)?
-        }),
+        "average" => {
+            if constrained {
+                averaged_knots_constrained(n, p, &t)
+            } else {
+                averaged_knots_unconstrained(n, p, &t)
+            }
+        }
+        "natural" => {
+            if constrained {
+                natural_knots_constrained(n, p, &t)
+            } else {
+                natural_knots_unconstrained(n, p, &t)
+            }
+        }
         _ => Err(GeoError::Value),
     }
 }
 
-fn check_t(t: &[f64]) -> Result<(), GeoError> {
-    // Oracle: `assert t[0] == 0.0` (AssertionError) + isclose on the end.
-    if t.first().copied().ok_or(GeoError::Index)? != 0.0 {
-        return Err(GeoError::Assertion);
-    }
-    if !crate::ocs::py_isclose(t.last().copied().ok_or(GeoError::Index)?, 1.0, 0.0) {
-        return Err(GeoError::Assertion);
-    }
-    Ok(())
-}
-
 /// Mirrors `averaged_knots_unconstrained`.
 pub fn averaged_knots_unconstrained(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64>, GeoError> {
-    check_t(t)?;
-    let mut knots = vec![0.0; (p + 1).max(0) as usize];
+    let (_, p, t) = validate_knot_helper_args(n, p, t, 1, 1)?;
+    let mut knots = vec![0.0; (p + 1) as usize];
     for j in 1..(n - p + 1) {
-        // Oracle: `sum(t[j:j+p]) / p` — Python slicing CLAMPS (short
-        // slices just average fewer elements); bare `/` raises on p == 0.
-        let (mut lo, mut hi) = (j, j + p);
-        if lo < 0 {
-            lo += t.len() as i64;
-        }
-        if hi < 0 {
-            hi += t.len() as i64;
-        }
-        lo = lo.max(0).min(t.len() as i64);
-        hi = hi.max(0).min(t.len() as i64);
-        // Oracle: `sum()` is Neumaier-compensated on 3.12 (see py_sum).
-        let s = if lo <= hi {
-            crate::constructions::py_sum(&t[lo as usize..hi as usize])
-        } else {
-            0.0
-        };
-        if p == 0 {
-            return Err(GeoError::ZeroDivision);
-        }
-        let avg = s / p as f64;
-        if avg > 1.0 {
-            return Err(GeoError::Value);
-        }
-        knots.push(avg);
+        let lo = j as usize;
+        let hi = (j + p).min(t.len() as i64).max(0) as usize;
+        let slice = if lo <= hi && lo <= t.len() { &t[lo..hi] } else { &[][..] };
+        knots.push(py_fsum(slice) / p as f64);
     }
-    knots.extend(vec![1.0; (p + 1).max(0) as usize]);
+    if knots.last().copied().unwrap_or(0.0) > 1.0 {
+        return Err(GeoError::Value);
+    }
+    knots.extend(vec![1.0; (p + 1) as usize]);
     Ok(knots)
 }
 
 /// Mirrors `averaged_knots_constrained`.
 pub fn averaged_knots_constrained(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64>, GeoError> {
-    check_t(t)?;
-    let mut knots = vec![0.0; (p + 1).max(0) as usize];
+    let (_, p, t) = validate_knot_helper_args(n, p, t, -1, 1)?;
+    let order = (p + 1) as usize;
+    let mut knots = vec![0.0; order];
     for j in 0..(n - p) {
-        // Oracle: `sum(t[j:j+p-1]) / p` with clamping slice semantics.
-        let (mut lo, mut hi) = (j, j + p - 1);
-        if lo < 0 {
-            lo += t.len() as i64;
-        }
-        if hi < 0 {
-            hi += t.len() as i64;
-        }
-        lo = lo.max(0).min(t.len() as i64);
-        hi = hi.max(0).min(t.len() as i64);
-        // Oracle: `sum()` is Neumaier-compensated on 3.12 (see py_sum).
-        let s = if lo <= hi {
-            crate::constructions::py_sum(&t[lo as usize..hi as usize])
-        } else {
-            0.0
-        };
-        if p == 0 {
-            return Err(GeoError::ZeroDivision);
-        }
-        knots.push(s / p as f64);
+        let lo = j.max(0) as usize;
+        let hi = (j + p - 1).min(t.len() as i64).max(0) as usize;
+        let slice = if lo <= hi && lo <= t.len() { &t[lo..hi] } else { &[][..] };
+        knots.push(py_fsum(slice) / p as f64);
     }
-    knots.extend(vec![1.0; (p + 1).max(0) as usize]);
+    knots.extend(vec![1.0; order]);
+    if knots.len() as i64 != n + p + 2 {
+        return Err(GeoError::Value);
+    }
+    if knots[order..knots.len() - order]
+        .iter()
+        .any(|value| !(*value > 0.0 && *value < 1.0))
+    {
+        return Err(GeoError::Value);
+    }
     Ok(knots)
 }
 
 /// Mirrors `natural_knots_unconstrained`.
 pub fn natural_knots_unconstrained(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64>, GeoError> {
-    check_t(t)?;
-    let mut knots = vec![0.0; (p + 1).max(0) as usize];
-    let (mut lo, mut hi) = (2i64, n - p + 2);
-    if lo < 0 {
-        lo += t.len() as i64;
-    }
-    if hi < 0 {
-        hi += t.len() as i64;
-    }
-    lo = lo.max(0).min(t.len() as i64);
-    hi = hi.max(0).min(t.len() as i64);
+    let (_, p, t) = validate_knot_helper_args(n, p, t, 1, 1)?;
+    let mut knots = vec![0.0; (p + 1) as usize];
+    let lo = 2usize.min(t.len());
+    let hi = (n - p + 2).max(0).min(t.len() as i64) as usize;
     if lo <= hi {
-        knots.extend_from_slice(&t[lo as usize..hi as usize]);
+        knots.extend_from_slice(&t[lo..hi]);
     }
-    knots.extend(vec![1.0; (p + 1).max(0) as usize]);
+    knots.extend(vec![1.0; (p + 1) as usize]);
     Ok(knots)
 }
 
 /// Mirrors `natural_knots_constrained`.
 pub fn natural_knots_constrained(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64>, GeoError> {
-    check_t(t)?;
-    let mut knots = vec![0.0; (p + 1).max(0) as usize];
-    let (mut lo, mut hi) = (1i64, n - p + 1);
-    if lo < 0 {
-        lo += t.len() as i64;
-    }
-    if hi < 0 {
-        hi += t.len() as i64;
-    }
-    lo = lo.max(0).min(t.len() as i64);
-    hi = hi.max(0).min(t.len() as i64);
+    let (_, p, t) = validate_knot_helper_args(n, p, t, -1, 1)?;
+    let mut knots = vec![0.0; (p + 1) as usize];
+    let lo = 1usize.min(t.len());
+    let hi = (n - p + 1).max(0).min(t.len() as i64) as usize;
     if lo <= hi {
-        knots.extend_from_slice(&t[lo as usize..hi as usize]);
+        knots.extend_from_slice(&t[lo..hi]);
     }
-    knots.extend(vec![1.0; (p + 1).max(0) as usize]);
+    knots.extend(vec![1.0; (p + 1) as usize]);
     Ok(knots)
 }
 
 /// Mirrors `double_knots`.
 pub fn double_knots(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64>, GeoError> {
-    check_t(t)?;
-    let mut u = vec![0.0; (p + 1).max(0) as usize];
+    let (_, p, t) = validate_knot_helper_args(n, p, t, 1, 2)?;
+    let mut u = vec![0.0; (p + 1) as usize];
     let mut prev_t = 0.0;
     let mut u1 = vec![];
-    for &t1 in &t[1..t.len().saturating_sub(1)] {
+    for &t1 in &t[1..t.len() - 1] {
         if p == 2 {
             u1.push((prev_t + t1) / 2.0);
             u1.push(t1);
@@ -1261,84 +1579,128 @@ pub fn double_knots(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64>, GeoError> {
         }
         prev_t = t1;
     }
-    // Oracle: `u1[: n*2 - p]` (negative clamps to empty).
     let take = (n * 2 - p).max(0) as usize;
     u.extend(u1.into_iter().take(take));
-    // Oracle: `(t[-2] + 1.0) / 2.0` — IndexError on short t.
-    let t2 = t[t.len().checked_sub(2).ok_or(GeoError::Index)?];
-    u.push((t2 + 1.0) / 2.0);
-    u.extend(vec![1.0; (p + 1).max(0) as usize]);
+    u.push((t[t.len() - 2] + 1.0) / 2.0);
+    u.extend(vec![1.0; (p + 1) as usize]);
     Ok(u)
 }
 
 /// Mirrors `local_cubic_bspline_interpolation_from_tangents`.
 pub fn local_cubic_from_tangents(
-    fit: &[Vec3],
+    fit_points: &[Vec3],
     tangents: &[Vec3],
 ) -> Result<(Vec<Vec3>, Vec<f64>), GeoError> {
-    // Oracle: bare `assert`s (AssertionError).
-    if fit.len() != tangents.len() {
-        return Err(GeoError::Assertion);
+    for p in fit_points.iter().chain(tangents.iter()) {
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+            return Err(GeoError::Value);
+        }
     }
-    if fit.len() <= 2 {
-        return Err(GeoError::Assertion);
+    if fit_points.len() != tangents.len() {
+        return Err(GeoError::Value);
     }
-    let mut control_points = vec![fit[0]];
+    if fit_points.len() < 3 {
+        return Err(GeoError::Value);
+    }
+    if fit_points.len() > 1 && fit_points[1..].iter().all(|p| *p == fit_points[0]) {
+        return Err(GeoError::Value);
+    }
+    if fit_points.windows(2).any(|w| w[0] == w[1]) {
+        return Err(GeoError::Value);
+    }
+    let mut unit_tangents = vec![];
+    for tangent in tangents {
+        if tangent.magnitude() == 0.0 {
+            return Err(GeoError::Value);
+        }
+        unit_tangents.push(tangent.normalize(1.0));
+    }
+    let order = 4i64;
+    let (local_points, mapping) = localize_points(fit_points);
+    let mut local_control_points = vec![local_points[0]];
     let mut u = 0.0;
     let mut params = vec![];
-    for i in 0..fit.len() - 1 {
-        let (p0, p3) = (fit[i], fit[i + 1]);
-        let (t0, t3) = (tangents[i], tangents[i + 1]);
+    for i in 0..local_points.len() - 1 {
+        let p0 = local_points[i];
+        let p3 = local_points[i + 1];
+        let t0 = unit_tangents[i];
+        let t3 = unit_tangents[i + 1];
         let a = 16.0 - t0.add(t3).magnitude_square();
         let b = 12.0 * p3.sub(p0).dot(t0.add(t3));
         let c = -36.0 * p3.sub(p0).magnitude_square();
-        // Oracle: `linalg.quadratic_equation` never raises (returns 0-2
-        // roots); unpacking raises ValueError when empty.
         let roots = crate::linalg::quadratic_equation(a, b, c, 1e-12);
-        let alpha_plus = *roots.first().ok_or(GeoError::Value)?;
-        // Oracle: `bspline.py` Vec3 is Cython — `/ 3.0` is reciprocal
-        // multiply, not true division.
-        let p1 = p0.add(t0.mul(alpha_plus).div(3.0));
-        let p2 = p3.sub(t3.mul(alpha_plus).div(3.0));
-        control_points.push(p1);
-        control_points.push(p2);
-        u += 3.0 * p1.sub(p0).magnitude();
+        if roots.len() != 2 {
+            return Err(GeoError::Value);
+        }
+        let alpha = roots.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        if alpha <= 0.0 {
+            return Err(GeoError::Value);
+        }
+        let p1 = p0.add(t0.mul(alpha).div_exact(3.0));
+        let p2 = p3.sub(t3.mul(alpha).div_exact(3.0));
+        local_control_points.push(p1);
+        local_control_points.push(p2);
+        let delta_u = 3.0 * p1.sub(p0).magnitude();
+        if delta_u <= 0.0 {
+            return Err(GeoError::Value);
+        }
+        u += delta_u;
         params.push(u);
     }
-    control_points.push(*fit.last().ok_or(GeoError::Index)?);
-    let mut knots = vec![0.0; 4];
-    // Oracle: `params[-1]` IndexError on empty; bare `/` raises.
+    local_control_points.push(*local_points.last().ok_or(GeoError::Index)?);
+    let mut knots = vec![0.0; order as usize];
     let max_u = *params.last().ok_or(GeoError::Index)?;
-    if max_u == 0.0 {
-        return Err(GeoError::ZeroDivision);
+    if max_u <= 0.0 {
+        return Err(GeoError::Value);
     }
-    for v in &params[..params.len().saturating_sub(1)] {
+    for v in &params[..params.len() - 1] {
         let knot = v / max_u;
-        knots.push(knot);
-        knots.push(knot);
+        knots.extend([knot, knot]);
     }
-    knots.extend(vec![1.0; 4]);
-    // Oracle: bare assert on the knot count.
-    if knots.len() as i64 != crate::bspline::required_knot_values(control_points.len() as i64, 4)? {
-        return Err(GeoError::Assertion);
+    knots.extend([1.0; 4]);
+    let mut control_points: Vec<Vec3> = local_control_points
+        .into_iter()
+        .map(|p| mapping.to_world(p))
+        .collect();
+    control_points[0] = fit_points[0];
+    let last = fit_points.len() - 1;
+    let cp_last = control_points.len() - 1;
+    control_points[cp_last] = fit_points[last];
+    if knots.len() as i64
+        != required_knot_values(control_points.len() as i64, order)?
+    {
+        return Err(GeoError::Value);
     }
     Ok((control_points, knots))
 }
 
 /// Mirrors `local_cubic_bspline_interpolation`.
 pub fn local_cubic_interpolation(
-    fit: &[Vec3],
+    fit_points: &[Vec3],
     method: &str,
     tangents: Option<Vec<Vec3>>,
 ) -> Result<BSpline, GeoError> {
-    let t = match tangents {
-        // Oracle: `if tangents:` — an EMPTY list is falsy and falls back
-        // to estimation (no error).
-        Some(t) if !t.is_empty() => t,
-        _ => crate::parametrize::estimate_tangents(fit, method, true)?,
+    let fit_points = validate_fit_points(fit_points, 3, true)?;
+    validate_tangent_method(method)?;
+    let tangents = match tangents {
+        Some(t) => {
+            for p in &t {
+                if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+                    return Err(GeoError::Value);
+                }
+            }
+            if t.len() != fit_points.len() {
+                return Err(GeoError::Value);
+            }
+            t
+        }
+        None => {
+            let (local_points, _) = localize_points(&fit_points);
+            crate::parametrize::estimate_tangents(&local_points, method, true)?
+        }
     };
-    let (cps, knots) = local_cubic_from_tangents(fit, &t)?;
-    BSpline::new(cps, 4, Some(knots), None)
+    let (control_points, knots) = local_cubic_from_tangents(&fit_points, &tangents)?;
+    BSpline::new(control_points, 4, Some(knots), None)
 }
 
 /// `np.searchsorted(a, v, side="right")`: first index with `a[i] > v`.
@@ -1350,6 +1712,20 @@ fn searchsorted_right(a: &[f64], v: f64) -> usize {
             hi = mid;
         } else {
             lo = mid + 1;
+        }
+    }
+    lo
+}
+
+/// `np.searchsorted(a, v, side="left")`: first index with `a[i] >= v`.
+fn searchsorted_left(a: &[f64], v: f64) -> usize {
+    let (mut lo, mut hi) = (0usize, a.len());
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if a[mid] < v {
+            lo = mid + 1;
+        } else {
+            hi = mid;
         }
     }
     lo
@@ -1629,7 +2005,7 @@ pub fn degree_elevation(
     Ok((cpoints, order as i64, uh.into_iter().take(knot_len).collect(), weights))
 }
 
-/// Mirrors `split_bspline` (numpy-free).
+/// Mirrors `split_bspline`.
 pub fn split_bspline(
     cps: &[Vec3],
     order: i64,
@@ -1637,24 +2013,40 @@ pub fn split_bspline(
     weights: &[f64],
     t: f64,
 ) -> Result<(BSpline, BSpline), GeoError> {
-    const TOL: f64 = 1e-12;
-    let max_t = *knots.last().ok_or(GeoError::Index)?;
-    if t < TOL {
-        return Err(GeoError::Value);
-    }
-    if t > max_t - TOL {
-        return Err(GeoError::Value);
-    }
-    // Oracle: `np.full(order, t)` refined in, then `searchsorted(right)`.
-    let mut refined = BSpline::new(
+    let spline = BSpline::new(
         cps.to_vec(),
         order,
         Some(knots.to_vec()),
         if weights.is_empty() { None } else { Some(weights.to_vec()) },
     )?;
-    for _ in 0..order {
-        refined = refined.insert_knot(t)?;
+    let order = spline.order();
+    let source_knots = spline.knot_list();
+    let (start, end) = spline.spline_domain()?;
+    let domain_span = end - start;
+    let mut tol: f64 = 1e-12;
+    if domain_span > 0.0 {
+        tol = tol.min(domain_span * 1e-12);
     }
+    let mut nearest = source_knots[0];
+    let mut best = (nearest - t).abs();
+    for &k in &source_knots[1..] {
+        let d = (k - t).abs();
+        if d < best {
+            best = d;
+            nearest = k;
+        }
+    }
+    let mut t = t;
+    if (nearest - t).abs() <= tol {
+        t = nearest;
+    }
+    if t <= start + tol || t >= end - tol {
+        return Err(GeoError::Value);
+    }
+    let count = source_knots.iter().filter(|k| **k == t).count() as i64;
+    let missing = order - count;
+    let insertions = vec![t; missing.max(0) as usize];
+    let refined = spline.knot_refinement(&insertions)?;
     let knots = refined.knot_list();
     let span = searchsorted_right(&knots, t);
     let knots1 = knots[..span].to_vec();
@@ -1664,22 +2056,32 @@ pub fn split_bspline(
     if split_index < 0 {
         return Err(GeoError::Value);
     }
-    let (cps1, cps2) = (
-        refined.control_points()[..split_index as usize].to_vec(),
-        refined.control_points()[split_index as usize..].to_vec(),
-    );
-    let (w1, w2) = if weights.is_empty() {
+    let split_index = split_index as usize;
+    let points = refined.control_points();
+    let points1 = points[..split_index].to_vec();
+    let points2 = points[split_index..].to_vec();
+    let weights = refined.weight_list();
+    let (weights1, weights2) = if weights.is_empty() {
         (vec![], vec![])
     } else {
-        let w = refined.weight_list();
         (
-            w[..split_index as usize].to_vec(),
-            w[split_index as usize..].to_vec(),
+            weights[..split_index].to_vec(),
+            weights[split_index..].to_vec(),
         )
     };
     Ok((
-        BSpline::new(cps1, order, Some(knots1), if w1.is_empty() { None } else { Some(w1) })?,
-        BSpline::new(cps2, order, Some(knots2), if w2.is_empty() { None } else { Some(w2) })?,
+        BSpline::new(
+            points1,
+            order,
+            Some(knots1),
+            if weights1.is_empty() { None } else { Some(weights1) },
+        )?,
+        BSpline::new(
+            points2,
+            order,
+            Some(knots2),
+            if weights2.is_empty() { None } else { Some(weights2) },
+        )?,
     ))
 }
 
@@ -1691,30 +2093,40 @@ pub fn point_inversion(
     max_iterations: i64,
     init: i64,
 ) -> Result<f64, GeoError> {
-    let max_t = spline.max_t()?;
+    if !(point.x.is_finite() && point.y.is_finite() && point.z.is_finite()) {
+        return Err(GeoError::Value);
+    }
+    if epsilon < 0.0 || !epsilon.is_finite() {
+        return Err(GeoError::Value);
+    }
+    let max_iterations = validate_bounded_count(max_iterations, 1)?;
+    let init = validate_bounded_count(init, 1)?;
+    let (start_t, end_t) = spline.spline_domain()?;
+    let span = end_t - start_t;
+    let (local_points, mapping) = localize_points(&spline.control_points());
+    let evaluator = Evaluator::new(spline.basis.clone(), local_points);
+    let local_target = mapping.point_to_local(point);
+    let local_epsilon = mapping.scalar_to_local(epsilon);
     let mut prev_distance = f64::INFINITY;
-    let mut u = max_t / 2.0;
-    // Oracle: `np.linspace(0, max_t, init, endpoint=True)`.
-    let t = crate::constructions::linspace(0.0, max_t, init);
+    let mut u = start_t + span * 0.5;
+    let t = crate::constructions::linspace(start_t, end_t, init);
     for u1 in &t {
-        let p = spline.point(*u1)?;
-        let distance = point.distance(p);
+        let p = evaluator.point(*u1)?;
+        let distance = local_target.distance(p);
         if distance < prev_distance {
             u = *u1;
             prev_distance = distance;
         }
     }
     let mut no_progress = 0i64;
-    for _ in 0..max_iterations.max(0) {
-        // Oracle: `spline.derivative(u, n=1)` -> [point, 1st derivative].
-        let ders = spline.derivative(u, 1)?;
+    for _ in 0..max_iterations {
+        let ders = evaluator.derivative(u, 1)?;
         let (p, dpdu) = (ders[0], ders[1]);
-        let diff = p.sub(point);
+        let diff = p.sub(local_target);
         let distance = diff.magnitude();
-        if distance < epsilon {
+        if distance < local_epsilon {
             break;
         }
-        // Oracle: `math.isclose(prev, distance)` DEFAULT tolerances.
         if crate::ocs::py_isclose(prev_distance, distance, 0.0) {
             no_progress += 1;
             if no_progress > 2 {
@@ -1724,24 +2136,27 @@ pub fn point_inversion(
             no_progress = 0;
         }
         prev_distance = distance;
-        // Oracle: bare `/` raises on a zero denominator.
-        let denom = dpdu.dot(dpdu);
-        if denom == 0.0 {
-            return Err(GeoError::ZeroDivision);
+        let denominator = dpdu.dot(dpdu);
+        if denominator == 0.0 {
+            break;
         }
-        u -= diff.dot(dpdu) / denom;
-        if u < 0.0 {
-            u = 0.0;
-        } else if u > max_t {
-            u = max_t;
+        let step = diff.dot(dpdu) / denominator;
+        let next_u = u - step;
+        if next_u <= start_t {
+            u = start_t;
+        } else if next_u >= end_t {
+            u = end_t;
+        } else {
+            u = next_u;
         }
     }
-    Ok(u)
+    Ok(u.max(start_t).min(end_t))
 }
 
-/// Mirrors `Measurement` (approximation-based, numpy-free).
+/// Mirrors `Measurement`.
 pub struct Measurement {
-    max_t: f64,
+    start_t: f64,
+    end_t: f64,
     params: Vec<f64>,
     distances: Vec<f64>,
     offsets: Vec<f64>,
@@ -1751,36 +2166,50 @@ pub struct Measurement {
 
 impl Measurement {
     pub fn new(spline: &BSpline, segments: i64) -> Result<Measurement, GeoError> {
-        // Oracle: `int(segments)`, `< 1` raises ValueError.
-        if segments < 1 {
-            return Err(GeoError::Value);
-        }
-        let max_t = spline.max_t()?;
-        // Oracle: `np.linspace(0, max_t, segments+1, endpoint=True)`.
-        let params = crate::constructions::linspace(0.0, max_t, segments + 1);
-        let points: Vec<Vec3> =
-            params.iter().map(|t| spline.point(*t)).collect::<Result<_, _>>()?;
-        // Oracle: BoundingBox over the points.
+        let segments = validate_bounded_count(segments, 1)?;
+        let (start_t, end_t) = spline.spline_domain()?;
+        let params = crate::constructions::linspace(start_t, end_t, segments + 1);
+        let (local_control_points, mapping) = localize_points(&spline.control_points());
+        let evaluator = Evaluator::new(spline.basis.clone(), local_control_points);
+        let local_points: Vec<Vec3> = params
+            .iter()
+            .map(|t| evaluator.point(*t))
+            .collect::<Result<_, _>>()?;
+        let world_points: Vec<Vec3> = local_points
+            .iter()
+            .map(|p| mapping.to_world(*p))
+            .collect();
         let mut lo = Vec3::from_xyz(f64::INFINITY, f64::INFINITY, f64::INFINITY);
         let mut hi = Vec3::from_xyz(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for p in &points {
+        for p in &world_points {
             lo = Vec3::from_xyz(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
             hi = Vec3::from_xyz(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
         }
-        // Oracle: distances[0] = 0 (prev == points[0]), then cumsum.
-        let mut distances = vec![0.0; points.len()];
-        let mut prev = points[0];
-        for (i, p) in points.iter().enumerate() {
-            distances[i] = prev.distance(*p);
+        let mut local_distances = vec![0.0; local_points.len()];
+        let mut prev = local_points[0];
+        for (i, p) in local_points.iter().enumerate() {
+            local_distances[i] = prev.distance(*p);
             prev = *p;
         }
+        let distances: Vec<f64> = local_distances
+            .iter()
+            .map(|d| mapping.scalar_to_world(*d))
+            .collect();
         let mut offsets = vec![0.0; distances.len()];
         let mut acc = 0.0;
         for (i, d) in distances.iter().enumerate() {
             acc += d;
             offsets[i] = acc;
         }
-        Ok(Measurement { max_t, params, distances, offsets, extmin: lo, extmax: hi })
+        Ok(Measurement {
+            start_t,
+            end_t,
+            params,
+            distances,
+            offsets,
+            extmin: lo,
+            extmax: hi,
+        })
     }
 
     pub fn length(&self) -> f64 {
@@ -1792,33 +2221,49 @@ impl Measurement {
     }
 
     pub fn distance(&self, t: f64) -> f64 {
-        if t <= 0.0 {
+        if t <= self.start_t {
             return 0.0;
         }
-        if t >= self.max_t {
+        if t >= self.end_t {
             return self.length();
         }
-        // Oracle: `searchsorted(params, t, right)`, then params[index],
-        // params[index+1] (IndexError past the end propagates).
         let index = searchsorted_right(&self.params, t);
-        let t1 = self.params[index];
-        let t2 = self.params[index + 1];
-        self.offsets[index] + self.distances[index + 1] * (t - t1) / (t2 - t1)
+        if index >= self.params.len() {
+            return self.length();
+        }
+        let t1 = self.params[index - 1];
+        let t2 = self.params[index];
+        if t2 <= t1 {
+            return self.offsets[index - 1];
+        }
+        let distance = self.distances[index] * ((t - t1) / (t2 - t1));
+        self.offsets[index - 1] + distance
     }
 
     pub fn param_at(&self, distance: f64) -> f64 {
-        // Oracle: `searchsorted(offsets, distance, right)`; `<= 0` -> 0.0;
-        // `>= len(params)` -> max_t.
-        let index = searchsorted_right(&self.offsets, distance);
+        let total_length = self.length();
+        if distance <= 0.0 {
+            return self.start_t;
+        }
+        if total_length <= 0.0 || distance >= total_length {
+            return self.end_t;
+        }
+        let index = searchsorted_left(&self.offsets, distance);
         if index == 0 {
-            return 0.0;
+            return self.start_t;
         }
         if index >= self.params.len() {
-            return self.max_t;
+            return self.end_t;
         }
         let prev = index - 1;
-        self.params[prev]
-            + (self.params[index] - self.params[prev]) * ((distance - self.offsets[prev]) / self.distances[index])
+        let prev_distance = distance - self.offsets[prev];
+        let t1 = self.params[prev];
+        let t2 = self.params[index];
+        let segment_length = self.distances[index];
+        if segment_length <= 0.0 {
+            return t1;
+        }
+        t1 + (t2 - t1) * (prev_distance / segment_length)
     }
 
     pub fn divide(&self, count: i64) -> Result<Vec<f64>, GeoError> {
@@ -1826,18 +2271,18 @@ impl Measurement {
             return Err(GeoError::Value);
         }
         let total = self.length();
-        let seg = total / count as f64;
-        let mut distance = seg;
-        let mut out = vec![];
-        while distance < total {
-            let t = self.param_at(distance);
-            // Oracle: `math.isclose(max_t, t)` DEFAULT tolerances.
-            if !crate::ocs::py_isclose(self.max_t, t, 0.0) {
-                out.push(t);
-            }
-            distance += seg;
+        if total <= 0.0 {
+            return Ok(vec![]);
         }
-        Ok(out)
+        let end_t = self.end_t;
+        let mut result = vec![];
+        for index in 1..count {
+            let t = self.param_at(total * index as f64 / count as f64);
+            if !crate::ocs::py_isclose(end_t, t, 0.0) {
+                result.push(t);
+            }
+        }
+        Ok(result)
     }
 }
 
@@ -1877,10 +2322,13 @@ impl BSpline {
         let knots = self.knot_list();
         let cps = &self.cps;
         let mut alphas = vec![0.0; knots.len()];
+        let knot_tol = (knots[knots.len() - 1] - knots[0]) * 1e-12;
+        let is_equal_knot = |a: f64, b: f64| -> bool { (a - b).abs() <= knot_tol };
         let m = n + p + 1;
         let mut a = p;
         let mut b = p + 1;
-        let mut bezier: Vec<Vec3> = cps[..((p + 1) as usize).min(cps.len())].to_vec();
+        let mut bezier: Vec<Vec3> =
+            cps[..((p + 1) as usize).min(cps.len())].to_vec();
         let mut out = vec![];
         let at = |len: usize, i: i64| -> Result<usize, GeoError> {
             let j = if i < 0 { i + len as i64 } else { i };
@@ -1895,7 +2343,7 @@ impl BSpline {
         while b < m {
             let mut next = vec![Vec3::new(); (p + 1) as usize];
             let i = b;
-            while b < m && py_isclose_rel(ku(b + 1)?, ku(b)?) {
+            while b < m && is_equal_knot(ku(b + 1)?, ku(b)?) {
                 b += 1;
             }
             let mult = b - i + 1;
@@ -1919,7 +2367,8 @@ impl BSpline {
                     while k >= s {
                         let alpha = alphas[at(alphas.len(), k - s)?];
                         let (ik, ik1) = (at(bezier.len(), k)?, at(bezier.len(), k - 1)?);
-                        bezier[ik] = bezier[ik].mul(alpha).add(bezier[ik1].mul(1.0 - alpha));
+                        let previous = bezier[ik1];
+                        bezier[ik] = previous.add(bezier[ik].sub(previous).mul(alpha));
                         k -= 1;
                     }
                     if b < m {
@@ -1944,15 +2393,24 @@ impl BSpline {
 
     /// Mirrors `BSpline.approximation_params`.
     pub fn approximation_params(&self, level: i64) -> Result<Vec<f64>, GeoError> {
-        let mut params = crate::parametrize::create_t_vector(&self.cps, "chord")?;
+        let level = validate_bounded_count(level, 1)?;
+        if level > 20 {
+            return Err(GeoError::Value);
+        }
+        let mut params = create_t_vector(&self.cps, "chord")?;
         if params.is_empty() {
             return Ok(params);
         }
-        let max_t = self.max_t()?;
-        if max_t != 1.0 {
-            params = params.iter().map(|p| p * max_t).collect();
+        let segment_count = (params.len() as i64 - 1) * (1i64 << (level - 1));
+        if segment_count > 1_000_000 {
+            return Err(GeoError::Value);
         }
-        for _ in 0..(level - 1).max(0) {
+        let (start_t, end_t) = self.spline_domain()?;
+        if start_t != 0.0 || end_t != 1.0 {
+            let span = end_t - start_t;
+            params = params.iter().map(|p| start_t + p * span).collect();
+        }
+        for _ in 0..(level - 1) {
             params = subdivide_params(&params)?;
         }
         Ok(params)
@@ -1964,9 +2422,13 @@ impl BSpline {
         level: i64,
         segments: Option<i64>,
     ) -> Result<Vec<crate::bezier::Bezier>, GeoError> {
+        let level = validate_bounded_count(level, 1)?;
         let points = match segments {
             None => self.points(&self.approximation_params(level)?)?,
-            Some(n) => self.approximate(n)?,
+            Some(n) => {
+                let n = validate_bounded_count(n, 1)?;
+                self.approximate(n)?
+            }
         };
         crate::parametrize::cubic_bezier_curves(&points)
     }
@@ -1976,8 +2438,20 @@ impl BSpline {
         ellipse: &crate::ellipse::EllipseGeom,
         num: i64,
     ) -> Result<BSpline, GeoError> {
-        let pts = ellipse.vertices(&ellipse.params(num)?)?;
-        crate::interpolate::global(&pts, 2, None, "chord")
+        let x_axis = ellipse.major_axis.normalize(1.0);
+        let y_axis = ellipse.minor_axis.normalize(1.0);
+        let radius_x = ellipse.major_axis.magnitude();
+        let radius_y = radius_x * ellipse.ratio;
+        let pts: Vec<Vec3> = ellipse
+            .params(num)?
+            .into_iter()
+            .map(|param| {
+                let x = x_axis.mul(param.cos() * radius_x);
+                let y = y_axis.mul(param.sin() * radius_y);
+                ellipse.center.add(x.add(y))
+            })
+            .collect();
+        global_bspline_interpolation(&pts, 2, None, "chord")
     }
 
     /// Mirrors `BSpline.arc_approximation`.
@@ -1990,8 +2464,357 @@ impl BSpline {
             .into_iter()
             .map(|(x, y)| Vec3::from_xyz(x, y, 0.0))
             .collect();
-        crate::interpolate::global(&pts, 2, None, "chord")
+        global_bspline_interpolation(&pts, 2, None, "chord")
     }
+
+    /// Mirrors `BSpline.from_fit_points`.
+    pub fn from_fit_points(points: &[Vec3], degree: i64, method: &str) -> Result<BSpline, GeoError> {
+        global_bspline_interpolation(points, degree, None, method)
+    }
+
+    /// Mirrors `BSpline.from_ellipse`.
+    pub fn from_ellipse(ellipse: &crate::ellipse::EllipseGeom) -> Result<BSpline, GeoError> {
+        rational_bspline_from_ellipse(
+            ellipse.center,
+            ellipse.major_axis,
+            ellipse.minor_axis,
+            ellipse.start_param,
+            ellipse.end_param,
+            1,
+        )
+    }
+
+    /// Mirrors `BSpline.from_arc`.
+    pub fn from_arc(arc: &crate::constructions::Arc) -> Result<BSpline, GeoError> {
+        rational_bspline_from_arc(
+            Vec3::from_xyz(arc.center.0, arc.center.1, 0.0),
+            arc.radius,
+            arc.start_angle.to_degrees(),
+            arc.end_angle.to_degrees(),
+            1,
+        )
+    }
+}
+
+/// Mirrors `unconstrained_global_bspline_interpolation`.
+pub fn unconstrained_global_bspline_interpolation(
+    fit_points: &[Vec3],
+    degree: i64,
+    t_vector: &[f64],
+    knot_generation_method: &str,
+) -> Result<(Vec<Vec3>, Vec<f64>), GeoError> {
+    let points = validate_fit_points(fit_points, 2, true)?;
+    let degree = validate_degree(degree)?;
+    if t_vector.len() != points.len() {
+        return Err(GeoError::Value);
+    }
+    let knots = knots_from_parametrization(
+        points.len() as i64 - 1,
+        degree,
+        t_vector,
+        knot_generation_method,
+        false,
+    )?;
+    let basis = Basis::new(knots.clone(), degree + 1, points.len() as i64, None)?;
+    let rows: Vec<Vec<f64>> = t_vector
+        .iter()
+        .map(|t| basis.basis_vector(*t))
+        .collect::<Result<_, _>>()?;
+    let (local_points, mapping) = localize_points(&points);
+    let local_cps = solve_local_points(&rows, &local_points)?;
+    let mut control_points: Vec<Vec3> = local_cps
+        .into_iter()
+        .map(|p| mapping.to_world(p))
+        .collect();
+    if let Some(first) = control_points.first_mut() {
+        *first = points[0];
+    }
+    if let Some(last) = control_points.last_mut() {
+        *last = points[points.len() - 1];
+    }
+    Ok((control_points, knots))
+}
+
+/// Mirrors `global_bspline_interpolation_end_tangents`.
+pub fn global_bspline_interpolation_end_tangents(
+    fit_points: &[Vec3],
+    start_tangent: Vec3,
+    end_tangent: Vec3,
+    degree: i64,
+    t_vector: &[f64],
+    knot_generation_method: &str,
+) -> Result<(Vec<Vec3>, Vec<f64>), GeoError> {
+    let points = validate_fit_points(fit_points, 2, true)?;
+    for p in [start_tangent, end_tangent] {
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+            return Err(GeoError::Value);
+        }
+    }
+    let degree = validate_degree(degree)?;
+    let n = points.len() as i64 - 1;
+    let p = degree;
+    if t_vector.len() != points.len() {
+        return Err(GeoError::Value);
+    }
+    let knots = knots_from_parametrization(
+        n + 2,
+        p,
+        t_vector,
+        knot_generation_method,
+        true,
+    )?;
+    let basis = Basis::new(knots.clone(), p + 1, n + 3, None)?;
+    let mut rows: Vec<Vec<f64>> = t_vector
+        .iter()
+        .map(|u| basis.basis_vector(*u))
+        .collect::<Result<_, _>>()?;
+    let spacing = vec![0.0; (n + 1) as usize];
+    let mut row1 = vec![-1.0, 1.0];
+    row1.extend(spacing.iter().copied());
+    rows.insert(1, row1);
+    let mut row2 = spacing;
+    row2.extend([-1.0, 1.0]);
+    let insert_at = rows.len() - 1;
+    rows.insert(insert_at, row2);
+    let (local_points, mapping) = localize_points(&points);
+    let mut local_points = local_points;
+    let local_start = mapping.vector_to_local(start_tangent);
+    let local_end = mapping.vector_to_local(end_tangent);
+    let k1 = knots[py_idx(knots.len(), p + 1)?] / p as f64;
+    local_points.insert(1, local_start.mul(k1));
+    let k2 = knots[py_idx(knots.len(), knots.len() as i64 - (p + 2))?];
+    let k2_factor = (1.0 - k2) / p as f64;
+    let insert_end = local_points.len() - 1;
+    local_points.insert(insert_end, local_end.mul(k2_factor));
+    let local_cps = solve_local_points(&rows, &local_points)?;
+    let mut control_points: Vec<Vec3> = local_cps
+        .into_iter()
+        .map(|p| mapping.to_world(p))
+        .collect();
+    if let Some(first) = control_points.first_mut() {
+        *first = points[0];
+    }
+    if let Some(last) = control_points.last_mut() {
+        *last = points[points.len() - 1];
+    }
+    Ok((control_points, knots))
+}
+
+/// Mirrors `cad_fit_point_interpolation`.
+pub fn cad_fit_point_interpolation(
+    fit_points: &[Vec3],
+) -> Result<(Vec<Vec3>, Vec<f64>), GeoError> {
+    let points = validate_fit_points(fit_points, 2, true)?;
+    let t_vector = create_validated_t_vector(&points, "chord")?;
+    let n = points.len() as i64 - 1;
+    let p = 3i64;
+    let knots = knots_from_parametrization(n + 2, p, &t_vector, "natural", true)?;
+    let basis = Basis::new(knots.clone(), p + 1, n + 3, None)?;
+    let mut rows: Vec<Vec<f64>> = t_vector
+        .iter()
+        .map(|u| basis.basis_vector(*u))
+        .collect::<Result<_, _>>()?;
+    let up1 = knots[py_idx(knots.len(), p + 1)?];
+    let up2 = knots[py_idx(knots.len(), p + 2)?];
+    let f = p as f64 * (p as f64 - 1.0) / up1;
+    let c1 = vec![f / up1, -f * (up1 + up2) / (up1 * up2), f / up2];
+    let m = knots.len() as i64 - 1;
+    let ump1 = knots[py_idx(knots.len(), m - p - 1)?];
+    let ump2 = knots[py_idx(knots.len(), m - p - 2)?];
+    let g = p as f64 * (p as f64 - 1.0) / (1.0 - ump1);
+    let c2 = vec![
+        g / (1.0 - ump2),
+        -g * (2.0 - ump1 - ump2) / (1.0 - ump1) / (1.0 - ump2),
+        g / (1.0 - ump1),
+    ];
+    let spacing = vec![0.0; n as usize];
+    let mut row1 = c1;
+    row1.extend(spacing.iter().copied());
+    rows.insert(1, row1);
+    let mut row2 = spacing;
+    row2.extend(c2);
+    let insert_at = rows.len() - 1;
+    rows.insert(insert_at, row2);
+    let (local_points, mapping) = localize_points(&points);
+    let mut local_points = local_points;
+    local_points.insert(1, Vec3::new());
+    let insert_end = local_points.len() - 1;
+    local_points.insert(insert_end, Vec3::new());
+    let local_cps = solve_local_points(&rows, &local_points)?;
+    let mut control_points: Vec<Vec3> = local_cps
+        .into_iter()
+        .map(|p| mapping.to_world(p))
+        .collect();
+    if let Some(first) = control_points.first_mut() {
+        *first = points[0];
+    }
+    if let Some(last) = control_points.last_mut() {
+        *last = points[points.len() - 1];
+    }
+    Ok((control_points, knots))
+}
+
+/// Mirrors `global_bspline_interpolation_first_derivatives`.
+pub fn global_bspline_interpolation_first_derivatives(
+    fit_points: &[Vec3],
+    derivatives: &[Vec3],
+    degree: i64,
+    t_vector: &[f64],
+) -> Result<(Vec<Vec3>, Vec<f64>), GeoError> {
+    let points = validate_fit_points(fit_points, 2, true)?;
+    for p in derivatives {
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+            return Err(GeoError::Value);
+        }
+    }
+    if derivatives.len() != points.len() {
+        return Err(GeoError::Value);
+    }
+    let p = validate_degree(degree)?;
+    if t_vector.len() != points.len() {
+        return Err(GeoError::Value);
+    }
+    let n = points.len() as i64 - 1;
+    let knots = double_knots(n, p, t_vector)?;
+    let count = points.len() as i64 * 2;
+    let basis = Basis::new(knots.clone(), p + 1, count, None)?;
+    let ncols = count as usize;
+    let nbasis = |t: f64| -> Result<Vec<Vec<f64>>, GeoError> {
+        let span = basis.find_span(t)?;
+        let front = span - p;
+        let back = count + p + 1 - span;
+        let mut out = vec![];
+        for basis_row in basis.basis_funcs_derivatives(span, t, 1)? {
+            let mut row = vec![0.0; front.max(0) as usize];
+            row.extend(basis_row);
+            row.extend(vec![0.0; back.max(0) as usize]);
+            row.truncate(ncols);
+            out.push(row);
+        }
+        Ok(out)
+    };
+    let mut a = vec![];
+    let mut q0 = vec![0.0; ncols];
+    q0[0] = 1.0;
+    a.push(q0);
+    let mut d0 = vec![0.0; ncols];
+    if ncols > 0 {
+        d0[0] = -1.0;
+    }
+    if ncols > 1 {
+        d0[1] = 1.0;
+    }
+    a.push(d0);
+    for t in &t_vector[1..t_vector.len() - 1] {
+        for row in nbasis(*t)? {
+            a.push(row);
+        }
+    }
+    let mut dn = vec![0.0; ncols];
+    if ncols >= 2 {
+        dn[ncols - 2] = -1.0;
+        dn[ncols - 1] = 1.0;
+    }
+    a.push(dn);
+    let mut qn = vec![0.0; ncols];
+    if ncols >= 1 {
+        qn[ncols - 1] = 1.0;
+    }
+    a.push(qn);
+    if a.iter().any(|r| r.len() != ncols) {
+        return Err(GeoError::Value);
+    }
+    let (local_points, mapping) = localize_points(&points);
+    let local_derivatives: Vec<Vec3> = derivatives
+        .iter()
+        .map(|d| mapping.vector_to_local(*d))
+        .collect();
+    let mut b: Vec<Vec3> = vec![];
+    for (q, d) in local_points.iter().zip(local_derivatives.iter()) {
+        b.push(*q);
+        b.push(*d);
+    }
+    let len = b.len();
+    if len >= 2 {
+        b.swap(len - 1, len - 2);
+    }
+    let f1 = knots[py_idx(knots.len(), p + 1)?] / p as f64;
+    let f2 = (1.0 - knots[py_idx(knots.len(), knots.len() as i64 - (p + 2))?])
+        / p as f64;
+    if b.len() > 1 {
+        b[1] = b[1].mul(f1);
+    }
+    if b.len() >= 2 {
+        let li = b.len() - 2;
+        b[li] = b[li].mul(f2);
+    }
+    let local_cps = solve_local_points(&a, &b)?;
+    let mut control_points: Vec<Vec3> = local_cps
+        .into_iter()
+        .map(|p| mapping.to_world(p))
+        .collect();
+    if let Some(first) = control_points.first_mut() {
+        *first = points[0];
+    }
+    if let Some(last) = control_points.last_mut() {
+        *last = points[points.len() - 1];
+    }
+    Ok((control_points, knots))
+}
+
+/// Mirrors `global_bspline_interpolation`.
+pub fn global_bspline_interpolation(
+    fit_points: &[Vec3],
+    degree: i64,
+    tangents: Option<Vec<Vec3>>,
+    method: &str,
+) -> Result<BSpline, GeoError> {
+    let fit_points = validate_fit_points(fit_points, 2, true)?;
+    let degree = validate_degree(degree)?;
+    let mut count = fit_points.len() as i64;
+    let order = degree + 1;
+    if let Some(tan) = tangents.as_ref() {
+        for p in tan {
+            if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+                return Err(GeoError::Value);
+            }
+        }
+        if tan.len() == 2 {
+            count += 2;
+        } else if tan.len() != fit_points.len() {
+            return Err(GeoError::Value);
+        } else {
+            count *= 2;
+        }
+    }
+    if order > count {
+        return Err(GeoError::Value);
+    }
+    let t_vector = create_validated_t_vector(&fit_points, method)?;
+    let knot_generation_method = if degree % 2 != 0 { "natural" } else { "average" };
+    let (control_points, knots) = match tangents {
+        None => unconstrained_global_bspline_interpolation(
+            &fit_points,
+            degree,
+            &t_vector,
+            knot_generation_method,
+        )?,
+        Some(tan) if tan.len() == 2 => global_bspline_interpolation_end_tangents(
+            &fit_points,
+            tan[0],
+            tan[1],
+            degree,
+            &t_vector,
+            knot_generation_method,
+        )?,
+        Some(tan) => global_bspline_interpolation_first_derivatives(
+            &fit_points,
+            &tan,
+            degree,
+            &t_vector,
+        )?,
+    };
+    BSpline::new(control_points, order, Some(knots), None)
 }
 
 /// Mirrors `fit_points_to_cad_cv`.
@@ -1999,24 +2822,41 @@ pub fn fit_points_to_cad_cv(
     points: &[Vec3],
     tangents: Option<&[Vec3]>,
 ) -> Result<BSpline, GeoError> {
-    if points.len() < 2 {
-        return Err(GeoError::Value);
-    }
-    let Some(t) = tangents else {
-        let (cps, knots) = crate::interpolate::cad_fit_points(points)?;
+    let points = validate_fit_points(points, 2, true)?;
+    let Some(tangents) = tangents else {
+        let (cps, knots) = cad_fit_point_interpolation(&points)?;
         return BSpline::new(cps, 4, Some(knots), None);
     };
-    let (m1, m2) = crate::parametrize::estimate_end_tangent_magnitude(points, "chord")?;
-    let (first, last) = (t.first().ok_or(GeoError::Index)?, t.last().ok_or(GeoError::Index)?);
-    let norm = |v: &Vec3, length: f64| -> Result<Vec3, GeoError> {
-        let mag = v.magnitude();
-        if mag == 0.0 {
-            return Err(GeoError::ZeroDivision);
+    for p in tangents {
+        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
+            return Err(GeoError::Value);
         }
-        Ok(v.normalize(length))
-    };
-    let (s, e) = (norm(first, m1)?, norm(last, m2)?);
-    crate::interpolate::global(points, 3, Some(vec![s, e]), "chord")
+    }
+    if tangents.len() != 2 {
+        return Err(GeoError::Value);
+    }
+    let start_direction = tangents[0];
+    let end_direction = tangents[1];
+    if start_direction.magnitude() == 0.0 || end_direction.magnitude() == 0.0 {
+        return Err(GeoError::Value);
+    }
+    let (local_points, mapping) = localize_points(&points);
+    let total = py_fsum(&linear_distances(&local_points));
+    let m1 = total;
+    let m2 = total;
+    if m1 == 0.0 || m2 == 0.0 {
+        return Err(GeoError::Value);
+    }
+    let m1 = m1 * mapping.scale;
+    let m2 = m2 * mapping.scale;
+    let start_tangent = start_direction.normalize(m1);
+    let end_tangent = end_direction.normalize(m2);
+    global_bspline_interpolation(
+        &points,
+        3,
+        Some(vec![start_tangent, end_tangent]),
+        "chord",
+    )
 }
 
 /// Mirrors `bezier_to_bspline` (quadratic curves are elevated to cubic).
@@ -2034,8 +2874,8 @@ pub fn bezier_to_bspline(curves: &[crate::bezier::Bezier]) -> Result<BSpline, Ge
         let (start, control, end) = (pts[0], pts[1], pts[2]);
         all.push(vec![
             start,
-            start.add(control.sub(start).mul(2.0).div(3.0)),
-            end.add(control.sub(end).mul(2.0).div(3.0)),
+            start.add(control.sub(start).mul(2.0).div_exact(3.0)),
+            end.add(control.sub(end).mul(2.0).div_exact(3.0)),
             end,
         ]);
     }
@@ -2057,8 +2897,6 @@ pub fn bezier_to_bspline(curves: &[crate::bezier::Bezier]) -> Result<BSpline, Ge
 
 /// Mirrors `fit_points_to_cubic_bezier`.
 pub fn fit_points_to_cubic_bezier(points: &[Vec3]) -> Result<BSpline, GeoError> {
-    if points.len() < 2 {
-        return Err(GeoError::Value);
-    }
-    bezier_to_bspline(&crate::parametrize::cubic_bezier_curves(points)?)
+    let points = validate_fit_points(points, 2, false)?;
+    bezier_to_bspline(&crate::parametrize::cubic_bezier_curves(&points)?)
 }
