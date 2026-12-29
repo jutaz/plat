@@ -55,34 +55,34 @@ fn shape_ops(a: &[Value]) -> Value {
         let op = op.as_array().expect("op");
         let name = op[0].as_str().expect("op name");
         let r = match name {
-            "translate" => {
-                s.translate(pt2(&op[1]));
-                Value::Null
-            }
-            "scale" => {
-                s.scale(num(&op[1]), num(&op[2]));
-                Value::Null
-            }
-            "scale_uniform" => {
-                s.scale_uniform(num(&op[1]));
-                Value::Null
-            }
-            "rotate" => {
-                s.rotate(num(&op[1]), op.get(2).filter(|c| !c.is_null()).map(pt2));
-                Value::Null
-            }
-            "rotate_rad" => {
-                s.rotate_rad(num(&op[1]), op.get(2).filter(|c| !c.is_null()).map(pt2));
-                Value::Null
-            }
-            "append" => {
-                s.vertices.push(pt2(&op[1]));
-                Value::Null
-            }
-            "extend" => {
-                s.vertices.extend(pts2(&op[1]));
-                Value::Null
-            }
+            "translate" => match s.translate(pt2(&op[1])) {
+                Ok(()) => Value::Null,
+                Err(e) => err(e),
+            },
+            "scale" => match s.scale(num(&op[1]), num(&op[2])) {
+                Ok(()) => Value::Null,
+                Err(e) => err(e),
+            },
+            "scale_uniform" => match s.scale_uniform(num(&op[1])) {
+                Ok(()) => Value::Null,
+                Err(e) => err(e),
+            },
+            "rotate" => match s.rotate(num(&op[1]), op.get(2).filter(|c| !c.is_null()).map(pt2)) {
+                Ok(()) => Value::Null,
+                Err(e) => err(e),
+            },
+            "rotate_rad" => match s.rotate_rad(num(&op[1]), op.get(2).filter(|c| !c.is_null()).map(pt2)) {
+                Ok(()) => Value::Null,
+                Err(e) => err(e),
+            },
+            "append" => match s.append(pt2(&op[1])) {
+                Ok(()) => Value::Null,
+                Err(e) => err(e),
+            },
+            "extend" => match s.extend(&pts2(&op[1])) {
+                Ok(()) => Value::Null,
+                Err(e) => err(e),
+            },
             "len" => json!(s.vertices.len()),
             "vertices" => json!(s.vertices.iter().map(|p| j2(*p)).collect::<Vec<_>>()),
             "get" => match s.get(int(&op[1])) {
