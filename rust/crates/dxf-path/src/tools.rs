@@ -32,12 +32,12 @@ fn normalize(v: Vec3, length: f64) -> Option<Vec3> {
 
 // ---- multi path / single paths / transform ----
 
-pub fn to_multi_path(paths: &[Path]) -> Path {
+pub fn to_multi_path(paths: &[Path]) -> Result<Path, PyErr> {
     let mut mp = Path::default();
     for p in paths {
-        mp.extend_multi_path(p);
+        mp.extend_multi_path(p)?;
     }
-    mp
+    Ok(mp)
 }
 
 pub fn single_paths(paths: &[Path]) -> Vec<Path> {
@@ -117,11 +117,11 @@ pub fn bbox(paths: &[Path], fast: bool) -> Result<BBox, PyErr> {
     for p in paths {
         if fast {
             let cv: Vec<[f64; 3]> = p.control_vertices().into_iter().map(arr).collect();
-            b.extend(&cv);
+            b.extend(&cv).map_err(|e| e.name())?;
         } else {
             let bb = precise_bbox(p)?;
             if bb.has_data() {
-                b.extend(&[bb.min, bb.max]);
+                b.extend(&[bb.min, bb.max]).map_err(|e| e.name())?;
             }
         }
     }
@@ -530,7 +530,7 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
     let flag = |i: usize| a[i].as_bool().expect("bool");
     Some((|| -> Result<Value, PyErr> {
         Ok(match fn_ {
-            "to_multi_path" => path_to_json(&to_multi_path(&paths_from(&a[0])?)),
+            "to_multi_path" => path_to_json(&to_multi_path(&paths_from(&a[0])?)?),
             "single_paths" => paths_to(&single_paths(&paths_from(&a[0])?)),
             "transform_paths" => paths_to(&transform_paths(&paths_from(&a[0])?, &matrix_from(&a[1])?)?),
             "transform_paths_to_ocs" => paths_to(&transform_paths_to_ocs(&paths_from(&a[0])?, vec_from_json(&a[1])?)?),
