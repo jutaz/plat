@@ -1258,6 +1258,32 @@ def _dispatch(fn, a):
     return _dispatch_mesh(fn, a)
 
 
+def _with_gauss_solver(fn):
+    # Upstream spline interpolation uses numpy's solver for small systems.
+    # numpy/OpenBLAS last-digit results depend on CPU (OPENBLAS_CORETYPE),
+    # so the oracle uses the portable Gauss solver for these three functions.
+    from ezdxf.math import linalg
+    from tests.test_rust_backend._legacy_linalg import gauss_matrix_solver
+
+    real = linalg.NumpySolver
+
+    class _Gauss(linalg.NumpySolver):
+        def solve_matrix(self, B):
+            super().solve_matrix(B)
+            return gauss_matrix_solver(self.mat_A.tolist(), [list(map(float, r)) for r in B])
+
+        def solve_vector(self, B):
+            B = list(B)
+            super().solve_vector(B)
+            return [r[0] for r in gauss_matrix_solver(self.mat_A.tolist(), [[float(v)] for v in B]).rows()]
+
+    linalg.NumpySolver = _Gauss
+    try:
+        return fn()
+    finally:
+        linalg.NumpySolver = real
+
+
 def _dispatch_mesh(fn, a):
     if fn == "cube":
         return mesh(forms.cube(a[0]))
@@ -1278,11 +1304,11 @@ def _dispatch_mesh(fn, a):
     if fn == "from_profiles_linear":
         return mesh(forms.from_profiles_linear([vl(p) for p in a[0]], close=a[1], quads=a[2], caps=a[3]))
     if fn == "spline_interpolation":
-        return vlist(forms.spline_interpolation(vl(a[0]), _n(a[1]), a[2], _n(a[3])))
+        return _with_gauss_solver(lambda: vlist(forms.spline_interpolation(vl(a[0]), _n(a[1]), a[2], _n(a[3]))))
     if fn == "spline_interpolated_profiles":
-        return [vlist(p) for p in forms.spline_interpolated_profiles([vl(p) for p in a[0]], _n(a[1]))]
+        return _with_gauss_solver(lambda: [vlist(p) for p in forms.spline_interpolated_profiles([vl(p) for p in a[0]], _n(a[1]))])
     if fn == "from_profiles_spline":
-        return mesh(forms.from_profiles_spline([vl(p) for p in a[0]], _n(a[1]), close=a[2], quads=a[3], caps=a[4]))
+        return _with_gauss_solver(lambda: mesh(forms.from_profiles_spline([vl(p) for p in a[0]], _n(a[1]), close=a[2], quads=a[3], caps=a[4])))
     if fn == "rotation_form":
         return mesh(forms.rotation_form(_n(a[0]), vl(a[1]), _n(a[2]), _nums(a[3]), caps=a[4]))
     if fn == "sphere":
