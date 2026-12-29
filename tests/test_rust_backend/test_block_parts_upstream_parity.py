@@ -988,7 +988,7 @@ def _build_mleader_cases(start_id):
     # non-uniform explode + block-content mleader
     for i, insv in enumerate(non_uniform[:3]):
         for op in ["virtual_full", "explode_full"]:
-            doc, blk, ml = mk_mtext_block(f"MLNUE{nid}", content="NU2", leaders=1, two_leaders=True)
+            doc, blk, ml = mk_mtext_block(f"MLNUE{nid}", content="NU2", leaders=1)
             ins = doc.modelspace().add_blockref(blk.name, (3, -2, 0), dxfattribs=insv)
             case = _make_case_from_doc(doc, ins, group="mleader", function=_func_name(op))
             case["expect_nonuniform_mleader"] = True
