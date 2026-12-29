@@ -27,31 +27,21 @@ impl BBox {
     }
 
     fn set_extents(&mut self, vertices: &[P]) {
-        if vertices.is_empty() {
+        // One coordinate that is not finite leaves the whole box empty.
+        if vertices.is_empty() || vertices.iter().any(|v| v[..self.dim].iter().any(|x| !x.is_finite())) {
             return;
         }
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
         for v in vertices {
             for i in 0..self.dim {
-                let x = v[i];
-                // Match Python: nan comparisons keep the current inf/-inf bound,
-                // so a non-finite coordinate leaves the box empty.
-                if x < lo[i] || lo[i].is_nan() {
-                    lo[i] = x;
-                }
-                if x > hi[i] || hi[i].is_nan() {
-                    hi[i] = x;
-                }
+                lo[i] = lo[i].min(v[i]);
+                hi[i] = hi[i].max(v[i]);
             }
         }
         if self.dim == 2 {
             lo[2] = 0.0;
             hi[2] = 0.0;
-        }
-        // A non-finite coordinate makes the box invalid/empty, like Python.
-        if (0..self.dim).any(|i| !lo[i].is_finite() || !hi[i].is_finite()) {
-            return;
         }
         self.min = lo;
         self.max = hi;

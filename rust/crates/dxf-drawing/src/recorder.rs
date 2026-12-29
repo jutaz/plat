@@ -61,7 +61,7 @@ impl Record {
                     if p.len() > 0 {
                         if let Ok((lo, hi)) = p.extents() {
                             bbox.extend(&[[lo.0, lo.1, 0.0], [hi.0, hi.1, 0.0]])
-                                .map_err(|_| ShapeError::Value)?;
+                                .map_err(ShapeError::from)?;
                         }
                     }
                 }
@@ -320,7 +320,7 @@ impl Player {
         for r in self.records.borrow().iter() {
             let b = r.borrow().bbox()?;
             if b.has_data() {
-                bbox.extend(&[b.min, b.max]).map_err(|_| ShapeError::Value)?;
+                bbox.extend(&[b.min, b.max]).map_err(ShapeError::from)?;
             }
         }
         self.bbox = bbox;

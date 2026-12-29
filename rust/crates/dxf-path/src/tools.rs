@@ -188,8 +188,13 @@ pub fn fit_paths_into_box(paths: &[Path], size: Vec3, uniform: bool, source_box:
 
 // ---- misc ----
 
-pub fn have_close_control_vertices(a: &Path, b: &Path, rel_tol: f64, abs_tol: f64) -> bool {
-    a.control_vertices().iter().zip(b.control_vertices().iter()).all(|(x, y)| x.isclose(*y, rel_tol, abs_tol))
+pub fn have_close_control_vertices(a: &Path, b: &Path, rel_tol: f64, abs_tol: f64) -> Result<bool, PyErr> {
+    let (a, b) = (a.control_vertices(), b.control_vertices());
+    // Vec3.isclose() raises the error in Python, so two empty paths accept any tolerance.
+    if (rel_tol < 0.0 || abs_tol < 0.0) && !a.is_empty() && !b.is_empty() {
+        return Err("ValueError");
+    }
+    Ok(a.iter().zip(&b).all(|(x, y)| x.isclose(*y, rel_tol, abs_tol)))
 }
 
 fn all_lines_to_curve(path: &Path, count: i64) -> Result<Path, PyErr> {
@@ -255,12 +260,12 @@ fn local_fillet_ucs(
     let angle = match angle_between(dir1, dir2) {
         Ok(v) => v,
         Err(dxf_math::construct2d::MathError::ZeroDivision) => return Ok(None),
-        Err(_) => return Err("ValueError"),
+        Err(e) => return Err(crate::math_err(e)),
     };
     let tangent_length = match inscribe_circle_tangent_length(dir1, dir2, radius) {
         Ok(v) => v,
         Err(dxf_math::construct2d::MathError::ZeroDivision) => return Ok(None),
-        Err(_) => return Err("ValueError"),
+        Err(e) => return Err(crate::math_err(e)),
     };
     let arc_start = p1.add(dir1.mul(tangent_length));
     let local_z = dir2.cross(dir1);
@@ -362,7 +367,7 @@ pub fn chamfer(points: &[Vec3], length: f64) -> Result<Path, PyErr> {
                     }
                 }
                 Err(dxf_math::construct2d::MathError::ZeroDivision) => None,
-                Err(_) => return Err("ValueError"),
+                Err(e) => return Err(crate::math_err(e)),
             },
         };
         let Some((dir1, dir2, a)) = dist else {
@@ -581,7 +586,7 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
                 paths_to(&fit_paths_into_box(&paths_from(&a[0])?, vec_from_json(&a[1])?, flag(2), src)?)
             }
             "have_close_control_vertices" => {
-                json!(have_close_control_vertices(&path_from_json(&a[0])?, &path_from_json(&a[1])?, f(2)?, f(3)?))
+                json!(have_close_control_vertices(&path_from_json(&a[0])?, &path_from_json(&a[1])?, f(2)?, f(3)?)?)
             }
             "lines_to_curve3" => path_to_json(&lines_to_curve3(&path_from_json(&a[0])?)?),
             "lines_to_curve4" => path_to_json(&lines_to_curve4(&path_from_json(&a[0])?)?),

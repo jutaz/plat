@@ -247,7 +247,7 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
             "elliptic_transformation" => mat_to_json(&elliptic_transformation(vec_from_json(&a[0])?, f(1)?, f(2)?, f(3)?)?),
             "basic_transformation" => mat_to_json(&basic_transformation(vec_from_json(&a[0])?, vec_from_json(&a[1])?, f(2)?)?),
             "rect" => path_to_json(&rect(f(0)?, f(1)?, mat_from_json(&a[2])?.as_ref())?),
-            "ngon" => path_to_json(&ngon(n(0)?, a[1].as_f64(), f(2)?, mat_from_json(&a[3])?.as_ref())?),
+            "ngon" => path_to_json(&ngon(n(0)?, if a[1].is_null() { None } else { Some(f(1)?) }, f(2)?, mat_from_json(&a[3])?.as_ref())?),
             "star" => path_to_json(&star(n(0)?, f(1)?, f(2)?, mat_from_json(&a[3])?.as_ref())?),
             "gear" => path_to_json(&gear(n(0)?, f(1)?, f(2)?, f(3)?, f(4)?, mat_from_json(&a[5])?.as_ref())?),
             "helix" => path_to_json(&helix(f(0)?, f(1)?, f(2)?, a[3].as_bool().unwrap(), n(4)?)?),
