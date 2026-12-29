@@ -564,18 +564,6 @@ pub fn single_paths(paths: &[Path2d]) -> Vec<Path2d> {
     paths.iter().flat_map(|p| p.sub_paths()).collect()
 }
 
-fn path_bbox2d(p: &Path2d) -> Result<Option<dxf_math::bbox::BBox>, ShapeError> {
-    if p.v.is_empty() {
-        return Ok(None);
-    }
-    let (lo, hi) = extents2(&p.v)?;
-    let min = [lo.0, lo.1, 0.0];
-    let max = [hi.0, hi.1, 0.0];
-    let mut b = dxf_math::bbox::BBox::empty(2);
-    b.extend(&[min, max])?;
-    Ok(Some(b))
-}
-
 /// `orient_paths()`: outer paths CCW, holes CW.
 pub fn orient_paths(paths: &[Path2d]) -> Result<Vec<Path2d>, ShapeError> {
     let subs: Vec<Path2d> = single_paths(paths);
@@ -583,107 +571,28 @@ pub fn orient_paths(paths: &[Path2d]) -> Result<Vec<Path2d>, ShapeError> {
         return Ok(paths.to_vec());
     }
 
-    #[derive(Clone)]
-    struct BoxStruct {
-        bbox: dxf_math::bbox::BBox,
-        path: Path2d,
+    fn path2d_to_path(p: &Path2d) -> dxf_path::Path {
+        let v: Vec<Vec3> = p.v.iter().map(|q| Vec3::from_xyz(q.0, q.1, 0.0)).collect();
+        dxf_path::Path::from_vertices_and_commands(v, p.c.iter().map(|c| *c as u8).collect())
     }
-    #[derive(Clone)]
-    enum Node {
-        Path(Path2d),
-        List(Vec<Node>),
-    }
-    enum Raw {
-        Box(BoxStruct),
-        List(Vec<Raw>),
+    fn path_to_path2d(p: &dxf_path::Path) -> Result<Path2d, ShapeError> {
+        let cv: Vec<P2> = p.control_vertices().iter().map(|v| (v.x, v.y)).collect();
+        let st = p.start();
+        let codes: Vec<i8> = p.command_codes().iter().map(|c| *c as i8).collect();
+        Path2d::from_path_parts(&cv, (st.x, st.y), &codes)
     }
 
-    fn area(item: &BoxStruct) -> f64 {
-        let s = item.bbox.size();
-        s[0] * s[1]
+    let boxed: Vec<dxf_path::Path> = subs.iter().map(path2d_to_path).collect();
+    let polygons = dxf_path::nesting::make_polygon_structure(&boxed)?;
+    let (ccw, cw) = dxf_path::nesting::winding_deconstruction(&polygons);
+    let mut outer: Vec<Path2d> = ccw.iter().map(path_to_path2d).collect::<Result<_, _>>()?;
+    let mut holes: Vec<Path2d> = cw.iter().map(path_to_path2d).collect::<Result<_, _>>()?;
+    for p in &mut outer {
+        p.counter_clockwise()?;
     }
-
-    fn separate(
-        exterior: &dxf_math::bbox::BBox,
-        candidates: Vec<BoxStruct>,
-    ) -> Result<(Vec<BoxStruct>, Vec<BoxStruct>), ShapeError> {
-        let mut holes: Vec<BoxStruct> = vec![];
-        let mut outside: Vec<BoxStruct> = vec![];
-        for c in candidates {
-            let center = c.bbox.center();
-            if exterior.inside(center)? {
-                holes.push(c);
-            } else {
-                outside.push(c);
-            }
-        }
-        Ok((holes, outside))
+    for p in &mut holes {
+        p.clockwise()?;
     }
-
-    fn polygon_structure(mut outside: Vec<BoxStruct>) -> Result<Vec<Raw>, ShapeError> {
-        let mut polygons: Vec<Raw> = vec![];
-        while let Some(exterior) = outside.pop() {
-            let (holes, rest) = separate(&exterior.bbox, outside)?;
-            outside = rest;
-            let mut polygon: Vec<Raw> = vec![Raw::Box(exterior)];
-            if !holes.is_empty() {
-                polygon.extend(polygon_structure(holes)?);
-            }
-            polygons.push(Raw::List(polygon));
-        }
-        Ok(polygons)
-    }
-
-    fn as_nested(raw: Vec<Raw>) -> Vec<Node> {
-        raw.into_iter()
-            .map(|r| match r {
-                Raw::Box(b) => Node::Path(b.path),
-                Raw::List(l) => Node::List(as_nested(l)),
-            })
-            .collect()
-    }
-
-    let mut boxed: Vec<BoxStruct> = Vec::new();
-    for p in subs {
-        if let Some(bbox) = path_bbox2d(&p)? {
-            boxed.push(BoxStruct { bbox, path: p });
-        }
-    }
-    boxed.sort_by(|a, b| match area(a).partial_cmp(&area(b)) {
-        Some(o) => o,
-        None => std::cmp::Ordering::Equal,
-    });
-
-    let polygons = as_nested(polygon_structure(boxed)?);
-
-    fn deconstruct(
-        nodes: &[Node],
-        level: usize,
-        ccw: &mut Vec<Path2d>,
-        cw: &mut Vec<Path2d>,
-    ) -> Result<(), ShapeError> {
-        for n in nodes {
-            match n {
-                Node::List(l) => deconstruct(l, level + 1, ccw, cw)?,
-                Node::Path(p) => {
-                    let mut q = p.clone();
-                    if level % 2 == 1 {
-                        q.counter_clockwise()?;
-                        ccw.push(q);
-                    } else {
-                        q.clockwise()?;
-                        cw.push(q);
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    let mut ccw: Vec<Path2d> = vec![];
-    let mut cw: Vec<Path2d> = vec![];
-    deconstruct(&polygons, 0, &mut ccw, &mut cw)?;
-    let mut out = ccw;
-    out.extend(cw);
-    Ok(out)
+    outer.extend(holes);
+    Ok(outer)
 }

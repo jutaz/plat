@@ -201,23 +201,7 @@ fn path2d_to_path(p: &Path2d) -> Path {
 
 /// `orient_paths()` of `ezdxf.npshapes`.
 pub fn orient_paths(paths: &[Path2d]) -> Result<Vec<Path2d>, PyErr> {
-    let sub = single_paths(paths);
-    if sub.len() < 2 {
-        return Ok(paths.to_vec());
-    }
-    let boxed: Vec<Path> = sub.iter().map(path2d_to_path).collect();
-    let polygons = make_polygon_structure(&boxed).map_err(|_| "ValueError")?;
-    let (ccw, cw) = winding_deconstruction(&polygons);
-    let mut outer: Vec<Path2d> = ccw.iter().map(|p| path_to_path2d(p).map_err(shape)).collect::<Result<_, _>>()?;
-    let mut holes: Vec<Path2d> = cw.iter().map(|p| path_to_path2d(p).map_err(shape)).collect::<Result<_, _>>()?;
-    for p in outer.iter_mut() {
-        p.counter_clockwise().map_err(shape)?;
-    }
-    for p in holes.iter_mut() {
-        p.clockwise().map_err(shape)?;
-    }
-    outer.extend(holes);
-    Ok(outer)
+    dxf_shapes::npshapes::orient_paths(paths).map_err(|e| e.name())
 }
 
 pub fn make_json_path(path: &Path2d, close: bool) -> Vec<Jv> {
