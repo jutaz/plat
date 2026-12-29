@@ -54,24 +54,24 @@ pub fn decdeg2dms(value: f64) -> (f64, f64, f64) {
 }
 
 pub fn ellipse_param_span(start: f64, end: f64) -> f64 {
-    arc_angle_span_rad(start, end)
+    crate::ellipse::param_span(start, end)
 }
 
 use crate::ocs::{py_isclose as isclose, py_mod as pymod};
 
 pub fn enclosing_angles(angle: f64, start: f64, end: f64, ccw: bool, abs_tol: f64) -> bool {
-    let s = pymod(start, TAU);
-    let e = pymod(end, TAU);
-    let a = pymod(angle, TAU);
+    let s = pymod(start, std::f64::consts::TAU);
+    let e = pymod(end, std::f64::consts::TAU);
+    let a = pymod(angle, std::f64::consts::TAU);
     if isclose(s, e, abs_tol) {
         return isclose(s, a, abs_tol);
     }
-    let r = if s < e { s < a && a < e } else { !(e < a && a < s) };
-    if ccw {
-        r
-    } else {
-        !r
-    }
+    let span = (e - s).rem_euclid(std::f64::consts::TAU);
+    let delta = (a - s).rem_euclid(std::f64::consts::TAU);
+    let inside = delta <= span
+        || (delta.min(std::f64::consts::TAU - delta)) <= abs_tol
+        || (delta - span).abs() <= abs_tol;
+    if ccw { inside } else { !inside }
 }
 
 pub fn is_point_on_line_2d(point: P2, start: P2, end: P2, ray: bool, abs_tol: f64) -> bool {
