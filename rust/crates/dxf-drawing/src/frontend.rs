@@ -999,7 +999,11 @@ impl<'a> Frontend<'a> {
             replace_non_printable_characters(line, "?").replace('\t', "?")
         };
         let glyphs = match font {
-            Font::Mono(f) => f.text_glyph_paths(&s, cap, 1.0),
+            Font::Mono(f) => match f.text_glyph_paths(&s, cap, 1.0) {
+                Ok(v) => v,
+                Err("RuntimeError") | Err("ValueError") => return Ok(()),
+                Err(e) => return Err(e.to_string()),
+            },
             Font::Cached(c) | Font::TrueType(c) => match c.text_glyph_paths(&s, cap, 1.0) {
                 Ok(v) => v,
                 Err("RuntimeError") | Err("ValueError") => return Ok(()),

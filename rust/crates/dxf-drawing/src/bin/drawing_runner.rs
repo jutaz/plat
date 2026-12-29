@@ -263,7 +263,7 @@ fn script(ops: &[Value]) -> Value {
                     p.transform(&matrix_of(&o[1])).map_err(shape_err)?;
                     Ok(Value::Null)
                 }
-                "bbox" => Ok(jbbox(player.as_mut().unwrap().bbox())),
+                "bbox" => Ok(jbbox(player.as_mut().unwrap().bbox().map_err(shape_err)?)),
                 "records" => Ok(dump_records(player.as_ref().unwrap())),
                 "replay" => {
                     let p = player.as_ref().unwrap();
