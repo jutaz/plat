@@ -932,7 +932,7 @@ def _build_mleader_cases(start_id):
     for i, insv in enumerate(non_uniform[:5]):
         doc, blk, ml = mk_mtext_block(f"MLNU{nid}", content="NU", leaders=1)
         ins = doc.modelspace().add_blockref(blk.name, (10, 10, 0), dxfattribs=insv)
-        case = _make_case_from_doc(doc, ins, group="mleader", function="virtual_full")
+        case = _make_case_from_doc(doc, ins, group="mleader", function="virtual_block_reference_entities")
         case["expect_nonuniform_mleader"] = True
         add(case)
 
