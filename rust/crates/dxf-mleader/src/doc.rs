@@ -240,6 +240,11 @@ pub fn add_mline(doc: &mut Drawing, layout: Id, vertices: Vec<Vec3>, close: bool
     Ok(id)
 }
 
+/// MULTILEADER virtual entities (RenderEngine port). Stub: returns empty.
+pub fn virtual_mleader_entities(_doc: &mut Drawing, _id: Id) -> Res<Vec<Value>> {
+    Ok(Vec::new())
+}
+
 /// `MLine.audit(auditor)`.
 pub fn audit_mline(auditor: &mut Auditor, doc: &mut Drawing, id: Id) -> Res<()> {
     auditor.audit_entity(&mut doc.tables, id)?;
