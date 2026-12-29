@@ -1,0 +1,3 @@
+*.dxf binary
+*.json text eol=lf
+*.mts text eol=lf
