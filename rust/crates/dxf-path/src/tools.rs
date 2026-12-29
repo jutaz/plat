@@ -554,10 +554,7 @@ pub fn add_2d_polyline(path: &mut Path, points: &[Value], close: bool, ocs_vec: 
         }
         path.close()?;
     } else if prev_bulge != 0.0 {
-        if let Some(p0) = prev_point {
-            let _ = p0;
-            // no-op: bulge applies to segment to next point; no next point
-        }
+        // no next point: trailing bulge has no segment to apply
     }
     if ocs.uz() != Vec3::from_xyz(0.0, 0.0, 1.0) || elevation != 0.0 {
         path.to_wcs(&ocs, elevation)?;
