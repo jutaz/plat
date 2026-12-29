@@ -154,7 +154,7 @@ pub fn tangents_3_point(
         if *dtk == 0.0 {
             return Err(GeoError::Value);
         }
-        d.push(qk.div_exact(*dtk));
+        d.push(qk.div(*dtk));
     }
     let alpha: Vec<f64> =
         dt.windows(2).map(|w| {
@@ -257,8 +257,8 @@ fn is_straight_chord_pair(a: Vec3, b: Vec3) -> bool {
     if a_length == 0.0 || b_length == 0.0 {
         return false;
     }
-    let a_unit = a.div_exact(a_length);
-    let b_unit = b.div_exact(b_length);
+    let a_unit = a.div(a_length);
+    let b_unit = b.div(b_length);
     a_unit.cross(b_unit).magnitude() <= 1e-12 && a_unit.dot(b_unit) > 0.0
 }
 
@@ -285,17 +285,17 @@ pub fn finite_differences(points: &[Vec3], normalize: bool) -> Result<Vec<Vec3>,
     }
     let (local_points, mapping) = crate::bspline::localize_points(points);
     let get = |i: usize| local_points.get(i).copied().ok_or(GeoError::Index);
-    let first = get(1)?.sub(get(0)?).div_exact(2.0);
+    let first = get(1)?.sub(get(0)?).div(2.0);
     let mut t = vec![first];
     for k in 1..local_points.len() - 1 {
         t.push(
             local_points[k]
                 .sub(local_points[k - 1])
-                .div_exact(2.0)
-                .add(local_points[k + 1].sub(local_points[k]).div_exact(2.0)),
+                .div(2.0)
+                .add(local_points[k + 1].sub(local_points[k]).div(2.0)),
         );
     }
-    t.push(get(local_points.len() - 1)?.sub(get(local_points.len() - 2)?).div_exact(2.0));
+    t.push(get(local_points.len() - 1)?.sub(get(local_points.len() - 2)?).div(2.0));
     if normalize {
         t.into_iter()
             .map(|v| {
@@ -412,7 +412,7 @@ pub fn cubic_bezier_curves(points: &[Vec3]) -> Result<Vec<crate::bezier::Bezier>
     for i in 0..num - 1 {
         cp2.push(mapping.to_world(local_points[i + 1].mul(2.0).sub(cp1_local[i + 1])));
     }
-    cp2.push(mapping.to_world(cp1_local[num - 1].add(local_points[num]).div_exact(2.0)));
+    cp2.push(mapping.to_world(cp1_local[num - 1].add(local_points[num]).div(2.0)));
     let mut out = vec![];
     for i in 0..num {
         out.push(
@@ -440,7 +440,7 @@ pub fn bezier_tangents(points: &[Vec3], normalize: bool) -> Result<Vec<Vec3>, Ge
     for k in 0..num {
         out.push(cp1_local[k].sub(local_points[k]));
     }
-    let tail = cp1_local[num - 1].add(local_points[num]).div_exact(2.0);
+    let tail = cp1_local[num - 1].add(local_points[num]).div(2.0);
     out.push(local_points[num].sub(tail));
     if normalize {
         out.into_iter()

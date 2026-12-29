@@ -116,7 +116,11 @@ fn run_vec3_case(case: &Value) -> Value {
         }
         "project" => {
             let v = to_vec3(case.get("a").expect("a")).project(to_vec3(case.get("b").expect("b")));
-            json!([v.x, v.y, v.z])
+            if v.x.is_finite() && v.y.is_finite() && v.z.is_finite() {
+                json!([v.x, v.y, v.z])
+            } else {
+                json!({"error": "ZeroDivisionError"})
+            }
         }
         "orthogonal" => {
             let v = to_vec3(case.get("a").expect("a"));
@@ -144,7 +148,11 @@ fn run_vec3_case(case: &Value) -> Value {
         "truediv" => {
             let s = case.get("b").and_then(|v| v.as_f64()).unwrap_or(1.0);
             let v = to_vec3(case.get("a").expect("a")) / s;
-            json!([v.x, v.y, v.z])
+            if v.x.is_finite() && v.y.is_finite() && v.z.is_finite() {
+                json!([v.x, v.y, v.z])
+            } else {
+                json!({"error": "ZeroDivisionError"})
+            }
         }
         "sum" => {
             let vs: Vec<Vec3> = case.get("a").expect("a").as_array().unwrap().iter().map(to_vec3).collect();

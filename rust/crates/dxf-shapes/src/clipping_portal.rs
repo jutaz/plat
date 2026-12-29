@@ -447,16 +447,9 @@ impl ClippingShape {
 
 /// `Matrix44.__imul__` term order (left to right, no leading `0.0 +`).
 fn mat_mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
-    let mut m = [0.0; 16];
-    for i in 0..4 {
-        for j in 0..4 {
-            m[i * 4 + j] = a[i * 4] * b[j]
-                + a[i * 4 + 1] * b[4 + j]
-                + a[i * 4 + 2] * b[8 + j]
-                + a[i * 4 + 3] * b[12 + j];
-        }
-    }
-    m
+    let a = dxf_math::Matrix44::from_slice(a).unwrap();
+    let b = dxf_math::Matrix44::from_slice(b).unwrap();
+    (a * b).as_array()
 }
 
 /// `Matrix44(values)`.

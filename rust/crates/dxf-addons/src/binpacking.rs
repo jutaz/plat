@@ -132,13 +132,11 @@ fn mat(entries: &[(usize, f64)]) -> Matrix44 {
 }
 
 fn x_rotate(a: f64) -> Matrix44 {
-    let (s, c) = a.sin_cos();
-    mat(&[(5, c), (6, s), (9, -s), (10, c)])
+    dxf_math::geom_more::x_rotate(a)
 }
 
 fn y_rotate(a: f64) -> Matrix44 {
-    let (s, c) = a.sin_cos();
-    mat(&[(0, c), (2, -s), (8, s), (10, c)])
+    dxf_math::geom_more::y_rotate(a)
 }
 
 fn xyz_rotate(ax: f64, ay: f64, az: f64) -> Matrix44 {

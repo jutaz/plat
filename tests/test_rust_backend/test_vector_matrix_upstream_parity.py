@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import math
 
-from ezdxf.math._vector import Vec2, Vec3, distance as py_distance, lerp as py_lerp
+from ezdxf.math import Vec2, Vec3
 
 from ._bridge import assert_parity
 

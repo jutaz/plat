@@ -158,10 +158,19 @@ pub fn inverse(src: &Matrix44) -> Result<Matrix44, MathError> {
     Ok(mat(r))
 }
 
-/// Cython `is_cartesian`: `cross(uy, uz)` close to `ux`, no normalization.
+/// Cython `is_cartesian`: normalized axes, ux perpendicular to uy/uz.
 pub fn is_cartesian(m: &Matrix44) -> bool {
-    let (ux, uy, uz) = (v3(m.ux()), v3(m.uy()), v3(m.uz()));
-    uy.cross(uz).isclose(ux, 1e-9, 1e-12)
+    let ux = v3(m.ux()).normalize(1.0);
+    let uy = v3(m.uy()).normalize(1.0);
+    let uz = v3(m.uz()).normalize(1.0);
+    if (ux.dot(uy)).abs() >= 1e-9
+        || (ux.dot(uz)).abs() >= 1e-9
+        || (uy.dot(uz)).abs() >= 1e-9
+    {
+        return false;
+    }
+    let x_axis = uy.cross(uz).normalize(1.0);
+    x_axis.isclose(ux, 1e-9, 1e-12)
 }
 
 /// Cython `is_orthogonal`: strict `< 1e-9`, zero rows raise ZeroDivisionError.
@@ -311,8 +320,7 @@ pub fn v2_truediv(a: P2, f: f64) -> Result<P2, MathError> {
     if f == 0.0 {
         return Err(MathError::ZeroDivision);
     }
-    let r = 1.0 / f;
-    Ok((a.0 * r, a.1 * r))
+    Ok((a.0 / f, a.1 / f))
 }
 
 pub fn v3_orthogonal(a: Vec3, ccw: bool) -> Vec3 {

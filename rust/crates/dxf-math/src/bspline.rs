@@ -1636,8 +1636,8 @@ pub fn local_cubic_from_tangents(
         if alpha <= 0.0 {
             return Err(GeoError::Value);
         }
-        let p1 = p0.add(t0.mul(alpha).div_exact(3.0));
-        let p2 = p3.sub(t3.mul(alpha).div_exact(3.0));
+        let p1 = p0.add(t0.mul(alpha).div(3.0));
+        let p2 = p3.sub(t3.mul(alpha).div(3.0));
         local_control_points.push(p1);
         local_control_points.push(p2);
         let delta_u = 3.0 * p1.sub(p0).magnitude();
@@ -2874,8 +2874,8 @@ pub fn bezier_to_bspline(curves: &[crate::bezier::Bezier]) -> Result<BSpline, Ge
         let (start, control, end) = (pts[0], pts[1], pts[2]);
         all.push(vec![
             start,
-            start.add(control.sub(start).mul(2.0).div_exact(3.0)),
-            end.add(control.sub(end).mul(2.0).div_exact(3.0)),
+            start.add(control.sub(start).mul(2.0).div(3.0)),
+            end.add(control.sub(end).mul(2.0).div(3.0)),
             end,
         ]);
     }

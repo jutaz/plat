@@ -159,16 +159,8 @@ impl Vec3 {
         }
     }
 
-    /// Mirrors the Cython `__truediv__`: multiply by `1.0 / factor`.
+    /// Mirrors the Cython `__truediv__`: component-wise division.
     pub fn div(self, scalar: f64) -> Self {
-        self.mul(1.0 / scalar)
-    }
-
-    /// True component-wise division, mirroring the pure-Python
-    /// `Vec3.__truediv__` used by modules that import from `._vector`
-    /// (e.g. `_bspline.py`). Differs by 1 ulp from [`Self::div`] when the
-    /// division is not exact.
-    pub fn div_exact(self, scalar: f64) -> Self {
         Self { x: self.x / scalar, y: self.y / scalar, z: self.z / scalar }
     }
 
