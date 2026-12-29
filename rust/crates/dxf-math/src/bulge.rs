@@ -88,13 +88,12 @@ pub fn bulge_to_arc(start: Point, end: Point, bulge: f64) -> Result<(Point, f64,
     if bulge == 0.0 {
         return Err(MathError::Value);
     }
-    let r = signed_bulge_radius(start, end, bulge)?;
-    let a = angle(start, end) + (PI / 2.0 - bulge.atan() * 2.0);
-    let c = polar(start, a, r);
+    let center = bulge_center(start, end, bulge)?;
+    let radius = signed_bulge_radius(start, end, bulge)?.abs();
     if bulge < 0.0 {
-        Ok((c, angle(c, end), angle(c, start), r.abs()))
+        Ok((center, angle(center, end), angle(center, start), radius))
     } else {
-        Ok((c, angle(c, start), angle(c, end), r.abs()))
+        Ok((center, angle(center, start), angle(center, end), radius))
     }
 }
 

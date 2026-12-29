@@ -739,7 +739,7 @@ fn run(case: &Value) -> Value {
             let spec = &a[0];
             let p = dxf_math::polyline::Polyline::new(
                 vecs(&spec[0]), flag(spec.get(1), false), spec.get(2).map_or(1e-9, num),
-            );
+            )?;
             Ok(match a[1].as_str().expect("query") {
                 "props" => json!([
                     p.len(), p.length(), p.is_closed(),
@@ -749,7 +749,7 @@ fn run(case: &Value) -> Value {
                     let (d, prev, v) = p.data(a[2].as_i64().expect("index"))?;
                     json!([d, prev, v3j(v)])
                 }
-                "index_at" => json!(p.index_at_public(num(&a[2]))),
+                "index_at" => json!(p.index_at_public(num(&a[2]))?),
                 "vertex_at" => v3j(p.vertex_at(num(&a[2]))?),
                 "divide" => Value::Array(p.divide(a[2].as_i64().expect("n"))?.into_iter().map(v3j).collect()),
                 "divide_by_length" => Value::Array(
