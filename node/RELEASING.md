@@ -32,7 +32,13 @@ name (`@jutaz`). No npm organization is needed. If you want a shared
 organization instead, create it on npmjs.com and switch the package names to
 that scope.
 
-### 2. First publish of every package (once, with a token)
+### 2. Run a dry run
+
+Dispatch `node-publish` with `version` set to `0.1.0` and `dry-run` set to
+`true`. This builds, tests and runs `npm publish --dry-run` without writing to
+the registry. It needs nothing on npm.
+
+### 3. First publish of every package (once, with a token)
 
 npm can only attach a trusted publisher to a package that already exists, so the
 first version of each of the six packages must be published by hand with a
@@ -62,7 +68,7 @@ A trusted publisher cannot be configured before the first publish, because the
 package must already exist on the registry:
 https://github.com/npm/cli/issues/8544
 
-### 3. Configure a trusted publisher for each package
+### 4. Configure a trusted publisher for each package
 
 For each package on npmjs.com, open Settings, then Trusted Publisher, and add
 a GitHub Actions publisher with these values (all case-sensitive; npm validates
@@ -87,26 +93,22 @@ to replace one, list it with `npm trust list`, revoke it with
 `npm trust revoke --id <id>`, then create the new one.
 
 The trusted publisher configuration must complete its first successful publish
-within two days, otherwise it expires and must be recreated.
+within two days, otherwise it expires and must be recreated. See npm's
+documentation on trusted publishers:
+https://docs.npmjs.com/trusted-publishers/
 
-### 4. Turn off token access
+### 5. Turn off token access
 
 Once trusted publishing works, restrict the packages to require 2FA and disallow
 tokens in each package's Settings (Publishing access). The trusted publisher
 continues to work because it uses OIDC tokens.
 
-### 5. Lock publishing to `master` (optional but recommended)
+### 6. Lock publishing to `master` (optional but recommended)
 
 Create a GitHub environment (for example `npm`) that only allows deployments
 from `master`, name it in both the trusted publisher configuration and the
 `publish` job, and add `environment: npm` to that job. A workflow edited on
 another branch cannot use the environment and cannot publish.
-
-### 6. Run a dry run
-
-Dispatch `node-publish` with `version` set to `0.1.0` and `dry-run` set to
-`true`. This builds, tests and runs `npm publish --dry-run` without writing to
-the registry.
 
 ## Notes
 
@@ -117,4 +119,3 @@ the registry.
   latest npm in the `publish` job.
 - The `publish` job needs `id-token: write` (already set) so GitHub can issue
   the OIDC token.
-EOF
