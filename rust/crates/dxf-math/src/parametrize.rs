@@ -11,25 +11,36 @@ use crate::vec3::Vec3;
 use crate::bspline::{localize_points, LocalMapping};
 
 pub fn uniform_t_vector(length: i64) -> Result<Vec<f64>, GeoError> {
-    // Oracle: `n = float(length - 1)` raises ZeroDivisionError for length 1.
-    let n = length as f64 - 1.0;
-    if n == 0.0 {
-        return Err(GeoError::ZeroDivision);
+    if length < 0 {
+        return Err(GeoError::Value);
     }
-    Ok((0..length.max(0)).map(|t| t as f64 / n).collect())
+    if length < 2 {
+        return Ok(vec![]);
+    }
+    let n = length as f64 - 1.0;
+    Ok((0..length).map(|t| t as f64 / n).collect())
 }
 
 fn normalize_distances(distances: &[f64]) -> Vec<f64> {
-    // Oracle: `sum()` then `s / total`; empty total -> [] (no error).
+    if distances.is_empty() {
+        return vec![];
+    }
     let total: f64 = crate::constructions::py_sum(distances);
-    if total.abs() <= 1e-12 {
+    if total == 0.0 {
         return vec![];
     }
     let mut params = vec![0.0];
     let mut s = 0.0;
     for d in &distances[..distances.len().saturating_sub(1)] {
-        s += d;
-        params.push(s / total);
+        s += *d;
+        let mut value = s / total;
+        let previous = *params.last().unwrap();
+        if value < previous {
+            value = previous;
+        } else if value > 1.0 {
+            value = 1.0;
+        }
+        params.push(value);
     }
     params.push(1.0);
     params
@@ -40,7 +51,8 @@ pub fn linear_distances(points: &[Vec3]) -> Vec<f64> {
 }
 
 pub fn distance_t_vector(points: &[Vec3]) -> Vec<f64> {
-    normalize_distances(&linear_distances(points))
+    let (local, _) = crate::bspline::localize_points(points);
+    normalize_distances(&linear_distances(&local))
 }
 
 pub fn centripetal_t_vector(points: &[Vec3]) -> Vec<f64> {
@@ -53,40 +65,52 @@ pub fn chord_length(points: &[Vec3]) -> f64 {
     crate::constructions::py_sum(&linear_distances(points))
 }
 
-/// Mirrors `circle_radius_3p` failure mode: ZeroDivisionError for
-/// degenerate triples (the construct2d port already raises MathError;
-/// this returns None so callers can substitute 0.0 like the oracle).
-fn radius_or_zero(a: Vec3, b: Vec3, c: Vec3) -> f64 {
-    match crate::construct2d::circle_radius_3p(a, b, c) {
-        Ok(r) => r,
-        Err(_) => 0.0,
+pub fn arc_distances(points: &[Vec3]) -> Vec<f64> {
+    let n = points.len();
+    if n < 2 {
+        return vec![];
+    }
+    if n == 2 {
+        return vec![points[0].distance(points[1])];
+    }
+    let mut out = Vec::with_capacity(n - 1);
+    for k in 0..n - 2 {
+        out.push(arc_distance_world(points[k], points[k + 1], points[k + 2]));
+    }
+    out.push(arc_distance_world(points[n - 2], points[n - 1], points[n - 3]));
+    out
+}
+
+fn unit_delta(p0: Vec3, p1: Vec3) -> Option<Vec3> {
+    let delta = p1.sub(p0);
+    if delta == Vec3::new() {
+        None
+    } else {
+        Some(delta.normalize(1.0))
     }
 }
 
-pub fn arc_distances(points: &[Vec3]) -> Vec<f64> {
-    if points.len() < 3 {
-        return vec![];
+fn arc_distance_world(a: Vec3, b: Vec3, opposite: Vec3) -> f64 {
+    let chord = a.distance(b);
+    if chord == 0.0 {
+        return 0.0;
     }
-    let mut r: Vec<f64> = (0..points.len() - 2)
-        .map(|i| radius_or_zero(points[i], points[i + 1], points[i + 2]))
-        .collect();
-    if r.is_empty() {
-        return vec![];
+    let u = match unit_delta(opposite, a) {
+        Some(v) => v,
+        None => return chord,
+    };
+    let v = match unit_delta(opposite, b) {
+        Some(v) => v,
+        None => return chord,
+    };
+    let mut ratio = u.cross(v).magnitude();
+    if ratio < 1e-8 {
+        return chord;
     }
-    r.push(*r.last().unwrap());
-    let mut out = vec![];
-    for k in 0..points.len() - 1 {
-        let distance = points[k + 1].sub(points[k]).magnitude();
-        let rk = r[k];
-        // Oracle: `math.isclose(rk, 0)` with DEFAULT tolerances.
-        if crate::ocs::py_isclose(rk, 0.0, 0.0) {
-            out.push(distance);
-        } else {
-            // Oracle: `asin(d / 2 / rk) * 2 * rk`, left to right.
-            out.push((distance / 2.0 / rk).asin() * 2.0 * rk);
-        }
+    if ratio > 1.0 {
+        ratio = 1.0;
     }
-    out
+    chord * ratio.asin() / ratio
 }
 
 pub fn arc_t_vector(points: &[Vec3]) -> Vec<f64> {
@@ -101,30 +125,6 @@ pub fn create_t_vector(points: &[Vec3], method: &str) -> Result<Vec<f64>, GeoErr
         "arc" => Ok(arc_t_vector(points)),
         _ => Err(GeoError::Value),
     }
-}
-
-fn delta_q(points: &[Vec3]) -> Result<Vec<Vec3>, GeoError> {
-    // Oracle `_delta_q` with negative-index wrapping; short inputs raise
-    // IndexError through bare indexing (q[1], q[2], q[n-1], ...).
-    let n = points.len();
-    let get = |v: &[Vec3], i: usize| v.get(i).copied().ok_or(GeoError::Index);
-    let mut q = vec![Vec3::new()];
-    for k in 0..n.saturating_sub(1) {
-        q.push(points[k + 1].sub(points[k]));
-    }
-    // q[0] = 2*q[1] - q[2]; append q[n], q[n+1], q[-1] equivalents.
-    // Oracle: bare `q[2]` (IndexError on short input, NOT clamped).
-    let q1 = get(&q, 1)?;
-    let q2 = get(&q, 2)?;
-    q[0] = q1.mul(2.0).sub(q2);
-    let qn1 = get(&q, n.checked_sub(1).ok_or(GeoError::Index)?)?;
-    let qn2 = get(&q, n.checked_sub(2).ok_or(GeoError::Index)?)?;
-    q.push(qn1.mul(2.0).sub(qn2));
-    let qn = get(&q, n)?;
-    q.push(qn.mul(2.0).sub(get(&q, n - 1)?));
-    let q0 = q[0];
-    q.push(q0.mul(2.0).sub(q1));
-    Ok(q)
 }
 
 /// Mirrors `tangents_3_point_interpolation`.
@@ -152,9 +152,9 @@ pub fn tangents_3_point(
     let mut d = vec![];
     for (qk, dtk) in q.iter().zip(dt.iter()) {
         if *dtk == 0.0 {
-            return Err(GeoError::ZeroDivision);
+            return Err(GeoError::Value);
         }
-        d.push(qk.div(*dtk));
+        d.push(qk.div_exact(*dtk));
     }
     let alpha: Vec<f64> =
         dt.windows(2).map(|w| {
@@ -175,7 +175,7 @@ pub fn tangents_3_point(
         let mut out = vec![];
         for tangent in tangents {
             if tangent.magnitude() == 0.0 {
-                return Err(GeoError::ZeroDivision);
+                return Err(GeoError::Value);
             }
             out.push(tangent.normalize(1.0));
         }
@@ -189,74 +189,125 @@ pub fn tangents_3_point(
 
 /// Mirrors `tangents_5_point_interpolation`.
 pub fn tangents_5_point(points: &[Vec3], normalize: bool) -> Result<Vec<Vec3>, GeoError> {
-    let n = points.len();
-    let q = delta_q(points)?;
-    // Oracle: `q[k-1]`, `q[k]`, `q[k+1]`, `q[k+2]` with negative wrap.
-    let at = |i: i64| -> Vec3 {
-        let len = q.len() as i64;
-        let mut j = i % len;
-        if j < 0 {
-            j += len;
-        }
-        q[j as usize]
-    };
-    let mut alpha = vec![];
-    for k in 0..n {
-        let v1 = at(k as i64 - 1).cross(at(k as i64)).magnitude();
-        let v2 = at(k as i64 + 1).cross(at(k as i64 + 2)).magnitude();
-        // Oracle: float division raises on v1+v2 == 0.
-        if v1 + v2 == 0.0 {
-            return Err(GeoError::ZeroDivision);
-        }
-        alpha.push(v1 / (v1 + v2));
+    if points.len() < 3 {
+        return Err(GeoError::Value);
     }
-    let mut tangents = vec![];
-    for k in 0..n {
-        tangents.push(at(k as i64).mul(1.0 - alpha[k]).add(at(k as i64 + 1).mul(alpha[k])));
+    for w in points.windows(2) {
+        if w[0] == w[1] {
+            return Err(GeoError::Value);
+        }
     }
+    let (local_points, mapping) = crate::bspline::localize_points(points);
+    let q: Vec<Vec3> = local_points.windows(2).map(|w| w[1].sub(w[0])).collect();
+    let mut weights: Vec<f64> = q
+        .windows(2)
+        .map(|w| w[0].cross(w[1]).magnitude())
+        .collect();
+    let straight: Vec<bool> = q
+        .windows(2)
+        .map(|w| is_straight_chord_pair(w[0], w[1]))
+        .collect();
+    if weights.is_empty() {
+        return Err(GeoError::Value);
+    }
+    weights = std::iter::once(weights[0])
+        .chain(weights.iter().copied())
+        .chain(std::iter::once(*weights.last().unwrap()))
+        .collect();
+    let mut straight2: Vec<bool> = Vec::with_capacity(straight.len() + 2);
+    straight2.push(straight[0]);
+    straight2.extend(straight.iter().copied());
+    straight2.push(*straight.last().unwrap());
+    let straight = straight2;
+
+    let mut tangents: Vec<Vec3> = vec![endpoint_tangent(q[0], q[1], straight[0])];
+    for k in 1..q.len() {
+        let alpha = if straight[k - 1] && straight[k + 1] {
+            0.5
+        } else {
+            let v1 = weights[k - 1];
+            let v2 = weights[k + 1];
+            let denom = v1 + v2;
+            if denom == 0.0 {
+                0.5
+            } else {
+                v1 / denom
+            }
+        };
+        tangents.push(q[k - 1].mul(1.0 - alpha).add(q[k].mul(alpha)));
+    }
+    tangents.push(endpoint_tangent(*q.last().unwrap(), q[q.len() - 2], *straight.last().unwrap()));
     if normalize {
-        tangents
-            .into_iter()
-            .map(|v| {
-                if v.magnitude() == 0.0 {
-                    Err(GeoError::ZeroDivision)
-                } else {
-                    Ok(v.normalize(1.0))
-                }
-            })
-            .collect()
+        let mut out = vec![];
+        for tangent in tangents {
+            if tangent.magnitude() == 0.0 {
+                return Err(GeoError::Value);
+            }
+            out.push(tangent.normalize(1.0));
+        }
+        Ok(out)
     } else {
-        Ok(tangents)
+        Ok(tangents.into_iter().map(|v| mapping.vector_to_world(v)).collect())
     }
+}
+
+fn is_straight_chord_pair(a: Vec3, b: Vec3) -> bool {
+    let a_length = a.magnitude();
+    let b_length = b.magnitude();
+    if a_length == 0.0 || b_length == 0.0 {
+        return false;
+    }
+    let a_unit = a.div_exact(a_length);
+    let b_unit = b.div_exact(b_length);
+    a_unit.cross(b_unit).magnitude() <= 1e-12 && a_unit.dot(b_unit) > 0.0
+}
+
+fn endpoint_tangent(chord: Vec3, neighbor: Vec3, straight: bool) -> Vec3 {
+    if straight {
+        return chord;
+    }
+    let extrapolated = chord.mul(3.0).sub(neighbor);
+    if extrapolated.dot(chord) <= 1e-12 * chord.magnitude_square() {
+        return chord;
+    }
+    extrapolated.mul(0.5)
 }
 
 /// Mirrors `finite_difference_interpolation`.
 pub fn finite_differences(points: &[Vec3], normalize: bool) -> Result<Vec<Vec3>, GeoError> {
-    // Oracle: bare `p[1]`/`p[-1]` indexing — short inputs raise IndexError.
-    let get = |i: usize| points.get(i).copied().ok_or(GeoError::Index);
+    if points.len() < 2 {
+        return Err(GeoError::Value);
+    }
+    for w in points.windows(2) {
+        if w[0] == w[1] {
+            return Err(GeoError::Value);
+        }
+    }
+    let (local_points, mapping) = crate::bspline::localize_points(points);
+    let get = |i: usize| local_points.get(i).copied().ok_or(GeoError::Index);
     let first = get(1)?.sub(get(0)?).div_exact(2.0);
     let mut t = vec![first];
-    for k in 1..points.len() - 1 {
+    for k in 1..local_points.len() - 1 {
         t.push(
-            points[k]
-                .sub(points[k - 1])
+            local_points[k]
+                .sub(local_points[k - 1])
                 .div_exact(2.0)
-                .add(points[k + 1].sub(points[k]).div_exact(2.0)),
+                .add(local_points[k + 1].sub(local_points[k]).div_exact(2.0)),
         );
     }
-    t.push(get(points.len() - 1)?.sub(get(points.len() - 2)?).div_exact(2.0));
+    t.push(get(local_points.len() - 1)?.sub(get(local_points.len() - 2)?).div_exact(2.0));
     if normalize {
         t.into_iter()
             .map(|v| {
                 if v.magnitude() == 0.0 {
-                    Err(GeoError::ZeroDivision)
+                    Err(GeoError::Value)
                 } else {
                     Ok(v.normalize(1.0))
                 }
             })
             .collect()
     } else {
-        Ok(t)
+        Ok(t.into_iter().map(|v| mapping.vector_to_world(v)).collect())
     }
 }
 
@@ -267,6 +318,11 @@ pub fn estimate_tangents(
     method: &str,
     normalize: bool,
 ) -> Result<Vec<Vec3>, GeoError> {
+    for w in points.windows(2) {
+        if w[0] == w[1] {
+            return Err(GeoError::Value);
+        }
+    }
     let m = method.to_lowercase();
     if m.starts_with("bez") {
         return bezier_tangents(points, normalize);
@@ -293,10 +349,14 @@ pub fn estimate_end_tangent_magnitude(
         let total: f64 = crate::constructions::py_sum(&arc_distances(points));
         Ok((total, total))
     } else if method.starts_with("bezier-") {
-        // Oracle: `count = int(method[7:])` (ValueError on garbage),
-        // then `sum(linear_distances(curve.approximate(count)))` per
-        // interpolated cubic curve, accumulated with `+=`.
-        let count: i64 = method[7..].parse().map_err(|_| GeoError::Value)?;
+        let suffix = &method[7..];
+        if suffix.is_empty() || !suffix.is_ascii() || !suffix.chars().all(|c| c.is_ascii_digit()) {
+            return Err(GeoError::Value);
+        }
+        let count: i64 = suffix.parse().map_err(|_| GeoError::Value)?;
+        if count < 1 || count > 1_000_000 {
+            return Err(GeoError::Value);
+        }
         let curves = cubic_bezier_curves(points)?;
         let mut s = 0.0;
         for c in &curves {
@@ -312,11 +372,15 @@ pub fn estimate_end_tangent_magnitude(
 /// Shared tridiagonal solve for the cubic-bezier first control points.
 /// Oracle raises ValueError for <3 points here (`len < 3: return` only
 /// applies to the *generator*; the tangent path checks explicitly).
-fn cubic_cp1(points: &[Vec3]) -> Result<Vec<Vec3>, GeoError> {
+fn cubic_cp1(points: &[Vec3]) -> Result<(Vec<Vec3>, crate::bspline::LocalMapping), GeoError> {
     if points.len() < 3 {
         return Err(GeoError::Value);
     }
+    let (local_points, mapping) = crate::bspline::localize_points(points);
     let num = points.len() - 1;
+    if mapping.scalar_to_world(1.0) == 0.0 {
+        return Ok((vec![Vec3::new(); num], mapping));
+    }
     let mut a = vec![1.0; num];
     let mut b = vec![4.0; num];
     let mut c = vec![1.0; num];
@@ -324,13 +388,13 @@ fn cubic_cp1(points: &[Vec3]) -> Result<Vec<Vec3>, GeoError> {
     b[num - 1] = 7.0;
     a[num - 1] = 2.0;
     let mut rhs: Vec<Vec3> = Vec::with_capacity(num);
-    rhs.push(points[0].add(points[1].mul(2.0)));
+    rhs.push(local_points[0].add(local_points[1].mul(2.0)));
     for i in 1..num - 1 {
-        rhs.push(points[i].mul(2.0).add(points[i + 1]).mul(2.0));
+        rhs.push(local_points[i].mul(2.0).add(local_points[i + 1]).mul(2.0));
     }
-    rhs.push(points[num - 1].mul(8.0).add(points[num]));
+    rhs.push(local_points[num - 1].mul(8.0).add(local_points[num]));
     let sol = crate::linalg::tridiagonal_matrix_solver(&a, &b, &c, &rhs_as_rows(&rhs))?;
-    Ok(sol.into_iter().map(|r| Vec3::from_xyz(r[0], r[1], r[2])).collect())
+    Ok((sol.into_iter().map(|r| Vec3::from_xyz(r[0], r[1], r[2])).collect(), mapping))
 }
 
 /// Mirrors `cubic_bezier_interpolation`: tridiagonal solve for the first
@@ -340,13 +404,15 @@ pub fn cubic_bezier_curves(points: &[Vec3]) -> Result<Vec<crate::bezier::Bezier>
     if points.len() < 3 {
         return Ok(vec![]);
     }
+    let (cp1_local, mapping) = cubic_cp1(points)?;
+    let (local_points, _) = crate::bspline::localize_points(points);
     let num = points.len() - 1;
-    let cp1 = cubic_cp1(points)?;
+    let cp1: Vec<Vec3> = cp1_local.iter().map(|v| mapping.to_world(*v)).collect();
     let mut cp2: Vec<Vec3> = Vec::with_capacity(num);
-    for (p, cp) in points[1..].iter().zip(cp1[1..].iter()) {
-        cp2.push(p.mul(2.0).sub(*cp));
+    for i in 0..num - 1 {
+        cp2.push(mapping.to_world(local_points[i + 1].mul(2.0).sub(cp1_local[i + 1])));
     }
-    cp2.push(cp1[num - 1].add(points[num]).div_exact(2.0));
+    cp2.push(mapping.to_world(cp1_local[num - 1].add(local_points[num]).div_exact(2.0)));
     let mut out = vec![];
     for i in 0..num {
         out.push(
@@ -364,34 +430,30 @@ pub fn cubic_bezier_curves(points: &[Vec3]) -> Result<Vec<crate::bezier::Bezier>
 /// plus the trailing tangent. All Vec3 ops go through the Cython ABI
 /// (reciprocal-multiply division, sequential accumulation).
 pub fn bezier_tangents(points: &[Vec3], normalize: bool) -> Result<Vec<Vec3>, GeoError> {
-    // Shared solve with `cubic_bezier_curves` (same diagonals, same RHS).
-    // Oracle raises ValueError for <3 points (explicit check).
     if points.len() < 3 {
         return Err(GeoError::Value);
     }
-    let cp1 = cubic_cp1(points)?;
+    let (cp1_local, mapping) = cubic_cp1(points)?;
+    let (local_points, _) = crate::bspline::localize_points(points);
     let num = points.len() - 1;
-    // tangents[k] = cp1[k] - pnts[k] for k in 0..num.
-    let mut out = vec![];
+    let mut out: Vec<Vec3> = Vec::with_capacity(num + 1);
     for k in 0..num {
-        out.push(cp1[k].sub(points[k]));
+        out.push(cp1_local[k].sub(local_points[k]));
     }
-    // last: last_points[3] - last_points[2] = pnts[n] - cp2[n-1],
-    // cp2[n-1] = (cp1[n-1] + pnts[n]) / 2 (trailing midpoint, true div).
-    let tail = cp1[num - 1].add(points[num]).div_exact(2.0);
-    out.push(points[num].sub(tail));
+    let tail = cp1_local[num - 1].add(local_points[num]).div_exact(2.0);
+    out.push(local_points[num].sub(tail));
     if normalize {
         out.into_iter()
             .map(|v| {
                 if v.magnitude() == 0.0 {
-                    Err(GeoError::ZeroDivision)
+                    Err(GeoError::Value)
                 } else {
                     Ok(v.normalize(1.0))
                 }
             })
             .collect()
     } else {
-        Ok(out)
+        Ok(out.into_iter().map(|v| mapping.vector_to_world(v)).collect())
     }
 }
 

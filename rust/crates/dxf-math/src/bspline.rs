@@ -1518,7 +1518,7 @@ pub fn averaged_knots_constrained(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64>,
     let mut knots = vec![0.0; order];
     for j in 0..(n - p) {
         let lo = j.max(0) as usize;
-        let hi = (j + p - 1).min(t.len() as i64).max(0) as usize;
+        let hi = (j + p).min(t.len() as i64).max(0) as usize;
         let slice = if lo <= hi && lo <= t.len() { &t[lo..hi] } else { &[][..] };
         knots.push(py_fsum(slice) / p as f64);
     }
