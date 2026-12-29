@@ -1025,8 +1025,8 @@ for ps in [
     case("single_paths", ps)
 
 for n in ("path","path1","multi","curve3","g1","nested","empty"):
-    _add_conv("to_splines_and_polylines", [n], g1_tol=1e-4)
-    _add_conv("to_splines_and_polylines", [n], g1_tol=1e-2)
+    _add_conv("to_splines_and_polylines", [n], g1_tol=0.0001)
+    _add_conv("to_splines_and_polylines", [n], g1_tol=0.01)
     _add_conv("to_splines_and_polylines", [n], g1_tol=0.5)
     _add_conv("to_bsplines_and_vertices", [n])
     _add_conv("to_bsplines_and_vertices", [n], g1_tol=0.2)
