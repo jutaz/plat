@@ -596,10 +596,10 @@ fn run(case: &Value) -> Value {
             let r2: Vec<Vec3> = a[1].as_array().expect("ray").iter().map(vec3).collect();
             checked(
                 c1::intersection_ray_ray_3d([r1[0], r1[1]], [r2[0], r2[1]], a.get(2).map_or(c1::DEFAULT_TOL, num))
-                    .map(|v| Value::Array(v.into_iter().map(|p| json!([p.x, p.y, p.z])).collect())),
+                    .map(|v| Value::Array(v.into_iter().map(v3j).collect())),
             )
         }
-        "is_point_in_polygon_2d" => json!(c1::is_point_in_polygon_2d(point(&a[0]), &points(&a[1]), a.get(2).map_or(c1::DEFAULT_TOL, num))),
+        "is_point_in_polygon_2d" => checked(c1::is_point_in_polygon_2d(point(&a[0]), &points(&a[1]), a.get(2).map_or(c1::DEFAULT_TOL, num)).map(|v| json!(v))),
         "gps_to_world_mercator" => checked(c1::gps_to_world_mercator(num(&a[0]), num(&a[1])).map(|p| json!([p.0, p.1]))),
         "world_mercator_to_gps" => checked(c1::world_mercator_to_gps(num(&a[0]), num(&a[1]), a.get(2).map_or(1e-6, num)).map(|p| json!([p.0, p.1]))),
         "is_planar_face" => checked(c3::is_planar_face(&vecs(&a[0]), a.get(1).map_or(1e-9, num)).map(|v| json!(v))),
@@ -632,14 +632,15 @@ fn run(case: &Value) -> Value {
             let c = dxf_math::clipping::ConvexClip::new(
                 points(&a[0]), flag(a.get(1), true), a.get(2).map_or(c2::TOLERANCE, num),
             )?;
+            let mg = |e: MathError| match e { MathError::ZeroDivision=>GeoError::ZeroDivision, MathError::Value=>GeoError::Value, MathError::Type=>GeoError::Type, MathError::Assertion=>GeoError::Assertion };
             Ok(match a[3].as_str().expect("query") {
-                "clip_line" => json!(c.clip_line(point(&a[4][0]), point(&a[4][1]))
+                "clip_line" => json!(c.clip_line(point(&a[4][0]), point(&a[4][1])).map_err(mg)?
                     .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>()),
-                "clip_polyline" => json!(c.clip_polyline(&points(&a[4]))
+                "clip_polyline" => json!(c.clip_polyline(&points(&a[4])).map_err(mg)?
                     .into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
                 "clip_polygon" => json!(c.clip_polygon(&points(&a[4]))
                     .into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
-                "is_inside" => json!(c.is_inside(point(&a[4]))),
+                "is_inside" => json!(c.is_inside(point(&a[4])).map_err(mg)?),
                 q => panic!("clip_convex query {q}"),
             })
         })()),
@@ -654,6 +655,7 @@ fn run(case: &Value) -> Value {
                 vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)], false, tol,
             )?;
             let cs = dxf_math::clipping::CohenSutherland { x_min: x0, x_max: x1, y_min: y0, y_max: y1 };
+            let mg = |e: MathError| match e { MathError::ZeroDivision=>GeoError::ZeroDivision, MathError::Value=>GeoError::Value, MathError::Type=>GeoError::Type, MathError::Assertion=>GeoError::Assertion };
             Ok(match a[3].as_str().expect("query") {
                 "clip_line" => json!(cs.clip_line(point(&a[4][0]), point(&a[4][1]))
                     .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>()),
@@ -663,7 +665,7 @@ fn run(case: &Value) -> Value {
                 ).into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
                 "clip_polygon" => json!(poly.clip_polygon(&points(&a[4]))
                     .into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
-                "is_inside" => json!(poly.is_inside(point(&a[4]))),
+                "is_inside" => json!(poly.is_inside(point(&a[4])).map_err(mg)?),
                 q => panic!("clip_rect query {q}"),
             })
         })()),
@@ -672,12 +674,13 @@ fn run(case: &Value) -> Value {
             let c = dxf_math::clipping::ConcaveClip::new(
                 points(&a[0]), a.get(1).map_or(c2::TOLERANCE, num),
             )?;
+            let mg = |e: MathError| match e { MathError::ZeroDivision=>GeoError::ZeroDivision, MathError::Value=>GeoError::Value, MathError::Type=>GeoError::Type, MathError::Assertion=>GeoError::Assertion };
             Ok(match a[2].as_str().expect("query") {
-                "clip_line" => json!(c.clip_line(point(&a[3][0]), point(&a[3][1]))
+                "clip_line" => json!(c.clip_line(point(&a[3][0]), point(&a[3][1])).map_err(mg)?
                     .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>()),
-                "clip_polyline" => json!(c.clip_polyline(&points(&a[3]))
+                "clip_polyline" => json!(c.clip_polyline(&points(&a[3])).map_err(mg)?
                     .into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
-                "is_inside" => json!(c.is_inside(point(&a[3]))),
+                "is_inside" => json!(c.is_inside(point(&a[3])).map_err(mg)?),
                 q => panic!("clip_concave query {q}"),
             })
         })()),
@@ -701,7 +704,7 @@ fn run(case: &Value) -> Value {
                 "difference" => dxf_math::clipping::greiner_hormann_difference(&p1, &p2, tol),
                 q => panic!("greiner_hormann op {q}"),
             };
-            json!(out.into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>())
+            checked(out.map(|v| json!(v.into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>())))
         }
         "gh_line_intersection" => {
             let r = dxf_math::clipping::gh_line_intersection(
@@ -752,12 +755,13 @@ fn run(case: &Value) -> Value {
                 hi = (hi.0.max(p.0), hi.1.max(p.1));
             }
             let c = dxf_math::clipping::ConcaveClip::inverted(&points(&a[0]), (lo, hi), num(&a[2]))?;
+            let mg = |e: MathError| match e { MathError::ZeroDivision=>GeoError::ZeroDivision, MathError::Value=>GeoError::Value, MathError::Type=>GeoError::Type, MathError::Assertion=>GeoError::Assertion };
             Ok(match a[3].as_str().expect("query") {
                 "polygon" => poly_list(c.clip_polygon(&points(&a[4]))?),
-                "clip_line" => json!(c.clip_line(point(&a[4][0]), point(&a[4][1]))
+                "clip_line" => json!(c.clip_line(point(&a[4][0]), point(&a[4][1])).map_err(mg)?
                     .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>()),
-                "clip_polyline" => poly_list(c.clip_polyline(&points(&a[4]))),
-                "is_inside" => json!(c.is_inside(point(&a[4]))),
+                "clip_polyline" => poly_list(c.clip_polyline(&points(&a[4])).map_err(mg)?),
+                "is_inside" => json!(c.is_inside(point(&a[4])).map_err(mg)?),
                 q => panic!("clip_inverted query {q}"),
             })
         })()),

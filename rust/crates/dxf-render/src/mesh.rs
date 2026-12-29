@@ -27,6 +27,7 @@ pub fn me(e: MathError) -> Err {
     match e {
         MathError::ZeroDivision => ZERO_DIVISION,
         MathError::Value => VALUE_ERROR,
+        MathError::Type => "TypeError",
         MathError::Assertion => ASSERTION_ERROR,
     }
 }

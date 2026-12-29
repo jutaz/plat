@@ -565,7 +565,7 @@ fn is_intersection_point_inside_3d_polygon(
         ocs_vertices.push((p.x, p.y));
     }
     let ip_ocs = ocs.from_wcs_checked(ip).map_err(|_| MathError::Value)?;
-    let state = crate::construct::is_point_in_polygon_2d((ip_ocs.x, ip_ocs.y), &ocs_vertices, abs_tol);
+    let state = crate::construct::is_point_in_polygon_2d((ip_ocs.x, ip_ocs.y), &ocs_vertices, abs_tol)?;
     if state > 0 || (boundary && state == 0) {
         Ok(Some(ip))
     } else {
