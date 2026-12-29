@@ -35,7 +35,7 @@ fn num(v: &Value) -> f64 {
 }
 
 fn pt(p: Point) -> Value {
-    json!([p.0, p.1])
+    json!([jf(p.0), jf(p.1)])
 }
 
 fn vec3(v: &Value) -> Vec3 {
@@ -53,7 +53,7 @@ fn vecs(v: &Value) -> Vec<Vec3> {
 }
 
 fn v3j(p: Vec3) -> Value {
-    json!([p.x, p.y, p.z])
+    json!([jf(p.x), jf(p.y), jf(p.z)])
 }
 
 fn poly_list(v: Vec<Vec<(f64, f64)>>) -> Value {
@@ -267,7 +267,7 @@ fn run_bezier(a: &[Value], count: usize) -> Value {
             "point" => v3j(b.point(num(&a[2]))?),
             "tangent" => v3j(b.tangent(num(&a[2]))?),
             "approximate" => Value::Array(b.approximate(a[2].as_i64().expect("n"))?.into_iter().map(v3j).collect()),
-            "length" => json!(b.approximated_length(a[2].as_i64().expect("n"))?),
+            "length" => jf(b.approximated_length(a[2].as_i64().expect("n"))?),
             "flattening" => Value::Array(
                 b.flattening(num(&a[2]), a[3].as_i64().expect("segments"))?.into_iter().map(v3j).collect(),
             ),
@@ -1746,6 +1746,10 @@ fn run_m7_curve(a: &[Value]) -> Value {
         "interpolation" => match dxf_math::parametrize::cubic_bezier_curves(&vecs(&a[1])) {
             Ok(cs) => Value::Array(cs.iter().map(|c| arr(&c.control_points())).collect()),
             Err(_) => json!({"error": "ValueError"}),
+        },
+        "interpolation_tangents" => match dxf_math::parametrize::bezier_tangents(&vecs(&a[1]), a[2].as_bool().unwrap_or(true)) {
+            Ok(ts) => Value::Array(ts.into_iter().map(v3j).collect()),
+            Err(e) => json!({"error": e.name()}),
         },
         "to_bspline" => {
             let curves: Result<Vec<Bezier>, _> = a[1]

@@ -180,6 +180,10 @@ case("linalg_tridiag_vector", ["nan", 2], [3, 4], [5], [6, 7])
 case("linalg_tridiag_matrix", a, b, c, [[6, 9, 5, 4, 8], [5, 10, 6, 3, 2]])
 case("linalg_tridiag_matrix", [0, 0], [0, 1], [5], [[1, 2], [3, 4]])
 case("linalg_tridiag_matrix", a, b, c, [[1, 2]])  # wrong rows
+case("linalg_tridiag_matrix", [0, 1], [2, 3], [4], [[1, 2], [3, 4], [5, 6]])
+case("linalg_tridiag_matrix", [0, 1, 2], [3, 4, 5], [6, 7], [[1, 0, 0], [0, 1, 0], [0, 0, 1]])
+case("linalg_tridiag_matrix", [0, 2], [1e300, 1], [2], [[1, 2]])
+case("linalg_tridiag_matrix", [0, "inf"], [1, 2], [3], [[1, 2]])
 
 # --- detect/compact banded ---
 BANDED = [
@@ -196,6 +200,12 @@ for check in (True, False):
 case("linalg_detect_banded", [[0] * 10 for _ in range(10)], True)
 case("linalg_detect_banded", [[1 if i == j else 0 for j in range(10)] for i in range(10)], True)
 case("linalg_detect_banded", [], True)
+case("linalg_detect_banded", [[1, 2, 0], [3, 4, 5], [0, 6, 7]], True)
+case("linalg_detect_banded", [[1, 2, 0], [3, 4, 5], [0, 6, 7]], False)
+case("linalg_detect_banded", [[1, 0, 2], [0, 1, 0], [3, 0, 1]], True)
+case("linalg_detect_banded", [[1, 0, 0], [0, 1, 0], [0, 0, 1]], False)
+case("linalg_detect_banded", [[1e300, 1, 0], [2, 3, 4], [0, 5, 6]], True)
+case("linalg_detect_banded", [[1, 2, 3], [4, 5, 6], [7, 8, 9]], True)
 case("linalg_compact_banded", BANDED, 2, 1)
 case("linalg_compact_banded", BANDED, 10, 10)
 case("linalg_compact_banded", BANDED, -1, 1)  # error
@@ -203,9 +213,27 @@ case("linalg_compact_banded", [], 1, 1)
 
 # --- banded lu/solve ---
 case("linalg_banded_lu", BANDED, 2, 1)
+case("linalg_banded_lu", [[1, 2, 0], [3, 4, 5], [0, 6, 7]], 1, 1)
+case("linalg_banded_lu", [[2, 1, 0, 0], [1, 2, 1, 0], [0, 1, 2, 1], [0, 0, 1, 2]], 1, 1)
+case("linalg_banded_lu", [[1e300, 1, 0], [2, 3, 4], [0, 5, 6]], 1, 1)
+case("linalg_banded_lu", [[1, 0, 0], [0, 1, 0], [0, 0, 1]], 0, 0)
 case("linalg_banded_solve", BANDED, [5, 3, 2, 6, 8, 2, 1])
 case("linalg_banded_solve", [[1, 2], [3, 4]], [1, 2])  # not banded? still run
 case("linalg_banded_solve", BANDED, ["inf", 1, 2, 3, 4, 5, 6])
+
+# --- binomial ---
+for k in (0, 1, 2, 5, 10, 30, 60):
+    for i in (0, 1, 2, k // 2, k - 1, k, k + 1):
+        case("linalg_binom", k, i)
+# k above 2**53 and near 2**63 with small i (overflow / integer rounding)
+for k in (2**53 + 1, 2**53 + 3, 2**60, 2**62, 2**63 - 1, 2**63 - 2):
+    for i in (0, 1):
+        case("linalg_binom", k, i)
+case("linalg_binom", -1, 0)
+case("linalg_binom", 5, -1)
+case("linalg_binom", 0, 0)
+case("linalg_binom", 1, 1)
+case("linalg_binom", 10, 11)
 
 # --- quadratic ---
 for a_, b_, c_ in ((1, -3, 2), (1, 2, 1), (1, 0, 1), (0, 2, -4), (0, 0, 5),

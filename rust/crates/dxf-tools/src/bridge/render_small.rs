@@ -11,6 +11,14 @@ use dxf_math::Vec3;
 use serde_json::{json, Value};
 
 fn num(v: &Value) -> f64 {
+    if let Some(s) = v.as_str() {
+        match s {
+            "inf" => return f64::INFINITY,
+            "-inf" => return f64::NEG_INFINITY,
+            "nan" => return f64::NAN,
+            _ => {}
+        }
+    }
     v.as_f64().expect("number")
 }
 
@@ -36,8 +44,18 @@ fn j2(p: (f64, f64)) -> Value {
     json!([p.0, p.1])
 }
 
+fn jf(x: f64) -> Value {
+    if x.is_nan() {
+        json!("nan")
+    } else if x.is_infinite() {
+        if x.is_sign_positive() { json!("inf") } else { json!("-inf") }
+    } else {
+        json!(x)
+    }
+}
+
 fn j3(p: Vec3) -> Value {
-    json!([p.x, p.y, p.z])
+    json!([jf(p.x), jf(p.y), jf(p.z)])
 }
 
 fn err(name: &str) -> Value {
