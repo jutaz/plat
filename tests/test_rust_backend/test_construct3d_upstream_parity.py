@@ -747,6 +747,9 @@ for _ in range(40):
     # Only the absolute tolerance counts for the distance of coplanar planes.
     case("plane_is_coplanar_plane", n1, distance, n1, distance * (1 + 1e-10), 1e-9)
     case("plane_is_coplanar_plane", n1, distance, [-x for x in n1], -distance * (1 + 1e-10), 1e-9)
+    # Without tolerance the last digit of the unit normals decides.
+    z = rnd.uniform(-1, 1) * scale
+    case("is_planar_face", [[*_random_vector(scale)[:2], z] for _ in range(6)], 0.0)
     # Angles are calculated from normalized vectors.
     case("bending_angle_default", [d1[0], d1[1], 0.0], [d2[0], d2[1], 0.0])
     case("inscribe_circle_tangent_length", d1, d2, distance)

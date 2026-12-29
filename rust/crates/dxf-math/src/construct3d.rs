@@ -61,11 +61,10 @@ pub fn is_planar_face(face: &[Vec3], abs_tol: f64) -> Result<bool, MathError> {
         let b = vertices[index + 1];
         let c = vertices[index + 2];
         let n = b.sub(a).cross(c.sub(b));
-        let mag = n.magnitude();
-        if mag == 0.0 {
+        if n.magnitude() == 0.0 {
             continue; // colinear edge
         }
-        let normal = n.div(mag);
+        let normal = n.normalize(1.0);
         match first_normal {
             None => first_normal = Some(normal),
             Some(f) => {
