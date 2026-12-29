@@ -35,21 +35,21 @@ fn binom_float(k: usize, i: usize) -> f64 {
     r as f64
 }
 
-struct LocalMapping {
+pub struct LocalMapping {
     origin: Vec3,
     scale: f64,
 }
 
 impl LocalMapping {
-    fn to_world(&self, point: Vec3) -> Vec3 {
+    pub fn to_world(&self, point: Vec3) -> Vec3 {
         self.origin.add(point.mul(self.scale))
     }
 
-    fn vector_to_world(&self, vector: Vec3) -> Vec3 {
+    pub fn vector_to_world(&self, vector: Vec3) -> Vec3 {
         vector.mul(self.scale)
     }
 
-    fn point_to_local(&self, point: Vec3) -> Vec3 {
+    pub fn point_to_local(&self, point: Vec3) -> Vec3 {
         let mut result = point.sub(self.origin);
         if self.scale != 0.0 {
             result = Vec3::from_xyz(
@@ -61,7 +61,7 @@ impl LocalMapping {
         result
     }
 
-    fn vector_to_local(&self, vector: Vec3) -> Vec3 {
+    pub fn vector_to_local(&self, vector: Vec3) -> Vec3 {
         if self.scale != 0.0 {
             Vec3::from_xyz(vector.x / self.scale, vector.y / self.scale, vector.z / self.scale)
         } else {
@@ -69,11 +69,11 @@ impl LocalMapping {
         }
     }
 
-    fn scalar_to_world(&self, value: f64) -> f64 {
+    pub fn scalar_to_world(&self, value: f64) -> f64 {
         value * self.scale
     }
 
-    fn scalar_to_local(&self, value: f64) -> f64 {
+    pub fn scalar_to_local(&self, value: f64) -> f64 {
         if self.scale != 0.0 {
             value / self.scale
         } else {
@@ -82,7 +82,7 @@ impl LocalMapping {
     }
 }
 
-fn localize_points(points: &[Vec3]) -> (Vec<Vec3>, LocalMapping) {
+pub fn localize_points(points: &[Vec3]) -> (Vec<Vec3>, LocalMapping) {
     if points.is_empty() {
         return (vec![], LocalMapping { origin: Vec3::new(), scale: 0.0 });
     }
