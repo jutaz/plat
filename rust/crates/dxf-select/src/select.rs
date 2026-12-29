@@ -102,35 +102,37 @@ impl Shape {
         }
     }
 
-    pub fn is_inside_bbox(&self, e: &BBox) -> bool {
-        match self {
+    pub fn is_inside_bbox(&self, e: &BBox) -> R<bool> {
+        Ok(match self {
             Shape::Window(w) => w.contains(e),
             Shape::Circle { center, radius, .. } => {
                 rect_vertices(e).iter().all(|v| vertex_in_circle(*center, *radius, *v))
             }
             Shape::Polygon { vertices, bbox } => {
                 if !bbox.has_overlap(e) {
-                    return false;
+                    return Ok(false);
                 }
-                if rect_vertices(e).iter().any(|v| is_point_in_polygon_2d(*v, vertices, POLYGON_TOL) < 0) {
-                    return false;
+                for v in rect_vertices(e) {
+                    if is_point_in_polygon_2d(v, vertices, POLYGON_TOL).map_err(|e| e.name().to_string())? < 0 {
+                        return Ok(false);
+                    }
                 }
                 let (min_x, min_y, max_x, max_y) = (e.min[0], e.min[1], e.max[0], e.max[1]);
                 !vertices.iter().any(|v| min_x < v.0 && v.0 < max_x && min_y < v.1 && v.1 < max_y)
             }
-        }
+        })
     }
 
-    pub fn is_outside_bbox(&self, e: &BBox) -> bool {
-        !self.is_overlapping_bbox(e)
+    pub fn is_outside_bbox(&self, e: &BBox) -> R<bool> {
+        Ok(!self.is_overlapping_bbox(e)?)
     }
 
-    pub fn is_overlapping_bbox(&self, e: &BBox) -> bool {
-        match self {
+    pub fn is_overlapping_bbox(&self, e: &BBox) -> R<bool> {
+        Ok(match self {
             Shape::Window(w) => w.has_overlap(e),
             Shape::Circle { center, radius, bbox } => {
                 if !bbox.has_overlap(e) {
-                    return false;
+                    return Ok(false);
                 }
                 let nearest = (
                     center.0.clamp(e.min[0], e.max[0]),
@@ -140,10 +142,12 @@ impl Shape {
             }
             Shape::Polygon { vertices, bbox } => {
                 if !bbox.has_overlap(e) {
-                    return false;
+                    return Ok(false);
                 }
-                if rect_vertices(e).iter().any(|v| is_point_in_polygon_2d(*v, vertices, POLYGON_TOL) >= 0) {
-                    return true;
+                for v in rect_vertices(e) {
+                    if is_point_in_polygon_2d(v, vertices, POLYGON_TOL).map_err(|e| e.name().to_string())? >= 0 {
+                        return Ok(true);
+                    }
                 }
                 let cs = clipper(e);
                 (0..vertices.len()).any(|i| {
@@ -151,7 +155,7 @@ impl Shape {
                     !cs.clip_line(start, vertices[i]).is_empty()
                 })
             }
-        }
+        })
     }
 }
 
@@ -247,11 +251,11 @@ fn planar_index(case: &Value, boxes: &[Option<BBox>]) -> R<Value> {
             owner.push(i);
         }
     }
-    let tree = RTree::new(points.clone(), node_size.max(MIN_NODE_SIZE) as usize).map_err(|_| "ValueError".to_string())?;
+    let tree = RTree::new(points.clone(), node_size.max(MIN_NODE_SIZE) as usize).map_err(|e| e.name().to_string())?;
     let hits = match case.get("ty").and_then(|t| t.as_str()) {
         Some("psi_circle") => {
             let c = p2(case.get("center").ok_or("TypeError")?)?;
-            tree.points_in_sphere(Vec3::from_xyz(c.0, c.1, 0.0), num(case.get("radius").ok_or("TypeError")?)?).map_err(|_| "ValueError".to_string())?
+            tree.points_in_sphere(Vec3::from_xyz(c.0, c.1, 0.0), num(case.get("radius").ok_or("TypeError")?)?).map_err(|e| e.name().to_string())?
         }
         Some("psi_rect") => {
             let a = p2(case.get("p1").ok_or("TypeError")?)?;
@@ -277,11 +281,17 @@ pub fn run_inner(case: &Value) -> R<Value> {
         "inside" | "outside" | "overlap" => {
             let shape = shape()?;
             let b = boxes(case)?;
-            Ok(select_by(&b, |e| match ty {
-                "inside" => shape.is_inside_bbox(e),
-                "outside" => shape.is_outside_bbox(e),
-                _ => shape.is_overlapping_bbox(e),
-            }))
+            let mut out = Vec::new();
+            for (i, e) in b.iter().enumerate() {
+                let Some(e) = e.as_ref() else { continue; };
+                let keep = match ty {
+                    "inside" => shape.is_inside_bbox(e)?,
+                    "outside" => shape.is_outside_bbox(e)?,
+                    _ => shape.is_overlapping_bbox(e)?,
+                };
+                if keep { out.push(i); }
+            }
+            Ok(json!(out))
         }
         "fence" => {
             let vertices = p2_list(case.get("vertices"))?;
@@ -304,7 +314,7 @@ pub fn run_inner(case: &Value) -> R<Value> {
                     match e.inside(at(*v)) {
                         Ok(true) => { any_inside = true; break; }
                         Ok(false) => {}
-                        Err(_) => return Err("ValueError".to_string()),
+                        Err(e) => return Err(e.name().to_string()),
                     }
                 }
                 if any_inside {

@@ -21,6 +21,7 @@ fn map_err(e: MathError) -> PyErr {
     match e {
         MathError::ZeroDivision => PyErr::ZeroDivision,
         MathError::Value => PyErr::Value,
+        MathError::Intersection => PyErr::Value,
         MathError::Assertion => PyErr::Assertion,
     }
 }

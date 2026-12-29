@@ -282,11 +282,7 @@ impl Ucs {
     }
 
     pub fn is_cartesian(&self) -> Result<bool, GeoError> {
-        crate::geom_more::is_cartesian(&self.matrix).map_err(|e| match e {
-            crate::construct2d::MathError::ZeroDivision => GeoError::ZeroDivision,
-            crate::construct2d::MathError::Value => GeoError::Value,
-            crate::construct2d::MathError::Assertion => GeoError::Assertion,
-        })
+        crate::geom_more::is_cartesian(&self.matrix).map_err(GeoError::from)
     }
 
     fn ucs_from_axis_and_point(origin: Vec3, axis: Vec3, point: Vec3) -> Result<(Vec3, Vec3, Vec3), GeoError> {

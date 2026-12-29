@@ -31,6 +31,7 @@ pub(crate) fn math_err(e: MathError) -> PyErr {
     match e {
         MathError::ZeroDivision => "ZeroDivisionError",
         MathError::Value => "ValueError",
+        MathError::Intersection => "IntersectionError",
         MathError::Assertion => "AssertionError",
     }
 }

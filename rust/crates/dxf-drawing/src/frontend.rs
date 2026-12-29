@@ -613,14 +613,15 @@ impl<'a> Frontend<'a> {
         Ok(())
     }
 
-    fn p_line(&mut self, s: P2, e: P2, p: &Props) {
+    fn p_line(&mut self, s: P2, e: P2, p: &Props) -> R<()> {
         if self.portal.is_active() {
-            for (a, b) in self.portal.clip_line(s, e) {
+            for (a, b) in self.portal.clip_line(s, e).map_err(shape_err)? {
                 self.l_line(a, b, p);
             }
-            return;
+            return Ok(());
         }
         self.l_line(s, e, p);
+        Ok(())
     }
 
     fn l_line(&mut self, s: P2, e: P2, p: &Props) {
@@ -702,10 +703,7 @@ impl<'a> Frontend<'a> {
         }
         match text(spec, "type", "") {
             "POINT" => self.draw_point_entity(spec, p),
-            "LINE" | "XLINE" | "RAY" => {
-                self.draw_line_entity(spec, p);
-                Ok(())
-            }
+            "LINE" | "XLINE" | "RAY" => self.draw_line_entity(spec, p),
             "CIRCLE" | "ARC" | "ELLIPSE" | "SPLINE" => {
                 let path = to_path2d(&make_path(spec)?);
                 self.p_path(path, p)
@@ -725,21 +723,22 @@ impl<'a> Frontend<'a> {
         }
     }
 
-    fn draw_line_entity(&mut self, spec: &Value, p: &Props) {
+    fn draw_line_entity(&mut self, spec: &Value, p: &Props) -> R<()> {
         let a = &spec["attribs"];
         let start = vattr(a, "start", Vec3::new());
         match text(spec, "type", "") {
-            "LINE" => self.p_line(xy(start), xy(vattr(a, "end", Vec3::new())), p),
+            "LINE" => self.p_line(xy(start), xy(vattr(a, "end", Vec3::new())), p)?,
             ty => {
                 let delta = vattr(a, "unit_vector", Vec3::new()).mul(INFINITE_LINE_LENGTH);
                 if ty == "XLINE" {
                     let h = delta.mul(0.5);
-                    self.p_line(xy(start.sub(h)), xy(start.add(h)), p);
+                    self.p_line(xy(start.sub(h)), xy(start.add(h)), p)?;
                 } else {
-                    self.p_line(xy(start), xy(start.add(delta)), p);
+                    self.p_line(xy(start), xy(start.add(delta)), p)?;
                 }
             }
         }
+        Ok(())
     }
 
     fn draw_point_entity(&mut self, spec: &Value, p: &Props) -> R<()> {
@@ -765,7 +764,7 @@ impl<'a> Frontend<'a> {
                     if start.isclose(end, 1e-9, 1e-12) {
                         self.p_point(xy(start), p)?;
                     } else {
-                        self.p_line(xy(start), xy(end), p);
+                        self.p_line(xy(start), xy(end), p)?;
                     }
                 }
                 PointPrimitive::Circle { center, radius, extrusion } => {
@@ -799,7 +798,7 @@ impl<'a> Frontend<'a> {
             } else {
                 for i in 0..4 {
                     if visible[i] {
-                        self.p_line(xy(points[i]), xy(points[i + 1]), p);
+                        self.p_line(xy(points[i]), xy(points[i + 1]), p)?;
                     }
                 }
             }
@@ -1072,14 +1071,19 @@ impl<'a> Frontend<'a> {
         Ok(())
     }
 
-    fn p_solid_lines(&mut self, lines: Vec<(P2, P2)>, p: &Props) {
+    fn p_solid_lines(&mut self, lines: Vec<(P2, P2)>, p: &Props) -> R<()> {
         let lines = if self.portal.is_active() {
-            lines.into_iter().flat_map(|(s, e)| self.portal.clip_line(s, e)).collect()
+            let mut out = Vec::new();
+            for (s, e) in lines {
+                out.extend(self.portal.clip_line(s, e).map_err(shape_err)?);
+            }
+            out
         } else {
             lines
         };
         let bp = self.bprops(p);
         self.backend.draw_solid_lines(&lines, &bp);
+        Ok(())
     }
 
     /// `Frontend.draw_hatch_pattern`: `None` when the baselines are too dense

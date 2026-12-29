@@ -27,6 +27,7 @@ pub fn me(e: MathError) -> Err {
     match e {
         MathError::ZeroDivision => ZERO_DIVISION,
         MathError::Value => VALUE_ERROR,
+        MathError::Intersection => "IntersectionError",
         MathError::Assertion => ASSERTION_ERROR,
     }
 }
@@ -335,20 +336,11 @@ impl MeshBuilder {
     }
 
     pub fn subdivide_ngons(&self, max_vertex_count: usize) -> Result<Vec<Vec<Vec3>>, Err> {
-        let mut out = Vec::new();
+        let mut faces = Vec::new();
         for f in &self.faces {
-            let face = self.face_vertices_of(f)?;
-            if face.len() <= max_vertex_count {
-                out.push(face);
-            } else {
-                let mid = vsum(&face).div(face.len() as f64);
-                let n = face.len();
-                for (i, v) in face.iter().enumerate() {
-                    out.push(vec![face[(i + n - 1) % n], *v, mid]);
-                }
-            }
+            faces.push(self.face_vertices_of(f)?);
         }
-        Ok(out)
+        dxf_math::construct3d::subdivide_ngons(&faces, max_vertex_count as i64).map_err(me)
     }
 
     pub fn mesh_tessellation(&self, max_vertex_count: usize) -> Result<MeshBuilder, Err> {

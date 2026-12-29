@@ -287,7 +287,7 @@ pub fn run_inner(case: &Value) -> R<Value> {
                 return Ok(json!(area(&poly)));
             }
             let point = p2(case.get("point").ok_or("TypeError")?)?;
-            Ok(json!(is_point_in_polygon_2d(point, &poly, GEOM_TOL) >= 0))
+            Ok(json!(is_point_in_polygon_2d(point, &poly, GEOM_TOL).map_err(|e| e.name().to_string())? >= 0))
         }
         "intersect" => {
             if edges.is_empty() {

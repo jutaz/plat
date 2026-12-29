@@ -3,7 +3,7 @@
 
 use crate::clipping::{LocalSpace, P2, ConcaveClip};
 use crate::construct::is_point_in_polygon_2d;
-use crate::construct2d::{point_to_line_relation, TOLERANCE};
+use crate::construct2d::{point_to_line_relation, MathError, TOLERANCE};
 use crate::constructions::GeoError;
 
 fn close(a: P2, b: P2, abs_tol: f64) -> bool {
@@ -101,9 +101,16 @@ impl GhArena {
         }
         id
     }
-    fn next_non_intersect(&self, mut v: usize) -> usize {
-        while self.nodes[v].intersect { v = self.nodes[v].next; }
-        v
+    fn next_non_intersect(&self, mut v: usize) -> Result<usize, MathError> {
+        let mut steps = 0usize;
+        while self.nodes[v].intersect {
+            v = self.nodes[v].next;
+            steps += 1;
+            if steps > 1_000_000 {
+                return Err(MathError::Intersection);
+            }
+        }
+        Ok(v)
     }
     fn insert_sorted(&mut self, vertex_id: usize, start: usize, end: usize) {
         let alpha = self.nodes[vertex_id].alpha;
@@ -130,9 +137,68 @@ impl GhArena {
 #[derive(Debug, Clone, Copy)]
 struct GhPoly { first: Option<usize> }
 
-fn gh_is_inside(vertex: P2, poly: &GhPoly, arena: &GhArena, _abs_tol: f64) -> bool {
+fn gh_area2(points: &[P2]) -> f64 {
+    if points.len() < 3 {
+        return 0.0;
+    }
+    let origin = points[0];
+    let (ox, oy) = origin;
+    let (mut x1, mut y1) = (0.0, 0.0);
+    let mut area2 = 0.0;
+    for point in &points[1..] {
+        let x2 = point.0 - ox;
+        let y2 = point.1 - oy;
+        area2 += x1 * y2 - y1 * x2;
+        x1 = x2;
+        y1 = y2;
+    }
+    area2
+}
+
+fn gh_area_scale(points: &[P2]) -> f64 {
+    if points.is_empty() {
+        return 0.0;
+    }
+    let origin = points[0];
+    let mut max_x: f64 = 0.0;
+    let mut max_y: f64 = 0.0;
+    for point in points {
+        max_x = max_x.max((point.0 - origin.0).abs());
+        max_y = max_y.max((point.1 - origin.1).abs());
+    }
+    max_x * max_y
+}
+
+fn gh_zero_area(points: &[P2]) -> bool {
+    if points.len() < 3 {
+        return true;
+    }
+    let scale = gh_area_scale(points);
+    if scale == 0.0 {
+        return true;
+    }
+    let machine_epsilon = 2.220446049250313e-16;
+    gh_area2(points).abs() <= 8.0 * machine_epsilon * (points.len() as f64) * scale
+}
+
+fn validate_gh_polygon(points: &[P2]) -> Result<(), MathError> {
+    for v in points {
+        if !v.0.is_finite() || !v.1.is_finite() {
+            return Err(MathError::Value);
+        }
+    }
+    if points.len() < 3 {
+        return Err(MathError::Value);
+    }
+    if gh_zero_area(points) {
+        return Err(MathError::Value);
+    }
+    Ok(())
+}
+
+fn gh_is_inside(vertex: P2, poly: &GhPoly, arena: &GhArena, _abs_tol: f64) -> Result<bool, MathError> {
     let points = match poly.first {
-        None => return false,
+        None => return Ok(false),
         Some(f) => {
             let mut pts: Vec<P2> = arena.iter_from(f).iter().map(|id| arena.nodes[*id].vtx).collect();
             if !pts.is_empty() && !(crate::ocs::py_isclose(pts[0].0, pts.last().unwrap().0, 1e-12) && crate::ocs::py_isclose(pts[0].1, pts.last().unwrap().1, 1e-12)) {
@@ -141,7 +207,7 @@ fn gh_is_inside(vertex: P2, poly: &GhPoly, arena: &GhArena, _abs_tol: f64) -> bo
             pts
         }
     };
-    if points.len() < 3 { return false; }
+    if points.len() < 3 { return Ok(false); }
     let mut min_x = points[0].0; let mut max_x = points[0].0;
     let mut min_y = points[0].1; let mut max_y = points[0].1;
     for p in &points[1..] {
@@ -150,35 +216,29 @@ fn gh_is_inside(vertex: P2, poly: &GhPoly, arena: &GhArena, _abs_tol: f64) -> bo
     }
     let span = (max_x - min_x).max(max_y - min_y);
     let tolerance = if span > 0.0 { TOLERANCE * span } else { TOLERANCE };
-    is_point_in_polygon_2d(vertex, &points, tolerance) >= 0
+    Ok(is_point_in_polygon_2d(vertex, &points, tolerance)? >= 0)
 }
 
-pub fn gh_clip(p1: &[P2], p2: &[P2], s_entry: bool, c_entry: bool, abs_tol: f64) -> Vec<Vec<P2>> {
-    // validation like GHPolygon.build
-    for pts in [p1, p2] {
-        if pts.len() < 3 { return vec![]; } // will be handled as error? 
-    }
+pub fn gh_clip(p1: &[P2], p2: &[P2], s_entry: bool, c_entry: bool, abs_tol: f64) -> Result<Vec<Vec<P2>>, MathError> {
+    validate_gh_polygon(p1)?;
+    validate_gh_polygon(p2)?;
     let mut arena = GhArena { nodes: vec![] };
     let mut subj = GhPoly { first: None };
     let mut clip = GhPoly { first: None };
     for v in p1 {
-        if !v.0.is_finite() || !v.1.is_finite() { return vec![]; }
         arena.add(&mut subj.first, *v);
     }
     for v in p2 {
-        if !v.0.is_finite() || !v.1.is_finite() { return vec![]; }
         arena.add(&mut clip.first, *v);
     }
-    let (Some(sf), Some(cf)) = (subj.first, clip.first) else { return vec![]; };
-    // zero area check
-    // (skip strict; Python raises ValueError; runner doesn't propagate for gh_clip anyway)
+    let (Some(sf), Some(cf)) = (subj.first, clip.first) else { return Err(MathError::Value); };
     // Phase 1
     for sv in arena.iter_from(sf).clone() {
         if arena.nodes[sv].intersect { continue; }
         for cv in arena.iter_from(cf).clone() {
             if arena.nodes[cv].intersect { continue; }
-            let sv_next = arena.next_non_intersect(arena.nodes[sv].next);
-            let cv_next = arena.next_non_intersect(arena.nodes[cv].next);
+            let sv_next = arena.next_non_intersect(arena.nodes[sv].next)?;
+            let cv_next = arena.next_non_intersect(arena.nodes[cv].next)?;
             let r = line_intersection_validated(
                 arena.nodes[sv].vtx, arena.nodes[sv_next].vtx,
                 arena.nodes[cv].vtx, arena.nodes[cv_next].vtx,
@@ -196,14 +256,14 @@ pub fn gh_clip(p1: &[P2], p2: &[P2], s_entry: bool, c_entry: bool, abs_tol: f64)
         }
     }
     // Phase 2
-    let mut se = s_entry ^ gh_is_inside(arena.nodes[sf].vtx, &clip, &arena, abs_tol);
+    let mut se = s_entry ^ gh_is_inside(arena.nodes[sf].vtx, &clip, &arena, abs_tol)?;
     for sv in arena.iter_from(sf) {
         if arena.nodes[sv].intersect {
             arena.nodes[sv].entry = se;
             se = !se;
         }
     }
-    let mut ce = c_entry ^ gh_is_inside(arena.nodes[cf].vtx, &subj, &arena, abs_tol);
+    let mut ce = c_entry ^ gh_is_inside(arena.nodes[cf].vtx, &subj, &arena, abs_tol)?;
     for cv in arena.iter_from(cf) {
         if arena.nodes[cv].intersect {
             arena.nodes[cv].entry = ce;
@@ -211,6 +271,9 @@ pub fn gh_clip(p1: &[P2], p2: &[P2], s_entry: bool, c_entry: bool, abs_tol: f64)
         }
     }
     // Phase 3
+    let node_count = arena.iter_from(sf).len() + arena.iter_from(cf).len();
+    let max_steps = (4 * node_count).max(16);
+    let mut steps = 0usize;
     let mut out = vec![];
     loop {
         let start = arena.iter_from(sf).into_iter().find(|id| {
@@ -219,7 +282,13 @@ pub fn gh_clip(p1: &[P2], p2: &[P2], s_entry: bool, c_entry: bool, abs_tol: f64)
         });
         let Some(mut current) = start else { break; };
         let mut clipped = vec![arena.nodes[current].vtx];
+        let mut inner_steps = 0usize;
         loop {
+            steps += 1;
+            inner_steps += 1;
+            if steps > max_steps || inner_steps > max_steps {
+                return Err(MathError::Intersection);
+            }
             arena.nodes[current].checked = true;
             if let Some(nb) = arena.nodes[current].neighbor {
                 if !arena.nodes[nb].checked { arena.nodes[nb].checked = true; }
@@ -237,21 +306,24 @@ pub fn gh_clip(p1: &[P2], p2: &[P2], s_entry: bool, c_entry: bool, abs_tol: f64)
                     if arena.nodes[current].intersect { break; }
                 }
             }
-            current = arena.nodes[current].neighbor.unwrap();
+            let Some(nb) = arena.nodes[current].neighbor else {
+                return Err(MathError::Intersection);
+            };
+            current = nb;
             if arena.nodes[current].checked { break; }
         }
         out.push(clipped);
     }
-    out
+    Ok(out)
 }
 
-pub fn greiner_hormann_union(p1: &[P2], p2: &[P2], abs_tol: f64) -> Vec<Vec<P2>> {
+pub fn greiner_hormann_union(p1: &[P2], p2: &[P2], abs_tol: f64) -> Result<Vec<Vec<P2>>, MathError> {
     gh_clip(p1, p2, false, false, abs_tol)
 }
-pub fn greiner_hormann_intersection(p1: &[P2], p2: &[P2], abs_tol: f64) -> Vec<Vec<P2>> {
+pub fn greiner_hormann_intersection(p1: &[P2], p2: &[P2], abs_tol: f64) -> Result<Vec<Vec<P2>>, MathError> {
     gh_clip(p1, p2, true, true, abs_tol)
 }
-pub fn greiner_hormann_difference(p1: &[P2], p2: &[P2], abs_tol: f64) -> Vec<Vec<P2>> {
+pub fn greiner_hormann_difference(p1: &[P2], p2: &[P2], abs_tol: f64) -> Result<Vec<Vec<P2>>, MathError> {
     gh_clip(p1, p2, false, true, abs_tol)
 }
 
@@ -280,7 +352,7 @@ pub fn clip_arbitrary_polygons(clipper: &[P2], subject: &[P2]) -> Result<Vec<Vec
     if clipper.is_empty() || subject.is_empty() {
         return Err(GeoError::Assertion);
     }
-    Ok(gh_clip(clipper, subject, true, true, TOLERANCE))
+    gh_clip(clipper, subject, true, true, TOLERANCE).map_err(GeoError::from)
 }
 
 impl ConcaveClip {
@@ -305,8 +377,16 @@ impl ConcaveClip {
         // fallback like Python
         let clip = self.poly.clone();
         let subject = vertices.clone();
-        let all_inside = subject.iter().all(|v| is_point_in_polygon_2d(*v, &clip, abs_tol) >= 0);
-        let all_covering = clip.iter().all(|v| is_point_in_polygon_2d(*v, &subject, abs_tol) >= 0);
+        let mut all_inside = true;
+        for v in &subject {
+            let inside = is_point_in_polygon_2d(*v, &clip, abs_tol).map_err(GeoError::from)?;
+            if inside < 0 { all_inside = false; break; }
+        }
+        let mut all_covering = true;
+        for v in &clip {
+            let inside = is_point_in_polygon_2d(*v, &subject, abs_tol).map_err(GeoError::from)?;
+            if inside < 0 { all_covering = false; break; }
+        }
         // areas
         fn area2(pts: &[P2]) -> f64 {
             let n = pts.len();
