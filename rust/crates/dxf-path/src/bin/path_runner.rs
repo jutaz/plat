@@ -26,7 +26,7 @@ fn script(start: &Value, ops: &[Value]) -> Result<Value, PyErr> {
             "start" => path.set_start(v(1))?,
             "append_path" => path.append_path(&path_from_json(&op[1])),
             "extend_multi_path" => path.extend_multi_path(&path_from_json(&op[1])),
-            "to_wcs" => path.to_wcs(&Ocs::new(v(1)), f(2)),
+            "to_wcs" => { let ocs = Ocs::new(v(1)).map_err(|_| "ValueError")?; path.to_wcs(&ocs, f(2)); },
             "transform" => {
                 let vals: Vec<f64> = op[1].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
                 path = path.transform(&Matrix44::from_slice(&vals).expect("matrix"));
