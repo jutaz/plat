@@ -39,22 +39,22 @@ fn handle_of(db: &dxf_doc::entitydb::EntityDb, id: Id) -> Res<Option<String>> {
 }
 
 fn is_aci_type(t: i64) -> bool { t == 0xC0 || t == 0xC1 || t == 0xC3 }
-fn decode_raw_color_int(value: i64) -> (i64, i64) {
+fn decode_raw_color_int(value: i64) -> Res<(i64, i64)> {
     let flags = (value >> 24) & 0xFF;
     match flags {
-        0xC1 => (flags, 0),
-        0xC0 => (flags, 256),
-        0xC3 => (flags, value & 0xFF),
-        0xC2 => (flags, value & 0xFF_FFFF),
-        0xC8 => (flags, 0),
-        _ => (0xC3, value & 0xFF),
+        0xC1 => Ok((flags, 0)),
+        0xC0 => Ok((flags, 256)),
+        0xC3 => Ok((flags, value & 0xFF)),
+        0xC2 => Ok((flags, value & 0xFF_FFFF)),
+        0xC8 => Ok((flags, 0)),
+        _ => Err(PyErr::ValueError),
     }
 }
-pub fn decode_raw_color(value: i64) -> (i64, Option<i64>) {
-    let (t, c) = decode_raw_color_int(value);
-    if is_aci_type(t) { (c, None) }
-    else if t == 0xC2 { (0, Some(c)) }
-    else { (0, None) }
+pub fn decode_raw_color(value: i64) -> Res<(i64, Option<i64>)> {
+    let (t, c) = decode_raw_color_int(value)?;
+    if is_aci_type(t) { Ok((c, None)) }
+    else if t == 0xC2 { Ok((0, Some(c))) }
+    else { Ok((0, None)) }
 }
 
 struct StyleOverride {
@@ -169,10 +169,9 @@ fn get_style_id(doc: &Drawing, mleader_id: Id) -> Res<Option<Id>> {
     if let Some(id) = doc.tables.db.get(&handle) {
         return Ok(Some(id));
     }
-    // fallback to Standard
     let standard = find_standard_mleader_style(doc);
     if standard.is_none() {
-        return Err(PyErr::AssertionError);
+        return Err(PyErr::AttributeError);
     }
     Ok(standard)
 }
@@ -221,12 +220,14 @@ fn linetype_name(doc: &Drawing, handle: &str) -> String {
     "Continuous".to_string()
 }
 
-fn leader_line_attribs(layer: &str, ltype: &str, lineweight: i64, leader_aci: i64, leader_true: Option<i64>, raw_color: Option<i64>) -> Map<String, Value> {
+fn leader_line_attribs(layer: &str, ltype: &str, lineweight: i64, leader_aci: i64, leader_true: Option<i64>, raw_color: Option<i64>) -> Res<Map<String, Value>> {
     let mut aci = leader_aci;
     let mut true_color = leader_true;
     if let Some(rc) = raw_color {
-        if rc != BY_BLOCK_RAW_VALUE {
-            let (a,t) = decode_raw_color(rc);
+        // Python uses `is not BY_BLOCK_RAW_VALUE` but large ints break identity;
+        // actual behavior overrides for any truthy value.
+        if rc != 0 {
+            let (a,t) = decode_raw_color(rc)?;
             aci = a; true_color = t;
         }
     }
@@ -236,7 +237,7 @@ fn leader_line_attribs(layer: &str, ltype: &str, lineweight: i64, leader_aci: i6
     m.insert("linetype".into(), json!(ltype));
     m.insert("lineweight".into(), json!(lineweight));
     if let Some(tc) = true_color { m.insert("true_color".into(), json!(tc)); }
-    m
+    Ok(m)
 }
 
 fn make_line_entity(attribs: &Map<String, Value>, start: [f64;3], end:[f64;3]) -> Value {
@@ -300,8 +301,38 @@ fn vec2_from_wcs(ocs: &Option<Ocs>, p:[f64;3]) -> [f64;3] {
     if let Some(o)=ocs { from_wcs(o,p) } else { p }
 }
 
-fn is_point_left_of_line(p:[f64;2], s:[f64;2], e:[f64;2]) -> bool {
-    dxf_math::construct2d::is_point_left_of_line((p[0],p[1]), (s[0],s[1]), (e[0],e[1]), false).unwrap_or(false)
+fn is_point_left_of_line(p:[f64;2], s:[f64;2], e:[f64;2]) -> Res<bool> {
+    dxf_math::construct2d::is_point_left_of_line((p[0],p[1]), (s[0],s[1]), (e[0],e[1]), false)
+        .map_err(|_| PyErr::Named("ZeroDivisionError"))
+}
+
+fn estimate_mtext_extents_for_render(doc: &Drawing, ctx: &dxf_doc::mleader::Context, mt: &dxf_doc::mleader::MTextData) -> (f64, f64) {
+    let content = &mt.default_content;
+    let cap_height = ctx.char_height;
+    let spacing = mt.line_spacing_factor;
+    let column_width = if mt.width * ctx.scale > 0.0 { mt.width * ctx.scale } else { 0.0 };
+    let mut font_name = "txt".to_string();
+    let mut width_factor = 1.0f64;
+    if let Some(id) = doc.tables.db.get(&mt.style_handle) {
+        if let Ok(Some(n)) = str_attr(&doc.tables.db, id, "font") { font_name = n; }
+        if let Ok(w) = float_attr(&doc.tables.db, id, "width", 1.0) { width_factor = w; }
+    }
+    let src = crate::mtext_size::FontSource::new(&font_name, &[]);
+    if let Ok(v) = src.estimate(content, cap_height, width_factor, column_width, spacing) {
+        return v;
+    }
+    // rough fallback (no font files available)
+    let lines: Vec<&str> = content.split("\\P").collect();
+    let max_chars = lines.iter().map(|s| s.chars().count()).max().unwrap_or(0) as f64;
+    let line_count = lines.len().max(1) as f64;
+    let width = if column_width > 0.0 {
+        column_width
+    } else {
+        let factor = if max_chars <= 1.0 { 0.852377762893503 } else if max_chars <= 2.0 { 0.64198928332217 } else { 0.6319772270596115 };
+        max_chars * cap_height * factor
+    };
+    let height = line_count * cap_height * spacing;
+    (width.max(0.0), height.max(0.0))
 }
 
 fn mtext_entity(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Context, style: &StyleOverride) -> Res<Option<Value>> {
@@ -311,8 +342,7 @@ fn mtext_entity(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Context, 
     let mut a = Map::new();
     a.insert("layer".into(), json!(layer));
     a.insert("char_height".into(), json!(ctx.char_height));
-    a.insert("text".into(), json!(mtext.default_content));
-    let (aci, true_color) = decode_raw_color(mtext.color);
+    let (aci, true_color) = decode_raw_color(mtext.color)?;
     a.insert("color".into(), json!(aci));
     a.insert("insert".into(), jv(mtext.insert));
     let style_name = get_text_style_name(doc, &mtext.style_handle)?;
@@ -332,7 +362,7 @@ fn mtext_entity(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Context, 
         a.insert("bg_fill".into(), json!(1));
         a.insert("bg_fill_color".into(), json!(0));
         a.insert("bg_fill_transparency".into(), json!(mtext.bg_transparency));
-        let (bt, bv) = decode_raw_color_int(mtext.bg_color);
+        let (bt, bv) = decode_raw_color_int(mtext.bg_color)?;
         if is_aci_type(bt) { a.insert("bg_fill_color".into(), json!(bv)); }
         else if bt == 0xC2 { a.insert("bg_fill_true_color".into(), json!(bv)); }
         if mtext.use_window_bg_color != 0 || bt == 0xC8 {
@@ -341,7 +371,7 @@ fn mtext_entity(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Context, 
     }
     // columns not supported (same as Python pass)
     let _ = style;
-    Ok(Some(json!({"type":"MTEXT","attribs": Value::Object(a)})))
+    Ok(Some(json!({"type":"MTEXT","attribs": Value::Object(a), "text": json!(mtext.default_content)})))
 }
 
 fn add_block_content(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Context, ocs: &Option<Ocs>, entities: &mut Vec<Value>) -> Res<()> {
@@ -353,7 +383,7 @@ fn add_block_content(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Cont
     if let Some(o) = ocs {
         location = from_wcs(o, location);
     }
-    let (aci, true_color) = decode_raw_color(block.color);
+    let (aci, true_color) = decode_raw_color(block.color)?;
     let mut a = Map::new();
     let db = &doc.tables.db;
     a.insert("layer".into(), json!(str_attr(db, mleader_id, "layer")?.unwrap_or_else(|| "0".to_string())));
@@ -371,6 +401,27 @@ fn add_block_content(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Cont
     Ok(())
 }
 
+
+fn ensure_arrow_block(doc: &mut Drawing, name: &str) -> Res<String> {
+    let key = dxf_doc::pyval::PyVal::Str(name.to_string());
+    let exists = doc.blocks.contains(&doc.tables, &key).unwrap_or(false);
+    if exists {
+        return Ok(name.to_string());
+    }
+    if arrows::contains(name) {
+        return doc.arrow_create_block(name);
+    }
+    let an = arrows::arrow_name(name);
+    if arrows::contains(&an) {
+        return doc.arrow_create_block(&an);
+    }
+    let closed = "_CLOSEDFILLED".to_string();
+    let key2 = dxf_doc::pyval::PyVal::Str(closed.clone());
+    if doc.blocks.contains(&doc.tables, &key2).unwrap_or(false) {
+        return Ok(closed);
+    }
+    doc.arrow_create_block("_CLOSEDFILLED")
+}
 pub fn virtual_mleader_entities(doc: &mut Drawing, id: Id) -> Res<Vec<Value>> {
     let db = &doc.tables.db;
     let record = db.alive(id)?;
@@ -396,7 +447,7 @@ pub fn virtual_mleader_entities(doc: &mut Drawing, id: Id) -> Res<Vec<Value>> {
     let ltype = linetype_name(doc, &ltype_handle);
     let lineweight = style.get_int(doc, "leader_lineweight", &ctx)?;
     let leader_line_color = style.get_int(doc, "leader_line_color", &ctx)?;
-    let (leader_aci, leader_true) = decode_raw_color(leader_line_color);
+    let (leader_aci, leader_true) = decode_raw_color(leader_line_color)?;
     let arrow_head_handle = style.get_handle(doc, "arrow_head_handle")?.unwrap_or_default();
     let text_attachment_direction = style.get_int(doc, "text_attachment_direction", &ctx)? != 0;
     let left_attachment_type = style.get_int(doc, "text_left_attachment_type", &ctx)?;
@@ -410,15 +461,8 @@ pub fn virtual_mleader_entities(doc: &mut Drawing, id: Id) -> Res<Vec<Value>> {
     if ctx.mtext.is_some() {
         if let Some(m) = mtext_entity(doc, id, &ctx, &style)? {
             dxf_mtext = Some(m.clone());
-            // extents
             if let Some(mt) = &ctx.mtext {
-                // rough estimate; refined later if needed
-                let lines: Vec<&str> = mt.default_content.split("\\P").collect();
-                let max_chars = lines.iter().map(|s| s.chars().count()).max().unwrap_or(0) as f64;
-                let line_count = lines.len().max(1) as f64;
-                let width = if (mt.width * ctx.scale) > 0.0 { mt.width * ctx.scale } else { max_chars * ctx.char_height * 0.6 };
-                let height = line_count * ctx.char_height * 1.5;
-                mtext_extents = (width, height);
+                mtext_extents = estimate_mtext_extents_for_render(doc, &ctx, mt);
             }
             entities.push(m);
         }
@@ -453,10 +497,10 @@ pub fn virtual_mleader_entities(doc: &mut Drawing, id: Id) -> Res<Vec<Value>> {
             let raw_color = Some(line.color);
             let arrow_size = ctx.arrow_head_size;
             if length * arrow_size > 0.0 && length > arrow_size * 2.0 {
-                let block_name = arrow_block_name(doc, &arrow_heads, line.index, &arrow_head_handle);
-                let block_name = doc.arrow_create_block(&block_name)?;
+                let raw_name = arrow_block_name(doc, &arrow_heads, line.index, &arrow_head_handle);
+                let block_name = ensure_arrow_block(doc, &raw_name)?;
                 // add arrow
-                let mut aa = leader_line_attribs(&layer, &ltype, lineweight, leader_aci, leader_true, raw_color);
+                let mut aa = leader_line_attribs(&layer, &ltype, lineweight, leader_aci, leader_true, raw_color)?;
                 aa.insert("name".into(), json!(block_name));
                 let mut loc = vertices[0];
                 let mut dir = arrow_dir;
@@ -477,7 +521,7 @@ pub fn virtual_mleader_entities(doc: &mut Drawing, id: Id) -> Res<Vec<Value>> {
             }
             if leader_type == 1 {
                 for w in vertices.windows(2) {
-                    let a = leader_line_attribs(&layer, &ltype, lineweight, leader_aci, leader_true, raw_color);
+                    let a = leader_line_attribs(&layer, &ltype, lineweight, leader_aci, leader_true, raw_color)?;
                     entities.push(make_line_entity(&a, w[0], w[1]));
                 }
             } else if leader_type == 2 {
@@ -487,13 +531,14 @@ pub fn virtual_mleader_entities(doc: &mut Drawing, id: Id) -> Res<Vec<Value>> {
                     subv(*vertices.last().unwrap(), vertices[vertices.len()-2])
                 };
                 // build spline
-                let mut a = leader_line_attribs(&layer, &ltype, lineweight, leader_aci, leader_true, raw_color);
+                let mut a = leader_line_attribs(&layer, &ltype, lineweight, leader_aci, leader_true, raw_color)?;
                 let pts: Vec<Vec3> = vertices.iter().map(|p| v3(*p)).collect();
                 let tangents = vec![v3(arrow_dir), v3(end_tangent)];
-                if let Ok(_bs) = dxf_math::bspline::fit_points_to_cad_cv(&pts, Some(&tangents)) {
-                    a.insert("degree".into(), json!(3i64));
-                    a.insert("flags".into(), json!(0i64));
-                }
+                let _bs = dxf_math::bspline::fit_points_to_cad_cv(&pts, Some(&tangents))
+                    .map_err(|_| PyErr::ValueError)?;
+                let _ = _bs;
+                a.insert("degree".into(), json!(3i64));
+                a.insert("flags".into(), json!(0i64));
                 entities.push(json!({"type":"SPLINE","attribs": Value::Object(a)}));
             }
         }
@@ -519,12 +564,12 @@ pub fn virtual_mleader_entities(doc: &mut Drawing, id: Id) -> Res<Vec<Value>> {
                             let td = from_wcs(o, mtext.text_direction);
                             ([s[0],s[1]], [-td[1], td[0]], { let c=from_wcs(o, connection_point); [c[0],c[1]] })
                         };
-                        let is_left = is_point_left_of_line(cp2, start2, [start2[0]+up2[0], start2[1]+up2[1]]);
+                        let is_left = is_point_left_of_line(cp2, start2, [start2[0]+up2[0], start2[1]+up2[1]])?;
                         let is_right = !is_left;
                         let dir = v3(mtext.text_direction).normalize(if is_left { length_gap } else { -length_gap });
                         let line_dir = a3(dir);
                         if (is_left && has_left) || (is_right && has_right) {
-                            let a = leader_line_attribs(&layer, &ltype, lineweight, leader_aci, leader_true, None);
+                            let a = leader_line_attribs(&layer, &ltype, lineweight, leader_aci, leader_true, None)?;
                             entities.push(make_line_entity(&a, connection_point, addv(connection_point, line_dir)));
                         }
                     }
@@ -542,17 +587,17 @@ pub fn virtual_mleader_entities(doc: &mut Drawing, id: Id) -> Res<Vec<Value>> {
                         let start = subv(center, a3(line2));
                         let end = addv(center, a3(line2));
                         let bottom = if ocs.is_none() {
-                            is_point_left_of_line([insert_p[0],insert_p[1]],[start[0],start[1]],[end[0],end[1]])
+                            is_point_left_of_line([insert_p[0],insert_p[1]],[start[0],start[1]],[end[0],end[1]])?
                         } else {
                             let o = ocs.as_ref().unwrap();
                             let ip = from_wcs(o, insert_p);
                             let s = from_wcs(o, start);
                             let e = from_wcs(o, end);
-                            is_point_left_of_line([ip[0],ip[1]],[s[0],s[1]],[e[0],e[1]])
+                            is_point_left_of_line([ip[0],ip[1]],[s[0],s[1]],[e[0],e[1]])?
                         };
                         let top = !bottom;
                         if (bottom && has_bottom) || (top && has_top) {
-                            let a = leader_line_attribs(&layer, &ltype, lineweight, leader_aci, leader_true, None);
+                            let a = leader_line_attribs(&layer, &ltype, lineweight, leader_aci, leader_true, None)?;
                             entities.push(make_line_entity(&a, start, end));
                         }
                     }

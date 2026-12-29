@@ -41,7 +41,9 @@ fn dump_entity_value(v: &Value) -> Value {
     out.insert("type".into(), json!(ty));
     out.insert("attribs".into(), Value::Object(dump_attribs(&attrs)));
     if ty == "MTEXT" {
-        if let Some(text) = attrs.get("text") {
+        if let Some(text) = v.get("text") {
+            out.insert("text".into(), text.clone());
+        } else if let Some(text) = attrs.get("text") {
             out.insert("text".into(), text.clone());
         } else {
             out.insert("text".into(), json!(""));
