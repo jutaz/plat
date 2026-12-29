@@ -125,21 +125,39 @@ for name, m in MATRICES:
     madd(op="has_2d_stretching", a=list(m))
     madd(op="has_3d_stretching", a=list(m))
 
-# binary ops between first and second
-madd(op="mul", a=MATRICES[0][1], b=MATRICES[1][1])
-madd(op="chain", a=MATRICES[0][1], b=MATRICES[2][1])
+# binary ops: all pairs
+for _, m1 in MATRICES:
+    for _, m2 in MATRICES:
+        madd(op="mul", a=list(m1), b=list(m2))
+        madd(op="chain", a=list(m1), b=list(m2))
+
+# transformations: all matrices and all vectors
+for _, m in MATRICES:
+    for v in V:
+        madd(op="transform", a=list(m), v=list(v))
+        madd(op="direction", a=list(m), v=list(v))
 
 # constructors
+ANGLES = [0.0, 0.7, -0.7, math.pi / 2, math.pi, math.tau, 33.3, 1e300]
+SCALES = [0.0, 1.0, -2.5, 1e-300, 1e300]
 madd(op="new")
-madd(op="translate", v=[1.0, 2.0, 3.0])
-madd(op="scale", v=[2.0, 3.0, 4.0], sy=3.0, sz=4.0)
-madd(op="z_rotate", angle=0.7)
-madd(op="x_rotate", angle=0.7)
-madd(op="y_rotate", angle=0.7)
-madd(op="shear_xy", angle_x=0.3, angle_y=0.5)
-madd(op="from_2d_transformation", c=[1.0, 0.0, 0.0, 1.0, 5.0, 6.0])
-madd(op="axis_rotate", axis=[1.0, 2.0, 3.0], angle=0.7)
-# fast_2d_transform not in runner? add op name fast_2d_transform not supported; skip (not in geom list? it is). We'll add runner op below? not yet. Skip.
+for v in V:
+    madd(op="translate", v=list(v))
+    for angle in ANGLES:
+        madd(op="axis_rotate", axis=list(v), angle=angle)
+for sx in SCALES:
+    madd(op="scale", v=[sx, sx, sx])
+    for sy in SCALES:
+        for sz in SCALES:
+            madd(op="scale", v=[sx, sy, sz], sy=sy, sz=sz)
+for angle in ANGLES:
+    madd(op="x_rotate", angle=angle)
+    madd(op="y_rotate", angle=angle)
+    madd(op="z_rotate", angle=angle)
+    for angle_y in ANGLES:
+        madd(op="shear_xy", angle_x=angle, angle_y=angle_y)
+for components in ([1.0, 0.0, 0.0, 1.0, 5.0, 6.0], [0.3, -2.0, 1e300, 1e-300, -5.0, 0.0], [1.0, 2.0], []):
+    madd(op="from_2d_transformation", c=components)
 
 CASES = CASES + mc
 
@@ -429,7 +447,10 @@ def python_expected(case):
             m = Matrix44.shear_xy(case.get("angle_x", 0.0), case.get("angle_y", 0.0))
             return _norm(_m4list(m))
         if op == "from_2d_transformation":
-            m = Matrix44.from_2d_transformation(case["c"])
+            try:
+                m = Matrix44.from_2d_transformation(case["c"])
+            except (TypeError, ValueError) as e:
+                return {"error": type(e).__name__}
             return _norm(_m4list(m))
         if op == "transpose":
             m = Matrix44(case["a"])
@@ -467,15 +488,17 @@ def python_expected(case):
             m = Matrix44(case["a"])
             return bool(has_matrix_3d_stretching(m))
         if op == "axis_rotate":
-            m = Matrix44.axis_rotate(case["axis"], case["angle"])
+            try:
+                m = Matrix44.axis_rotate(case["axis"], case["angle"])
+            except (ZeroDivisionError, ValueError) as e:
+                return {"error": type(e).__name__}
             return _norm(_m4list(m))
         if op == "is_finite":
             m = Matrix44(case["a"])
             return bool(m.is_finite)
         if op == "chain":
             a = Matrix44(case["a"]); b = Matrix44(case["b"])
-            # Python has no chain static? Matrix44 has no chain; use multiplication
-            return _norm(_m4list(a * b))
+            return _norm(_m4list(Matrix44.chain(a, b)))
         raise AssertionError(f"unknown mat4 op: {op}")
 
 

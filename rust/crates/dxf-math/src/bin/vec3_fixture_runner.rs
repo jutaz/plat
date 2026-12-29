@@ -288,7 +288,7 @@ fn to_mat4(v: &Value) -> Result<Matrix44, Value> {
 fn run_mat4_case(case: &Value) -> Value {
     let op = case.get("op").and_then(|v| v.as_str()).unwrap_or("?");
     match op {
-        "new" => json!(Matrix44::identity().as_array()),
+        "new" => jarr(Matrix44::identity().as_array()),
         "from16" | "bad_count" => match to_mat4(case.get("a").expect("a field")) {
             Ok(m) => jarr(m.as_array()),
             Err(e) => e,
@@ -302,7 +302,7 @@ fn run_mat4_case(case: &Value) -> Value {
                     fixed[i][j] = *x;
                 }
             }
-            json!(Matrix44::from_rows(fixed).as_array())
+            jarr(Matrix44::from_rows(fixed).as_array())
         }
         // Encodes the `Matrix44(row1, row2)` 2-arg call, which the oracle
         // rejects with ValueError.
@@ -312,7 +312,7 @@ fn run_mat4_case(case: &Value) -> Value {
             let col = case.get("col").and_then(|v| v.as_i64()).expect("col");
             match to_mat4(case.get("a").expect("a")) {
                 Ok(m) => match m.get(row, col) {
-                    Ok(x) => json!(x),
+                    Ok(x) => json!(jf(x)),
                     Err(e) => json!({"error": e.to_string()}),
                 },
                 Err(e) => e,
@@ -344,7 +344,7 @@ fn run_mat4_case(case: &Value) -> Value {
             let a = to_mat4(case.get("a").expect("a"));
             let b = to_mat4(case.get("b").expect("b"));
             match (a, b) {
-                (Ok(a), Ok(b)) => json!((a * b).as_array()),
+                (Ok(a), Ok(b)) => jarr((a * b).as_array()),
                 (Err(e), _) | (_, Err(e)) => e,
             }
         }
@@ -364,7 +364,7 @@ fn run_mat4_case(case: &Value) -> Value {
         }
         "translate" => {
             let v = nums(case.get("v").expect("v"));
-            json!(Matrix44::translate(v[0], v[1], v[2]).as_array())
+            jarr(Matrix44::translate(v[0], v[1], v[2]).as_array())
         }
         "scale" => {
             let v = nums(case.get("v").expect("v"));
@@ -372,17 +372,17 @@ fn run_mat4_case(case: &Value) -> Value {
             // back to sx, matching the test_200 scaling case.
             let opt = |key: &str| case.get(key).and_then(|x| Some(parse_f64(x)));
             let has_sz = case.get("sz").is_some();
-            json!(Matrix44::scale(v[0], opt("sy"), if has_sz { opt("sz") } else { None }).as_array())
+            jarr(Matrix44::scale(v[0], opt("sy"), if has_sz { opt("sz") } else { None }).as_array())
         }
         "z_rotate" => {
             let angle = case.get("angle").and_then(|v| Some(parse_f64(v))).expect("angle");
-            json!(Matrix44::z_rotate(angle).as_array())
+            jarr(Matrix44::z_rotate(angle).as_array())
         }
         "chain" => {
             let a = to_mat4(case.get("a").expect("a"));
             let b = to_mat4(case.get("b").expect("b"));
             match (a, b) {
-                (Ok(a), Ok(b)) => json!(Matrix44::chain(&[a, b]).as_array()),
+                (Ok(a), Ok(b)) => jarr(Matrix44::chain(&[a, b]).as_array()),
                 (Err(e), _) | (_, Err(e)) => e,
             }
         }
