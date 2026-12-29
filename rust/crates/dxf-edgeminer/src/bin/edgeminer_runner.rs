@@ -280,16 +280,16 @@ impl Session {
                 Ok(json!(c.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>()))
             }
             "d_max_degree" => Ok(json!(self.dep(&a[0]).max_degree().map_err(err)?)),
-            "d_unique_vertices_count" => Ok(json!(self.dep(&a[0]).unique_vertices().len())),
+            "d_unique_vertices_count" => Ok(json!(self.dep(&a[0]).unique_vertices().map_err(err)?.len())),
             "d_unique_vertices" => {
-                let mut v: Vec<[f64; 3]> = self.dep(&a[0]).unique_vertices().into_iter().map(xyz).collect();
+                let mut v: Vec<[f64; 3]> = self.dep(&a[0]).unique_vertices().map_err(err)?.into_iter().map(xyz).collect();
                 v.sort_by(cmp_v);
                 Ok(json!(v))
             }
             "d_linked" => {
                 let d = self.dep(&a[0]);
                 let radius = a[2].as_f64().unwrap_or(-1.0);
-                let es: Vec<Edge> = d.edges_linked_to(vec3(&a[1])?, radius).into_iter().cloned().collect();
+                let es: Vec<Edge> = d.edges_linked_to(vec3(&a[1])?, radius).map_err(err)?.into_iter().cloned().collect();
                 Ok(self.encs_json(&es))
             }
             "d_nearest" => {

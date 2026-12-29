@@ -41,7 +41,7 @@ pub fn dbscan(
         uniq.iter().enumerate().map(|(i, p)| (bits(*p), i)).collect();
 
     let neighbors = |chk: Vec3| -> HashSet<usize> {
-        tree.points_in_sphere(chk, radius)
+        tree.points_in_sphere(chk, radius).unwrap_or_default()
             .into_iter()
             .map(|p| index_of[&bits(p)])
             .collect()

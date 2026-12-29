@@ -603,8 +603,9 @@ impl<'a> Frontend<'a> {
         let mut pos = pos;
         if self.portal.is_active() {
             match self.portal.clip_point(pos) {
-                Some(q) => pos = q,
-                None => return,
+                Ok(Some(q)) => pos = q,
+                Ok(None) => return,
+                Err(_) => return,
             }
         }
         let bp = self.bprops(p);

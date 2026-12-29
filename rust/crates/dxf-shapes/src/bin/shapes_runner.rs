@@ -221,7 +221,11 @@ fn shape_op(s: &ClippingShape, op: &[Value]) -> Value {
         "bbox" => bbox_json(&s.bbox()),
         "inside" => json!(s.is_completely_inside(&bbox_of(&pts_of(&op[1])))),
         "outside" => json!(s.is_completely_outside(&bbox_of(&pts_of(&op[1])))),
-        "clip_point" => s.clip_point(pt2(&op[1])).map_or(Value::Null, j2),
+        "clip_point" => match s.clip_point(pt2(&op[1])) {
+            Ok(Some(pt)) => j2(pt),
+            Ok(None) => Value::Null,
+            Err(e) => json!({"error": e.name()}),
+        }
         "clip_line" => line_list(s.clip_line(pt2(&op[1]), pt2(&op[2]))),
         "clip_polyline" => res(s.clip_polyline(&pts(pts_of(&op[1]))).map(|r| pts_list(&r))),
         "clip_polygon" => res(s.clip_polygon(&pts(pts_of(&op[1]))).map(|r| pts_list(&r))),
@@ -238,7 +242,7 @@ fn foreach_stage_op(p: &ClippingPortal, spec: &Value) -> Value {
     let name = spec[0].as_str().expect("callable name");
     let mut visits: Vec<Value> = Vec::new();
     p.foreach_stage(|shape, tf| {
-        let probe = if name == "probe" { shape.clip_point(pt2(&spec[1])) } else { None };
+        let probe = if name == "probe" { shape.clip_point(pt2(&spec[1])).ok().flatten() } else { None };
         visits.push(json!([
             shape.kind_name(),
             tf.map_or(Value::Null, |m| json!(m.as_array())),
@@ -268,7 +272,11 @@ fn portal_op(p: &mut ClippingPortal, op: &[Value]) -> Value {
         }
         "active" => json!(p.is_active()),
         "depth" => json!(p.stack_depth()),
-        "clip_point" => p.clip_point(pt2(&op[1])).map_or(Value::Null, j2),
+        "clip_point" => match p.clip_point(pt2(&op[1])) {
+            Ok(Some(pt)) => j2(pt),
+            Ok(None) => Value::Null,
+            Err(e) => json!({"error": e.name()}),
+        },
         "clip_line" => line_list(p.clip_line(pt2(&op[1]), pt2(&op[2]))),
         name @ ("clip_polyline" | "clip_polygon") => {
             let input = pts(pts_of(&op[1]));

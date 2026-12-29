@@ -322,9 +322,19 @@ pub fn make_node(points: Vec<Vec3>, max_size: usize) -> Node {
 impl InnerNode {
     fn from_split(children: Vec<Node>) -> Node {
         let mut bbox = BBox::empty(3);
+        let mut first = true;
         for c in &children {
             let b = c.bbox();
-            let _ = bbox.extend(&[b.min, b.max]);
+            if first {
+                bbox.min = b.min;
+                bbox.max = b.max;
+                first = false;
+            } else {
+                for i in 0..3 {
+                    bbox.min[i] = bbox.min[i].min(b.min[i]);
+                    bbox.max[i] = bbox.max[i].max(b.max[i]);
+                }
+            }
         }
         Node::Inner(InnerNode { children, bbox })
     }
@@ -437,11 +447,17 @@ impl RTree {
         self.root.nearest_neighbor(t)
     }
 
-    pub fn points_in_sphere(&self, center: Vec3, radius: f64) -> Vec<Vec3> {
+    pub fn points_in_sphere(&self, center: Vec3, radius: f64) -> Result<Vec<Vec3>, GeoError> {
+        if !center.x.is_finite() || !center.y.is_finite() || !center.z.is_finite() {
+            return Err(GeoError::Value);
+        }
+        if !radius.is_finite() || radius < 0.0 {
+            return Err(GeoError::Value);
+        }
         let c = if self.is_2d { Vec3::from_xyz(center.x, center.y, 0.0) } else { center };
         let mut out = vec![];
         self.root.points_in_sphere(c, radius, &mut out);
-        out
+        Ok(out)
     }
 
     pub fn points_in_bbox(&self, bbox: &BBox) -> Vec<Vec3> {

@@ -23,7 +23,16 @@ fn point(v: &Value) -> Point {
 }
 
 fn num(v: &Value) -> f64 {
-    v.as_f64().expect("number")
+    if let Some(s) = v.as_str() {
+        match s {
+            "inf" => f64::INFINITY,
+            "-inf" => f64::NEG_INFINITY,
+            "nan" => f64::NAN,
+            _ => v.as_f64().expect("number"),
+        }
+    } else {
+        v.as_f64().expect("number")
+    }
 }
 
 fn pt(p: Point) -> Value {
@@ -1649,7 +1658,7 @@ fn run(case: &Value) -> Value {
                     json!([v3j(p), d])
                 }
                 "sphere" => Value::Array(
-                    t.points_in_sphere(vec3(&a[3][0]), num(&a[3][1]))
+                    t.points_in_sphere(vec3(&a[3][0]), num(&a[3][1]))?
                         .into_iter().map(v3j).collect(),
                 ),
                 "bbox" => {

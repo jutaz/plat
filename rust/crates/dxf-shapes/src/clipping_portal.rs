@@ -81,11 +81,11 @@ struct Concave {
 }
 
 impl Concave {
-    fn is_inside(&self, point: P2) -> bool {
-        if !self.bbox.inside(b3(point)).expect("point is finite by construction") {
-            return false;
+    fn is_inside(&self, point: P2) -> Result<bool, ShapeError> {
+        if !self.bbox.inside(b3(point)).map_err(|_| ShapeError::Value)? {
+            return Ok(false);
         }
-        is_point_in_polygon_2d(point, &self.poly, TOLERANCE) >= 0
+        Ok(is_point_in_polygon_2d(point, &self.poly, TOLERANCE) >= 0)
     }
 
     fn clip_line(&self, start: P2, end: P2) -> Vec<(P2, P2)> {
@@ -182,10 +182,10 @@ enum Clipper {
 }
 
 impl Clipper {
-    fn is_inside(&self, p: P2) -> bool {
+    fn is_inside(&self, p: P2) -> Result<bool, ShapeError> {
         match self {
-            Clipper::Rect { bbox, .. } => bbox.inside(b3(p)).expect("point is finite by construction"),
-            Clipper::Convex(c) => c.is_inside(p),
+            Clipper::Rect { bbox, .. } => bbox.inside(b3(p)).map_err(|_| ShapeError::Value),
+            Clipper::Convex(c) => Ok(c.is_inside(p)),
             Clipper::Concave(c) => c.is_inside(p),
         }
     }
@@ -337,11 +337,11 @@ impl ClippingShape {
         !self.bbox.has_intersection(other)
     }
 
-    pub fn clip_point(&self, point: P2) -> Option<P2> {
-        if self.remove_all || !self.clipper.is_inside(point) {
-            return None;
+    pub fn clip_point(&self, point: P2) -> Result<Option<P2>, ShapeError> {
+        if self.remove_all || !self.clipper.is_inside(point)? {
+            return Ok(None);
         }
-        Some(point)
+        Ok(Some(point))
     }
 
     pub fn clip_line(&self, start: P2, end: P2) -> Vec<(P2, P2)> {
@@ -492,16 +492,19 @@ impl ClippingPortal {
         }
     }
 
-    pub fn clip_point(&self, point: P2) -> Option<P2> {
+    pub fn clip_point(&self, point: P2) -> Result<Option<P2>, ShapeError> {
         let mut result = point;
         for (shape, tf) in self.stages.iter().rev() {
             if let Some(m) = tf {
                 let t = m.transform(result.0, result.1, 0.0);
                 result = (t[0], t[1]);
             }
-            result = shape.clip_point(result)?;
+            match shape.clip_point(result)? {
+                Some(r) => result = r,
+                None => return Ok(None),
+            }
         }
-        Some(result)
+        Ok(Some(result))
     }
 
     pub fn clip_line(&self, start: P2, end: P2) -> Vec<(P2, P2)> {
