@@ -9,6 +9,7 @@ pub enum CurveError {
     ZeroDivision,
     Value,
     Type(&'static str),
+    Overflow,
 }
 
 impl CurveError {
@@ -17,6 +18,7 @@ impl CurveError {
             CurveError::ZeroDivision => "ZeroDivisionError",
             CurveError::Value => "ValueError",
             CurveError::Type(_) => "TypeError",
+            CurveError::Overflow => "OverflowError",
         }
     }
 }
@@ -298,12 +300,32 @@ fn bezier4poly(a: f64, b: f64, c: f64, d: f64) -> [f64; 4] {
 }
 
 fn intersection_roots(coefficients: &[f64; 4]) -> Result<Vec<f64>, CurveError> {
-    let roots = cubic_equation(coefficients[0], coefficients[1], coefficients[2], coefficients[3])
-        .map_err(|e| match e { crate::constructions::GeoError::ZeroDivision => CurveError::ZeroDivision, _ => CurveError::Value })?;
-    let coefficient_scale = crate::constructions::fsum(&[coefficients[0].abs(), coefficients[1].abs(), coefficients[2].abs(), coefficients[3].abs()]);
+    let roots = cubic_equation(coefficients[0], coefficients[1], coefficients[2], coefficients[3]).map_err(
+        |e| match e {
+            crate::constructions::GeoError::ZeroDivision => CurveError::ZeroDivision,
+            crate::constructions::GeoError::Overflow => CurveError::Overflow,
+            _ => CurveError::Value,
+        },
+    )?;
+    let coefficient_scale = crate::constructions::fsum(&[
+        coefficients[0].abs(),
+        coefficients[1].abs(),
+        coefficients[2].abs(),
+        coefficients[3].abs(),
+    ])
+    .map_err(|e| match e {
+        crate::constructions::GeoError::Overflow => CurveError::Overflow,
+        _ => CurveError::Value,
+    })?;
     let residual_tol = 64.0 * 2.220446049250313e-16 * coefficient_scale;
     let has_start = coefficients[3].abs() <= residual_tol;
-    let has_end = crate::constructions::fsum(coefficients).abs() <= residual_tol;
+    let has_end = crate::constructions::fsum(coefficients)
+        .map_err(|e| match e {
+            crate::constructions::GeoError::Overflow => CurveError::Overflow,
+            _ => CurveError::Value,
+        })?
+        .abs()
+        <= residual_tol;
     let snap_tol = 64.0 * 2.220446049250313e-16;
     let mut result: Vec<f64> = vec![];
     let mut has_start_root = false;

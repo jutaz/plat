@@ -21,13 +21,13 @@ pub fn uniform_t_vector(length: i64) -> Result<Vec<f64>, GeoError> {
     Ok((0..length).map(|t| t as f64 / n).collect())
 }
 
-fn normalize_distances(distances: &[f64]) -> Vec<f64> {
+fn normalize_distances(distances: &[f64]) -> Result<Vec<f64>, GeoError> {
     if distances.is_empty() {
-        return vec![];
+        return Ok(vec![]);
     }
-    let total: f64 = crate::constructions::fsum(distances);
+    let total: f64 = crate::constructions::fsum(distances)?;
     if total == 0.0 {
-        return vec![];
+        return Ok(vec![]);
     }
     let mut params = vec![0.0];
     let mut s = 0.0;
@@ -43,25 +43,25 @@ fn normalize_distances(distances: &[f64]) -> Vec<f64> {
         params.push(value);
     }
     params.push(1.0);
-    params
+    Ok(params)
 }
 
 pub fn linear_distances(points: &[Vec3]) -> Vec<f64> {
     points.windows(2).map(|w| w[0].distance(w[1])).collect()
 }
 
-pub fn distance_t_vector(points: &[Vec3]) -> Vec<f64> {
+pub fn distance_t_vector(points: &[Vec3]) -> Result<Vec<f64>, GeoError> {
     let (local, _) = crate::bspline::localize_points(points);
     normalize_distances(&linear_distances(&local))
 }
 
-pub fn centripetal_t_vector(points: &[Vec3]) -> Vec<f64> {
+pub fn centripetal_t_vector(points: &[Vec3]) -> Result<Vec<f64>, GeoError> {
     // Oracle: `math.sqrt(d)` per gap (C sqrt, correctly rounded).
     let gaps: Vec<f64> = points.windows(2).map(|w| w[0].distance(w[1]).sqrt()).collect();
     normalize_distances(&gaps)
 }
 
-pub fn chord_length(points: &[Vec3]) -> f64 {
+pub fn chord_length(points: &[Vec3]) -> Result<f64, GeoError> {
     crate::constructions::fsum(&linear_distances(points))
 }
 
@@ -113,16 +113,16 @@ fn arc_distance_world(a: Vec3, b: Vec3, opposite: Vec3) -> f64 {
     chord * ratio.asin() / ratio
 }
 
-pub fn arc_t_vector(points: &[Vec3]) -> Vec<f64> {
+pub fn arc_t_vector(points: &[Vec3]) -> Result<Vec<f64>, GeoError> {
     normalize_distances(&arc_distances(points))
 }
 
 pub fn create_t_vector(points: &[Vec3], method: &str) -> Result<Vec<f64>, GeoError> {
     match method {
         "uniform" => uniform_t_vector(points.len() as i64),
-        "distance" | "chord" => Ok(distance_t_vector(points)),
-        "centripetal" | "sqrt_chord" => Ok(centripetal_t_vector(points)),
-        "arc" => Ok(arc_t_vector(points)),
+        "distance" | "chord" => distance_t_vector(points),
+        "centripetal" | "sqrt_chord" => centripetal_t_vector(points),
+        "arc" => arc_t_vector(points),
         _ => Err(GeoError::Value),
     }
 }
@@ -343,10 +343,10 @@ pub fn estimate_end_tangent_magnitude(
     method: &str,
 ) -> Result<(f64, f64), GeoError> {
     if method == "chord" {
-        let total: f64 = crate::constructions::fsum(&linear_distances(points));
+        let total: f64 = crate::constructions::fsum(&linear_distances(points))?;
         Ok((total, total))
     } else if method == "arc" {
-        let total: f64 = crate::constructions::fsum(&arc_distances(points));
+        let total: f64 = crate::constructions::fsum(&arc_distances(points))?;
         Ok((total, total))
     } else if method.starts_with("bezier-") {
         let suffix = &method[7..];
@@ -363,7 +363,7 @@ pub fn estimate_end_tangent_magnitude(
             let pts = c.approximate(count)?;
             distances.extend(linear_distances(&pts));
         }
-        let total_length = crate::constructions::fsum(&distances);
+        let total_length = crate::constructions::fsum(&distances)?;
         Ok((total_length, total_length))
     } else {
         Err(GeoError::Value)

@@ -1029,10 +1029,10 @@ fn run(case: &Value) -> Value {
             let pts = vecs(&a[1]);
             Ok(match a[0].as_str().expect("method") {
                 "uniform" => json!(dxf_math::parametrize::uniform_t_vector(pts.len() as i64)?),
-                "distance" => json!(dxf_math::parametrize::distance_t_vector(&pts)),
-                "centripetal" => json!(dxf_math::parametrize::centripetal_t_vector(&pts)),
-                "arc" => json!(dxf_math::parametrize::arc_t_vector(&pts)),
-                "chord_length" => json!(dxf_math::parametrize::chord_length(&pts)),
+                "distance" => json!(dxf_math::parametrize::distance_t_vector(&pts)?),
+                "centripetal" => json!(dxf_math::parametrize::centripetal_t_vector(&pts)?),
+                "arc" => json!(dxf_math::parametrize::arc_t_vector(&pts)?),
+                "chord_length" => json!(dxf_math::parametrize::chord_length(&pts)?),
                 "arc_distances" => json!(dxf_math::parametrize::arc_distances(&pts)),
                 "linear_distances" => json!(dxf_math::parametrize::linear_distances(&pts)),
                 "create" => json!(dxf_math::parametrize::create_t_vector(&pts, a[2].as_str().expect("kind"))?),

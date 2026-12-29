@@ -62,12 +62,38 @@ impl GeoError {
 const ABS_TOL: f64 = 1e-12;
 
 /// `math.fsum` (Shewchuk exact summation).
-pub fn fsum(values: &[f64]) -> f64 {
+pub fn fsum(values: &[f64]) -> Result<f64, GeoError> {
+    let mut has_nan = false;
+    let mut has_pos_inf = false;
+    let mut has_neg_inf = false;
+    for &x in values {
+        if x.is_nan() {
+            has_nan = true;
+        } else if x.is_infinite() {
+            if x.is_sign_positive() {
+                has_pos_inf = true;
+            } else {
+                has_neg_inf = true;
+            }
+        }
+    }
+    if has_nan {
+        return Ok(f64::NAN);
+    }
+    if has_pos_inf && has_neg_inf {
+        return Err(GeoError::Value);
+    }
+    if has_pos_inf {
+        return Ok(f64::INFINITY);
+    }
+    if has_neg_inf {
+        return Ok(f64::NEG_INFINITY);
+    }
+
     let mut partials: Vec<f64> = Vec::new();
     for &x0 in values {
         let mut x = x0;
         let mut i = 0usize;
-        let mut n = 0usize;
         for k in 0..partials.len() {
             let mut y = partials[k];
             if x.abs() < y.abs() {
@@ -80,15 +106,13 @@ pub fn fsum(values: &[f64]) -> f64 {
                 i += 1;
             }
             x = hi;
-            n = k + 1;
         }
-        let _ = n;
         partials.truncate(i);
         partials.push(x);
     }
     let mut n = partials.len();
     if n == 0 {
-        return 0.0;
+        return Ok(0.0);
     }
     n -= 1;
     let mut hi = partials[n];
@@ -112,7 +136,10 @@ pub fn fsum(values: &[f64]) -> f64 {
             hi = x;
         }
     }
-    hi
+    if hi.is_infinite() {
+        return Err(GeoError::Overflow);
+    }
+    Ok(hi)
 }
 /// CPython 3.12+ `sum()` on floats: Neumaier-compensated summation
 /// (gh-100425 made `sum` exact-ish). Bit-identical to `math.fsum` on the
@@ -125,7 +152,11 @@ pub fn py_sum(v: &[f64]) -> f64 {
         comp += if sum.abs() >= x.abs() { (sum - t) + x } else { (x - t) + sum };
         sum = t;
     }
-    sum + comp
+    if comp.is_finite() {
+        sum + comp
+    } else {
+        sum
+    }
 }
 
 /// Euclidean norm for any number of coordinates, ported in the spirit of
@@ -1142,7 +1173,10 @@ mod tests {
             (&[-1.6883733364346556e+107, 6.062963278607302e+55, -1.2683670100400224e-140, -3.456528308047814e+120, 2.352162954453294e+226, -2.9162347561381144e-255, 6.132870881553865e+197, -3.7029420818953044e-177, 0.027584216712874633, -1.5913975830662944e-177, -2.7663906097620927e+112, 5.2177494026233395e-251, 3.678267287667701e+62, 3.7403669404198815e+70], 0x6eefc5eef0c784afu64),
         ];
         for (i, (vals, expected_bits)) in cases.iter().enumerate() {
-            let got = fsum(vals);
+            let got = match fsum(vals) {
+                Ok(v) => v,
+                Err(e) => panic!("case {i}: {e:?}"),
+            };
             let expected = f64::from_bits(*expected_bits);
             assert_eq!(got.to_bits(), expected.to_bits(), "case {i}: got {got:?} expected {expected:?}");
         }

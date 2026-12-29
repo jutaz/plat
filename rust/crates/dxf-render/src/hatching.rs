@@ -135,10 +135,7 @@ fn divmod(vx: f64, wx: f64) -> (f64, f64) {
     (floordiv, m)
 }
 
-/// `math.fsum` (Shewchuk).
-fn fsum(values: &[f64]) -> f64 {
-    dxf_math::constructions::fsum(values)
-}
+
 
 fn side_of_line(distance: f64) -> i32 {
     if distance.abs() < 1e-12 {
@@ -207,14 +204,14 @@ pub struct PatternRenderer {
 }
 
 impl PatternRenderer {
-    pub fn new(hatch_line: &HatchLine, pattern: &[f64]) -> Self {
+    pub fn new(hatch_line: &HatchLine, pattern: &[f64]) -> Result<Self, dxf_math::constructions::GeoError> {
         let abs: Vec<f64> = pattern.iter().map(|e| e.abs()).collect();
-        Self {
+        Ok(Self {
             origin: hatch_line.origin,
             direction: hatch_line.direction,
             pattern: pattern.to_vec(),
-            pattern_length: fsum(&abs),
-        }
+            pattern_length: dxf_math::constructions::fsum(&abs)?,
+        })
     }
 
     fn sequence_origin(&self, index: f64) -> Vec2 {
@@ -360,7 +357,7 @@ impl HatchBaseLine {
         det(self.origin.sub(point), self.end.sub(point))
     }
 
-    pub fn pattern_renderer(&self, distance: f64) -> PatternRenderer {
+    pub fn pattern_renderer(&self, distance: f64) -> Result<PatternRenderer, dxf_math::constructions::GeoError> {
         PatternRenderer::new(&self.hatch_line(distance), &self.line_pattern)
     }
 }
@@ -630,7 +627,7 @@ pub fn hatch_entity_lines(
     let mut out = Vec::new();
     for baseline in baselines {
         for line in hatch_paths(baseline, paths)? {
-            let renderer = baseline.pattern_renderer(line.distance);
+            let renderer = baseline.pattern_renderer(line.distance)?;
             for (s, e) in renderer.render(line.start, line.end) {
                 if ocs.transform {
                     out.push((

@@ -433,19 +433,19 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
         }
         "hatch_render" => {
             let b = baseline_of(&a[0])?;
-            let r = b.pattern_renderer(f(&a[1]));
+            let r = b.pattern_renderer(f(&a[1])).map_err(|e| e.name())?;
             Ok(json!([r.pattern_length, jsegs(&r.render(p2(&a[2]), p2(&a[3])))]))
         }
         "hatch_render_full" => {
             let b = baseline_of(&a[0])?;
-            let r = b.pattern_renderer(f(&a[1]));
+            let r = b.pattern_renderer(f(&a[1])).map_err(|e| e.name())?;
             let mut out = Vec::new();
             r.render_full_pattern(f(&a[2]), &mut out);
             Ok(jsegs(&out))
         }
         "hatch_render_o2o" => {
             let b = baseline_of(&a[0])?;
-            let r = b.pattern_renderer(f(&a[1]));
+            let r = b.pattern_renderer(f(&a[1])).map_err(|e| e.name())?;
             let mut out = Vec::new();
             r.render_offset_to_offset(f(&a[2]), f(&a[3]), f(&a[4]), &mut out);
             Ok(jsegs(&out))
