@@ -587,9 +587,9 @@ impl<'a> Pg<'a> {
         if !normal.isclose(Z_AXIS, 1e-9, 1e-12) {
             let ucs = Ucs::new(Vec3::new(), Some(start_vec), None, Some(normal)).map_err(ge)?;
             let ocs = ocs_of(normal)?;
-            start_angle = ocs.from_wcs(ucs.to_wcs(X_AXIS)).angle_deg();
+            start_angle = ocs.from_wcs(ucs.to_wcs(X_AXIS).map_err(ge)?).angle_deg();
             let end_vec = Vec3::from_angle(sweep, 1.0);
-            end_angle = ocs.from_wcs(ucs.to_wcs(end_vec)).angle_deg();
+            end_angle = ocs.from_wcs(ucs.to_wcs(end_vec).map_err(ge)?).angle_deg();
             a.insert("extrusion".into(), vj(normal));
             center = ocs.from_wcs(center);
         } else {
