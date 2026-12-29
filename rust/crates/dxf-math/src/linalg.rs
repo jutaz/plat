@@ -17,7 +17,7 @@ fn copy_matrix(a: &[Vec<f64>]) -> Mat {
 
 fn check_square(a: &[Vec<f64>]) -> Result<usize, GeoError> {
     let n = a.len();
-    if n == 0 || a.iter().any(|r| r.len() != n) {
+    if a.iter().any(|r| r.len() != n) {
         return Err(GeoError::Value);
     }
     Ok(n)
@@ -86,6 +86,9 @@ fn fdiv(x: f64, y: f64) -> Result<f64, GeoError> {
 
 /// Mirrors `legacy.gauss_vector_solver`.
 pub fn gauss_vector_solver(a: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, GeoError> {
+    if a.is_empty() {
+        return Err(GeoError::Index);
+    }
     let num = check_square(a)?;
     if b.len() != num {
         return Err(GeoError::Value);
@@ -98,6 +101,9 @@ pub fn gauss_vector_solver(a: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, GeoErr
 
 /// Mirrors `legacy.gauss_matrix_solver`.
 pub fn gauss_matrix_solver(a: &[Vec<f64>], b: &[Vec<f64>]) -> Result<Mat, GeoError> {
+    if a.is_empty() {
+        return Err(GeoError::Index);
+    }
     let num = check_square(a)?;
     if b.len() != num || b.iter().any(|r| r.is_empty()) {
         return Err(GeoError::Value);
@@ -122,6 +128,9 @@ pub fn gauss_matrix_solver(a: &[Vec<f64>], b: &[Vec<f64>]) -> Result<Mat, GeoErr
 
 /// Mirrors `legacy.gauss_jordan_solver`. Returns `(A, x)`.
 pub fn gauss_jordan_solver(a: &[Vec<f64>], b: &[Vec<f64>]) -> Result<(Mat, Mat), GeoError> {
+    if a.is_empty() {
+        return Err(GeoError::Index);
+    }
     let n = check_square(a)?;
     if b.len() != n || b.iter().any(|r| r.is_empty()) {
         return Err(GeoError::Value);
@@ -192,6 +201,9 @@ pub fn gauss_jordan_solver(a: &[Vec<f64>], b: &[Vec<f64>]) -> Result<(Mat, Mat),
 
 /// Mirrors `legacy.gauss_jordan_inverse`.
 pub fn gauss_jordan_inverse(a: &[Vec<f64>]) -> Result<Mat, GeoError> {
+    if a.is_empty() {
+        return Err(GeoError::Index);
+    }
     let n = check_square(a)?;
     let eye: Mat = (0..n)
         .map(|r| (0..n).map(|c| if r == c { 1.0 } else { 0.0 }).collect())
@@ -361,6 +373,23 @@ fn solve_tridiag(a: &[f64], b: &[f64], c: &[f64], r: &[f64]) -> Result<Vec<f64>,
 /// Mirrors `linalg.tridiagonal_vector_solver`. Diagonals as
 /// `[a0..an-1], [b0..bn-1], [c0..cn-2]` (a0 unused, cn-1 absent).
 pub fn tridiagonal_vector_solver(a: &[f64], b: &[f64], c: &[f64], r: &[f64]) -> Result<Vec<f64>, GeoError> {
+    let n = b.len();
+    if a.len() != n {
+        return Err(GeoError::Value);
+    }
+    if c.len() != n && c.len() != n.saturating_sub(1) {
+        return Err(GeoError::Value);
+    }
+    if r.len() != n {
+        return Err(GeoError::Value);
+    }
+    if a.iter().any(|v| !v.is_finite())
+        || b.iter().any(|v| !v.is_finite())
+        || c.iter().any(|v| !v.is_finite())
+        || r.iter().any(|v| !v.is_finite())
+    {
+        return Err(GeoError::Value);
+    }
     solve_tridiag(a, b, c, r)
 }
 
@@ -371,19 +400,35 @@ pub fn tridiagonal_matrix_solver(
     c: &[f64],
     mat: &[Vec<f64>],
 ) -> Result<Mat, GeoError> {
-    if mat.len() != b.len() {
+    let n = b.len();
+    if a.len() != n {
         return Err(GeoError::Value);
     }
-    let cols = mat[0].len();
+    if c.len() != n && c.len() != n.saturating_sub(1) {
+        return Err(GeoError::Value);
+    }
+    if mat.len() != n {
+        return Err(GeoError::Value);
+    }
+    let cols = if mat.is_empty() { 0 } else { mat[0].len() };
     if mat.iter().any(|r| r.len() != cols) {
         return Err(GeoError::Value);
+    }
+    if a.iter().any(|v| !v.is_finite())
+        || b.iter().any(|v| !v.is_finite())
+        || c.iter().any(|v| !v.is_finite())
+        || mat.iter().flatten().any(|v| !v.is_finite())
+    {
+        return Err(GeoError::Value);
+    }
+    if cols == 0 {
+        return Ok(vec![]);
     }
     let mut solved: Mat = Vec::with_capacity(cols);
     for col in 0..cols {
         let rhs: Vec<f64> = mat.iter().map(|r| r[col]).collect();
         solved.push(solve_tridiag(a, b, c, &rhs)?);
     }
-    let n = b.len();
     Ok((0..n).map(|r| solved.iter().map(|c| c[r]).collect()).collect())
 }
 
@@ -430,6 +475,11 @@ pub fn detect_banded_matrix(a: &[Vec<f64>], check_all: bool) -> (i64, i64) {
 /// Mirrors `linalg.compact_banded_matrix`.
 pub fn compact_banded_matrix(a: &[Vec<f64>], m1: i64, m2: i64) -> Result<Mat, GeoError> {
     let n = check_square(a)?;
+    if m1 < 0 || m2 < 0 {
+        return Err(GeoError::Value);
+    }
+    let m1 = m1.min(n as i64);
+    let m2 = m2.min(n as i64);
     let diag = |d: i64| -> Vec<f64> {
         let mut out = vec![];
         if d >= 0 {
@@ -447,6 +497,24 @@ pub fn compact_banded_matrix(a: &[Vec<f64>], m1: i64, m2: i64) -> Result<Mat, Ge
         }
         out
     };
+    // validate out-of-band entries like Python
+    for row_index in 0..n {
+        if row_index > m1 as usize {
+            for c in 0..(row_index - m1 as usize) {
+                if a[row_index][c] != 0.0 {
+                    return Err(GeoError::Value);
+                }
+            }
+        }
+        let upper_start = row_index + m2 as usize + 1;
+        if upper_start < n {
+            for c in upper_start..n {
+                if a[row_index][c] != 0.0 {
+                    return Err(GeoError::Value);
+                }
+            }
+        }
+    }
     let mut cols: Mat = vec![];
     for d in (1..=m1).rev() {
         let mut col = vec![0.0; d as usize];
@@ -534,6 +602,9 @@ pub fn solve_banded_vector(
     if x.len() as i64 != n {
         return Err(GeoError::Value);
     }
+    if x.iter().any(|v| !v.is_finite()) {
+        return Err(GeoError::Value);
+    }
     let mut x = x.to_vec();
     let mm = m1 + m2 + 1;
     let mut l = m1;
@@ -568,102 +639,166 @@ pub fn solve_banded_vector(
 }
 
 /// Mirrors `linalg.quadratic_equation`.
-pub fn quadratic_equation(a: f64, b: f64, c: f64, abs_tol: f64) -> Vec<f64> {
+pub fn quadratic_equation(a: f64, b: f64, c: f64, abs_tol: f64) -> Result<Vec<f64>, GeoError> {
+    if !a.is_finite() || !b.is_finite() || !c.is_finite() || !abs_tol.is_finite() || abs_tol < 0.0 {
+        return Err(GeoError::Value);
+    }
     let a_value = a;
     let b_value = b;
     let c_value = c;
     let tolerance = abs_tol;
     let scale = a_value.abs().max(b_value.abs()).max(c_value.abs());
     if scale == 0.0 {
-        return vec![0.0];
+        return Ok(vec![0.0]);
     }
     let a_norm = a_value / scale;
     let b_norm = b_value / scale;
     let c_norm = c_value / scale;
     if a_norm.abs() < tolerance || a_norm == 0.0 {
         if b_norm.abs() < tolerance || b_norm == 0.0 {
-            return vec![];
+            return Ok(vec![]);
         }
-        return vec![-c_norm / b_norm];
+        return Ok(vec![-c_norm / b_norm]);
     }
     let discriminant = b_norm * b_norm - 4.0 * a_norm * c_norm;
     if discriminant < 0.0 {
-        return vec![];
+        return Ok(vec![]);
     }
     let sqrt_disc = discriminant.sqrt();
     if sqrt_disc == 0.0 {
         let root = -b_norm / (2.0 * a_norm);
-        return vec![root, root];
+        return Ok(vec![root, root]);
     }
     let q = -0.5 * (b_norm + sqrt_disc.copysign(b_norm));
-    if b_norm.copysign(1.0) > 0.0 {
-        return vec![c_norm / q, q / a_norm];
+    if 1.0_f64.copysign(b_norm) > 0.0 {
+        return Ok(vec![c_norm / q, q / a_norm]);
     }
-    vec![q / a_norm, c_norm / q]
+    Ok(vec![q / a_norm, c_norm / q])
 }
 
 /// Mirrors `linalg.cubic_equation`.
-pub fn cubic_equation(a: f64, b: f64, c: f64, d: f64) -> Vec<f64> {
-    if a.abs() < 1e-12 {
-        return quadratic_equation(b, c, d, 1e-12);
+pub fn cubic_equation(a: f64, b: f64, c: f64, d: f64) -> Result<Vec<f64>, GeoError> {
+    if !a.is_finite() || !b.is_finite() || !c.is_finite() || !d.is_finite() {
+        return Err(GeoError::Value);
     }
-    let (aa, bb, cc) = (b / a, c / a, d / a);
-    let (aaa, a3) = (aa * aa, aa / 3.0);
+    // normalize like Python
+    let scale = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
+    if scale == 0.0 {
+        return Ok(vec![0.0]);
+    }
+    let a_norm = a / scale;
+    let b_norm = b / scale;
+    let c_norm = c / scale;
+    let d_norm = d / scale;
+    if a_norm.abs() < 1e-12 || a_norm == 0.0 {
+        return Ok(quadratic_equation(b_norm, c_norm, d_norm, 1e-12)?);
+    }
+    let a_value = a_norm;
+    let b_value = b_norm;
+    let c_value = c_norm;
+    let d_value = d_norm;
+    let aa = b_value / a_value;
+    let bb = c_value / a_value;
+    let cc = d_value / a_value;
+    let aaa = aa * aa;
+    let a3 = aa / 3.0;
     let q = (3.0 * bb - aaa) / 9.0;
     let r = (9.0 * aa * bb - 27.0 * cc - 2.0 * (aaa * aa)) / 54.0;
     let qqq = q * q * q;
     let disc = qqq + r * r;
-    if disc >= 0.0 {
+    if disc > 0.0 {
         let sq = disc.sqrt();
-        let exp = 1.0 / 3.0;
-        // Oracle: copysign * pow(abs, 1/3) — C pow, not cbrt.
-        // Oracle: `copysign(1.0, v) * pow(abs(v), 1/3)` via C pow.
-        // `math.pow` == C pow, bit-identical to euler::c_pow(v, n) only
-        // for integer n; here the exponent is fractional so call libm
-        // pow directly through a local FFI (same as c_pow does).
-        let s = (r + sq).signum() * c_pow_frac((r + sq).abs(), exp);
-        let t = (r - sq).signum() * c_pow_frac((r - sq).abs(), exp);
-        let st = s + t;
-        if s - t != 0.0 {
-            return vec![-a3 + st];
-        }
-        let st2 = st / 2.0;
-        return vec![-a3 + st, -a3 - st2, -a3 - st2];
+        let s = cbrt_ffi(r + sq);
+        let t = cbrt_ffi(r - sq);
+        return Ok(vec![-a3 + s + t]);
     }
-    // Oracle: acos domain is guarded by disc < 0 (R/sqrt(-QQQ) in [-1, 1]).
-    let th = (r / (-qqq).sqrt()).acos();
-    let sq2 = (-q).sqrt() * 2.0;
+    if disc == 0.0 {
+        let s = cbrt_ffi(r);
+        let root = -a3 + 2.0 * s;
+        let duplicate = -a3 - s;
+        return Ok(vec![root, duplicate, duplicate]);
+    }
+    let argument = (r / (-qqq).sqrt()).max(-1.0).min(1.0);
+    let th = argument.acos();
+    let sqrtq2 = (-q).sqrt() * 2.0;
     let pi = std::f64::consts::PI;
-    vec![
-        sq2 * (th / 3.0).cos() - a3,
-        sq2 * ((th + 2.0 * pi) / 3.0).cos() - a3,
-        sq2 * ((th + 4.0 * pi) / 3.0).cos() - a3,
-    ]
+    Ok(vec![
+        sqrtq2 * (th / 3.0).cos() - a3,
+        sqrtq2 * ((th + 2.0 * pi) / 3.0).cos() - a3,
+        sqrtq2 * ((th + 4.0 * pi) / 3.0).cos() - a3,
+    ])
 }
 
-/// C `pow` with a fractional exponent (mirrors `math.pow`).
-#[cfg_attr(not(target_os = "windows"), link(name = "m"))]
+// Resolve the system libm `cbrt` at runtime instead of linking it at build
+// time. A library crate's `extern "C" { fn cbrt }` (even with
+// `link(name = "m")`) is not guaranteed to be pulled into the final binary,
+// and on Linux the linker may otherwise bind the inlined
+// `compiler_builtins` copy, which differs from glibc's `cbrt` in the last
+// digit. `dlsym(RTLD_DEFAULT, "cbrt")` finds the libc implementation that
+// Python's `math.cbrt` uses. (A symbol version such as `cbrt@GLIBC_2.2.5`
+// exists only on x86_64 Linux, so look the plain name up instead.)
+#[cfg(unix)]
+fn system_cbrt_ptr() -> Option<extern "C" fn(f64) -> f64> {
+    use std::sync::OnceLock;
+    static PTR: OnceLock<usize> = OnceLock::new();
+    let v = *PTR.get_or_init(|| unsafe {
+        let p = libc::dlsym(libc::RTLD_DEFAULT, b"cbrt\0".as_ptr() as *const libc::c_char);
+        p as usize
+    });
+    if v == 0 {
+        None
+    } else {
+        Some(unsafe { std::mem::transmute(v) })
+    }
+}
+
+#[cfg(windows)]
 extern "C" {
-    fn pow(x: f64, y: f64) -> f64;
+    fn cbrt(x: f64) -> f64;
 }
 
-fn c_pow_frac(x: f64, e: f64) -> f64 {
-    // SAFETY: pure function.
-    unsafe { pow(x, std::hint::black_box(e)) }
+fn cbrt_ffi(x: f64) -> f64 {
+    // `_cbrt` in linalg.py returns the value itself when it is 0.
+    if x == 0.0 {
+        return x;
+    }
+    #[cfg(unix)]
+    {
+        if let Some(f) = system_cbrt_ptr() {
+            return f(x);
+        }
+    }
+    #[cfg(windows)]
+    {
+        return unsafe { cbrt(x) };
+    }
+    // Fallback (no system cbrt available): should not happen on supported
+    // targets.
+    x.abs().powf(1.0 / 3.0).copysign(x)
 }
 
-/// Mirrors `linalg.binomial_coefficient` (exact-int factorials, float divide).
-pub fn binomial_coefficient(k: i64, i: i64) -> f64 {
-    if i > k {
-        return 0.0;
+/// Mirrors `linalg.binomial_coefficient`.
+pub fn binomial_coefficient(k: i64, i: i64) -> Result<f64, GeoError> {
+    if k < 0 || i < 0 {
+        return Err(GeoError::Value);
     }
-    // Oracle: math.factorial exact ints, then true float division.
-    fn fact(n: i64) -> u128 {
-        (1..=n.max(1) as u128).product::<u128>().max(1)
+    let mut k_value = k;
+    let mut i_value = i;
+    if i_value > k_value {
+        return Ok(0.0);
     }
-    // Guard: factorial overflow would panic; inputs here are tiny.
-    if k > 34 || i < 0 {
-        return 0.0;
+    i_value = i_value.min(k_value - i_value);
+    let mut result = 1.0;
+    for j in 1..=i_value {
+        let numerator = k_value - i_value + j;
+        let factor = (numerator as f64) / (j as f64);
+        if !factor.is_finite() {
+            return Err(GeoError::Overflow);
+        }
+        result *= factor;
+        if !result.is_finite() {
+            return Err(GeoError::Overflow);
+        }
     }
-    fact(k) as f64 / (fact(k - i) as f64 * fact(i) as f64)
+    Ok(result)
 }

@@ -294,6 +294,7 @@ name = "dxf-math"
 version = "0.1.0"
 dependencies = [
  "dxf-codec",
+ "libc",
  "serde",
  "serde_json",
 ]

@@ -3,6 +3,7 @@
 use crate::bezier::Bezier;
 use crate::linalg::cubic_equation;
 use crate::Vec3;
+use crate::constructions::GeoError;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum CurveError {
@@ -86,7 +87,7 @@ fn bezier4poly(a: f64, b: f64, c: f64, d: f64) -> [f64; 4] {
     [-a + b3 - c3 + d, a3 - b * 6.0 + c3, -a3 + b3, a]
 }
 
-pub fn intersection_ray_cubic_bezier_2d(p0: Vec3, p1: Vec3, cp: &[Vec3]) -> Vec<(f64, f64)> {
+pub fn intersection_ray_cubic_bezier_2d(p0: Vec3, p1: Vec3, cp: &[Vec3]) -> Result<Vec<(f64, f64)>, GeoError> {
     let a = p1.y - p0.y;
     let b = p0.x - p1.x;
     let c = p0.x * (p0.y - p1.y) + p0.y * (p1.x - p0.x);
@@ -97,17 +98,17 @@ pub fn intersection_ray_cubic_bezier_2d(p0: Vec3, p1: Vec3, cp: &[Vec3]) -> Vec<
         a * bx[1] + b * by[1],
         a * bx[2] + b * by[2],
         a * bx[3] + b * by[3] + c,
-    )
+    )?
     .into_iter()
     .filter(|v| (0.0..=1.0).contains(v))
     .collect();
     params.sort_by(|x, y| x.partial_cmp(y).unwrap());
     let curve = Bezier::new(cp, 4).expect("cubic");
-    params
+    Ok(params
         .into_iter()
         .map(|t| {
             let p = curve.point(t).expect("point");
             (p.x, p.y)
         })
-        .collect()
+        .collect())
 }

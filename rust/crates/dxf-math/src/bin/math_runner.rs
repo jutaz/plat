@@ -23,6 +23,14 @@ fn point(v: &Value) -> Point {
 }
 
 fn num(v: &Value) -> f64 {
+    if let Some(s) = v.as_str() {
+        match s {
+            "inf" => return f64::INFINITY,
+            "-inf" => return f64::NEG_INFINITY,
+            "nan" => return f64::NAN,
+            _ => {}
+        }
+    }
     v.as_f64().expect("number")
 }
 
@@ -179,6 +187,22 @@ fn arc_json(a: &Arc) -> Value {
 
 fn nums(v: &Value) -> Vec<f64> {
     v.as_array().expect("nums").iter().map(num).collect()
+}
+
+fn jf(x: f64) -> Value {
+    if x.is_nan() {
+        json!("nan")
+    } else if x.is_infinite() {
+        if x.is_sign_positive() { json!("inf") } else { json!("-inf") }
+    } else {
+        json!(x)
+    }
+}
+fn jvec(v: Vec<f64>) -> Value {
+    Value::Array(v.into_iter().map(jf).collect())
+}
+fn jmat(m: Vec<Vec<f64>>) -> Value {
+    Value::Array(m.into_iter().map(|r| Value::Array(r.into_iter().map(jf).collect())).collect())
 }
 
 /// `["arc", spec, ops, query, arg]` or `["arc_from", kind, ...]`.
@@ -1039,43 +1063,43 @@ fn run(case: &Value) -> Value {
             })
         })()),
         "linalg_gauss_vector" => geo(
-            dxf_math::linalg::gauss_vector_solver(&mats(&a[0]), &nums(&a[1])).map(|v| json!(v)),
+            dxf_math::linalg::gauss_vector_solver(&mats(&a[0]), &nums(&a[1])).map(jvec),
         ),
         "linalg_gauss_matrix" => geo(
-            dxf_math::linalg::gauss_matrix_solver(&mats(&a[0]), &mats(&a[1])).map(|m| json!(m)),
+            dxf_math::linalg::gauss_matrix_solver(&mats(&a[0]), &mats(&a[1])).map(|m| jmat(m)),
         ),
         "linalg_gauss_jordan" => geo((|| {
             let (ra, rb) = dxf_math::linalg::gauss_jordan_solver(&mats(&a[0]), &mats(&a[1]))?;
-            Ok(json!([ra, rb]))
+            Ok(json!([jmat(ra), jmat(rb)]))
         })()),
         "linalg_gauss_jordan_inverse" => geo(
-            dxf_math::linalg::gauss_jordan_inverse(&mats(&a[0])).map(|m| json!(m)),
+            dxf_math::linalg::gauss_jordan_inverse(&mats(&a[0])).map(jmat),
         ),
         "linalg_lu" => geo((|| {
             let lu = dxf_math::linalg::Lu::new(&mats(&a[0]))?;
             Ok(match a[1].as_str().expect("op") {
-                "matrix" => json!(lu.matrix),
+                "matrix" => jmat(lu.matrix),
                 "index" => json!(lu.index),
                 "nrows" => json!(lu.nrows()),
-                "solve_vector" => json!(lu.solve_vector(&nums(&a[2]))?),
-                "solve_matrix" => json!(lu.solve_matrix(&mats(&a[2]))?),
-                "inverse" => json!(lu.inverse()?),
-                "determinant" => json!(lu.determinant()),
+                "solve_vector" => jvec(lu.solve_vector(&nums(&a[2]))?),
+                "solve_matrix" => jmat(lu.solve_matrix(&mats(&a[2]))?),
+                "inverse" => jmat(lu.inverse()?),
+                "determinant" => jf(lu.determinant()),
                 q => panic!("lu op {q}"),
             })
         })()),
         "linalg_tridiag_vector" => geo(
             dxf_math::linalg::tridiagonal_vector_solver(&nums(&a[0]), &nums(&a[1]), &nums(&a[2]), &nums(&a[3]))
-                .map(|v| json!(v)),
+                .map(jvec),
         ),
         "linalg_tridiag_matrix" => geo(
             dxf_math::linalg::tridiagonal_matrix_solver(&nums(&a[0]), &nums(&a[1]), &nums(&a[2]), &mats(&a[3]))
-                .map(|m| json!(m)),
+                .map(jmat),
         ),
         "linalg_detect_banded" => json!(dxf_math::linalg::detect_banded_matrix(&mats(&a[0]), flag(a.get(1), true))),
         "linalg_compact_banded" => geo(
             dxf_math::linalg::compact_banded_matrix(&mats(&a[0]), a[1].as_i64().expect("m1"), a[2].as_i64().expect("m2"))
-                .map(|m| json!(m)),
+                .map(jmat),
         ),
         "linalg_banded_lu" => geo((|| {
             // Args: [square, m1, m2]; mirrors the oracle-side setup
@@ -1083,7 +1107,7 @@ fn run(case: &Value) -> Value {
             let (cm, m1, m2) = banded_setup(&mats(&a[0]))?;
             let (upper, lower, index) =
                 dxf_math::linalg::lu_decompose_band(&cm, m1, m2)?;
-            Ok(json!([upper, lower, index]))
+            Ok(json!([jmat(upper), jmat(lower), index]))
         })()),
         "linalg_banded_solve" => geo((|| {
             // Args: [square, bvec]; the LU triple is rebuilt from the
@@ -1092,15 +1116,24 @@ fn run(case: &Value) -> Value {
             let (upper, lower, index) =
                 dxf_math::linalg::lu_decompose_band(&cm, m1, m2)?;
             dxf_math::linalg::solve_banded_vector(&nums(&a[1]), &upper, &lower, &index, m1, m2)
-                .map(|v| json!(v))
+                .map(jvec)
         })()),
-        "linalg_quadratic" => json!(dxf_math::linalg::quadratic_equation(
+        "linalg_quadratic" => match dxf_math::linalg::quadratic_equation(
             num(&a[0]), num(&a[1]), num(&a[2]), a.get(3).map_or(1e-12, num),
-        )),
-        "linalg_cubic" => json!(dxf_math::linalg::cubic_equation(num(&a[0]), num(&a[1]), num(&a[2]), num(&a[3]))),
-        "linalg_binom" => json!(dxf_math::linalg::binomial_coefficient(
+        ) {
+            Ok(v) => jvec(v),
+            Err(e) => json!({"error": e.name()}),
+        },
+        "linalg_cubic" => match dxf_math::linalg::cubic_equation(num(&a[0]), num(&a[1]), num(&a[2]), num(&a[3])) {
+            Ok(v) => jvec(v),
+            Err(e) => json!({"error": e.name()}),
+        },
+        "linalg_binom" => match dxf_math::linalg::binomial_coefficient(
             a[0].as_i64().expect("k"), a[1].as_i64().expect("i"),
-        )),
+        ) {
+            Ok(v) => jf(v),
+            Err(e) => json!({"error": e.name()}),
+        },
         "bspline_open" => geo((|| {
             let s = dxf_math::bspline::open_uniform_bspline(
                 vecs(&a[0]),
@@ -1706,10 +1739,10 @@ fn run_m7_curve(a: &[Value]) -> Value {
             Ok(c) => arr(&c),
             Err(e) => curve_err(e),
         },
-        "ray_cubic" => json!(bm::intersection_ray_cubic_bezier_2d(vec3(&a[1]), vec3(&a[2]), &vecs(&a[3]))
-            .into_iter()
-            .map(|p| json!([p.0, p.1]))
-            .collect::<Vec<_>>()),
+        "ray_cubic" => match bm::intersection_ray_cubic_bezier_2d(vec3(&a[1]), vec3(&a[2]), &vecs(&a[3])) {
+            Ok(v) => json!(v.into_iter().map(|p| json!([p.0, p.1])).collect::<Vec<_>>()),
+            Err(e) => json!({"error": e.name()}),
+        },
         "interpolation" => match dxf_math::parametrize::cubic_bezier_curves(&vecs(&a[1])) {
             Ok(cs) => Value::Array(cs.iter().map(|c| arr(&c.control_points())).collect()),
             Err(_) => json!({"error": "ValueError"}),
