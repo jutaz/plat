@@ -186,10 +186,9 @@ fn get_text_style_name(doc: &Drawing, handle: &str) -> Res<String> {
         };
         return Ok(name);
     }
-    let standard = match doc.tables.get(dxf_doc::tables::STYLE, &dxf_doc::pyval::PyVal::Str("Standard".to_string())) {
-        Ok(ids) => ids.into_iter().next(),
-        Err(_) => None,
-    };
+    let standard = doc.tables.get(dxf_doc::tables::STYLE, &dxf_doc::pyval::PyVal::Str("Standard".to_string()))?
+        .into_iter()
+        .next();
     if let Some(sid) = standard {
         let name = match str_attr(&doc.tables.db, sid, "name")? {
             Some(v) => v,
