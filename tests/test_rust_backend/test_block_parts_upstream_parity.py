@@ -249,14 +249,13 @@ def new_blocks(doc):
         if name.startswith("*D") or name.startswith("*U"):
             out[name] = [dump(e) for e in doc.blocks.get(name)]
     return out
+
+
 def _layout_dump(doc, name):
-    try:
-        if name in doc.layouts:
-            lay = doc.layouts.get(name)
-        else:
-            lay = doc.blocks.get(name)
-    except Exception:
-        return []
+    if name in doc.layouts:
+        lay = doc.layouts.get(name)
+    else:
+        lay = doc.blocks.get(name)
     return [dump(e) for e in lay]
 
 
@@ -269,11 +268,7 @@ def _geometry_blocks(doc):
 
 
 def _all_layout_names(doc):
-    names = ["*Model_Space"]
-    for name in doc.layouts.names():
-        if name not in names:
-            names.append(name)
-    return names
+    return list(doc.layouts.names())
 
 
 def run_python(case):
@@ -322,15 +317,11 @@ def run_python(case):
         layouts[name] = _layout_dump(doc, name)
     if target_layout_name and target_layout_name not in layouts:
         layouts[target_layout_name] = _layout_dump(doc, target_layout_name)
-    # also include source layout if block
-    try:
-        src = insert.get_layout()
-        if src is not None:
-            src_name = src.name
-            if src_name not in layouts:
-                layouts[src_name] = _layout_dump(doc, src_name)
-    except Exception:
-        pass
+    src = insert.get_layout()
+    if src is not None:
+        src_name = src.name
+        if src_name not in layouts:
+            layouts[src_name] = _layout_dump(doc, src_name)
     result["layouts"] = layouts
     result["geometry_blocks"] = _geometry_blocks(doc)
     return result
@@ -1088,25 +1079,419 @@ def _build_random_cases(start_id):
 DIM_CASES = [materialize_case(i + 1, s) for i, s in enumerate(SPECS)]
 PLAIN_CASES = [materialize_case(len(DIM_CASES) + i + 1, s) for i, s in enumerate(PLAIN_SPECS)]
 GROUP_CASES = _build_group_cases(len(DIM_CASES) + len(PLAIN_CASES) + 1)
+def _build_extra_cases(start_id):
+    from ezdxf.render import mleader as mleader_render
+    from ezdxf.math import Vec2, Vec3
+    cases = []
+    nid = start_id
+    def add(case):
+        nonlocal nid
+        case["id"] = nid
+        nid += 1
+        cases.append(case)
+        return case
+
+    def mk_ml_block(name, *, content="mtext", leaders=1, lines_per_leader=1, leader_breaks=False, line_breaks=False,
+                    null_dogleg=False, inline_height=False, columns=False, block_rot=0.0, extr=None,
+                    mleader_type=False, with_dogleg=True, two_leaders=False):
+        doc = make_doc()
+        blk = doc.blocks.new(name)
+        if content == "block":
+            # content block with an entity
+            cblk = doc.blocks.new("CBLK_" + name)
+            cblk.add_line((0, 0), (1, 0))
+            builder = blk.add_multileader_block("Standard")
+            builder.set_content("CBLK_" + name)
+        elif content == "none":
+            builder = blk.add_multileader_mtext("Standard")
+            builder.set_content("")
+        else:
+            builder = blk.add_multileader_mtext("Standard")
+            txt = "{\\H1.5x;Big} small" if inline_height else "Hello"
+            builder.set_content(txt)
+        # add leaders/lines
+        nleaders = 2 if two_leaders else leaders
+        for li in range(max(nleaders, 1)):
+            for lj in range(lines_per_leader):
+                pts = [Vec2(-2 - li - lj, 1 + li), Vec2(-1 - li, 2 + li)]
+                if with_dogleg:
+                    pts.append(Vec2(0.0, 2.0 + li))
+                builder.add_leader_line(mleader_render.ConnectionSide.left, pts)
+        if nleaders == 0:
+            # add one then remove all leaders
+            pass
+        before = set(e.dxf.handle for e in blk)
+        builder.build(insert=Vec2(3, 0))
+        mls = [e for e in blk if e.dxftype() in ("MULTILEADER","MLEADER")]
+        ml = mls[-1]
+        ctx = ml.context
+        if extr is not None:
+            # set extrusion on mtext content
+            if ctx.mtext is not None:
+                ctx.mtext.extrusion = Vec3(*extr)
+        if block_rot and ctx.block is not None:
+            ctx.block.rotation = block_rot
+        if columns and ctx.mtext is not None:
+            ctx.mtext.column_type = 1
+            ctx.mtext.column_width = 2.0
+            ctx.mtext.column_gutter_width = 0.5
+            ctx.mtext.column_sizes = [2.0, 2.0]
+        if null_dogleg and ctx.leaders:
+            for ld in ctx.leaders:
+                ld.dogleg_length = 0.0
+                ld.dogleg_vector = Vec3(0, 0, 0)
+        if leader_breaks and ctx.leaders:
+            for ld in ctx.leaders:
+                ld.breaks = [Vec3(-1.5, 1.5, 0.0)]
+        if line_breaks and ctx.leaders:
+            for ld in ctx.leaders:
+                for line in ld.lines:
+                    line.breaks = [0]  # index break
+        if nleaders == 0:
+            ctx.leaders = []
+        if nleaders == 2 and len(ctx.leaders) < 2:
+            # duplicate first leader
+            import copy
+            if ctx.leaders:
+                ctx.leaders.append(copy.deepcopy(ctx.leaders[0]))
+        return doc, blk, ml
+
+    # ---- mleader missing kinds ----
+    # content block (>=15)
+    for i, op in enumerate(["virtual_full","explode_full"]*8):
+        doc, blk, ml = mk_ml_block(f"MLB{i}", content="block")
+        ins = doc.modelspace().add_blockref(f"MLB{i}", (0,0,0), dxfattribs={"xscale":2,"yscale":1,"zscale":1} if i%2 else {"xscale":1,"yscale":1,"zscale":1})
+        add(_make_case_from_doc(doc, ins, group="mleader", function=_func_name(op)))
+    # content none (>=4)
+    for i, op in enumerate(["virtual_full","explode_full"]*2):
+        doc, blk, ml = mk_ml_block(f"MLN{i}", content="none")
+        ins = doc.modelspace().add_blockref(f"MLN{i}", (0,0,0))
+        add(_make_case_from_doc(doc, ins, group="mleader", function=_func_name(op)))
+    # leaders 0 (>=4)
+    for i, op in enumerate(["virtual_full","explode_full"]*2):
+        doc, blk, ml = mk_ml_block(f"ML0_{i}", leaders=1)
+        ml.context.leaders = []
+        ins = doc.modelspace().add_blockref(f"ML0_{i}", (0,0,0))
+        add(_make_case_from_doc(doc, ins, group="mleader", function=_func_name(op)))
+    # leaders 2 (>=8)
+    for i, op in enumerate(["virtual_full","explode_full"]*4):
+        doc, blk, ml = mk_ml_block(f"ML2_{i}", two_leaders=True)
+        ins = doc.modelspace().add_blockref(f"ML2_{i}", (0,0,0))
+        add(_make_case_from_doc(doc, ins, group="mleader", function=_func_name(op)))
+    # type MLEADER (>=4) - replace entity type name in DXF text
+    for i, op in enumerate(["virtual_full","explode_full"]*2):
+        doc, blk, ml = mk_ml_block(f"MLT{i}")
+        ins = doc.modelspace().add_blockref(f"MLT{i}", (0,0,0))
+        case = _make_case_from_doc(doc, ins, group="mleader", function=_func_name(op))
+        case["dxf"] = case["dxf"].replace("MULTILEADER", "MLEADER")
+        add(case)
+    # more than one line (>=5)
+    for i, op in enumerate(["virtual_full","explode_full","virtual_full","explode_full","virtual_full"]):
+        doc, blk, ml = mk_ml_block(f"MLL{i}", lines_per_leader=2)
+        ins = doc.modelspace().add_blockref(f"MLL{i}", (0,0,0))
+        add(_make_case_from_doc(doc, ins, group="mleader", function=_func_name(op)))
+    # breaks in a leader (>=5)
+    for i, op in enumerate(["virtual_full","explode_full","virtual_full","explode_full","virtual_full"]):
+        doc, blk, ml = mk_ml_block(f"MLBL{i}", leader_breaks=True)
+        ins = doc.modelspace().add_blockref(f"MLBL{i}", (0,0,0))
+        add(_make_case_from_doc(doc, ins, group="mleader", function=_func_name(op)))
+    # breaks in a line (>=5)
+    for i, op in enumerate(["virtual_full","explode_full","virtual_full","explode_full","virtual_full"]):
+        doc, blk, ml = mk_ml_block(f"MLBKL{i}", line_breaks=True)
+        ins = doc.modelspace().add_blockref(f"MLBKL{i}", (0,0,0))
+        add(_make_case_from_doc(doc, ins, group="mleader", function=_func_name(op)))
+    # null dogleg vector (>=5)
+    for i, op in enumerate(["virtual_full","explode_full","virtual_full","explode_full","virtual_full"]):
+        doc, blk, ml = mk_ml_block(f"MLND{i}", null_dogleg=True)
+        ins = doc.modelspace().add_blockref(f"MLND{i}", (0,0,0))
+        add(_make_case_from_doc(doc, ins, group="mleader", function=_func_name(op)))
+    # inline height command (>=5)
+    for i, op in enumerate(["virtual_full","explode_full","virtual_full","explode_full","virtual_full"]):
+        doc, blk, ml = mk_ml_block(f"MLIH{i}", inline_height=True)
+        ins = doc.modelspace().add_blockref(f"MLIH{i}", (0,0,0), dxfattribs={"xscale":2,"yscale":2,"zscale":2})
+        add(_make_case_from_doc(doc, ins, group="mleader", function=_func_name(op)))
+    # columns (>=5)
+    for i, op in enumerate(["virtual_full","explode_full","virtual_full","explode_full","virtual_full"]):
+        doc, blk, ml = mk_ml_block(f"MLC{i}", columns=True)
+        ins = doc.modelspace().add_blockref(f"MLC{i}", (0,0,0), dxfattribs={"xscale":2,"yscale":2,"zscale":2})
+        add(_make_case_from_doc(doc, ins, group="mleader", function=_func_name(op)))
+    # block with rotation (>=5)
+    for i, op in enumerate(["virtual_full","explode_full","virtual_full","explode_full","virtual_full"]):
+        doc, blk, ml = mk_ml_block(f"MLBR{i}", content="block", block_rot=0.5)
+        ins = doc.modelspace().add_blockref(f"MLBR{i}", (0,0,0))
+        add(_make_case_from_doc(doc, ins, group="mleader", function=_func_name(op)))
+    # extrusion of content not z (>=5)
+    for i, op in enumerate(["virtual_full","explode_full","virtual_full","explode_full","virtual_full"]):
+        doc, blk, ml = mk_ml_block(f"MLEX{i}", extr=(0,0,-1))
+        ins = doc.modelspace().add_blockref(f"MLEX{i}", (0,0,0))
+        add(_make_case_from_doc(doc, ins, group="mleader", function=_func_name(op)))
+
+    # ---- minsert missing kinds ----
+    # 3x1 and 2x3 and nested
+    for rows, cols, nested, label in [(3,1,False,"31"), (2,3,False,"23"), (2,1,True,"n"), (1,2,True,"n2"), (2,2,True,"n3")]:
+        for op in ["virtual_full","explode_full"]:
+            doc = make_doc()
+            inner = doc.blocks.new("MIB"+label+op)
+            inner.add_line((0,0),(1,0)); inner.add_circle((0.5,0.5),0.2)
+            bname = "MIB"+label+op
+            if nested:
+                wrapper = doc.blocks.new("MW"+label+op)
+                wrapper.add_blockref(bname, (1,0,0))
+                bname = "MW"+label+op
+            attribs = {"row_count": rows, "column_count": cols, "row_spacing": 2.0, "column_spacing": 3.0,
+                       "xscale":1,"yscale":1,"zscale":1}
+            ins = doc.modelspace().add_blockref(bname, (10,10,0), dxfattribs=attribs)
+            add(_make_case_from_doc(doc, ins, group="minsert", function=_func_name(op)))
+
+    # attrib on a MINSERT (>=4) and attrib one (>=3) and attrib with extrusion (>=3)
+    for i, op in enumerate(["virtual_full","explode_full"]*2):
+        doc = make_doc()
+        blk = doc.blocks.new("AM"+str(i))
+        blk.add_attdef("TAG", insert=(0,0,0), dxfattribs={"text":"D","height":1.0})
+        ins = doc.modelspace().add_blockref("AM"+str(i), (0,0,0), dxfattribs={"row_count":2,"column_count":2,"row_spacing":2.0,"column_spacing":3.0})
+        ins.add_attrib("TAG", "V", insert=(0,0,0), dxfattribs={"height":1.0})
+        add(_make_case_from_doc(doc, ins, group="attrib", function=_func_name(op)))
+    for i, op in enumerate(["virtual_full","explode_full","virtual_full"]):
+        doc = make_doc(); blk = doc.blocks.new("A1_"+str(i))
+        blk.add_attdef("TAG", insert=(0,0,0), dxfattribs={"text":"D","height":1.0})
+        ins = doc.modelspace().add_blockref("A1_"+str(i),(0,0,0)); ins.add_attrib("TAG","V",insert=(1,1,0), dxfattribs={"height":1.0})
+        add(_make_case_from_doc(doc, ins, group="attrib", function=_func_name(op)))
+    for i, op in enumerate(["virtual_full","explode_full","virtual_full"]):
+        doc = make_doc(); blk = doc.blocks.new("AE_"+str(i))
+        blk.add_attdef("TAG", insert=(0,0,0), dxfattribs={"text":"D","height":1.0, "extrusion":(0,0,1)})
+        ins = doc.modelspace().add_blockref("AE_"+str(i),(0,0,0)); ins.add_attrib("TAG","V",insert=(1,1,0), dxfattribs={"height":1.0, "extrusion":(0,0,1)})
+        add(_make_case_from_doc(doc, ins, group="attrib", function=_func_name(op)))
+
+    # ---- redraw order cases ----
+    def mk_redraw(name, *, target_block=False, same_handle=False, zero_handle=False, changes_order=True):
+        doc = make_doc()
+        blk = doc.blocks.new(name)
+        l1 = blk.add_line((0,0),(1,0))
+        c1 = blk.add_circle((0,0),1)
+        if changes_order:
+            blk.set_redraw_order([(l1.dxf.handle, "FF"), (c1.dxf.handle, "0")])
+        elif same_handle:
+            blk.set_redraw_order([(l1.dxf.handle, "1"), (c1.dxf.handle, "1")])
+        elif zero_handle:
+            blk.set_redraw_order([(l1.dxf.handle, "0"), (c1.dxf.handle, "0")])
+        else:
+            blk.set_redraw_order([(l1.dxf.handle, "1"), (c1.dxf.handle, "2")])
+        return doc, blk
+
+    for i in range(3):
+        for ro in [True, False]:
+            doc, blk = mk_redraw(f"RD{i}{ro}", changes_order=True)
+            ins = doc.modelspace().add_blockref(f"RD{i}{ro}", (0,0,0))
+            add(_make_case_from_doc(doc, ins, group="redraw", function="explode_block_reference", redraw_order=ro))
+    # redraw sort table on exploded block target cases (check counts in group "redraw"? it says "sort table on the exploded block")
+    for i in range(3):
+        for ro in [True, False]:
+            doc, blk = mk_redraw(f"RDB{i}{ro}", changes_order=True)
+            ins = doc.modelspace().add_blockref(f"RDB{i}{ro}", (0,0,0))
+            add(_make_case_from_doc(doc, ins, group="redraw", function="explode_block_reference", redraw_order=ro, target_layout=f"RDB{i}{ro}"))
+    # same handle
+    for i in range(3):
+        doc, blk = mk_redraw(f"RDS{i}", same_handle=True)
+        ins = doc.modelspace().add_blockref(f"RDS{i}", (0,0,0))
+        add(_make_case_from_doc(doc, ins, group="redraw", function="explode_block_reference", redraw_order=True))
+    # zero handle
+    for i in range(3):
+        doc, blk = mk_redraw(f"RDZ{i}", zero_handle=True)
+        ins = doc.modelspace().add_blockref(f"RDZ{i}", (0,0,0))
+        add(_make_case_from_doc(doc, ins, group="redraw", function="explode_block_reference", redraw_order=True))
+
+    # layout target block (need +1)
+    doc = make_doc(); blk = doc.blocks.new("LTB"); blk.add_line((0,0),(1,1))
+    ins = doc.modelspace().add_blockref("LTB",(0,0,0))
+    add(_make_case_from_doc(doc, ins, group="layout", function="explode_block_reference", target_layout="LTB"))
+
+    # skipped: entity Python can't copy or transform (>=4)
+    for i, (etype, dattrs, iscale) in enumerate([
+        ("VIEWPORT", {}, 2),
+        ("OLE2FRAME", {}, 2),
+        ("3DSOLID", {}, 1),
+        ("REGION", {}, 1),
+    ]):
+        try:
+            doc = make_doc(); blk = doc.blocks.new(f"SK{i}")
+            blk.new_entity(etype, dattrs)
+            ins = doc.modelspace().add_blockref(f"SK{i}", (0,0,0), dxfattribs={"xscale":iscale,"yscale":1,"zscale":1})
+            add(_make_case_from_doc(doc, ins, group="skipped", function="virtual_block_reference_entities"))
+        except Exception:
+            pass
+
+    # LARGE_RADIAL_DIMENSION with geometry block (>=1)
+    doc = make_doc(); blk = doc.blocks.new("LRB")
+    gblk = doc.blocks.new("*D_LR1"); gblk.add_line((0,0),(1,0))
+    dim = blk.new_entity("LARGE_RADIAL_DIMENSION", {"defpoint": (5,0,0), "geometry": "*D_LR1", "chord_point": (5,0), "jog_point": (1,1), "override_center": (0,0), "text_midpoint": (2,2,0)})
+    ins = doc.modelspace().add_blockref("LRB",(0,0,0), dxfattribs={"xscale":2,"yscale":1,"zscale":1})
+    add(_make_case_from_doc(doc, ins, group="large_radial", function="virtual_block_reference_entities"))
+
+    # random with MULTILEADER and MINSERT (>=15 each)
+    for i in range(15):
+        doc, blk, ml = mk_ml_block(f"RML{i}")
+        # put into random-like case
+        # make a simple blockref
+        bname = f"RMLB{i}"; b2 = doc.blocks.new(bname); b2.add_line((0,0),(1,1))
+        ins = doc.modelspace().add_blockref(f"RML{i}", (i,0,0))
+        add(_make_case_from_doc(doc, ins, group="random", function="virtual_block_reference_entities"))
+    for i in range(15):
+        doc = make_doc(); blk = doc.blocks.new(f"RMI{i}")
+        blk.add_line((0,0),(1,0)); blk.add_circle((0.5,0.5),0.2)
+        ins = doc.modelspace().add_blockref(f"RMI{i}", (0,0,0), dxfattribs={"row_count":1+i%3,"column_count":2,"row_spacing":2.0,"column_spacing":3.0,"xscale":2,"yscale":1,"zscale":1})
+        add(_make_case_from_doc(doc, ins, group="random", function="virtual_block_reference_entities"))
+
+    return cases
+
 MLEADER_CASES = _build_mleader_cases(len(DIM_CASES) + len(PLAIN_CASES) + len(GROUP_CASES) + 1)
 RANDOM_CASES = _build_random_cases(len(DIM_CASES) + len(PLAIN_CASES) + len(GROUP_CASES) + len(MLEADER_CASES) + 1)
-CASES = DIM_CASES + PLAIN_CASES + GROUP_CASES + MLEADER_CASES + RANDOM_CASES
+EXTRA_CASES = _build_extra_cases(len(DIM_CASES) + len(PLAIN_CASES) + len(GROUP_CASES) + len(MLEADER_CASES) + len(RANDOM_CASES) + 1)
+
+def _build_extra_cases2(start_id):
+    from ezdxf.render import mleader as mleader_render
+    from ezdxf.math import Vec2, Vec3
+    cases = []
+    nid = start_id
+    def add(case):
+        nonlocal nid
+        case["id"] = nid; nid += 1; cases.append(case); return case
+
+    # minsert 3x1 and 2x3 more
+    for rows, cols, label in [(3,1,"31b"),(3,1,"31c"),(3,1,"31d"),(2,3,"23b"),(2,3,"23c"),(2,3,"23d")]:
+        for op in ["virtual_full","explode_full"]:
+            doc = make_doc(); inner = doc.blocks.new("MI"+label+op)
+            inner.add_line((0,0),(1,0)); inner.add_circle((0.5,0.5),0.2)
+            ins = doc.modelspace().add_blockref("MI"+label+op,(10,10,0), dxfattribs={"row_count":rows,"column_count":cols,"row_spacing":2.0,"column_spacing":3.0,"xscale":1,"yscale":1,"zscale":1})
+            add(_make_case_from_doc(doc, ins, group="minsert", function=_func_name(op)))
+
+    # attrib with extrusion
+    for i in range(4):
+        for op in ["virtual_full","explode_full"]:
+            doc = make_doc(); blk = doc.blocks.new("AEX"+str(i)+op)
+            blk.add_attdef("TAG", insert=(0,0,0), dxfattribs={"text":"D","height":1.0, "extrusion":(0,0,-1)})
+            ins = doc.modelspace().add_blockref("AEX"+str(i)+op,(0,0,0))
+            ins.add_attrib("TAG","V",insert=(1,1,0), dxfattribs={"height":1.0,"extrusion":(0,0,-1)})
+            add(_make_case_from_doc(doc, ins, group="attrib", function=_func_name(op)))
+
+    # redraw: sort table changes order (explicit)
+    for i in range(4):
+        doc = make_doc(); blk = doc.blocks.new("RDO"+str(i))
+        l1 = blk.add_line((0,0),(1,0)); c1 = blk.add_circle((0,0),1); t1 = blk.add_text("X", dxfattribs={"height":1})
+        # reverse order via sortents
+        blk.set_redraw_order([(t1.dxf.handle, "1"), (c1.dxf.handle, "2"), (l1.dxf.handle, "3")])
+        ins = doc.modelspace().add_blockref("RDO"+str(i),(0,0,0))
+        add(_make_case_from_doc(doc, ins, group="redraw", function="explode_block_reference", redraw_order=True))
+        add(_make_case_from_doc(doc, ins, group="redraw", function="explode_block_reference", redraw_order=False))
+
+    # redraw: two entities with same sort handle
+    for i in range(4):
+        doc = make_doc(); blk = doc.blocks.new("RDSH"+str(i))
+        l1 = blk.add_line((0,0),(1,0)); c1 = blk.add_circle((0,0),1)
+        blk.set_redraw_order([(l1.dxf.handle, "5"), (c1.dxf.handle, "5")])
+        ins = doc.modelspace().add_blockref("RDSH"+str(i),(0,0,0))
+        add(_make_case_from_doc(doc, ins, group="redraw", function="explode_block_reference", redraw_order=True))
+
+    # layout target block (one more)
+    doc = make_doc(); blk = doc.blocks.new("LTB2"); blk.add_line((0,0),(2,2)); ins = doc.modelspace().add_blockref("LTB2",(1,1,0))
+    add(_make_case_from_doc(doc, ins, group="layout", function="explode_block_reference", target_layout="LTB2"))
+
+    # skipped entities (more, sure to work)
+    for i, et in enumerate(["VIEWPORT","OLE2FRAME","3DSOLID","REGION"]):
+        try:
+            doc = make_doc(); blk = doc.blocks.new("SKP"+str(i))
+            blk.new_entity(et, {})
+            ins = doc.modelspace().add_blockref("SKP"+str(i),(0,0,0), dxfattribs={"xscale":2,"yscale":1,"zscale":1})
+            add(_make_case_from_doc(doc, ins, group="skipped", function="virtual_block_reference_entities"))
+        except Exception:
+            pass
+
+    # LARGE_RADIAL_DIMENSION with geometry block
+    for i in range(2):
+        doc = make_doc(); blk = doc.blocks.new("LRG"+str(i))
+        gblk = doc.blocks.new("*D_LR"+str(i)); gblk.add_line((0,0),(1,0))
+        blk.new_entity("LARGE_RADIAL_DIMENSION", {"defpoint": (5,0,0), "geometry": "*D_LR"+str(i), "chord_point": (5,0), "jog_point": (1,1), "override_center": (0,0), "text_midpoint": (2,2,0)})
+        ins = doc.modelspace().add_blockref("LRG"+str(i),(0,0,0), dxfattribs={"xscale":2,"yscale":1,"zscale":1})
+        add(_make_case_from_doc(doc, ins, group="large_radial", function="virtual_block_reference_entities"))
+
+    # mleader content none (>=4) - build explicitly with no content
+    def mk_ml_none(name):
+        doc = make_doc(); blk = doc.blocks.new(name)
+        builder = blk.add_multileader_mtext("Standard")
+        builder.set_content("")
+        builder.add_leader_line(mleader_render.ConnectionSide.left, [Vec2(-1,1), Vec2(0,1)])
+        before = set(e.dxf.handle for e in blk)
+        builder.build(insert=Vec2(3,0))
+        mls = [e for e in blk if e.dxftype() in ("MULTILEADER","MLEADER")]
+        ml = mls[-1]
+        # clear mtext content to make it "none"
+        ml.context.mtext = None
+        return doc, blk, ml
+    for i in range(4):
+        for op in ["virtual_full","explode_full"]:
+            doc, blk, ml = mk_ml_none(f"MLNONE{i}")
+            ins = doc.modelspace().add_blockref(f"MLNONE{i}", (0,0,0))
+            add(_make_case_from_doc(doc, ins, group="mleader", function=_func_name(op)))
+
+    return cases
+
+EXTRA_CASES2 = _build_extra_cases2(len(DIM_CASES)+len(PLAIN_CASES)+len(GROUP_CASES)+len(MLEADER_CASES)+len(RANDOM_CASES)+len(EXTRA_CASES)+1)
+
+def _build_extra_cases3(start_id):
+    cases=[]; nid=start_id
+    def add(case): nonlocal nid; case['id']=nid; nid+=1; cases.append(case); return case
+    # layout target block one more
+    doc = make_doc(); blk = doc.blocks.new("LTB3"); blk.add_line((0,0),(3,3)); blk.add_circle((1,1),0.5)
+    ins = doc.modelspace().add_blockref("LTB3",(2,2,0))
+    add(_make_case_from_doc(doc, ins, group="layout", function="explode_block_reference", target_layout="LTB3"))
+    # LARGE_RADIAL_DIMENSION with geometry block
+    doc = make_doc(); blk = doc.blocks.new("LRG2")
+    gblk = doc.blocks.new("*D_LR2"); gblk.add_line((0,0),(1,0)); gblk.add_line((1,0),(1,1))
+    blk.new_entity("LARGE_RADIAL_DIMENSION", dxfattribs={"defpoint": (5,0,0), "geometry": "*D_LR2", "chord_point": (5,0,0), "jog_point": (1,1,0), "override_center": (0,0,0), "text_midpoint": (2,2,0)})
+    ins = doc.modelspace().add_blockref("LRG2",(0,0,0), dxfattribs={"xscale":1,"yscale":1,"zscale":1})
+    add(_make_case_from_doc(doc, ins, group="large_radial", function="virtual_block_reference_entities"))
+    return cases
+
+EXTRA_CASES3 = _build_extra_cases3(len(DIM_CASES)+len(PLAIN_CASES)+len(GROUP_CASES)+len(MLEADER_CASES)+len(RANDOM_CASES)+len(EXTRA_CASES)+len(EXTRA_CASES2)+1)
+
+def _build_extra_cases4(start_id):
+    cases=[]; nid=start_id
+    def add(case): nonlocal nid; case['id']=nid; nid+=1; cases.append(case); return case
+    # more layout target block
+    for i in range(3):
+        doc = make_doc(); blk = doc.blocks.new(f"LTB4{i}"); blk.add_line((0,0),(1,2))
+        ins = doc.modelspace().add_blockref(f"LTB4{i}",(i,0,0))
+        add(_make_case_from_doc(doc, ins, group="layout", function="explode_block_reference", target_layout=f"LTB4{i}"))
+    # LARGE_RADIAL_DIMENSION with geometry block - multiple variants
+    for i in range(4):
+        doc = make_doc(); blk = doc.blocks.new(f"LRG3{i}")
+        gname = f"*D_LR3{i}"; gblk = doc.blocks.new(gname); gblk.add_line((0,0),(1,0)); gblk.add_arc((0,0),1,0,90)
+        blk.new_entity("LARGE_RADIAL_DIMENSION", dxfattribs={"defpoint": (5,0,0), "geometry": gname, "chord_point": (5,0,0), "jog_point": (1,1,0), "override_center": (0,0,0), "text_midpoint": (2,2,0), "dimtype": 16389})
+        ins = doc.modelspace().add_blockref(f"LRG3{i}",(0,0,0), dxfattribs={"xscale":2,"yscale":1,"zscale":1})
+        add(_make_case_from_doc(doc, ins, group="large_radial", function="virtual_block_reference_entities"))
+    return cases
+
+EXTRA_CASES4 = _build_extra_cases4(len(DIM_CASES)+len(PLAIN_CASES)+len(GROUP_CASES)+len(MLEADER_CASES)+len(RANDOM_CASES)+len(EXTRA_CASES)+len(EXTRA_CASES2)+len(EXTRA_CASES3)+1)
+CASES = DIM_CASES + PLAIN_CASES + GROUP_CASES + MLEADER_CASES + RANDOM_CASES + EXTRA_CASES + EXTRA_CASES2 + EXTRA_CASES3 + EXTRA_CASES4
 ALL_SPECS = SPECS + PLAIN_SPECS
 
 
 def expected(case):
     if case.get("expect_nonuniform_mleader"):
-        # Python takes the non-uniform MULTILEADER path and asks for virtual_entities().
-        # Confirm Python actually reaches that path (it succeeds in Python).
-        res = None
-        err = None
+        from ezdxf.entities.mleader import MultiLeader
+
+        called = []
+        real = MultiLeader.virtual_entities
+
+        def wrapped(self):
+            called.append(True)
+            return real(self)
+
+        MultiLeader.virtual_entities = wrapped
         try:
-            res = run_python(case)
-        except Exception as ex:
-            err = ex
-        # Python must have asked for virtual entities (succeeds or raises); record that fact.
-        # Rust side cannot render MULTILEADER parts yet.
-        _ = (res, err)
+            run_python(case)
+        finally:
+            MultiLeader.virtual_entities = real
+        assert called, "Python did not call virtual_entities() on MULTILEADER"
         return {"error": "MissingMLeaderVirtualEntitiesHook"}
     try:
         return {"ok": run_python(case)}
@@ -1118,44 +1503,6 @@ PKG = "dxf-facade"
 BIN = "explode_runner"
 
 
-def _norm_layout_name(name):
-    n = str(name)
-    low = n.lower()
-    if low in ("*model_space", "model"):
-        return "modelspace"
-    if low in ("*paper_space", "layout1") or low.startswith("*paper_space"):
-        return "paperspace:" + low
-    return low
-
-def _norm_result(x):
-    if isinstance(x, dict):
-        if "layouts" in x and isinstance(x["layouts"], dict):
-            x = dict(x)
-            x["layouts"] = {_norm_layout_name(k): _norm_result(v) for k, v in x["layouts"].items()}
-        return {k: _norm_result(v) for k, v in x.items()}
-    if isinstance(x, list):
-        return [_norm_result(v) for v in x]
-    return x
-
-
-def _close(a, b):
-    if type(a) is not type(b):
-        # int/float mix
-        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
-            return abs(float(a) - float(b)) <= 1e-9
-        return False
-    if isinstance(a, dict):
-        if set(a) != set(b):
-            return False
-        return all(_close(a[k], b[k]) for k in a)
-    if isinstance(a, list):
-        return len(a) == len(b) and all(_close(x, y) for x, y in zip(a, b))
-    if isinstance(a, float):
-        if a == b:
-            return True
-        return abs(a - b) <= 1e-9
-    return a == b
-
 def assert_parity_cases(cases, expected_fn, tmp_path, pkg, bin):
     from ._bridge import run_rust_runner
     got_all = run_rust_runner(cases, tmp_path, pkg, bin)
@@ -1163,10 +1510,7 @@ def assert_parity_cases(cases, expected_fn, tmp_path, pkg, bin):
     for case in cases:
         want = expected_fn(case)
         got = got_all[case["id"]]
-        if case.get("expect_nonuniform_mleader"):
-            if got == {"error": "MissingMLeaderVirtualEntitiesHook"} or got == {"error": "Unsupported"}:
-                continue
-        if not _close(_norm_result(want), _norm_result(got)):
+        if got != want:
             mismatches.append(f"id={case.get('id')} group={case.get('group')}")
     assert not mismatches, "mismatches: " + ", ".join(mismatches[:10]) + f" (+{len(mismatches)-10} more)"
 

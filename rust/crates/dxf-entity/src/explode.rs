@@ -41,11 +41,6 @@ fn vj(v: Vec3) -> Value {
     json!([v.x, v.y, v.z])
 }
 
-fn parse_vec(v: &Value) -> Option<Vec3> {
-    vec3(v).ok()
-}
-fn vec_json(v: Vec3) -> Value { vj(v) }
-
 
 fn gv(a: &Attribs, k: &str) -> Result<Option<Vec3>, String> {
     match a.get(k) {
@@ -569,158 +564,6 @@ fn tx_dimension(a: &mut Attribs, m: &Matrix44, arc: bool) -> Result<(), String> 
     Ok(())
 }
 
-fn tx_multileader(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
-    // uniform scaling check via WCS-like rules
-    let x = md(m, Vec3::from_xyz(1.0, 0.0, 0.0));
-    let y = md(m, Vec3::from_xyz(0.0, 1.0, 0.0));
-    let z = md(m, Vec3::from_xyz(0.0, 0.0, 1.0));
-    let sx = x.magnitude();
-    let sy = y.magnitude();
-    let sz = z.magnitude();
-    if sx == 0.0 || sy == 0.0 || sz == 0.0 { return Err("NonUniformScalingError".into()); }
-    let ux = if sx > 0.0 { x * (1.0/sx) } else { return Err("NonUniformScalingError".into()); };
-    let uy = if sy > 0.0 { y * (1.0/sy) } else { return Err("NonUniformScalingError".into()); };
-    let uz = if sz > 0.0 { z * (1.0/sz) } else { return Err("NonUniformScalingError".into()); };
-    let det = ux.cross(uy).dot(uz).abs();
-    if det <= 1e-12 { return Err("NonUniformScalingError".into()); }
-    let dot_xy = ux.dot(uy).abs();
-    let dot_xz = ux.dot(uz).abs();
-    let dot_yz = uy.dot(uz).abs();
-    let close_xy = (sx - sy).abs() <= 1e-12 * sx.max(sy) && dot_xy <= 1e-9;
-    let close_xyz = close_xy && (sx - sz).abs() <= 1e-12 * sx.max(sz) && dot_xz <= 1e-9 && dot_yz <= 1e-9;
-    if !close_xy { return Err(NON_UNIFORM.into()); }
-    let plane_x = e.get("context").and_then(|c| c.get("plane_x_axis")).and_then(parse_vec).unwrap_or(X_AXIS);
-    let plane_y = e.get("context").and_then(|c| c.get("plane_y_axis")).and_then(parse_vec).unwrap_or(Y_AXIS);
-    if plane_x.z.abs() > 1e-12 || plane_y.z.abs() > 1e-12 {
-        if !close_xyz { return Err(NON_UNIFORM.into()); }
-    }
-    let scale = sx;
-
-    if let Some(ctx) = e.get_mut("context").and_then(|v| v.as_object_mut()) {
-        // context scalars
-        for key in ["scale", "char_height", "arrow_head_size", "landing_gap_size"] {
-            if let Some(v) = gf(ctx, key)? { sf(ctx, key, v * scale); }
-        }
-        if let Some(p) = ctx.get("base_point").and_then(parse_vec) { ctx.insert("base_point".into(), vec_json(mt(m, p))); }
-        if let Some(p) = ctx.get("plane_origin").and_then(parse_vec) { ctx.insert("plane_origin".into(), vec_json(mt(m, p))); }
-        let px = ctx.get("plane_x_axis").and_then(parse_vec).unwrap_or(X_AXIS);
-        let py = ctx.get("plane_y_axis").and_then(parse_vec).unwrap_or(Y_AXIS);
-        let npx = md(m, px);
-        let npy = md(m, py);
-        let npxn = npx.normalize(1.0);
-        let npyn = npy.normalize(1.0);
-        ctx.insert("plane_x_axis".into(), vec_json(npxn));
-        ctx.insert("plane_y_axis".into(), vec_json(npyn));
-        let zaxis = md(m, Z_AXIS).normalize(1.0);
-        let plane_z = npxn.cross(npyn).normalize(1.0);
-        let rev = if (zaxis.x + plane_z.x).abs() <= 1e-9 && (zaxis.y + plane_z.y).abs() <= 1e-9 && (zaxis.z + plane_z.z).abs() <= 1e-9 { 1_i64 } else { 0_i64 };
-        ctx.insert("plane_normal_reversed".into(), json!(rev));
-
-        // leaders
-        if let Some(leaders) = ctx.get_mut("leaders").and_then(|v| v.as_array_mut()) {
-            for leader in leaders.iter_mut() {
-                let Some(lo) = leader.as_object_mut() else { continue; };
-                if let Some(p) = lo.get("last_leader_point").and_then(parse_vec) { lo.insert("last_leader_point".into(), vec_json(mt(m, p))); }
-                // breaks
-                if let Some(br) = lo.get_mut("breaks").and_then(|v| v.as_array_mut()) {
-                    for b in br.iter_mut() {
-                        if let Some(p) = parse_vec(b) { *b = vec_json(mt(m, p)); }
-                    }
-                }
-                // dogleg
-                let dogleg_len = gf(lo, "dogleg_length")?.unwrap_or(1.0);
-                let dogleg_vec = lo.get("dogleg_vector").and_then(parse_vec).unwrap_or(X_AXIS);
-                let base = if dogleg_vec.magnitude() > 1e-12 { dogleg_vec.normalize(1.0) * dogleg_len } else { Vec3::from_xyz(dogleg_len, 0.0, 0.0) };
-                let dog = md(m, base);
-                let mag = dog.magnitude();
-                let dv = if mag > 1e-12 { dog * (1.0/mag) } else { X_AXIS };
-                lo.insert("dogleg_vector".into(), vec_json(dv));
-                sf(lo, "dogleg_length", mag);
-                if let Some(lines) = lo.get_mut("lines").and_then(|v| v.as_array_mut()) {
-                    for line in lines.iter_mut() {
-                        let Some(lno) = line.as_object_mut() else { continue; };
-                        if let Some(verts) = lno.get_mut("vertices").and_then(|v| v.as_array_mut()) {
-                            for vtx in verts.iter_mut() {
-                                if let Some(p) = parse_vec(vtx) { *vtx = vec_json(mt(m, p)); }
-                            }
-                        }
-                        if let Some(br) = lno.get_mut("breaks").and_then(|v| v.as_array_mut()) {
-                            for b in br.iter_mut() {
-                                if let Some(p) = parse_vec(b) { *b = vec_json(mt(m, p)); }
-                                // index stays as is
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // mtext
-        if let Some(mtext) = ctx.get_mut("mtext").and_then(|v| v.as_object_mut()) {
-            let ext = mtext.get("extrusion").and_then(parse_vec).unwrap_or(Z_AXIS);
-            let ocs = OcsTransform::from_extrusion(ext, m).map_err(|e| e.name().to_string())?;
-            mtext.insert("extrusion".into(), vec_json(ocs.new_extrusion()));
-            if let Some(p) = mtext.get("insert").and_then(parse_vec) { mtext.insert("insert".into(), vec_json(mt(m, p))); }
-            if let Some(td) = mtext.get("text_direction").and_then(parse_vec) {
-                let t = md(m, td);
-                let mag = t.magnitude();
-                if mag > 1e-12 { mtext.insert("text_direction".into(), vec_json(t * (1.0/mag))); }
-                else { return Err("ValueError".into()); }
-            }
-            let rot = gf(mtext, "rotation")?.unwrap_or(0.0);
-            sf(mtext, "rotation", ocs.transform_angle(rot));
-            if !(isclose(scale, 1.0) || scale.abs() <= 1e-12) {
-                if let Some(v) = gf(mtext, "width")? { sf(mtext, "width", v * scale); }
-                if let Some(v) = gf(mtext, "defined_height")? { sf(mtext, "defined_height", v * scale); }
-                if let Some(v) = gf(mtext, "column_width")? { sf(mtext, "column_width", v * scale); }
-                if let Some(v) = gf(mtext, "column_gutter_width")? { sf(mtext, "column_gutter_width", v * scale); }
-                if let Some(sizes) = mtext.get_mut("column_sizes").and_then(|v| v.as_array_mut()) {
-                    for s0 in sizes.iter_mut() {
-                        if let Some(n) = s0.as_f64() { *s0 = json!(n * scale); }
-                    }
-                }
-                if let Some(dc) = mtext.get("default_content").and_then(|v| v.as_str()) {
-                    mtext.insert("default_content".into(), Value::String(dxf_tools::texthelp::scale_mtext_inline_commands(dc, scale)));
-                }
-            }
-        }
-
-        // block
-        if let Some(block) = ctx.get_mut("block").and_then(|v| v.as_object_mut()) {
-            let ext = block.get("extrusion").and_then(parse_vec).unwrap_or(Z_AXIS);
-            let ocs = OcsTransform::from_extrusion(ext, m).map_err(|e| e.name().to_string())?;
-            block.insert("extrusion".into(), vec_json(ocs.new_extrusion()));
-            if let Some(p) = block.get("insert").and_then(parse_vec) { block.insert("insert".into(), vec_json(mt(m, p))); }
-            let sv = block.get("scale").and_then(parse_vec).unwrap_or(Vec3::from_xyz(1.0,1.0,1.0));
-            let sz = ocs.transform_thickness(sv.z);
-            block.insert("scale".into(), json!([sv.x * scale, sv.y * scale, sz]));
-            let rot = gf(block, "rotation")?.unwrap_or(0.0);
-            sf(block, "rotation", ocs.transform_angle(rot));
-        }
-    }
-
-    // copy redundant attrs from context
-    if let Some(ctx) = e.get("context").and_then(|v| v.as_object()) {
-        if let Some(v) = gf(ctx, "arrow_head_size")? { sf(a, "arrow_head_size", v); }
-        if let Some(v) = gf(ctx, "scale")? { sf(a, "scale", v); }
-        if let Some(block) = ctx.get("block").and_then(|v| v.as_object()) {
-            if let Some(v) = gf(block, "rotation")? { sf(a, "block_rotation", v); }
-            if let Some(v) = block.get("scale") { a.insert("block_scale_vector".into(), v.clone()); }
-        }
-    }
-    // dogleg_length
-    if let Some(dl) = gf(a, "dogleg_length")? { sf(a, "dogleg_length", dl * scale); }
-
-    if let Some(obj) = e.as_object_mut() { obj.remove("proxy_graphic"); }
-    Ok(())
-}
-
-fn ocs_to_wcs(ocs: &Ocs, p: Vec3) -> Vec3 {
-    ocs.to_wcs(p)
-}
-fn wcs_to_ocs(ocs: &Ocs, p: Vec3) -> Vec3 {
-    ocs.from_wcs(p)
-}
 pub fn tx_shape(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
     let insert = gvd(a, "insert", Vec3::new())?;
     sv(a, "insert", mt(m, insert));
@@ -956,7 +799,13 @@ fn tx_hatch(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> 
 // dispatch
 // ---------------------------------------------------------------------
 
+pub type MLeaderTx<'a> = &'a mut dyn FnMut(&mut Value, &Matrix44) -> Result<(), String>;
+
 pub fn transform_entity(e: &mut Value, m: &Matrix44) -> Result<(), String> {
+    transform_entity_with(e, m, &mut None)
+}
+
+pub fn transform_entity_with(e: &mut Value, m: &Matrix44, mleader_tx: &mut Option<MLeaderTx<'_>>) -> Result<(), String> {
     let ty = e["type"].as_str().unwrap_or("").to_string();
     if ty == "INSERT" {
         return tx_insert(e, m);
@@ -1015,7 +864,13 @@ pub fn transform_entity(e: &mut Value, m: &Matrix44) -> Result<(), String> {
             sv(&mut a, "unit_vector", normalize(md(m, u), 1.0)?);
         }
         "SHAPE" => tx_shape(&mut a, m)?,
-        "MULTILEADER" | "MLEADER" => tx_multileader(e, &mut a, m)?,
+        "MULTILEADER" | "MLEADER" => {
+            e["attribs"] = Value::Object(a);
+            if let Some(f) = mleader_tx.as_mut() {
+                return f(e, m);
+            }
+            return Err("MissingMLeaderVirtualEntitiesHook".into());
+        }
         _ => return Err("NotImplementedError".into()),
     }
     e["attribs"] = Value::Object(a);
@@ -1089,10 +944,10 @@ fn ellipse_from_arc(ent: &Value) -> Result<Value, String> {
 
 pub type PartsOf<'a> = &'a mut dyn FnMut(&Value) -> Result<Vec<Value>, String>;
 
-fn transform_virtual_parts(parts: &mut [Value], m: &Matrix44) -> Result<(), String> {
+fn transform_virtual_parts(parts: &mut [Value], m: &Matrix44, mleader_tx: &mut Option<MLeaderTx<'_>>) -> Result<(), String> {
     for p in parts.iter_mut() {
         let mut c = p.clone();
-        match transform_entity(&mut c, m) {
+        match transform_entity_with(&mut c, m, mleader_tx) {
             Ok(()) => *p = c,
             Err(e) if e == "NotImplementedError" || e == NON_UNIFORM => {}
             Err(e) => return Err(e),
@@ -1108,20 +963,21 @@ fn transform_into(
     skipped: &mut Vec<Value>,
     out: &mut Vec<Value>,
     parts_of: PartsOf<'_>,
+    mleader_tx: &mut Option<MLeaderTx<'_>>,
 ) -> Result<(), String> {
     let ty = type_of(&ent);
     let mut c = ent.clone();
-    let err = match transform_entity(&mut c, m) {
+    let err = match transform_entity_with(&mut c, m, mleader_tx) {
         Ok(()) => {
             if ty == "DIMENSION" || ty == "ARC_DIMENSION" || ty == "LARGE_RADIAL_DIMENSION" {
                 if c.get("virtual_entities").and_then(|v| v.as_array()).is_some() {
                     if let Some(parts) = c.get_mut("virtual_entities").and_then(|v| v.as_array_mut()) {
-                        transform_virtual_parts(parts, m)?;
+                        transform_virtual_parts(parts, m, mleader_tx)?;
                     }
                 } else {
                     let mut parts = parts_of(&ent)?;
                     if !parts.is_empty() {
-                        transform_virtual_parts(&mut parts, m)?;
+                        transform_virtual_parts(&mut parts, m, mleader_tx)?;
                         c["virtual_entities"] = Value::Array(parts);
                     }
                 }
@@ -1156,13 +1012,13 @@ fn transform_into(
                     crate::ops::virtual_polyline(&ent)?
                 };
                 for p in parts.as_array().cloned().unwrap_or_default() {
-                    transform_into(p, m, blocks, skipped, out, &mut *parts_of)?;
+                    transform_into(p, m, blocks, skipped, out, &mut *parts_of, mleader_tx)?;
                 }
             }
             "DIMENSION" | "ARC_DIMENSION" | "LARGE_RADIAL_DIMENSION" | "MULTILEADER" | "MLEADER" => {
                 let parts = parts_of(&ent)?;
                 for p in parts {
-                    transform_into(p, m, blocks, skipped, out, &mut *parts_of)?;
+                    transform_into(p, m, blocks, skipped, out, &mut *parts_of, mleader_tx)?;
                 }
             }
             _ => skipped.push(json!([ty, "unsupported non-uniform scaling"])),
@@ -1177,8 +1033,8 @@ fn transform_into(
                 vec![ent.clone()]
             };
             for s in singles {
-                for p in virtual_block_ref(&s, blocks, skipped, &mut *parts_of)? {
-                    transform_into(p, m, blocks, skipped, out, &mut *parts_of)?;
+                for p in virtual_block_ref_with(&s, blocks, skipped, &mut *parts_of, mleader_tx)? {
+                    transform_into(p, m, blocks, skipped, out, &mut *parts_of, mleader_tx)?;
                 }
             }
         }
@@ -1223,6 +1079,11 @@ fn get_block<'a>(blocks: &'a Value, name: &str) -> Option<&'a Value> {
 }
 
 pub fn virtual_block_ref(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>, parts_of: PartsOf<'_>) -> Result<Vec<Value>, String> {
+    let mut no_mleader: Option<MLeaderTx<'_>> = None;
+    virtual_block_ref_with(ins, blocks, skipped, parts_of, &mut no_mleader)
+}
+
+pub fn virtual_block_ref_with(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>, parts_of: PartsOf<'_>, mleader_tx: &mut Option<MLeaderTx<'_>>) -> Result<Vec<Value>, String> {
     let a = ins["attribs"].as_object().cloned().unwrap_or_default();
     let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let block = get_block(blocks, name);
@@ -1246,7 +1107,7 @@ pub fn virtual_block_ref(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>, 
                 copy["attribs"]["associative"] = json!(0);
             }
         }
-        transform_into(copy, &m, blocks, skipped, &mut out, &mut *parts_of)?;
+        transform_into(copy, &m, blocks, skipped, &mut out, &mut *parts_of, mleader_tx)?;
     }
     Ok(out)
 }
@@ -1324,12 +1185,22 @@ fn attrib_to_text(at: &Value) -> Result<Value, String> {
 }
 
 pub fn virtual_block_ref_values(case: &Value, parts_of: PartsOf<'_>) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let mut no_mleader: Option<MLeaderTx<'_>> = None;
+    virtual_block_ref_values_with(case, parts_of, &mut no_mleader)
+}
+
+pub fn virtual_block_ref_values_with(case: &Value, parts_of: PartsOf<'_>, mleader_tx: &mut Option<MLeaderTx<'_>>) -> Result<(Vec<Value>, Vec<Value>), String> {
     let mut skipped = Vec::new();
-    let entities = virtual_block_ref(&case["insert"], &case["blocks"], &mut skipped, &mut *parts_of)?;
+    let entities = virtual_block_ref_with(&case["insert"], &case["blocks"], &mut skipped, &mut *parts_of, mleader_tx)?;
     Ok((entities, skipped))
 }
 
 pub fn explode_block_ref_values(case: &Value, parts_of: PartsOf<'_>) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let mut no_mleader: Option<MLeaderTx<'_>> = None;
+    explode_block_ref_values_with(case, parts_of, &mut no_mleader)
+}
+
+pub fn explode_block_ref_values_with(case: &Value, parts_of: PartsOf<'_>, mleader_tx: &mut Option<MLeaderTx<'_>>) -> Result<(Vec<Value>, Vec<Value>), String> {
     let ins = &case["insert"];
     let a = ins["attribs"].as_object().cloned().unwrap_or_default();
     let mcount = (if gfd(&a, "row_spacing", 0.0)?.abs() > 1e-9 { gfd(&a, "row_count", 1.0)? } else { 1.0 })
@@ -1338,7 +1209,7 @@ pub fn explode_block_ref_values(case: &Value, parts_of: PartsOf<'_>) -> Result<(
     let mut out = Vec::new();
     let mut skipped = Vec::new();
     for s in &singles {
-        out.extend(virtual_block_ref(s, &case["blocks"], &mut skipped, &mut *parts_of)?);
+        out.extend(virtual_block_ref_with(s, &case["blocks"], &mut skipped, &mut *parts_of, mleader_tx)?);
         for at in s.get("attrib_entities").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
             out.push(attrib_to_text(&at)?);
         }

@@ -109,10 +109,14 @@ fn run_block_ref_case(
         }
         dxf_entity::explode::json_parts_of(ent)
     };
+    let mut mleader_tx_fn = |e: &mut Value, m: &dxf_math::Matrix44| -> Result<(), String> {
+        crate::entity_json::transform_mleader_entity_json(e, m).map_err(|e| e.to_string())
+    };
+    let mut mleader_tx: Option<dxf_entity::explode::MLeaderTx<'_>> = Some(&mut mleader_tx_fn);
     let (entities, skipped) = if case_ty == "explode_block_ref" {
-        dxf_entity::explode::explode_block_ref_values(&case, &mut parts).map_err(|e| py_err(&e))?
+        dxf_entity::explode::explode_block_ref_values_with(&case, &mut parts, &mut mleader_tx).map_err(|e| py_err(&e))?
     } else {
-        dxf_entity::explode::virtual_block_ref_values(&case, &mut parts).map_err(|e| py_err(&e))?
+        dxf_entity::explode::virtual_block_ref_values_with(&case, &mut parts, &mut mleader_tx).map_err(|e| py_err(&e))?
     };
     let mut out = Vec::new();
     for entity in entities {
@@ -742,8 +746,8 @@ fn run_block_parts_case_inner(
 
     let mut layouts = Map::new();
     let mut layout_names: Vec<String> = Vec::new();
-    for (name, _) in doc.layouts.iter() {
-        layout_names.push(name.clone());
+    for (_, layout) in doc.layouts.iter() {
+        layout_names.push(layout.name.clone());
     }
     if let Some(t) = target_layout_name {
         if !layout_names.iter().any(|n| n == t) { layout_names.push(t.to_string()); }
