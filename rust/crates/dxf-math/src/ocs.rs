@@ -327,8 +327,9 @@ impl OcsTransform {
 
     /// Mirrors `transform_ccw_arc_angles_deg`.
     pub fn transform_ccw_arc_angles_deg(&self, start: f64, end: f64) -> (f64, f64) {
+        const RAD: f64 = std::f64::consts::PI / 180.0;
         const DEG: f64 = 180.0 / std::f64::consts::PI;
-        let (s, e) = self.transform_ccw_arc_angles(start / DEG, end / DEG);
+        let (s, e) = self.transform_ccw_arc_angles(start * RAD, end * RAD);
         (s * DEG, e * DEG)
     }
 }
