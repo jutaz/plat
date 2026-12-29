@@ -4,62 +4,11 @@ use crate::construct2d::MathError;
 use crate::Vec3;
 
 pub fn is_vertex_order_ccw_3d(vertices: &[Vec3], normal: Vec3) -> Result<bool, MathError> {
-    if vertices.len() < 3 {
-        return Err(MathError::Value);
-    }
-    if normal.magnitude() == 0.0 {
-        return Err(MathError::Value);
-    }
-    let abs_axis = [normal.x.abs(), normal.y.abs(), normal.z.abs()];
-    let mut dom = 0;
-    for i in 1..3 {
-        if abs_axis[i] > abs_axis[dom] {
-            dom = i;
-        }
-    }
-    // project
-    let i0 = match dom { 0 => 1, 1 => 2, _ => 0 };
-    let i1 = match dom { 0 => 2, 1 => 0, _ => 1 };
-    let get = |v: &Vec3, idx: usize| match idx { 0 => v.x, 1 => v.y, _ => v.z };
-    let origin0 = get(&vertices[0], i0);
-    let origin1 = get(&vertices[0], i1);
-    let mut x1 = 0.0;
-    let mut y1 = 0.0;
-    let mut area2 = 0.0;
-    for v in &vertices[1..] {
-        let x2 = get(v, i0) - origin0;
-        let y2 = get(v, i1) - origin1;
-        area2 += x1 * y2 - y1 * x2;
-        x1 = x2;
-        y1 = y2;
-    }
-    let ccw = area2 > 0.0;
-    let dom_axis = get(&normal, dom);
-    Ok(if ccw { dom_axis > 0.0 } else { dom_axis < 0.0 })
+    crate::construct3d::is_vertex_order_ccw_3d(vertices, normal)
 }
 
 pub fn subdivide_face(face: &[Vec3], quads: bool) -> Result<Vec<Vec<Vec3>>, MathError> {
-    if face.len() < 3 {
-        return Err(MathError::Value);
-    }
-    let n = face.len();
-    let mut sum = Vec3::from_xyz(0.0, 0.0, 0.0);
-    for v in face {
-        sum = sum.add(*v);
-    }
-    let mid = sum.div(n as f64);
-    let sub: Vec<Vec3> = (0..n).map(|i| face[i].lerp(face[(i + 1) % n], 0.5)).collect();
-    let mut out = Vec::new();
-    for (i, v) in face.iter().enumerate() {
-        let prev = sub[(i + n - 1) % n];
-        if quads {
-            out.push(vec![*v, sub[i], mid, prev]);
-        } else {
-            out.push(vec![prev, *v, mid]);
-            out.push(vec![*v, sub[i], mid]);
-        }
-    }
-    Ok(out)
+    crate::construct3d::subdivide_face(face, quads)
 }
 
 // --- Matrix44 leftovers (Cython `ezdxf.acc.matrix44` semantics) -------------

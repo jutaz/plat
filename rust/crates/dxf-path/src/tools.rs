@@ -208,7 +208,7 @@ fn all_lines_to_curve(path: &Path, count: i64) -> Result<Path, PyErr> {
                     return Ok(np);
                 }
             } else {
-                let v = linear_vertex_spacing(start, e.end(), count);
+                let v = linear_vertex_spacing(start, e.end(), count).map_err(crate::math_err)?;
                 if count == 3 {
                     np.curve3_to(v[2], v[1])?;
                 } else {

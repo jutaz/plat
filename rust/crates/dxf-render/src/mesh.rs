@@ -451,25 +451,9 @@ impl MeshBuilder {
     }
 }
 
-/// Local copy of `ezdxf.math.subdivide_face`.
+/// Delegates to the canonical `dxf_math::construct3d::subdivide_face`.
 pub fn subdivide_face(face: &[Vec3], quads: bool) -> Result<Vec<Vec<Vec3>>, Err> {
-    if face.len() < 3 {
-        return Err(VALUE_ERROR);
-    }
-    let n = face.len();
-    let mid = vsum(face).div(n as f64);
-    let sub: Vec<Vec3> = (0..n).map(|i| face[i].lerp(face[(i + 1) % n], 0.5)).collect();
-    let mut out = Vec::new();
-    for (i, v) in face.iter().enumerate() {
-        let prev = sub[(i + n - 1) % n];
-        if quads {
-            out.push(vec![*v, sub[i], mid, prev]);
-        } else {
-            out.push(vec![prev, *v, mid]);
-            out.push(vec![*v, sub[i], mid]);
-        }
-    }
-    Ok(out)
+    dxf_math::construct3d::subdivide_face(face, quads).map_err(me)
 }
 
 fn subdivide_once(mesh: &MeshBuilder, quads: bool) -> Result<MeshBuilder, Err> {
@@ -502,7 +486,7 @@ pub fn is_closed_surface(stats: &EdgeStats) -> bool {
 pub fn has_non_planar_faces(m: &MeshBuilder) -> Result<bool, Err> {
     for f in &m.faces {
         let fv = m.face_vertices_of(f)?;
-        if !is_planar_face(&fv, 1e-9) {
+        if !is_planar_face(&fv, 1e-9).map_err(me)? {
             return Ok(true);
         }
     }

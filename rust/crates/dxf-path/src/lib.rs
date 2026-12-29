@@ -27,7 +27,7 @@ pub fn geo_err(e: GeoError) -> PyErr {
     e.name()
 }
 
-fn math_err(e: MathError) -> PyErr {
+pub(crate) fn math_err(e: MathError) -> PyErr {
     match e {
         MathError::ZeroDivision => "ZeroDivisionError",
         MathError::Value => "ValueError",
