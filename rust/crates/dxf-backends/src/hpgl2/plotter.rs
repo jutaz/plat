@@ -31,9 +31,9 @@ impl PolygonBuffer {
         PolygonBuffer { path: Path::default(), start_new_sub_polygon: false }
     }
 
-    fn draw_polyline(&mut self, points: &[Vec2]) {
+    fn draw_polyline(&mut self, points: &[Vec2]) -> Result<(), PyErr> {
         if points.is_empty() {
-            return;
+            return Ok(());
         }
         let mut index = 0;
         if self.start_new_sub_polygon {
@@ -42,14 +42,15 @@ impl PolygonBuffer {
             while v3_isclose(self.path.end(), vec3(points[index])) {
                 index += 1;
                 if index == count {
-                    return;
+                    return Ok(());
                 }
             }
-            self.path.move_to(vec3(points[index]));
+            self.path.move_to(vec3(points[index]))?;
         }
         for p in &points[index + 1..] {
-            self.path.line_to(vec3(*p));
+            self.path.line_to(vec3(*p))?;
         }
+        Ok(())
     }
 
     fn draw_paths(&mut self, paths: &[Path], filled: bool) -> Result<(), PyErr> {
@@ -62,9 +63,9 @@ impl PolygonBuffer {
             }
             if self.start_new_sub_polygon {
                 self.start_new_sub_polygon = false;
-                self.path.move_to(p.start());
+                self.path.move_to(p.start())?;
             }
-            self.path.append_path(p);
+            self.path.append_path(p)?;
         }
         Ok(())
     }
@@ -126,12 +127,13 @@ impl Plotter {
         }
     }
 
-    fn backend_polyline(&mut self, points: Vec<Vec2>) {
+    fn backend_polyline(&mut self, points: Vec<Vec2>) -> Result<(), PyErr> {
         if self.backend_is_polygon {
-            self.polygon_buffer.draw_polyline(&points);
+            self.polygon_buffer.draw_polyline(&points)?;
         } else {
             self.output.push(Record::Polyline(points));
         }
+        Ok(())
     }
 
     fn backend_paths(&mut self, paths: Vec<Path>, filled: bool) -> Result<(), PyErr> {
@@ -230,33 +232,35 @@ impl Plotter {
         self.backend_paths(paths, false)
     }
 
-    pub fn plot_polyline(&mut self, points: &[Vec2]) {
+    pub fn plot_polyline(&mut self, points: &[Vec2]) -> Result<(), PyErr> {
         if points.is_empty() {
-            return;
+            return Ok(());
         }
         if self.is_absolute_mode {
-            self.plot_abs_polyline(points);
+            self.plot_abs_polyline(points)?;
         } else {
-            self.plot_rel_polyline(points);
+            self.plot_rel_polyline(points)?;
         }
+        Ok(())
     }
 
-    pub fn plot_abs_polyline(&mut self, points: &[Vec2]) {
+    pub fn plot_abs_polyline(&mut self, points: &[Vec2]) -> Result<(), PyErr> {
         if points.is_empty() {
-            return;
+            return Ok(());
         }
         let current = self.page_location();
         self.move_to_abs(points[points.len() - 1]);
         if self.is_pen_down {
             let mut pts = self.page.page_points(points);
             pts.insert(0, current);
-            self.backend_polyline(pts);
+            self.backend_polyline(pts)?;
         }
+        Ok(())
     }
 
-    pub fn plot_rel_polyline(&mut self, points: &[Vec2]) {
+    pub fn plot_rel_polyline(&mut self, points: &[Vec2]) -> Result<(), PyErr> {
         if points.is_empty() {
-            return;
+            return Ok(());
         }
         let mut cur = self.user_location;
         let mut abs = vec![];
@@ -264,7 +268,7 @@ impl Plotter {
             cur = cur.add(*p);
             abs.push(cur);
         }
-        self.plot_abs_polyline(&abs);
+        self.plot_abs_polyline(&abs)
     }
 
     pub fn plot_abs_circle(&mut self, radius: f64, chord_angle: f64) -> Result<(), PyErr> {
@@ -274,7 +278,7 @@ impl Plotter {
             for a in arc_angles(0.0, 360.0, chord_angle)? {
                 vertices.push(center.add(from_deg_angle(a, radius)));
             }
-            self.backend_polyline(vertices);
+            self.backend_polyline(vertices)?;
         }
         Ok(())
     }
@@ -292,7 +296,7 @@ impl Plotter {
             for a in arc_angles(start_angle, sweep_angle, chord_angle)? {
                 vertices.push(center.add(from_deg_angle(a, radius)));
             }
-            self.backend_polyline(vertices);
+            self.backend_polyline(vertices)?;
         }
         Ok(())
     }
