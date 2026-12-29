@@ -912,7 +912,7 @@ fn run(case: &Value) -> Value {
                 "measure" => {
                     let s = spec_bspline(&a[1])?;
                     let m = dxf_math::bspline::Measurement::new(&s, a[2].as_i64().expect("segments"))?;
-                    Ok(match a[3].as_str().expect("query") {
+                    Ok::<Value, GeoError>(match a[3].as_str().expect("query") {
                         "length" => json!(m.length()),
                         "distance" => json!(m.distance(num(&a[4]))),
                         "param_at" => json!(m.param_at(num(&a[4]))),
