@@ -618,8 +618,14 @@ fn flip_edge(edge: &mut Value) -> Result<(), String> {
             edge["center"] = flip2(&get(edge, "center"))?;
             edge["major_axis"] = flip2(&get(edge, "major_axis"))?;
             let (s, e) = (num(&get(edge, "start_angle"))?, num(&get(edge, "end_angle"))?);
-            edge["start_angle"] = json!(flip_deg(s));
-            edge["end_angle"] = json!(flip_deg(e));
+            let full = dxf_math::remainder(e - s, 360.0).map_err(|_| "ValueError".to_string())?.abs() < 1e-9;
+            if e != s && full {
+                edge["start_angle"] = json!(0.0);
+                edge["end_angle"] = json!(360.0);
+            } else {
+                edge["start_angle"] = json!((360.0 - e).rem_euclid(360.0));
+                edge["end_angle"] = json!((360.0 - s).rem_euclid(360.0));
+            }
             edge["ccw"] = json!(!get(edge, "ccw").as_bool().unwrap_or(true));
         }
         "spline" => {
@@ -699,11 +705,15 @@ pub fn upright(case: &Value) -> Res {
             a.insert("rotation".into(), json!(-rot));
             a.insert("xscale".into(), json!(-xs));
             a.insert("zscale".into(), json!(-zs));
+            if let Some(cs) = a.get("column_spacing").and_then(|v| v.as_f64()) {
+                a.insert("column_spacing".into(), json!(-cs));
+            }
             a.remove("extrusion");
         }
         "ELLIPSE" => {
             let sp = a.get("start_param").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let ep = a.get("end_param").and_then(|v| v.as_f64()).unwrap_or(std::f64::consts::TAU);
+            // params are radians? Python upright for ellipse uses start_param/end_param directly as angles? Actually ezdxf Ellipse uses start_param/end_param in radians. Upstream only changed ellipse edge (boundary path), not ELLIPSE entity? Wait diff upright ellipse edge only. ELLIPSE entity handling unchanged (start_param/end_param flip). Keep.
             a.insert("end_param".into(), json!(-sp));
             a.insert("start_param".into(), json!(-ep));
             a.remove("extrusion");
@@ -738,6 +748,45 @@ pub fn upright(case: &Value) -> Res {
         "HATCH" | "MPOLYGON" => {
             for p in e["paths"].as_array_mut().ok_or("TypeError")? {
                 flip_path(p)?;
+            }
+            if let Some(pat) = e.get("pattern").and_then(|v| v.as_array()).cloned() {
+                let mut out = Vec::new();
+                for line in pat {
+                    let arr = line.as_array().cloned().unwrap_or_default();
+                    let angle = arr.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let base = arr.get(1).cloned().unwrap_or(json!([0.0, 0.0]));
+                    let offset = arr.get(2).cloned().unwrap_or(json!([0.0, 0.0]));
+                    let dashes = arr.get(3).cloned().unwrap_or(Value::Array(vec![]));
+                    let fb = flip2(&base)?;
+                    let fo = flip2(&offset)?;
+                    out.push(json!([flip_deg(angle).rem_euclid(360.0), fb, fo, dashes]));
+                }
+                e["pattern"] = Value::Array(out);
+            }
+            if let Some(pa) = a.get("pattern_angle").and_then(|v| v.as_f64()) {
+                a.insert("pattern_angle".into(), json!((-pa).rem_euclid(360.0)));
+            }
+            if let Some(g) = e.get("gradient").cloned() {
+                if let Some(obj) = g.as_object() {
+                    let mut go = obj.clone();
+                    if let Some(rot) = go.get("rotation").and_then(|v| v.as_f64()) {
+                        go.insert("rotation".into(), json!(flip_deg(rot).rem_euclid(360.0)));
+                    }
+                    e["gradient"] = Value::Object(go);
+                }
+            }
+            if let Some(seeds) = e.get("seeds").and_then(|v| v.as_array()).cloned() {
+                let mut out = Vec::new();
+                for s in seeds {
+                    let a = s.as_array().cloned().unwrap_or_default();
+                    let x = a.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let y = a.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    out.push(json!([-x, y]));
+                }
+                e["seeds"] = Value::Array(out);
+            }
+            if let Some(ov) = a.get("offset_vector").cloned() {
+                a.insert("offset_vector".into(), flip2(&ov)?);
             }
             flip_elevation(&mut a)?;
             a.remove("extrusion");
@@ -816,9 +865,8 @@ fn virtual_edge(
         }
         Some("arc") => {
             let c = p("center")?;
-            a.insert("center".into(), vj(Vec3::from_xyz(c.0, c.1, 0.0)));
+            a.insert("center".into(), vj(Vec3::from_xyz(c.0, c.1, elevation)));
             a.insert("radius".into(), json!(f("radius")?));
-            a.insert("elevation".into(), json!(elevation));
             a.insert("start_angle".into(), json!(f("start_angle")?));
             a.insert("end_angle".into(), json!(f("end_angle")?));
             a.insert("extrusion".into(), vj(uz));

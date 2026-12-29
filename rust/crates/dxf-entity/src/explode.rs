@@ -951,6 +951,9 @@ fn transform_into(
                     transform_into(p, m, blocks, skipped, out)?;
                 }
             }
+            "DIMENSION" | "ARC_DIMENSION" | "MULTILEADER" => {
+                return Err("DXFStructureError".into());
+            }
             _ => skipped.push(json!([ty, "unsupported non-uniform scaling"])),
         },
         "InsertTransformationError" => {
