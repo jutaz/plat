@@ -339,12 +339,13 @@ pub fn scale(vertices: &[Vec3], s: Vec3) -> Vec<Vec3> {
 }
 
 pub fn close_polygon(vertices: &[Vec3], rel_tol: f64, abs_tol: f64) -> Result<Vec<Vec3>, Err> {
-    if rel_tol < 0.0 || abs_tol < 0.0 {
-        return Err(VALUE_ERROR);
-    }
     let mut poly = vertices.to_vec();
     let first = *poly.first().ok_or(INDEX_ERROR)?;
     let last = *poly.last().ok_or(INDEX_ERROR)?;
+    // Python indexes the vertices first, then isclose validates tolerances.
+    if rel_tol < 0.0 || abs_tol < 0.0 {
+        return Err(VALUE_ERROR);
+    }
     if !first.isclose(last, rel_tol, abs_tol) {
         poly.push(first);
     }
