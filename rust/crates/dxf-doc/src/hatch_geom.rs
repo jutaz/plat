@@ -74,7 +74,7 @@ fn add_ellipse(path: &mut Path, g: &EllipseGeom) -> Res<()> {
     if path.len() == 0 {
         path.set_start(g.start_point().map_err(geo_err)?).map_err(named)?;
     }
-    add_bezier4p(path, &bezier_from_ellipse(g)?);
+    add_bezier4p(path, &bezier_from_ellipse(g)?).map_err(named)?;
     Ok(())
 }
 
@@ -116,7 +116,7 @@ fn add_2d_polyline(path: &mut Path, points: &[[f64; 3]], close_path: bool, ocs: 
         if prev_bulge != 0.0 {
             bulge_to(path, p, point, prev_bulge)?;
         } else {
-            path.line_to(point);
+            path.line_to(point).map_err(named)?;
         }
         prev = Some(point);
         prev_bulge = b;
@@ -125,11 +125,11 @@ fn add_2d_polyline(path: &mut Path, points: &[[f64; 3]], close_path: bool, ocs: 
         if prev_bulge != 0.0 {
             bulge_to(path, path.end(), path.start(), prev_bulge)?;
         } else {
-            path.line_to(path.start());
+            path.line_to(path.start()).map_err(named)?;
         }
     }
     if ocs.transform || elevation != 0.0 {
-        path.to_wcs(ocs, elevation);
+        path.to_wcs(ocs, elevation).map_err(named)?;
     }
     Ok(())
 }
@@ -230,21 +230,21 @@ fn from_edge_path(edges: &[Edge], ocs: Option<&Ocs>, elevation: f64) -> Res<Path
             continue;
         };
         if close(cur.end(), next.start()) {
-            cur.append_path(&next);
+            cur.append_path(&next).map_err(named)?;
         } else if close(cur.end(), next.end()) {
-            cur.append_path(&next.reversed());
+            cur.append_path(&next.reversed()).map_err(named)?;
         } else if close(cur.start(), next.end()) {
             let mut next = next;
-            next.append_path(&cur);
+            next.append_path(&cur).map_err(named)?;
             cur = next;
         } else if close(cur.start(), next.start()) {
             cur = cur.reversed();
-            cur.append_path(&next);
+            cur.append_path(&next).map_err(named)?;
         } else if cur.is_closed() {
             path.extend_multi_path(&cur).map_err(|e| PyErr::Named(e))?;
             cur = next;
         } else {
-            cur.append_path(&next);
+            cur.append_path(&next).map_err(named)?;
         }
         lp = Some(cur);
     }
