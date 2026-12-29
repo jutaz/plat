@@ -118,22 +118,17 @@ pub fn filter_close_vertices(points: &[Vec3], gap_tol: f64) -> Result<Vec<Vec3>,
     filter_tree(&tree, gap_tol)
 }
 
-fn filter_tree(tree: &RTree, gap_tol: f64) -> Result<Vec<Vec3>, EmError> {
+fn filter_tree<T: Clone>(tree: &RTree<T>, gap_tol: f64) -> Result<Vec<Vec3>, EmError> {
     let mut todo: Vec<Vec3> = vec![];
     for p in tree.iter_points() {
         if !todo.contains(&p) {
             todo.push(p);
         }
     }
-    todo.sort_by(|a, b| {
-        if a.x != b.x { a.x.partial_cmp(&b.x).unwrap() }
-        else if a.y != b.y { a.y.partial_cmp(&b.y).unwrap() }
-        else { a.z.partial_cmp(&b.z).unwrap() }
-    });
     if todo.is_empty() {
         return Err(EmError::Value);
     }
-    let first = todo.pop().expect("non-empty");
+    let first = todo.remove(0);
     let mut merged: Vec<Vec3> = vec![first];
     for vertex in &todo {
         for cand in tree.points_in_sphere(*vertex, gap_tol).map_err(|_| EmError::Value)? {
@@ -156,17 +151,17 @@ fn filter_tree(tree: &RTree, gap_tol: f64) -> Result<Vec<Vec3>, EmError> {
 pub struct Deposit {
     pub gap_tol: f64,
     edges: Vec<Edge>,
-    tree: RTree,
+    tree: RTree<usize>,
 }
 
 impl Deposit {
     pub fn new(edges: Vec<Edge>, gap_tol: f64) -> Result<Deposit, EmError> {
-        let mut pts: Vec<Vec3> = Vec::with_capacity(edges.len() * 2);
-        for e in &edges {
-            pts.push(e.start);
-            pts.push(e.end);
+        let mut items: Vec<(Vec3, usize)> = Vec::with_capacity(edges.len() * 2);
+        for (i, e) in edges.iter().enumerate() {
+            items.push((e.start, i));
+            items.push((e.end, i));
         }
-        let tree = RTree::new(pts, 5).map_err(|_| EmError::Value)?;
+        let tree = RTree::new_items(items, 5).map_err(|_| EmError::Value)?;
         Ok(Deposit { gap_tol, edges, tree })
     }
 
@@ -213,30 +208,8 @@ impl Deposit {
     /// Edges in rtree result order; `radius < 0` selects `gap_tol`.
     pub fn edges_linked_to(&self, vertex: Vec3, radius: f64) -> Result<Vec<&Edge>, EmError> {
         let radius = if radius < 0.0 { self.gap_tol } else { radius };
-        let verts = self.vertices_in_sphere(vertex, radius)?;
-        // Reconstruct the per-occurrence edge payload that the old tree carried:
-        // match each point returned by the tree to an unused endpoint slot.
-        let mut endpoints: Vec<(Vec3, usize)> = vec![];
-        for (i, e) in self.edges.iter().enumerate() {
-            endpoints.push((e.start, i));
-            endpoints.push((e.end, i));
-        }
-        let mut used = vec![false; endpoints.len()];
-        let mut out: Vec<&Edge> = vec![];
-        for v in &verts {
-            let mut found = None;
-            for (k, (pt, _)) in endpoints.iter().enumerate() {
-                if !used[k] && *pt == *v {
-                    found = Some(k);
-                    break;
-                }
-            }
-            if let Some(k) = found {
-                used[k] = true;
-                out.push(&self.edges[endpoints[k].1]);
-            }
-        }
-        Ok(out)
+        let hits = self.tree.points_in_sphere_items(vertex, radius).map_err(|_| EmError::Value)?;
+        Ok(hits.into_iter().map(|(_, i)| &self.edges[i]).collect())
     }
 
     pub fn find_nearest_edge(&self, vertex: Vec3) -> Result<Option<&Edge>, EmError> {
