@@ -123,7 +123,7 @@ pub fn run_inner(case: &Value) -> R<Value> {
                 }
                 let b = entity_extents(spec, &blocks)?;
                 if b.has_data() {
-                    acc.extend(&[b.min, b.max]);
+                    acc.extend(&[b.min, b.max]).map_err(|e| e.name().to_string())?;
                 }
             }
             if !acc.has_data() {

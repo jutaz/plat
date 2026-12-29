@@ -148,7 +148,7 @@ fn arc_path(c: P2, radius: f64, sa: f64, ea: f64) -> R<Path> {
         .iter()
         .map(|c| c.iter().map(|p| g.center.add(g.major_axis.mul(p.x)).add(g.minor_axis.mul(p.y))).collect())
         .collect();
-    add_bezier4p(&mut path, &curves);
+    add_bezier4p(&mut path, &curves).map_err(|e| e.to_string())?;
     Ok(path)
 }
 
@@ -165,7 +165,7 @@ fn path2d(edges: &[Edge], payloads: &HashMap<usize, Ent>) -> R<Value> {
             _ => return Err("NotImplementedError".into()),
         };
         let sub = if edge.is_reverse { sub.reversed() } else { sub };
-        main.append_path(&sub);
+        main.append_path(&sub).map_err(|e| e.to_string())?;
     }
     let vertices: Vec<Value> = main.control_vertices().iter().map(|v| json!([v.x, v.y, v.z])).collect();
     let s = main.start();
