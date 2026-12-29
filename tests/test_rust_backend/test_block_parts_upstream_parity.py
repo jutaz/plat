@@ -757,6 +757,14 @@ def _build_group_cases(start_id):
                 ins = doc.modelspace().add_blockref(blk.name, (10, 10, 0), dxfattribs={"xscale": 1, "yscale": 1, "zscale": 1})
                 add(_make_case_from_doc(doc, ins, group="large_radial", function=_func_name(op)))
 
+    # error cases (need >=6)
+    for op in ["virtual_full", "explode_full"]:
+        for i in range(4):
+            doc = make_doc()
+            blk = doc.blocks.new(f"ERR{i}{nid}")
+            blk.add_line((0,0),(1,0))
+            ins = doc.modelspace().add_blockref("NO_SUCH_BLOCK_" + str(i), (0,0,0))
+            add(_make_case_from_doc(doc, ins, group="errors", function=_func_name(op)))
     return cases
 
 
