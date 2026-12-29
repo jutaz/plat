@@ -163,10 +163,10 @@ fn spline_segment(s: &Spline, ocs: Option<&Ocs>, elevation: f64) -> Res<Option<P
             (Some(st), Some(et)) if !vec2(st).is_null() && !vec2(et).is_null() => {
                 let (m1, m2) = dxf_math::parametrize::estimate_end_tangent_magnitude(&fit, "chord").map_err(geo_err)?;
                 let tangents = vec![tangent(&st).normalize(m1), tangent(&et).normalize(m2)];
-                dxf_math::interpolate::global(&fit, 3, Some(tangents), "chord").map_err(geo_err)?
+                dxf_math::bspline::global_bspline_interpolation(&fit, 3, Some(tangents), "chord").map_err(geo_err)?
             }
             _ => {
-                let (cps, knots) = dxf_math::interpolate::cad_fit_points(&fit).map_err(geo_err)?;
+                let (cps, knots) = dxf_math::bspline::cad_fit_point_interpolation(&fit).map_err(geo_err)?;
                 BSpline::new(cps, 4, Some(knots), None).map_err(geo_err)?
             }
         }

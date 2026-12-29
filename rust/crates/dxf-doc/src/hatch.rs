@@ -812,7 +812,7 @@ impl Hatch {
     pub fn add_spline_control_frame(&mut self, path: usize, fit_points: &[[f64; 2]]) -> Res<()> {
         self.edges_mut(path)?;
         let fit: Vec<dxf_math::vec3::Vec3> = fit_points.iter().map(|p| dxf_math::vec3::Vec3::from_xyz(p[0], p[1], 0.0)).collect();
-        let bspline = dxf_math::interpolate::global(&fit, DEFAULT_SPLINE_DEGREE, None, "distance").map_err(crate::replace::geo_err)?;
+        let bspline = dxf_math::bspline::global_bspline_interpolation(&fit, DEFAULT_SPLINE_DEGREE, None, "distance").map_err(crate::replace::geo_err)?;
         self.add_spline(
             path,
             SplineArgs {

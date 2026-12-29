@@ -917,7 +917,7 @@ fn run(case: &Value) -> Value {
                     // points loosely (Gauss vs LAPACK ~1e-12).
                     // Shape: [count, order, knots, cps] (list, like the
                     // sub-solver queries return [cps, knots]).
-                    let s = dxf_math::interpolate::global(&fit, degree, tan, method)?;
+                    let s = dxf_math::bspline::global_bspline_interpolation(&fit, degree, tan, method)?;
                     json!([
                         s.count(), s.order(), s.knot_list(),
                         Value::Array(s.control_points().into_iter().map(v3j).collect()),
@@ -926,7 +926,7 @@ fn run(case: &Value) -> Value {
                 "unconstrained" => {
                     let t = dxf_math::parametrize::create_t_vector(&fit, method)?;
                     let km = if degree % 2 != 0 { "natural" } else { "average" };
-                    let (cps, knots) = dxf_math::interpolate::unconstrained(&fit, degree, &t, km)?;
+                    let (cps, knots) = dxf_math::bspline::unconstrained_global_bspline_interpolation(&fit, degree, &t, km)?;
                     json!([Value::Array(cps.into_iter().map(v3j).collect()), knots])
                 }
                 "end_tangents" => {
@@ -936,7 +936,7 @@ fn run(case: &Value) -> Value {
                         return Err(GeoError::Value);
                     }
                     let km = if degree % 2 != 0 { "natural" } else { "average" };
-                    let (cps, knots) = dxf_math::interpolate::with_end_tangents(
+                    let (cps, knots) = dxf_math::bspline::global_bspline_interpolation_end_tangents(
                         &fit, tan[0], tan[1], degree, &t, km,
                     )?;
                     json!([Value::Array(cps.into_iter().map(v3j).collect()), knots])
@@ -944,13 +944,13 @@ fn run(case: &Value) -> Value {
                 "first_derivs" => {
                     let t = dxf_math::parametrize::create_t_vector(&fit, method)?;
                     let tan = tan.ok_or(GeoError::Value)?;
-                    let (cps, knots) = dxf_math::interpolate::with_first_derivatives(
+                    let (cps, knots) = dxf_math::bspline::global_bspline_interpolation_first_derivatives(
                         &fit, &tan, degree, &t,
                     )?;
                     json!([Value::Array(cps.into_iter().map(v3j).collect()), knots])
                 }
                 "cad" => {
-                    let (cps, knots) = dxf_math::interpolate::cad_fit_points(&fit)?;
+                    let (cps, knots) = dxf_math::bspline::cad_fit_point_interpolation(&fit)?;
                     json!([Value::Array(cps.into_iter().map(v3j).collect()), knots])
                 }
                 q => panic!("interp query {q}"),

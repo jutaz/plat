@@ -237,7 +237,7 @@ impl EulerSpiral {
             let tan = tangent_fn(t, curvature);
             derivatives.push(tan * length);
         }
-        let spline = crate::interpolate::global(&fit_points, degree, Some(derivatives), method)?;
+        let spline = crate::bspline::global_bspline_interpolation(&fit_points, degree, Some(derivatives), method)?;
         let knots: Vec<f64> = spline.knot_list().into_iter().map(|v| v * length).collect();
         crate::bspline::BSpline::new(spline.control_points(), spline.order(), Some(knots), None)
     }
