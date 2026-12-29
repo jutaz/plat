@@ -74,6 +74,15 @@ impl From<MathError> for ShapeError {
     }
 }
 
+impl From<dxf_math::mat4::Mat4Error> for ShapeError {
+    fn from(e: dxf_math::mat4::Mat4Error) -> Self {
+        match e {
+            dxf_math::mat4::Mat4Error::ValueError => ShapeError::Value,
+            dxf_math::mat4::Mat4Error::IndexError => ShapeError::Index,
+        }
+    }
+}
+
 /// Cython `isclose` of `ezdxf.acc.vector` (no `a == b` shortcut).
 pub fn isclose(a: f64, b: f64, rel_tol: f64, abs_tol: f64) -> bool {
     let diff = (b - a).abs();
@@ -91,9 +100,7 @@ pub fn v2_isclose_abs(a: P2, b: P2, abs_tol: f64) -> bool {
 }
 
 fn matrix(values: &[f64]) -> Result<[f64; 16], ShapeError> {
-    Matrix44::from_slice(values)
-        .map(|m| m.as_array())
-        .map_err(|_| ShapeError::Value)
+    Ok(Matrix44::from_slice(values)?.as_array())
 }
 
 /// `Matrix44.transform_array_inplace(array, 2)` (Cython).
@@ -565,7 +572,7 @@ fn path_bbox2d(p: &Path2d) -> Result<Option<dxf_math::bbox::BBox>, ShapeError> {
     let min = [lo.0, lo.1, 0.0];
     let max = [hi.0, hi.1, 0.0];
     let mut b = dxf_math::bbox::BBox::empty(2);
-    b.extend(&[min, max]).map_err(|_| ShapeError::Value)?;
+    b.extend(&[min, max])?;
     Ok(Some(b))
 }
 
@@ -604,7 +611,7 @@ pub fn orient_paths(paths: &[Path2d]) -> Result<Vec<Path2d>, ShapeError> {
         let mut outside: Vec<BoxStruct> = vec![];
         for c in candidates {
             let center = c.bbox.center();
-            if exterior.inside(center).map_err(|_| ShapeError::Value)? {
+            if exterior.inside(center)? {
                 holes.push(c);
             } else {
                 outside.push(c);

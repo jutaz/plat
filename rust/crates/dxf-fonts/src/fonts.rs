@@ -280,7 +280,7 @@ impl MonospaceFont {
         p.line_to(Vec3::from_xyz(w, cap_height, 0.0))?;
         p.line_to(Vec3::from_xyz(0.0, cap_height, 0.0))?;
         p.close()?;
-        to_glyph_path(&p).map_err(|_| "invalid glyph path")
+        to_glyph_path(&p).map_err(|e| e.name())
     }
 
     pub fn text_glyph_paths(&self, text: &str, cap_height: f64, width_factor: f64) -> Result<Vec<Path2d>, E> {
