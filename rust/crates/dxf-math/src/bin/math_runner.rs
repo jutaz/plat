@@ -1766,22 +1766,18 @@ fn run_m7_curve(a: &[Value]) -> Value {
         },
         "ray_cubic_params" => {
             let p = cp2(&a[3]);
-            if p.len() != 4 { json!({"error":"ValueError"}) } else {
-                let cp = [p[0],p[1],p[2],p[3]];
-                match bm::intersection_params_ray_cubic_bezier(v2(&a[1]), v2(&a[2]), &cp) {
-                    Ok(v) => json!(v.iter().map(|x| jf(*x)).collect::<Vec<_>>()),
-                    Err(e) => curve_err(e),
-                }
+            let cp = [p[0],p[1],p[2],p[3]];
+            match bm::intersection_params_ray_cubic_bezier(v2(&a[1]), v2(&a[2]), &cp) {
+                Ok(v) => json!(v.iter().map(|x| jf(*x)).collect::<Vec<_>>()),
+                Err(e) => curve_err(e),
             }
         }
         "ray_cubic" => {
             let p = cp2(&a[3]);
-            if p.len() != 4 { json!({"error":"ValueError"}) } else {
-                let cp = [p[0],p[1],p[2],p[3]];
-                match bm::intersection_ray_cubic_bezier_2d(v2(&a[1]), v2(&a[2]), &cp) {
-                    Ok(v) => arr2(&v),
-                    Err(e) => curve_err(e),
-                }
+            let cp = [p[0],p[1],p[2],p[3]];
+            match bm::intersection_ray_cubic_bezier_2d(v2(&a[1]), v2(&a[2]), &cp) {
+                Ok(v) => arr2(&v),
+                Err(e) => curve_err(e),
             }
         }
         "reverse_bezier_curves" => {
@@ -2037,12 +2033,8 @@ fn run_construct3d_upstream(a: &[Value]) -> Value {
         "distance_point_line_3d" => c3::distance_point_line_3d(vec3(&a[1]), vec3(&a[2]), vec3(&a[3])).map(jf).unwrap_or_else(err),
         "intersection_line_line_3d" => {
             let l1 = vecs(&a[1]); let l2 = vecs(&a[2]);
-            if l1.len() != 2 || l2.len() != 2 {
-                json!({"error": "ValueError"})
-            } else {
-                c3::intersection_line_line_3d([l1[0], l1[1]], [l2[0], l2[1]], flag(a.get(3), true), num(&a[4]))
-                    .map(|r| r.map(v3j).unwrap_or(Value::Null)).unwrap_or_else(err)
-            }
+            c3::intersection_line_line_3d([l1[0], l1[1]], [l2[0], l2[1]], flag(a.get(3), true), num(&a[4]))
+                .map(|r| r.map(v3j).unwrap_or(Value::Null)).unwrap_or_else(err)
         }
         "basic_transformation" => c3::basic_transformation(vec3(&a[1]), vec3(&a[2]), num(&a[3]))
             .map(|m| { let a = m.as_array(); json!(a.iter().map(|x| jf(*x)).collect::<Vec<_>>()) }).unwrap_or_else(err),
