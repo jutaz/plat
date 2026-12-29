@@ -368,7 +368,7 @@ fn curve_euler(a: &[Value]) -> Value {
         let curvature = num(&a[0]);
         let length = num(&a[2]);
         if a[1].as_str() == Some("polyline") {
-            let pts = EulerSpiral::new(curvature).approximate(length, int(&a[3]))?;
+            let pts = EulerSpiral::new(curvature)?.approximate(length, int(&a[3]))?;
             return Ok(json!({ "vertices": jverts(pts.into_iter().map(tf).collect()) }));
         }
         let s = euler_bspline(curvature, length, int(&a[3]), int(&a[4]), "uniform")?;

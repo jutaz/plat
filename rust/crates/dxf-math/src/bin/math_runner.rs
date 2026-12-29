@@ -1437,16 +1437,19 @@ fn run(case: &Value) -> Value {
             })
         })()),
         "euler" => geo((|| {
-            let e = dxf_math::euler::EulerSpiral::new(num(&a[0]));
+            let e = dxf_math::euler::EulerSpiral::new(num(&a[0]))?;
             Ok(match a[1].as_str().expect("query") {
-                "radius" => json!(e.radius(num(&a[2]))),
-                "tangent" => v3j(e.tangent(num(&a[2]))),
+                "radius" => {
+                    let r = e.radius(num(&a[2]))?;
+                    if r.is_infinite() { json!("__INFINITY__") } else { json!(r) }
+                },
+                "tangent" => v3j(e.tangent(num(&a[2]))?),
                 "distance" => json!(e.distance(num(&a[2]))?),
-                "point" => v3j(e.point(num(&a[2]))),
+                "point" => v3j(e.point(num(&a[2]))?),
                 "approximate" => Value::Array(
                     e.approximate(num(&a[2][0]), a[2][1].as_i64().expect("segments"))?.into_iter().map(v3j).collect(),
                 ),
-                "circle_center" => v3j(e.circle_center(num(&a[2]))),
+                "circle_center" => v3j(e.circle_center(num(&a[2]))?),
                 "bspline" => {
                     // Solved points diverge Gauss-vs-LAPACK ~1e-12 on
                     // well-conditioned systems; ill-conditioned shapes
@@ -1916,5 +1919,7 @@ fn main() {
     let doc: Value = serde_json::from_str(&fs::read_to_string(&args[1]).expect("read input")).expect("parse input");
     let cases = doc.get("cases").and_then(Value::as_array).expect("cases");
     let results: Vec<Value> = cases.iter().map(|c| json!({"id": c["id"], "value": run(c)})).collect();
-    fs::write(&args[2], serde_json::to_string_pretty(&json!({"results": results})).expect("serialize")).expect("write output");
+    let mut out = serde_json::to_string_pretty(&json!({"results": results})).expect("serialize");
+    out = out.replace("\"__INFINITY__\"", "Infinity");
+    fs::write(&args[2], out).expect("write output");
 }

@@ -50,7 +50,7 @@ pub fn ellipse(count: i64, rx: f64, ry: f64, start: f64, end: f64, elevation: f6
 }
 
 pub fn euler_spiral(count: i64, length: f64, curvature: f64, elevation: f64) -> Result<Vec<Vec3>, Err> {
-    let spiral = EulerSpiral::new(curvature);
+    let spiral = EulerSpiral::new(curvature).map_err(|_| ZERO_DIVISION)?;
     let pts = spiral.approximate(length, count - 1).map_err(|_| ZERO_DIVISION)?;
     Ok(pts.into_iter().map(|v| v3(v.x, v.y, elevation)).collect())
 }
