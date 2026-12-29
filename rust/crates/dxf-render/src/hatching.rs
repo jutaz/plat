@@ -545,14 +545,14 @@ pub fn path_elements(path: &HPath) -> Vec<PathElement> {
     out
 }
 
-pub fn intersect_path(baseline: &HatchBaseLine, path: &HPath) -> Hits {
+pub fn intersect_path(baseline: &HatchBaseLine, path: &HPath) -> Result<Hits, dxf_math::constructions::GeoError> {
     let mut out = Vec::new();
     for el in path_elements(path) {
         match el {
             PathElement::Cubic(cp) => {
                 let dists: Vec<f64> = cp.iter().map(|p| baseline.signed_distance(v2(*p))).collect();
                 for d in hatch_line_distances(&dists, baseline.normal_distance) {
-                    for ip in baseline.hatch_line(d).intersect_cubic_bezier_curve(&cp).unwrap_or_default() {
+                    for ip in baseline.hatch_line(d).intersect_cubic_bezier_curve(&cp)? {
                         out.push((ip, d));
                     }
                 }
@@ -569,15 +569,16 @@ pub fn intersect_path(baseline: &HatchBaseLine, path: &HPath) -> Hits {
             }
         }
     }
-    out
+    Ok(out)
 }
 
 pub fn hatch_polygons(baseline: &HatchBaseLine, polygons: &[Vec<Vec2>]) -> Vec<Line> {
     hatch_geometry(baseline, polygons.iter().map(|p| intersect_polygon(baseline, p)))
 }
 
-pub fn hatch_paths(baseline: &HatchBaseLine, paths: &[HPath]) -> Vec<Line> {
-    hatch_geometry(baseline, paths.iter().map(|p| intersect_path(baseline, p)))
+pub fn hatch_paths(baseline: &HatchBaseLine, paths: &[HPath]) -> Result<Vec<Line>, dxf_math::constructions::GeoError> {
+    let hits = paths.iter().map(|p| intersect_path(baseline, p)).collect::<Result<Vec<_>, _>>()?;
+    Ok(hatch_geometry(baseline, hits.into_iter()))
 }
 
 fn hatch_geometry(_baseline: &HatchBaseLine, hits: impl Iterator<Item = Hits>) -> Vec<Line> {
@@ -696,10 +697,10 @@ pub fn hatch_entity_lines(
     paths: &[HPath],
     ocs: &Ocs,
     elevation: f64,
-) -> Vec<(Vec3, Vec3)> {
+) -> Result<Vec<(Vec3, Vec3)>, dxf_math::constructions::GeoError> {
     let mut out = Vec::new();
     for baseline in baselines {
-        for line in hatch_paths(baseline, paths) {
+        for line in hatch_paths(baseline, paths)? {
             let renderer = baseline.pattern_renderer(line.distance);
             for (s, e) in renderer.render(line.start, line.end) {
                 if ocs.transform {
@@ -712,5 +713,5 @@ pub fn hatch_entity_lines(
             }
         }
     }
-    out
+    Ok(out)
 }

@@ -385,7 +385,7 @@ pub fn render_pattern_lines(doc: &mut Drawing, id: Id) -> Res<Vec<(Vec3, Vec3)>>
         let Ok(baselines) = hatching::pattern_baselines(&[line], hatching::MIN_HATCH_LINE_DISTANCE, jiggle) else {
             break;
         };
-        out.extend(hatching::hatch_entity_lines(&baselines, &paths, &ocs, elevation));
+        out.extend(hatching::hatch_entity_lines(&baselines, &paths, &ocs, elevation).map_err(crate::replace::geo_err)?);
     }
     Ok(out)
 }

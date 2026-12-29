@@ -335,7 +335,6 @@ impl EllipseGeom {
     fn axes(&self) -> Result<(Vec3, Vec3, f64, f64), GeoError> {
         let x = norm(self.major_axis, 1.0)?;
         let y = norm(self.minor_axis, 1.0)?;
-        eprintln!("RUST axes x={:?} y={:?}", x, y);
         let rx = self.major_axis.magnitude();
         Ok((x, y, rx, rx * self.ratio))
     }
@@ -774,7 +773,6 @@ mod _dbg_sin {
     #[test]
     fn sin_tau() {
         let v = sin_libm(std::f64::consts::TAU);
-        println!("RUST sin tau = {:.17}", v);
         assert_eq!(v, -2.4492935982947064e-16);
     }
 }

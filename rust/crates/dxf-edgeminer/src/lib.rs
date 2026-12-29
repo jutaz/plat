@@ -1161,7 +1161,7 @@ mod tests {
     #[test]
     fn deposit_degrees_and_loops() {
         let dep = Deposit::new(square(), GAP_TOL).unwrap();
-        assert_eq!(dep.degree(Vec3::from_xy(0.0, 0.0)), 2);
+        assert_eq!(dep.degree(Vec3::from_xy(0.0, 0.0)).unwrap(), 2);
         assert_eq!(dep.max_degree(), Ok(2));
         assert_eq!(find_all_loops(&dep, TIMEOUT).unwrap().len(), 1);
         assert_eq!(find_loop(&dep, TIMEOUT).unwrap().len(), 4);
