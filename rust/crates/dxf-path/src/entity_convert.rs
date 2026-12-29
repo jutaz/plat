@@ -48,7 +48,7 @@ fn get_ocs(extrusion: Vec3, reference: Vec3) -> Res<f64> {
     if extrusion.magnitude() == 0.0 {
         return Err("ValueError");
     }
-    Ok(Ocs::new(extrusion).from_wcs(reference).z)
+    Ok(Ocs::new(extrusion).map_err(|_| "ValueError")?.from_wcs(reference).z)
 }
 
 /// Shared prologue of the OCS aware converters: returns (paths, attribs).

@@ -468,7 +468,7 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
             }
             let path = h::HPath { start: verts[0], cmds };
             let bl = h::pattern_baselines(&lines, h::MIN_HATCH_LINE_DISTANCE, dxf_math::vec2::Vec2::new()).map_err(|e| e.name())?;
-            let ocs = dxf_math::ocs::Ocs::new(pv(&a[3]));
+            let ocs = dxf_math::ocs::Ocs::new(pv(&a[3])).map_err(|e| e.name())?;
             let out = h::hatch_entity_lines(&bl, &[path], &ocs, f(&a[2])).map_err(|e| e.name())?;
             Ok(Value::Array(out.iter().map(|(s, e)| json!([jv(s), jv(e)])).collect()))
         }
