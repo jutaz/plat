@@ -24,7 +24,7 @@ fn area(item: &BoxStruct) -> f64 {
 fn separate(exterior: &BBox, candidates: Vec<BoxStruct>) -> (Vec<BoxStruct>, Vec<BoxStruct>) {
     let (mut holes, mut outside) = (vec![], vec![]);
     for c in candidates {
-        if exterior.inside(c.bbox.center()) {
+        if exterior.inside(c.bbox.center()).expect("center is finite by construction") {
             holes.push(c);
         } else {
             outside.push(c);

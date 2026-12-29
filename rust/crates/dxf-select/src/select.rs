@@ -294,7 +294,7 @@ pub fn run_inner(case: &Value) -> R<Value> {
                 if !fb.has_overlap(e) {
                     return false;
                 }
-                if vertices.iter().any(|v| e.inside(at(*v))) {
+                if vertices.iter().any(|v| e.inside(at(*v)).expect("vertex is finite by construction")) {
                     return true;
                 }
                 if e.min[0] == e.max[0] && e.min[1] == e.max[1] || isclose2((e.min[0], e.min[1]), (e.max[0], e.max[1])) {
@@ -307,7 +307,7 @@ pub fn run_inner(case: &Value) -> R<Value> {
         "point" => {
             let p = p2(case.get("location").ok_or("TypeError")?)?;
             let b = boxes(case)?;
-            Ok(select_by(&b, |e| e.inside(at(p))))
+            Ok(select_by(&b, |e| e.inside(at(p)).expect("point is finite by construction")))
         }
         "chained" => {
             let start = case.get("start").and_then(|s| s.as_u64()).ok_or("TypeError")? as usize;

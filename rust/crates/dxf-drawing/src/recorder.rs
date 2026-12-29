@@ -350,7 +350,7 @@ pub fn crop_records_rect(records: &[RecordRef], crop: &BBox, distance: f64) -> R
     let rect = crop.rect_vertices().map_err(|_| ShapeError::Value)?;
     let rect: Vec<P2> = rect.iter().map(|p| (p[0], p[1])).collect();
     let clipper = ClippingShape::rect(&rect)?;
-    let inside = |p: [f64; 3]| crop.inside(p);
+    let inside = |p: [f64; 3]| crop.inside(p).expect("point is finite by construction");
 
     for record in records {
         let rb = record.borrow().bbox();

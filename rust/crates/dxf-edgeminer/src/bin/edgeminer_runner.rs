@@ -266,12 +266,12 @@ impl Session {
                 self.deposits[a[0].as_u64().unwrap() as usize].gap_tol = a[1].as_f64().unwrap();
                 Ok(Value::Null)
             }
-            "d_degree" => Ok(json!(self.dep(&a[0]).degree(vec3(&a[1])?))),
+            "d_degree" => Ok(json!(self.dep(&a[0]).degree(vec3(&a[1])?).map_err(err)?)),
             "d_degrees" => {
                 let d = self.dep(&a[0]);
                 let mut out = vec![];
                 for v in a[1].as_array().expect("vertices") {
-                    out.push(d.degree(vec3(v)?));
+                    out.push(d.degree(vec3(v)?).map_err(err)?);
                 }
                 Ok(json!(out))
             }
