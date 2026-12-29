@@ -97,12 +97,12 @@ pub fn ngon(
         return Err(VALUE_ERROR);
     }
     let radius = if let Some(length) = length {
-        if length <= 0.0 {
+        if length <= 0.0 || !length.is_finite() {
             return Err(VALUE_ERROR);
         }
         length / 2.0 / (PI / count as f64).sin()
     } else if let Some(r) = radius {
-        if r <= 0.0 {
+        if r <= 0.0 || !r.is_finite() {
             return Err(VALUE_ERROR);
         }
         r
