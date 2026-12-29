@@ -132,8 +132,8 @@ fn ocs_of(extrusion: Vec3, m: &Matrix44) -> Result<OcsTransform, String> {
 
 fn new_extrusion_of(extrusion: Vec3, m: &Matrix44) -> Result<Vec3, String> {
     let (e, _) = transform_extrusion(extrusion, m);
-    if !finite(e) {
-        return Err(ZERO_DIV.into());
+    if !finite(e) || e.magnitude() == 0.0 {
+        return Err("TransformError".into());
     }
     Ok(e)
 }
@@ -274,25 +274,30 @@ fn ellipse_transform(e: &mut EllipseGeom, m: &Matrix44) -> Result<(), String> {
     let (old_start, old_end) = (e.start_param, e.end_param);
     let old_minor = ell_minor(e.major_axis, e.extrusion, e.ratio)?;
     let (mut new_major, mut new_minor) = (md(m, e.major_axis), md(m, old_minor));
-    let dot = normalize(new_major, 1.0)?.dot(normalize(new_minor, 1.0)?);
+    let dot = normalize(new_major, 1.0).map_err(|_| "ArithmeticError".to_string())?.dot(normalize(new_minor, 1.0).map_err(|_| "ArithmeticError".to_string())?);
     let (mut new_ratio, new_ext, adjust);
     if dot.abs() > 1e-6 {
         let (maj, min, r) = ellipse::rytz(new_major, new_minor).map_err(ge)?;
         new_major = maj;
         new_minor = min;
         new_ratio = r;
-        new_ext = normalize(maj.cross(min), 1.0)?;
+        new_ext = normalize(maj.cross(min), 1.0).map_err(|_| "ArithmeticError".to_string())?;
         adjust = true;
     } else {
         new_ratio = new_minor.magnitude() / new_major.magnitude();
-        new_ext = normalize(new_major.cross(new_minor), 1.0)?;
+        new_ext = normalize(new_major.cross(new_minor), 1.0).map_err(|_| "ArithmeticError".to_string())?;
         new_minor = ell_minor(new_major, new_ext, new_ratio)?;
         adjust = false;
     }
+    let major_mag = new_major.magnitude();
+    let minor_mag = new_minor.magnitude();
+    if !major_mag.is_finite() || !minor_mag.is_finite() || major_mag == 0.0 || minor_mag <= 1e-12 * major_mag {
+        return Err("ArithmeticError".into());
+    }
     let (mut sp, mut ep) = (old_start, old_end);
     if adjust && !py_isclose(sp, ep, 1e-9, 1e-9) {
-        let x_axis = normalize(new_major, 1.0)?;
-        let y_axis = normalize(new_minor, 1.0)?;
+        let x_axis = normalize(new_major, 1.0).map_err(|_| "ArithmeticError".to_string())?;
+        let y_axis = normalize(new_minor, 1.0).map_err(|_| "ArithmeticError".to_string())?;
         let old_span = py_mod(old_end - old_start, TAU);
         let param = |v: Vec3| py_mod((y_axis.dot(v) / new_ratio).atan2(x_axis.dot(v)), TAU);
         let spt = mt(m, ell_vertex(sp, e.major_axis, old_minor, e.center, e.ratio)?);
@@ -579,6 +584,12 @@ fn tx_mtext(a: &mut Attribs, text: &mut String, m: &Matrix44) -> Result<(), Stri
 
 fn tx_dimension(a: &mut Attribs, m: &Matrix44, arc: bool) -> Result<(), String> {
     let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
+    if !ocs.scale_uniform {
+        return Err("NonUniformScalingError".into());
+    }
+    if !has(a, "insert") && !has(a, "text_midpoint") {
+        return Err("DXFStructureError".into());
+    }
     for k in ["text_midpoint", "defpoint5", "insert"] {
         if let Some(v) = gv(a, k)? {
             sv(a, k, ocs.transform_vertex(v));
