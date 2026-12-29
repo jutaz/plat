@@ -224,6 +224,33 @@ pub fn normalize_deg_angle(a: f64) -> f64 {
     if r < 0.0 { r + 360.0 } else { r }
 }
 
+fn v2_hypot(x: f64, y: f64) -> f64 {
+    if x.is_nan() || y.is_nan() { return x + y; }
+    let ax = x.abs();
+    let ay = y.abs();
+    let mut m = if ax > ay { ax } else { ay };
+    if m == 0.0 { return 0.0; }
+    if m.is_infinite() { return m; }
+    let x = x / m;
+    let y = y / m;
+    m * (x * x + y * y).sqrt()
+}
+
+fn v3_hypot(x: f64, y: f64, z: f64) -> f64 {
+    if x.is_nan() || y.is_nan() || z.is_nan() { return x + y + z; }
+    let ax = x.abs();
+    let ay = y.abs();
+    let az = z.abs();
+    let mut m = if ax > ay { ax } else { ay };
+    if az > m { m = az; }
+    if m == 0.0 { return 0.0; }
+    if m.is_infinite() { return m; }
+    let x = x / m;
+    let y = y / m;
+    let z = z / m;
+    m * (x * x + y * y + z * z).sqrt()
+}
+
 pub fn v2_angle(a: P2) -> f64 {
     a.1.atan2(a.0)
 }
@@ -245,7 +272,7 @@ pub fn v2_det(a: P2, b: P2) -> f64 {
 }
 
 pub fn v2_normalize(a: P2, length: f64) -> Result<P2, MathError> {
-    let h = a.0.hypot(a.1);
+    let h = v2_hypot(a.0,a.1);
     if h == 0.0 {
         return Err(MathError::ZeroDivision);
     }
@@ -263,7 +290,7 @@ pub fn v2_orthogonal(a: P2, ccw: bool) -> P2 {
 }
 
 pub fn v2_rotate(a: P2, angle: f64) -> P2 {
-    v2_from_angle(a.1.atan2(a.0) + angle, a.0.hypot(a.1))
+    v2_from_angle(a.1.atan2(a.0) + angle, v2_hypot(a.0, a.1))
 }
 
 pub fn v2_rotate_deg(a: P2, angle: f64) -> P2 {
@@ -297,7 +324,7 @@ pub fn v3_orthogonal(a: Vec3, ccw: bool) -> Vec3 {
 }
 
 pub fn v3_rotate(a: Vec3, angle: f64) -> Vec3 {
-    let r = Vec3::from_angle(a.y.atan2(a.x) + angle, a.x.hypot(a.y));
+    let r = Vec3::from_angle(a.y.atan2(a.x) + angle, v2_hypot(a.x, a.y));
     Vec3::from_xyz(r.x, r.y, a.z)
 }
 
@@ -310,7 +337,7 @@ pub fn v3_unit(a: Vec3) -> Result<Vec3, MathError> {
 }
 
 pub fn v3_spatial_angle(a: Vec3) -> Result<f64, MathError> {
-    Ok(Vec3::from_xyz(1.0, 0.0, 0.0).dot(v3_unit(a)?).acos())
+    Ok(Vec3::from_xyz(1.0, 0.0, 0.0).dot(v3_unit(a)?).clamp(-1.0,1.0).acos())
 }
 
 pub fn v3_angle_between(a: Vec3, b: Vec3) -> Result<f64, MathError> {
