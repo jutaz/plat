@@ -229,7 +229,7 @@ pub fn gear(
 }
 
 fn py_float(s: &str) -> Result<f64, Err> {
-    s.trim().parse::<f64>().map_err(|_| VALUE_ERROR)
+    dxf_codec::pynum::py_float_parse(s).ok_or(VALUE_ERROR)
 }
 
 pub fn turtle(commands: &str, start: (f64, f64), angle: f64) -> Result<Vec<(f64, f64)>, Err> {

@@ -279,6 +279,22 @@ for cmds in ("10 l 10 l 10", "10 r 10 r5 10", "10 l45 10", "@1,2 10 @-3.5,4", "1
              "", "l", "r", "x", "@1", "@1,2,3", "@a,b", "10 l  10", " 10", "10 l22.5 3 r 4 @0,0 5",
              "0 l 0 r 0", "-5 l -5", "1e154 l 1"):
     case("turtle", cmds, [0.0, 0.0], 0.0)
+# py_float_parse: Python float() accepts underscores and infinity spellings
+case("turtle", "1_0 l 2_0", [0.0, 0.0], 0.0)
+case("turtle", "infinity", [0.0, 0.0], 0.0)
+case("turtle", "-infinity", [0.0, 0.0], 0.0)
+case("turtle", "inf r 10", [0.0, 0.0], 0.0)
+case("turtle", "nan l 10", [0.0, 0.0], 0.0)
+case("turtle", "1 l1_5 r2_5 3", [0.0, 0.0], 0.0)
+case("turtle", "@1_0,2_0", [0.0, 0.0], 0.0)
+case("turtle", "1e2 l 1", [0.0, 0.0], 0.0)
+case("turtle", "l1_0", [0.0, 0.0], 0.0)
+case("turtle", "r1_0", [0.0, 0.0], 0.0)
+case("turtle", "@inf,nan", [0.0, 0.0], 0.0)
+case("turtle", "_1", [0.0, 0.0], 0.0)
+case("turtle", "1__0", [0.0, 0.0], 0.0)
+case("turtle", "@,", [0.0, 0.0], 0.0)
+case("turtle", "1_", [0.0, 0.0], 0.0)
 case("turtle", "5 l 5", [1.5, -2.0], 33.0)
 for bad in SPECIAL:
     case("turtle", "10 l 10", [bad, 0.0], 0.0)
