@@ -248,7 +248,7 @@ impl MLine {
         vertices = vertices
             .iter()
             .map(|v| {
-                let p = ucs.from_wcs(*v)?;
+                let p = ucs.from_wcs(*v).map_err(|e| e.name())?;
                 Ok(Vec3::from_xyz(p.x, p.y, 0.0))
             })
             .collect::<Result<Vec<_>, &str>>()?;
