@@ -606,16 +606,16 @@ PROFS = [
 for close in (False, True):
     for caps in (False, True):
         for quads in (False, True):
-            case("from_profiles_linear", PROFS, close, caps, quads)
-case("from_profiles_linear", [], False, False, True)
-case("from_profiles_linear", [SQ], False, False, True)
+            case("from_profiles_linear", PROFS, close, quads, caps)
+case("from_profiles_linear", [], False, True, False)
+case("from_profiles_linear", [SQ], False, True, False)
 case("from_profiles_linear", [SQ, SQ], False, True, True)
 # different lengths / open / closed / empty
-case("from_profiles_linear", [TRI, SQ], False, False, True)
-case("from_profiles_linear", [OPEN, [[0, 0, 1], [1, 0, 1], [1, 1, 1]]], True, False, True)
-case("from_profiles_linear", [[], SQ], False, False, True)
+case("from_profiles_linear", [TRI, SQ], False, True, False)
+case("from_profiles_linear", [OPEN, [[0, 0, 1], [1, 0, 1], [1, 1, 1]]], True, True, False)
+case("from_profiles_linear", [[], SQ], False, True, False)
 for bad in SPECIAL:
-    case("from_profiles_linear", [[[bad, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 0, 1], [1, 0, 1], [0, 1, 1]]], False, False, True)
+    case("from_profiles_linear", [[[bad, 0, 0], [1, 0, 0], [0, 1, 0]], [[0, 0, 1], [1, 0, 1], [0, 1, 1]]], False, True, False)
 for _ in range(10):
     k = RNG.randint(0, 4)
     ps = [rpoly3(RNG.randint(3, 6), z=i) for i in range(k)]
@@ -1276,13 +1276,13 @@ def _dispatch_mesh(fn, a):
     if fn == "cone_2p":
         return mesh(forms.cone_2p(_n(a[0]), _n(a[1]), _nums(a[2]), _nums(a[3]), caps=a[4]))
     if fn == "from_profiles_linear":
-        return mesh(forms.from_profiles_linear([vl(p) for p in a[0]], close=a[1], caps=a[2], quads=a[3]))
+        return mesh(forms.from_profiles_linear([vl(p) for p in a[0]], close=a[1], quads=a[2], caps=a[3]))
     if fn == "spline_interpolation":
         return vlist(forms.spline_interpolation(vl(a[0]), _n(a[1]), a[2], _n(a[3])))
     if fn == "spline_interpolated_profiles":
         return [vlist(p) for p in forms.spline_interpolated_profiles([vl(p) for p in a[0]], _n(a[1]))]
     if fn == "from_profiles_spline":
-        return mesh(forms.from_profiles_spline([vl(p) for p in a[0]], _n(a[1]), close=a[2], caps=a[3], quads=a[4]))
+        return mesh(forms.from_profiles_spline([vl(p) for p in a[0]], _n(a[1]), close=a[2], quads=a[3], caps=a[4]))
     if fn == "rotation_form":
         return mesh(forms.rotation_form(_n(a[0]), vl(a[1]), _n(a[2]), _nums(a[3]), caps=a[4]))
     if fn == "sphere":
