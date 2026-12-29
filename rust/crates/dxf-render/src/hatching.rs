@@ -254,7 +254,7 @@ fn intersection_params_ray_cubic_bezier(p0: Vec2, p1: Vec2, cp: &[Vec3; 4]) -> V
         a * bx[1] + b * by[1],
         a * bx[2] + b * by[2],
         a * bx[3] + b * by[3] + c,
-    )
+    ).unwrap_or_default()
     .into_iter()
     .filter(|v| 0.0 <= *v && *v <= 1.0)
     .collect();

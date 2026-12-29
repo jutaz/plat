@@ -97,7 +97,7 @@ pub fn intersection_ray_cubic_bezier_2d(p0: Vec3, p1: Vec3, cp: &[Vec3]) -> Vec<
         a * bx[1] + b * by[1],
         a * bx[2] + b * by[2],
         a * bx[3] + b * by[3] + c,
-    )
+    ).unwrap_or_default()
     .into_iter()
     .filter(|v| (0.0..=1.0).contains(v))
     .collect();

@@ -1628,7 +1628,7 @@ pub fn local_cubic_from_tangents(
         let a = 16.0 - t0.add(t3).magnitude_square();
         let b = 12.0 * p3.sub(p0).dot(t0.add(t3));
         let c = -36.0 * p3.sub(p0).magnitude_square();
-        let roots = crate::linalg::quadratic_equation(a, b, c, 1e-12);
+        let roots = crate::linalg::quadratic_equation(a, b, c, 1e-12).unwrap_or_default();
         if roots.len() != 2 {
             return Err(GeoError::Value);
         }
@@ -1798,7 +1798,7 @@ pub fn degree_elevation(
         }
         // Oracle `linalg.binomial_coefficient`: exact factorials as
         // floats, `0.0` when `i > k`.
-        crate::linalg::binomial_coefficient(k, i)
+        crate::linalg::binomial_coefficient(k, i).unwrap_or(0.0)
     };
     bezalfs[0][0] = 1.0;
     bezalfs[ph as usize][p as usize] = 1.0;
