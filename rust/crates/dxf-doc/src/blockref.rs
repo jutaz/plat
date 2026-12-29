@@ -252,7 +252,7 @@ pub(crate) fn transform_attrib(db: &mut EntityDb, id: Id, m: &Matrix44) -> Res<(
         extrusion,
         thickness: if ns.hasattr("thickness") { Some(num("thickness")?) } else { None },
     };
-    let uniform = OcsTransform::new(Ocs::new(extrusion), m).scale_uniform;
+    let uniform = OcsTransform::from_extrusion(extrusion, m).map_err(|e| e.name().to_string())?.scale_uniform;
     let out = transform_text(state, m);
     db.set_ns(id, "insert", xyz(out.insert))?;
     db.set_ns(id, "align_point", xyz(out.align_point.unwrap_or(out.insert)))?;

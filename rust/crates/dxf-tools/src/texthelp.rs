@@ -323,36 +323,95 @@ pub fn scale_mtext_inline_commands(content: &str, factor: f64) -> String {
     if factor == 1.0 {
         return content.to_string();
     }
-    let parts: Vec<&str> = content.split("\\H").collect();
-    let mut out = vec![parts[0].to_string()];
-    for part in &parts[1..] {
-        out.push(scale_leading_number(part, "\\H", factor));
-    }
-    out.join("")
-}
-
-fn scale_leading_number(substr: &str, prefix: &str, factor: f64) -> String {
-    let chars: Vec<char> = substr.chars().collect();
-    let mut index = 0;
-    while index < chars.len() && VALID_HEIGHT_CHARS.contains(chars[index]) {
-        index += 1;
-    }
-    if index < chars.len() && chars[index] == 'x' {
-        return format!("{prefix}{substr}");
-    }
-    let num: String = chars[..index].iter().collect();
-    let value = match num.parse::<f64>() {
-        Ok(v) => {
-            let height = v * factor;
-            if !height.is_finite() {
-                return format!("{prefix}{substr}");
-            }
-            fmt_g_prec(height, 12)
+    let chars: Vec<char> = content.chars().collect();
+    let n = chars.len();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < n {
+        // escaped backslash: copy unchanged
+        if i + 1 < n && chars[i] == '\\' && chars[i + 1] == '\\' {
+            out.push('\\');
+            out.push('\\');
+            i += 2;
+            continue;
         }
-        Err(_) => String::new(),
-    };
-    let rest: String = chars[index..].iter().collect();
-    format!("{prefix}{value}{rest}")
+        if i + 1 < n && chars[i] == '\\' && chars[i + 1] == 'H' {
+            let num_start = i + 2;
+            // parse float
+            let mut j = num_start;
+            if j < n && (chars[j] == '+' || chars[j] == '-') {
+                j += 1;
+            }
+            let mut has_digit = false;
+            while j < n && chars[j].is_ascii_digit() {
+                j += 1;
+                has_digit = true;
+            }
+            if j < n && chars[j] == '.' {
+                j += 1;
+                while j < n && chars[j].is_ascii_digit() {
+                    j += 1;
+                    has_digit = true;
+                }
+            }
+            if has_digit {
+                // exponent
+                if j < n && (chars[j] == 'e' || chars[j] == 'E') {
+                    let mut k = j + 1;
+                    if k < n && (chars[k] == '+' || chars[k] == '-') {
+                        k += 1;
+                    }
+                    let mut exp_digits = false;
+                    while k < n && chars[k].is_ascii_digit() {
+                        k += 1;
+                        exp_digits = true;
+                    }
+                    if exp_digits {
+                        j = k;
+                    }
+                }
+            }
+            if has_digit && j > num_start {
+                let num_str: String = chars[num_start..j].iter().collect();
+                let relative = j < n && chars[j] == 'x';
+                if relative {
+                    // copy unchanged
+                    for k in i..=j {
+                        out.push(chars[k]);
+                    }
+                    out.push('x');
+                    i = j + 1;
+                    continue;
+                }
+                match num_str.parse::<f64>() {
+                    Ok(v) => {
+                        let height = v * factor;
+                        if height.is_finite() {
+                            out.push_str("\\H");
+                            out.push_str(&fmt_g_prec(height, 12));
+                        } else {
+                            out.push_str("\\H");
+                            out.push_str(&num_str);
+                        }
+                    }
+                    Err(_) => {
+                        out.push_str("\\H");
+                        out.push_str(&num_str);
+                    }
+                }
+                i = j;
+                continue;
+            } else {
+                out.push('\\');
+                out.push('H');
+                i += 2;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
 }
 
 pub fn valid_text_height(h: f64, default: f64) -> f64 {

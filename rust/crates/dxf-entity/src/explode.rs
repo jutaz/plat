@@ -127,33 +127,12 @@ fn py_mod(a: f64, b: f64) -> f64 {
 }
 
 fn ocs_of(extrusion: Vec3, m: &Matrix44) -> Result<OcsTransform, String> {
-    OcsTransform::from_extrusion(extrusion, m).map_err(ge)
+    OcsTransform::from_extrusion(extrusion, m).map_err(|e| e.name().to_string())
 }
 
 fn new_extrusion_of(extrusion: Vec3, m: &Matrix44) -> Result<Vec3, String> {
-    let ocs = Ocs::new(extrusion);
-    let xa = ocs.ux();
-    let ya = ocs.uy();
-    let xt = m.transform_direction(xa.x, xa.y, xa.z);
-    let yt = m.transform_direction(ya.x, ya.y, ya.z);
-    let x_axis = Vec3::from_xyz(xt[0], xt[1], xt[2]);
-    let y_axis = Vec3::from_xyz(yt[0], yt[1], yt[2]);
-    let mag_x = x_axis.magnitude();
-    let mag_y = y_axis.magnitude();
-    if mag_x == 0.0 || mag_y == 0.0 {
-        return Err("TransformError".into());
-    }
-    let unit_x = Vec3::from_xyz(x_axis.x/mag_x, x_axis.y/mag_x, x_axis.z/mag_x);
-    let unit_y = Vec3::from_xyz(y_axis.x/mag_y, y_axis.y/mag_y, y_axis.z/mag_y);
-    let normal = unit_x.cross(unit_y);
-    if normal.magnitude() <= 1e-12 {
-        return Err("TransformError".into());
-    }
-    let (e, _) = transform_extrusion(extrusion, m);
-    if !finite(e) || e.magnitude() == 0.0 {
-        return Err("TransformError".into());
-    }
-    Ok(e)
+    let ocs = dxf_math::OcsTransform::from_extrusion(extrusion, m).map_err(|e| e.name().to_string())?;
+    Ok(ocs.new_extrusion())
 }
 
 // ---------------------------------------------------------------------
@@ -166,49 +145,6 @@ fn round10(x: f64) -> f64 {
         return x;
     }
     format!("{:.10}", x).parse().unwrap_or(x)
-}
-
-/// `scale_mtext_inline_commands(content, factor)`.
-fn scale_mtext_inline_commands(content: &str, factor: f64) -> String {
-    if !content.contains("\\H") {
-        return content.to_string();
-    }
-    let factor = factor.abs();
-    if factor == 1.0 {
-        return content.to_string();
-    }
-    let mut parts = content.split("\\H");
-    let mut out = parts.next().unwrap_or("").to_string();
-    for part in parts {
-        let chars: Vec<char> = part.chars().collect();
-        let mut idx = 0;
-        while idx < chars.len() && "0123456789.".contains(chars[idx]) {
-            idx += 1;
-        }
-        if idx < chars.len() && chars[idx] == 'x' {
-            out.push_str("\\H");
-            out.push_str(part);
-            continue;
-        }
-        let head: String = chars[..idx].iter().collect();
-        let tail: String = chars[idx..].iter().collect();
-        let value = match head.parse::<f64>() {
-            Ok(v) => {
-                let height = v * factor;
-                if !height.is_finite() {
-                    // return original head
-                    head.clone()
-                } else {
-                    dxf_tools::texthelp::fmt_g_prec(height, 12)
-                }
-            }
-            Err(_) => String::new(),
-        };
-        out.push_str("\\H");
-        out.push_str(&value);
-        out.push_str(&tail);
-    }
-    out
 }
 
 // ---------------------------------------------------------------------
@@ -562,7 +498,7 @@ fn tx_mtext(a: &mut Attribs, text: &mut String, m: &Matrix44) -> Result<(), Stri
     let new_ch = new_vec.magnitude() * oblique.sin();
     sf(a, "char_height", new_ch);
     if !isclose(old_ch, new_ch) && old_ch.abs() > 1e-12 {
-        *text = scale_mtext_inline_commands(text, new_ch / old_ch);
+        *text = dxf_tools::texthelp::scale_mtext_inline_commands(text, new_ch / old_ch);
     }
     if let Some(w) = gf(a, "width")? {
         sf(a, "width", md(m, normalize(old_td, w)?).magnitude());
@@ -608,7 +544,7 @@ fn tx_dimension(a: &mut Attribs, m: &Matrix44, arc: bool) -> Result<(), String> 
     Ok(())
 }
 
-fn tx_shape(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
+pub fn tx_shape(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
     let insert = gvd(a, "insert", Vec3::new())?;
     sv(a, "insert", mt(m, insert));
     let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
@@ -623,27 +559,23 @@ fn tx_shape(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
     let x_axis = (xt.x, xt.y);
     let y_axis = (yt.x, yt.y);
     let width_factor = dxf_math::Vec2 { x: x_axis.0, y: x_axis.1 }.magnitude();
+    if width_factor == 0.0 {
+        return Err("ZeroDivisionError".into());
+    }
     let det = x_axis.0 * y_axis.1 - x_axis.1 * y_axis.0;
-    let height_factor = if width_factor == 0.0 { 0.0 } else { det / width_factor };
+    let height_factor = det / width_factor;
+    if height_factor == 0.0 {
+        return Err("ZeroDivisionError".into());
+    }
     if !ocs.scale_uniform {
         let slant = ocs.transform_deg_angle(rot + 90.0 - oblique);
         let x_angle = x_axis.1.atan2(x_axis.0).to_degrees();
         let new_oblique = x_angle + 90.0 - slant;
-        let r = new_oblique / 360.0;
-        let q = if (r - r.floor()).abs() == 0.5 || (r.ceil() - r).abs() == 0.5 {
-            // round half to even
-            let t = r.trunc();
-            if t.rem_euclid(2.0) == 0.0 { t } else { t + r.signum() }
-        } else {
-            r.round()
-        };
-        sf(a, "oblique", new_oblique - q * 360.0);
+        sf(a, "oblique", dxf_math::remainder(new_oblique, 360.0));
     }
     sf(a, "rotation", x_axis.1.atan2(x_axis.0).to_degrees());
     sf(a, "size", size * height_factor);
-    if height_factor != 0.0 {
-        sf(a, "xscale", xs * (width_factor / height_factor));
-    }
+    sf(a, "xscale", xs * (width_factor / height_factor));
     if let Some(t) = gf(a, "thickness")? {
         sf(a, "thickness", ocs.transform_thickness(t));
     }

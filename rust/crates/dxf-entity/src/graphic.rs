@@ -335,10 +335,10 @@ pub struct TextState {
 
 /// Mirrors `Text.transform(m)`: defaulted align_point, OCS vertex remap,
 /// rotation/oblique/width/height rescale, thickness + extrusion update.
-pub fn transform_text(state: TextState, m: &Matrix44) -> TextState {
+pub fn transform_text(state: TextState, m: &Matrix44) -> Result<TextState, String> {
     use dxf_math::OcsTransform;
     let align = state.align_point.unwrap_or(state.insert);
-    let ocs = OcsTransform::new(dxf_math::Ocs::new(state.extrusion), m);
+    let ocs = OcsTransform::from_extrusion(state.extrusion, m).map_err(|e| e.name().to_string())?;
     let insert = ocs.transform_vertex(state.insert);
     let align_point = Some(ocs.transform_vertex(align));
     let old_rotation = state.rotation;
@@ -359,7 +359,7 @@ pub fn transform_text(state: TextState, m: &Matrix44) -> TextState {
     width *= x_scale / y_scale;
     height *= y_scale;
     let thickness = state.thickness.map(|t| ocs.transform_thickness(t));
-    TextState {
+    Ok(TextState {
         insert,
         align_point,
         rotation: new_rotation,
@@ -369,7 +369,7 @@ pub fn transform_text(state: TextState, m: &Matrix44) -> TextState {
         extrusion: ocs.new_extrusion(),
         thickness,
     }
-}
+    })
 
 /// Mirrors `Text.translate(dx, dy, dz)` in OCS space.
 pub fn translate_text(state: TextState, dx: f64, dy: f64, dz: f64) -> TextState {

@@ -33,3 +33,28 @@ pub use mat4::Matrix44;
 pub use ocs::{Ocs, OcsTransform, InsertSystem};
 pub use vec2::Vec2;
 pub use vec3::Vec3;
+
+/// Mirrors Python `math.remainder`: round half to even.
+pub fn remainder(x: f64, y: f64) -> f64 {
+    if y == 0.0 {
+        return f64::NAN;
+    }
+    let q = (x / y).round_ties_even();
+    x - q * y
+}
+
+#[cfg(test)]
+mod remainder_tests {
+    use super::remainder;
+    #[test]
+    fn basic() {
+        assert_eq!(remainder(180.0, 360.0), 180.0);
+        assert_eq!(remainder(-180.0, 360.0), -180.0);
+        assert_eq!(remainder(540.0, 360.0), -180.0);
+    }
+    #[test]
+    fn large() {
+        // Python: math.remainder(1e17, 1.0) == 0.0
+        assert_eq!(remainder(1e17, 1.0), 0.0);
+    }
+}
