@@ -334,7 +334,7 @@ impl ClippingRect2d {
         for p in polygon { if !p.0.is_finite() || !p.1.is_finite() { return Err(GeoError::Value); } }
         match &self.clipping_polygon {
             None => Ok(vec![vec![]]),
-            Some(cp) => cp.clip_polygon(polygon).map_err(|_| GeoError::Value),
+            Some(cp) => Ok(cp.clip_polygon(polygon)?),
         }
     }
 
@@ -366,7 +366,7 @@ impl ClippingRect2d {
     fn clip_line_internal(&self, start: P2, end: P2) -> Result<Vec<(P2, P2)>, GeoError> {
         if self.boundary_tolerance > 0.0 && self.clipping_polygon.is_some() {
             if let Some(cp) = &self.clipping_polygon {
-                return cp.clip_line(start, end).map_err(|_| GeoError::Value);
+                return Ok(cp.clip_line(start, end)?);
             }
         }
         Ok(self.line_clipper.clip_line(start, end))
@@ -869,19 +869,19 @@ impl ConcaveClip {
         let polygon_box = Self::bbox_of(&vertices);
         let bb = self.bb();
         if !Self::bbox_overlaps_tol(&bb, &polygon_box, self.abs_tol) { return Ok(vec![]); }
-        let result = crate::greiner::gh_intersection_unchecked(&self.poly, &vertices).map_err(|_| GeoError::Value)?;
+        let result = crate::greiner::gh_intersection_unchecked(&self.poly, &vertices)?;
         if result.is_empty() {
             let clip = &self.poly;
             let is_inside = {
                 let mut all_inside = true;
                 for &v in &vertices {
-                    if !self.is_inside(v).map_err(|_| GeoError::Value)? { all_inside = false; break; }
+                    if !self.is_inside(v)? { all_inside = false; break; }
                 }
                 all_inside
             };
             let mut is_covering = true;
             for &v in clip {
-                if crate::greiner::is_inside_polygon_points(v, &vertices) < 0 { is_covering = false; break; }
+                if crate::greiner::is_inside_polygon_points(v, &vertices)? < 0 { is_covering = false; break; }
             }
             let clip_area = area2(clip);
             let subject_area = area2(&vertices);
@@ -927,7 +927,7 @@ fn has_collinear_edge_validated(polygon: &[P2], start: P2, end: P2, abs_tol: f64
 pub fn has_collinear_edge(polygon: &[P2], start: P2, end: P2) -> Result<bool, GeoError> {
     for p in polygon { if !p.0.is_finite() || !p.1.is_finite() { return Err(GeoError::Value); } }
     for p in [start,end] { if !p.0.is_finite() || !p.1.is_finite() { return Err(GeoError::Value); } }
-    has_collinear_edge_validated(polygon, start, end, TOLERANCE).map_err(|e| match e { MathError::ZeroDivision => GeoError::ZeroDivision, _ => GeoError::Value })
+    Ok(has_collinear_edge_validated(polygon, start, end, TOLERANCE)?)
 }
 
 /// Mirrors `ConcaveClippingPolygon2d` (bbox-gated).

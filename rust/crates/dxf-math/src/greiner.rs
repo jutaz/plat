@@ -362,8 +362,8 @@ pub fn gh_intersection_unchecked(clipper: &[P2], subject: &[P2]) -> Result<Vec<V
     gh_clip(clipper, subject, true, true, TOLERANCE)
 }
 
-pub fn is_inside_polygon_points(vertex: P2, points: &[P2]) -> i32 {
-    if points.len() < 3 { return -1; }
+pub fn is_inside_polygon_points(vertex: P2, points: &[P2]) -> Result<i32, MathError> {
+    if points.len() < 3 { return Ok(-1); }
     let mut min_x = points[0].0; let mut max_x = points[0].0;
     let mut min_y = points[0].1; let mut max_y = points[0].1;
     for p in &points[1..] {
@@ -372,8 +372,5 @@ pub fn is_inside_polygon_points(vertex: P2, points: &[P2]) -> i32 {
     }
     let span = (max_x - min_x).max(max_y - min_y);
     let tolerance = if span > 0.0 { TOLERANCE * span } else { TOLERANCE };
-    match crate::construct::is_point_in_polygon_2d(vertex, points, tolerance) {
-        Ok(v) => v as i32,
-        Err(_) => -1,
-    }
+    Ok(crate::construct::is_point_in_polygon_2d(vertex, points, tolerance)? as i32)
 }
