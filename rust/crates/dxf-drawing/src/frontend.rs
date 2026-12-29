@@ -681,7 +681,7 @@ impl<'a> Frontend<'a> {
     fn p_polygon(&mut self, points: Vec<P2>, p: &Props) -> R<()> {
         let bp = self.bprops(p);
         if self.portal.is_active() {
-            for part in self.portal.clip_polygon(&pts(points)).map_err(shape_err)? {
+            for part in self.portal.clip_polygon(&pts(points).map_err(shape_err)?).map_err(shape_err)? {
                 let part = part.borrow();
                 if part.len() > 0 {
                     self.backend.draw_filled_polygon(&part, &bp);

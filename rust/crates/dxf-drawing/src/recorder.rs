@@ -96,8 +96,8 @@ impl Record {
             )),
             Kind::Image { boundary, image } => {
                 let mut image = image.clone();
-                let pb = image.pixel_boundary_path.borrow().v.clone();
-                image.pixel_boundary_path = pts(pb);
+                let pb = image.pixel_boundary_path.borrow().clone();
+                image.pixel_boundary_path = Rc::new(RefCell::new(pb));
                 Kind::Image { boundary: boundary.clone(), image }
             }
             other => other.clone(),
@@ -197,8 +197,8 @@ impl BackendInterface for Recorder {
         let mut boundary = image.pixel_boundary_path.borrow().clone();
         let _ = boundary.transform_inplace(&image.transform.as_array());
         let mut image = image.clone();
-        let pb = image.pixel_boundary_path.borrow().v.clone();
-                image.pixel_boundary_path = pts(pb);
+        let pb = image.pixel_boundary_path.borrow().clone();
+        image.pixel_boundary_path = Rc::new(RefCell::new(pb));
         self.store(Kind::Image { boundary, image }, p);
     }
 
@@ -408,7 +408,7 @@ pub fn crop_records_rect(records: &[RecordRef], crop: &BBox, distance: f64) -> R
                             out.push(new_record(Kind::Points(Points2d { v: vec![a, b] }), &like));
                         }
                     } else {
-                        for polygon in clipper.clip_polygon(&pts(points.v.clone()))? {
+                        for polygon in clipper.clip_polygon(&pts(points.v.clone())?)? {
                             let v = polygon.borrow().clone();
                             if v.is_empty() {
                                 continue;

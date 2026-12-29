@@ -211,7 +211,7 @@ fn script(ops: &[Value]) -> Value {
                         width: o[1].as_u64().unwrap() as usize,
                         height: o[2].as_u64().unwrap() as usize,
                         transform: m,
-                        pixel_boundary_path: pts(pts_of(&o[4])),
+                        pixel_boundary_path: pts(pts_of(&o[4])).map_err(|e| e.name())?,
                         use_clipping_boundary: false,
                         remove_outside: true,
                     };
