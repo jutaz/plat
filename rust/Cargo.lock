@@ -366,6 +366,7 @@ version = "0.1.0"
 dependencies = [
  "dxf-codec",
  "dxf-math",
+ "dxf-path",
  "serde",
  "serde_json",
 ]

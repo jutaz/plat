@@ -137,6 +137,25 @@ pub fn extents2(v: &[P2]) -> Result<(P2, P2), ShapeError> {
     Ok((lo, hi))
 }
 
+/// Bounding box of 2D extents: `None` when any coordinate is non-finite.
+pub fn bbox2d_of_extents(extents: Result<(P2, P2), ShapeError>) -> Result<Option<(P2, P2)>, ShapeError> {
+    let (lo, hi) = extents?;
+    if !lo.0.is_finite() || !lo.1.is_finite() || !hi.0.is_finite() || !hi.1.is_finite() {
+        return Ok(None);
+    }
+    Ok(Some((lo, hi)))
+}
+
+/// Bounding box of 3D extents: `None` when any coordinate is non-finite.
+pub fn bbox3d_of_extents(extents: Result<([f64; 3], [f64; 3]), ShapeError>) -> Result<Option<([f64; 3], [f64; 3])>, ShapeError> {
+    let (lo, hi) = extents?;
+    let vals = [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]];
+    if vals.iter().any(|v| !v.is_finite()) {
+        return Ok(None);
+    }
+    Ok(Some((lo, hi)))
+}
+
 pub fn extents3(v: &[[f64; 3]]) -> Result<([f64; 3], [f64; 3]), ShapeError> {
     let first = *v.first().ok_or(ShapeError::EmptyShape)?;
     let (mut lo, mut hi) = (first, first);

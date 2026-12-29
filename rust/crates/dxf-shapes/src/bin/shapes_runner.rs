@@ -70,21 +70,16 @@ fn res(r: Result<Value, ShapeError>) -> Value {
 }
 
 fn bbox2(r: Result<(P2, P2), ShapeError>) -> Value {
-    res(r.map(|(lo, hi)| {
-        if !lo.0.is_finite() || !lo.1.is_finite() || !hi.0.is_finite() || !hi.1.is_finite() {
-            return json!([false]);
-        }
-        json!([true, j2(lo), j2(hi), j2((hi.0 - lo.0, hi.1 - lo.1))])
+    res(dxf_shapes::npshapes::bbox2d_of_extents(r).map(|b| match b {
+        None => json!([false]),
+        Some((lo, hi)) => json!([true, j2(lo), j2(hi), j2((hi.0 - lo.0, hi.1 - lo.1))]),
     }))
 }
 
 fn bbox3(r: Result<([f64; 3], [f64; 3]), ShapeError>) -> Value {
-    res(r.map(|(lo, hi)| {
-        let vals = [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]];
-        if vals.iter().any(|v| !v.is_finite()) {
-            return json!([false]);
-        }
-        json!([true, j3v(lo), j3v(hi), j3v([hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]])])
+    res(dxf_shapes::npshapes::bbox3d_of_extents(r).map(|b| match b {
+        None => json!([false]),
+        Some((lo, hi)) => json!([true, j3v(lo), j3v(hi), j3v([hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]])]),
     }))
 }
 
