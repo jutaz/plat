@@ -488,6 +488,118 @@ pub fn add_bezier3p(path: &mut Path, curves: &[Vec<Vec3>]) -> Result<(), PyErr> 
     Ok(())
 }
 
+pub fn add_ellipse(path: &mut Path, ellipse: &Value, segments: i64, reset: bool) -> Result<(), PyErr> {
+    let center = vec_from_json(&ellipse["center"])?;
+    let major_axis = vec_from_json(&ellipse["major_axis"])?;
+    let ratio = f64_tok(&ellipse["ratio"])?;
+    let start_param = match ellipse.get("start_param") { Some(v) => f64_tok(v)?, None => 0.0 };
+    let end_param = match ellipse.get("end_param") { Some(v) => f64_tok(v)?, None => std::f64::consts::TAU };
+    let extrusion = match ellipse.get("extrusion") { Some(v) => vec_from_json(v)?, None => Vec3::from_xyz(0.0, 0.0, 1.0) };
+    let span = (end_param - start_param).abs();
+    if span < 1e-9 { return Ok(()); }
+    let curves = dxf_math::bezier::cubic_bezier_from_ellipse(center, major_axis, extrusion, ratio, start_param, end_param, segments)
+        .map_err(|e| e.name())?;
+    if path.is_empty() && reset {
+        let minor = dxf_math::ellipse::minor_axis(major_axis, extrusion, ratio);
+        let (s, c) = (start_param.sin(), start_param.cos());
+        let sp = Vec3::from_xyz(
+            center.x + major_axis.x * c + minor.x * s,
+            center.y + major_axis.y * c + minor.y * s,
+            center.z + major_axis.z * c + minor.z * s,
+        );
+        path.set_start(sp)?;
+    }
+    let curves_vec: Vec<Vec<Vec3>> = curves.into_iter().map(|c| vec![c[0], c[1], c[2], c[3]]).collect();
+    add_bezier4p(path, &curves_vec)
+}
+
+pub fn add_2d_polyline(path: &mut Path, points: &[Value], close: bool, ocs_vec: Vec3, elevation: f64, segments: i64) -> Result<(), PyErr> {
+    if !path.is_empty() {
+        return Err("ValueError");
+    }
+    let ocs = dxf_math::Ocs::new(ocs_vec);
+    let mut prev_point: Option<Vec3> = None;
+    let mut prev_bulge: f64 = 0.0;
+    for pt in points {
+        let arr = pt.as_array().ok_or("TypeError")?;
+        let x = f64_tok(&arr[0])?;
+        let y = f64_tok(&arr[1])?;
+        let mut bulge = f64_tok(&arr[2])?;
+        if bulge.abs() < 1e-6 { bulge = 0.0; }
+        let point = Vec3::from_xyz(x, y, 0.0);
+        if prev_point.is_none() {
+            path.set_start(point)?;
+            prev_point = Some(point);
+            prev_bulge = bulge;
+            continue;
+        }
+        let p0 = prev_point.unwrap();
+        if prev_bulge != 0.0 {
+            bulge_to(path, p0, point, prev_bulge, segments)?;
+        } else {
+            path.line_to(point)?;
+        }
+        prev_point = Some(point);
+        prev_bulge = bulge;
+    }
+    if close {
+        let start = path.start();
+        let end = path.end();
+        if !start.isclose(end, 1e-9, 0.0) {
+            if prev_bulge != 0.0 {
+                bulge_to(path, end, start, prev_bulge, segments)?;
+            } else {
+                path.line_to(start)?;
+            }
+        }
+        path.close()?;
+    } else if prev_bulge != 0.0 {
+        if let Some(p0) = prev_point {
+            let _ = p0;
+            // no-op: bulge applies to segment to next point; no next point
+        }
+    }
+    if ocs.uz() != Vec3::from_xyz(0.0, 0.0, 1.0) || elevation != 0.0 {
+        path.to_wcs(&ocs, elevation)?;
+    }
+    Ok(())
+}
+
+fn bulge_to(path: &mut Path, p1: Vec3, p2: Vec3, bulge: f64, segments: i64) -> Result<(), PyErr> {
+    if p1.isclose(p2, 1e-9, 0.0) { return Ok(()); }
+    let num_bez = ((segments as f64) / 3.0).ceil() as i64;
+    let num_bez = if num_bez < 1 { 1 } else { num_bez };
+    let (center, start_angle, end_angle, radius) = dxf_math::bulge::bulge_to_arc((p1.x, p1.y), (p2.x, p2.y), bulge)
+        .map_err(|_| "ValueError")?;
+    let tau = std::f64::consts::TAU;
+    let mut start_angle = ((start_angle % tau) + tau) % tau;
+    let mut end_angle = ((end_angle % tau) + tau) % tau;
+    if start_angle > end_angle { end_angle += tau; }
+    let mut curves: Vec<[Vec3; 4]> = Vec::new();
+    for i in 0..num_bez {
+        let a0 = start_angle + (end_angle - start_angle) * (i as f64) / (num_bez as f64);
+        let a1 = start_angle + (end_angle - start_angle) * ((i + 1) as f64) / (num_bez as f64);
+        let segs = dxf_math::bezier::cubic_bezier_from_ellipse(
+            Vec3::from_xyz(center.0, center.1, 0.0),
+            Vec3::from_xyz(radius, 0.0, 0.0),
+            Vec3::from_xyz(0.0, 0.0, 1.0),
+            1.0,
+            a0,
+            a1,
+            1,
+        ).map_err(|e| e.name())?;
+        curves.extend(segs);
+    }
+    if curves.is_empty() { return Ok(()); }
+    let cp0 = curves[0][0];
+    let curves_vec: Vec<Vec<Vec3>> = if cp0.isclose(p2, 1e-9, 0.0) {
+        curves.into_iter().rev().map(|c| vec![c[3], c[2], c[1], c[0]]).collect()
+    } else {
+        curves.into_iter().map(|c| vec![c[0], c[1], c[2], c[3]]).collect()
+    };
+    add_bezier4p(path, &curves_vec)
+}
+
 // ---- runner dispatch ----
 
 fn paths_from(v: &Value) -> Result<Vec<Path>, PyErr> {
@@ -552,6 +664,8 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
             | "is_rectangular"
             | "add_bezier4p"
             | "add_bezier3p"
+            | "add_ellipse"
+            | "add_2d_polyline"
             | "cubic_bezier_bbox"
             | "quadratic_bezier_bbox"
             | "reverse_bezier_curves"
@@ -560,15 +674,15 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
         return None;
     }
     let f = |i: usize| -> Result<f64, PyErr> { f64_tok(&a[i]) };
-    let n = |i: usize| a[i].as_i64().expect("i64");
-    let flag = |i: usize| a[i].as_bool().expect("bool");
+    let n = |i: usize| -> Result<i64, PyErr> { a[i].as_i64().ok_or("TypeError") };
+    let flag = |i: usize| -> Result<bool, PyErr> { a[i].as_bool().ok_or("TypeError") };
     Some((|| -> Result<Value, PyErr> {
         Ok(match fn_ {
             "to_multi_path" => path_to_json(&to_multi_path(&paths_from(&a[0])?)?),
             "single_paths" => paths_to(&single_paths(&paths_from(&a[0])?)),
             "transform_paths" => paths_to(&transform_paths(&paths_from(&a[0])?, &matrix_from(&a[1])?)?),
             "transform_paths_to_ocs" => paths_to(&transform_paths_to_ocs(&paths_from(&a[0])?, vec_from_json(&a[1])?)?),
-            "bbox" => bb_json(&bbox(&paths_from(&a[0])?, flag(1))?),
+            "bbox" => bb_json(&bbox(&paths_from(&a[0])?, flag(1)?)?),
             "precise_bbox" => bb_json(&precise_bbox(&path_from_json(&a[0])?)?),
             "fit_paths_into_box" => {
                 let src = match a[3].as_array() {
@@ -578,7 +692,7 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
                     }
                     None => None,
                 };
-                paths_to(&fit_paths_into_box(&paths_from(&a[0])?, vec_from_json(&a[1])?, flag(2), src)?)
+                paths_to(&fit_paths_into_box(&paths_from(&a[0])?, vec_from_json(&a[1])?, flag(2)?, src)?)
             }
             "have_close_control_vertices" => {
                 json!(have_close_control_vertices(&path_from_json(&a[0])?, &path_from_json(&a[1])?, f(2)?, f(3)?)?)
@@ -586,15 +700,15 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
             "lines_to_curve3" => path_to_json(&lines_to_curve3(&path_from_json(&a[0])?)?),
             "lines_to_curve4" => path_to_json(&lines_to_curve4(&path_from_json(&a[0])?)?),
             "fillet" => path_to_json(&fillet(&vecs_from(&a[0])?, f(1)?)?),
-            "polygonal_fillet" => path_to_json(&polygonal_fillet(&vecs_from(&a[0])?, f(1)?, n(2))?),
+            "polygonal_fillet" => path_to_json(&polygonal_fillet(&vecs_from(&a[0])?, f(1)?, n(2)?)?),
             "chamfer" => path_to_json(&chamfer(&vecs_from(&a[0])?, f(1)?)?),
             "chamfer2" => path_to_json(&chamfer2(&vecs_from(&a[0])?, f(1)?, f(2)?)?),
             "triangulate" => {
-                let ts = triangulate(&paths_from(&a[0])?, f(1)?, n(2))?;
+                let ts = triangulate(&paths_from(&a[0])?, f(1)?, n(2)?)?;
                 Value::Array(ts.iter().map(|t| json!([[t[0].0, t[0].1], [t[1].0, t[1].1], [t[2].0, t[2].1]])).collect())
             }
             "triangulate_set" => {
-                let ts = triangulate(&paths_from(&a[0])?, f(1)?, n(2))?;
+                let ts = triangulate(&paths_from(&a[0])?, f(1)?, n(2)?)?;
                 let mut tris: Vec<Vec<(f64, f64)>> = ts
                     .iter()
                     .map(|t| {
@@ -606,7 +720,7 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
                 tris.sort_by(|a, b| a.partial_cmp(b).unwrap());
                 Value::Array(tris.iter().map(|t| Value::Array(t.iter().map(|p| json!([p.0, p.1])).collect())).collect())
             }
-            "is_rectangular" => json!(is_rectangular(&path_from_json(&a[0])?, flag(1))),
+            "is_rectangular" => json!(is_rectangular(&path_from_json(&a[0])?, flag(1)?)),
             "add_bezier4p" => {
                 let mut p = path_from_json(&a[0])?;
                 add_bezier4p(&mut p, &curves_from(&a[1])?)?;
@@ -615,6 +729,21 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
             "add_bezier3p" => {
                 let mut p = path_from_json(&a[0])?;
                 add_bezier3p(&mut p, &curves_from(&a[1])?)?;
+                path_to_json(&p)
+            }
+            "add_ellipse" => {
+                let mut p = path_from_json(&a[0])?;
+                add_ellipse(&mut p, &a[1], n(2)?, flag(3)?)?;
+                path_to_json(&p)
+            }
+            "add_2d_polyline" => {
+                let mut p = path_from_json(&a[0])?;
+                let pts = a[1].as_array().ok_or("TypeError")?;
+                let close = flag(2)?;
+                let ocs = vec_from_json(&a[3])?;
+                let elevation = f(4)?;
+                let segments = if a.len() > 5 { n(5)? } else { 1 };
+                add_2d_polyline(&mut p, pts, close, ocs, elevation, segments)?;
                 path_to_json(&p)
             }
             "cubic_bezier_bbox" => {
