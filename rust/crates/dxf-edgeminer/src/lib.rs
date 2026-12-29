@@ -5,9 +5,9 @@
 //! affected functions return order-independent result sets (see the parity
 //! test docstring).
 
-use dxf_math::bbox::BBox;
 use dxf_math::construct3d::distance_point_line_3d;
 use dxf_math::Vec3;
+use dxf_math::rtree::RTree;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,7 +16,6 @@ use std::time::Instant;
 pub const GAP_TOL: f64 = 1e-9;
 pub const ABS_TOL: f64 = 1e-9;
 pub const TIMEOUT: f64 = 60.0;
-const MAX_NODE_SIZE: usize = 5;
 
 /// Python exception type the oracle would raise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,239 +108,35 @@ pub fn isclose(a: Vec3, b: Vec3, gap_tol: f64) -> bool {
     a.distance(b) <= gap_tol
 }
 
-// ---------------------------------------------------------------------------
-// spatial index (copy of dxf_math::rtree with an edge-index payload per point)
-// ---------------------------------------------------------------------------
-
-type Pt = (Vec3, usize);
-
-fn arr(p: Vec3) -> [f64; 3] {
-    [p.x, p.y, p.z]
-}
-
-fn bbox_of(points: &[Pt]) -> BBox {
-    let v: Vec<[f64; 3]> = points.iter().map(|p| arr(p.0)).collect();
-    BBox::new(3, &v)
-}
-
-fn cython_lt(a: Vec3, b: Vec3) -> bool {
-    if a.x == b.x {
-        a.y < b.y
-    } else {
-        a.x < b.x
-    }
-}
-
-#[derive(Clone)]
-enum TNode {
-    Leaf { pts: Vec<Pt>, bbox: BBox },
-    Inner { children: Vec<TNode>, bbox: BBox },
-}
-
-impl TNode {
-    fn bbox(&self) -> &BBox {
-        match self {
-            TNode::Leaf { bbox, .. } | TNode::Inner { bbox, .. } => bbox,
-        }
-    }
-
-    fn make(points: Vec<Pt>, max_size: usize) -> TNode {
-        if points.len() > max_size {
-            let children = Self::box_split(points, max_size);
-            let mut bbox = BBox::empty(3);
-            for c in &children {
-                let b = c.bbox();
-                bbox.extend(&[b.min, b.max]);
-            }
-            TNode::Inner { children, bbox }
-        } else {
-            TNode::Leaf { bbox: bbox_of(&points), pts: points }
-        }
-    }
-
-    fn box_split(mut points: Vec<Pt>, max_size: usize) -> Vec<TNode> {
-        let s = bbox_of(&points).size();
-        let mut dim = 0usize;
-        if s[1] > s[dim] {
-            dim = 1;
-        }
-        if s[2] > s[dim] {
-            dim = 2;
-        }
-        match dim {
-            0 => points.sort_by(|a, b| a.0.x.partial_cmp(&b.0.x).unwrap()),
-            1 => points.sort_by(|a, b| a.0.y.partial_cmp(&b.0.y).unwrap()),
-            _ => points.sort_by(|a, b| a.0.z.partial_cmp(&b.0.z).unwrap()),
-        }
-        let n = points.len();
-        let k = (n + max_size - 1) / max_size;
-        points.chunks(k).map(|c| TNode::make(c.to_vec(), max_size)).collect()
-    }
-
-    fn collect(&self, out: &mut Vec<Pt>) {
-        match self {
-            TNode::Leaf { pts, .. } => out.extend_from_slice(pts),
-            TNode::Inner { children, .. } => {
-                for c in children {
-                    c.collect(out);
-                }
-            }
-        }
-    }
-
-    fn nearest(&self, target: Vec3, nn: &mut Option<Pt>, nn_dist: &mut f64) -> Result<(), EmError> {
-        match self {
-            TNode::Leaf { pts, .. } => {
-                // oracle: `min((distance, p))` per leaf (ties by `Vec3.__lt__`),
-                // then a strict `distance < nn_dist` across leaves
-                let mut local: Option<(f64, Pt)> = None;
-                for p in pts {
-                    let d = target.distance(p.0);
-                    let replace = match local {
-                        None => true,
-                        Some((bd, q)) => d < bd || (d == bd && cython_lt(p.0, q.0)),
-                    };
-                    if replace {
-                        local = Some((d, *p));
-                    }
-                }
-                if let Some((d, p)) = local {
-                    if d < *nn_dist {
-                        *nn = Some(p);
-                        *nn_dist = d;
-                    }
-                }
-            }
-            TNode::Inner { children, .. } => {
-                let mut best = 0usize;
-                let mut best_d = f64::INFINITY;
-                for (k, c) in children.iter().enumerate() {
-                    let b = c.bbox();
-                    let ctr = Vec3::from_xyz(b.min[0], b.min[1], b.min[2])
-                        .lerp(Vec3::from_xyz(b.max[0], b.max[1], b.max[2]), 0.5);
-                    let d = target.distance(ctr);
-                    if d < best_d {
-                        best_d = d;
-                        best = k;
-                    }
-                }
-                children[best].nearest(target, nn, nn_dist)?;
-                for (k, c) in children.iter().enumerate() {
-                    if k == best {
-                        continue;
-                    }
-                    let mut grown = *c.bbox();
-                    grown.grow(*nn_dist).expect("grow");
-                    if grown.inside(arr(target)).map_err(|_| EmError::Value)? {
-                        c.nearest(target, nn, nn_dist)?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn sphere_hit(center: Vec3, radius: f64, b: &BBox) -> bool {
-        let extmin = b.min;
-        let extmax = b.max;
-        if center.x < extmin[0] - radius || center.x > extmax[0] + radius {
-            return false;
-        }
-        if center.y < extmin[1] - radius || center.y > extmax[1] + radius {
-            return false;
-        }
-        if center.z < extmin[2] - radius || center.z > extmax[2] + radius {
-            return false;
-        }
-        true
-    }
-
-    fn in_sphere(&self, center: Vec3, radius: f64, out: &mut Vec<Pt>) {
-        match self {
-            TNode::Leaf { pts, .. } => {
-                for p in pts {
-                    if center.distance(p.0) <= radius {
-                        out.push(*p);
-                    }
-                }
-            }
-            TNode::Inner { children, .. } => {
-                for c in children {
-                    if Self::sphere_hit(center, radius, c.bbox()) {
-                        c.in_sphere(center, radius, out);
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[derive(Clone)]
-pub struct Tree {
-    root: TNode,
-}
-
-impl Tree {
-    /// RTree cannot be empty (ValueError in the oracle).
-    fn new(points: Vec<Pt>) -> Result<Tree, EmError> {
-        if points.is_empty() {
-            return Err(EmError::Value);
-        }
-        for (p, _) in &points {
-            if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() {
-                return Err(EmError::Value);
-            }
-        }
-        Ok(Tree { root: TNode::make(points, MAX_NODE_SIZE) })
-    }
-
-    fn points(&self) -> Vec<Pt> {
-        let mut out = vec![];
-        self.root.collect(&mut out);
-        out
-    }
-
-    fn in_sphere(&self, center: Vec3, radius: f64) -> Result<Vec<Pt>, EmError> {
-        if !center.x.is_finite() || !center.y.is_finite() || !center.z.is_finite() {
-            return Err(EmError::Value);
-        }
-        if !radius.is_finite() || radius < 0.0 {
-            return Err(EmError::Value);
-        }
-        let mut out = vec![];
-        self.root.in_sphere(center, radius, &mut out);
-        Ok(out)
-    }
-
-    fn nearest(&self, target: Vec3) -> Option<Pt> {
-        if !target.x.is_finite() || !target.y.is_finite() || !target.z.is_finite() {
-            return None;
-        }
-        let mut nn = None;
-        let mut d = f64::INFINITY;
-        let _ = self.root.nearest(target, &mut nn, &mut d);
-        nn
-    }
-}
-
 /// `filter_close_vertices` over the points of a tree (set order of the oracle
 /// is not reproducible; the first-occurrence order is used instead).
 pub fn filter_close_vertices(points: &[Vec3], gap_tol: f64) -> Result<Vec<Vec3>, EmError> {
-    let tree = Tree::new(points.iter().map(|p| (*p, 0usize)).collect())?;
+    if points.is_empty() {
+        return Err(EmError::Value);
+    }
+    let tree = RTree::new(points.to_vec(), 5).map_err(|_| EmError::Value)?;
     filter_tree(&tree, gap_tol)
 }
 
-fn filter_tree(tree: &Tree, gap_tol: f64) -> Result<Vec<Vec3>, EmError> {
+fn filter_tree(tree: &RTree, gap_tol: f64) -> Result<Vec<Vec3>, EmError> {
     let mut todo: Vec<Vec3> = vec![];
-    for (p, _) in tree.points() {
+    for p in tree.iter_points() {
         if !todo.contains(&p) {
             todo.push(p);
         }
     }
+    todo.sort_by(|a, b| {
+        if a.x != b.x { a.x.partial_cmp(&b.x).unwrap() }
+        else if a.y != b.y { a.y.partial_cmp(&b.y).unwrap() }
+        else { a.z.partial_cmp(&b.z).unwrap() }
+    });
+    if todo.is_empty() {
+        return Err(EmError::Value);
+    }
     let first = todo.pop().expect("non-empty");
     let mut merged: Vec<Vec3> = vec![first];
     for vertex in &todo {
-        for (cand, _) in tree.in_sphere(*vertex, gap_tol)? {
+        for cand in tree.points_in_sphere(*vertex, gap_tol).map_err(|_| EmError::Value)? {
             if merged.contains(&cand) {
                 continue;
             }
@@ -361,17 +156,17 @@ fn filter_tree(tree: &Tree, gap_tol: f64) -> Result<Vec<Vec3>, EmError> {
 pub struct Deposit {
     pub gap_tol: f64,
     edges: Vec<Edge>,
-    tree: Tree,
+    tree: RTree,
 }
 
 impl Deposit {
     pub fn new(edges: Vec<Edge>, gap_tol: f64) -> Result<Deposit, EmError> {
-        let mut pts: Vec<Pt> = Vec::with_capacity(edges.len() * 2);
-        for (i, e) in edges.iter().enumerate() {
-            pts.push((e.start, i));
-            pts.push((e.end, i));
+        let mut pts: Vec<Vec3> = Vec::with_capacity(edges.len() * 2);
+        for e in &edges {
+            pts.push(e.start);
+            pts.push(e.end);
         }
-        let tree = Tree::new(pts)?;
+        let tree = RTree::new(pts, 5).map_err(|_| EmError::Value)?;
         Ok(Deposit { gap_tol, edges, tree })
     }
 
@@ -379,8 +174,8 @@ impl Deposit {
         &self.edges
     }
 
-    fn vertices_in_sphere(&self, center: Vec3, radius: f64) -> Result<Vec<Pt>, EmError> {
-        self.tree.in_sphere(center, radius)
+    fn vertices_in_sphere(&self, center: Vec3, radius: f64) -> Result<Vec<Vec3>, EmError> {
+        self.tree.points_in_sphere(center, radius).map_err(|_| EmError::Value)
     }
 
     /// `Counter[degree] = count`; ZeroDivisionError when a vertex has degree 0
@@ -418,10 +213,30 @@ impl Deposit {
     /// Edges in rtree result order; `radius < 0` selects `gap_tol`.
     pub fn edges_linked_to(&self, vertex: Vec3, radius: f64) -> Result<Vec<&Edge>, EmError> {
         let radius = if radius < 0.0 { self.gap_tol } else { radius };
-        Ok(self.vertices_in_sphere(vertex, radius)?
-            .into_iter()
-            .map(|(_, i)| &self.edges[i])
-            .collect())
+        let verts = self.vertices_in_sphere(vertex, radius)?;
+        // Reconstruct the per-occurrence edge payload that the old tree carried:
+        // match each point returned by the tree to an unused endpoint slot.
+        let mut endpoints: Vec<(Vec3, usize)> = vec![];
+        for (i, e) in self.edges.iter().enumerate() {
+            endpoints.push((e.start, i));
+            endpoints.push((e.end, i));
+        }
+        let mut used = vec![false; endpoints.len()];
+        let mut out: Vec<&Edge> = vec![];
+        for v in &verts {
+            let mut found = None;
+            for (k, (pt, _)) in endpoints.iter().enumerate() {
+                if !used[k] && *pt == *v {
+                    found = Some(k);
+                    break;
+                }
+            }
+            if let Some(k) = found {
+                used[k] = true;
+                out.push(&self.edges[endpoints[k].1]);
+            }
+        }
+        Ok(out)
     }
 
     pub fn find_nearest_edge(&self, vertex: Vec3) -> Result<Option<&Edge>, EmError> {
@@ -431,10 +246,7 @@ impl Deposit {
         if self.edges.is_empty() {
             return Ok(None);
         }
-        let Some(nearest) = self.tree.nearest(vertex) else {
-            return Ok(None);
-        };
-        let nearest = nearest.0;
+        let (nearest, _) = self.tree.nearest_neighbor(vertex).map_err(|_| EmError::Value)?;
         let edges = self.edges_linked_to(nearest, -1.0)?;
         let mut best: Option<(&Edge, f64)> = None;
         for e in edges {
