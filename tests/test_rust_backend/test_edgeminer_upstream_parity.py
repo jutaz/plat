@@ -30,12 +30,12 @@ STAR = [E((0, 0), (1, 0)), E((0, 0), (0, 1)), E((0, 0), (-1, 0)), E((0, 0), (0, 
 SEP = [E((0, 0), (1, 0)), E((5, 5), (6, 6))]
 COINC = [E((0, 0), (1, 0)), E((0, 0), (1, 0))]
 GAP = [E((0, 0), (1, 0)), E((1 + 1e-10, 0), (2, 0))]
-NANINF = [E((float("nan"), 0), (1, 0)), E((0, 0), (float("inf"), 1))]
+NANINF = [E(("nan", 0), (1, 0)), E((0, 0), ("inf", 1))]
 NOEDGES = []
 EDGE_SETS = [ONE, CHAIN, LOOP, TWO_LOOPS, STAR, SEP, COINC, GAP, NANINF, NOEDGES]
 
-TOLS = [1e-9, 0, 0.5, -1, float("nan"), float("inf")]
-VERTS = [(0, 0), (1, 0), (float("nan"), 0), (0, float("inf")), (float("-inf"), float("-inf"))]
+TOLS = [1e-9, 0, 0.5, -1, "nan", "inf"]
+VERTS = [(0, 0), (1, 0), ("nan", 0), (0, "inf"), ("-inf", "-inf")]
 
 
 def allids(edges):
@@ -93,6 +93,22 @@ for edges in EDGE_SETS:
 def python_expected(c):
     spec, ops = c["args"]
     from tests.test_rust_backend.test_edgeminer_parity import Session, _ERRORS
+
+    def _fix(o):
+        if isinstance(o, str):
+            if o == "nan":
+                return float("nan")
+            if o == "inf":
+                return float("inf")
+            if o == "-inf":
+                return float("-inf")
+            return o
+        if isinstance(o, list):
+            return [_fix(x) for x in o]
+        return o
+
+    spec = _fix(spec)
+    ops = _fix(ops)
     try:
         sess = Session(spec)
         return [sess.run(op) for op in ops]

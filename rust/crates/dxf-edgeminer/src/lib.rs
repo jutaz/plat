@@ -287,6 +287,11 @@ impl Tree {
         if points.is_empty() {
             return Err(EmError::Value);
         }
+        for (p, _) in &points {
+            if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() {
+                return Err(EmError::Value);
+            }
+        }
         Ok(Tree { root: TNode::make(points, MAX_NODE_SIZE) })
     }
 
@@ -308,11 +313,14 @@ impl Tree {
         Ok(out)
     }
 
-    fn nearest(&self, target: Vec3) -> Result<Pt, EmError> {
+    fn nearest(&self, target: Vec3) -> Option<Pt> {
+        if !target.x.is_finite() || !target.y.is_finite() || !target.z.is_finite() {
+            return None;
+        }
         let mut nn = None;
         let mut d = f64::INFINITY;
-        self.root.nearest(target, &mut nn, &mut d)?;
-        Ok(nn.expect("non-empty"))
+        let _ = self.root.nearest(target, &mut nn, &mut d);
+        nn
     }
 }
 
@@ -358,9 +366,6 @@ pub struct Deposit {
 
 impl Deposit {
     pub fn new(edges: Vec<Edge>, gap_tol: f64) -> Result<Deposit, EmError> {
-        if !gap_tol.is_finite() || gap_tol < 0.0 {
-            return Err(EmError::Value);
-        }
         let mut pts: Vec<Pt> = Vec::with_capacity(edges.len() * 2);
         for (i, e) in edges.iter().enumerate() {
             pts.push((e.start, i));
@@ -420,18 +425,24 @@ impl Deposit {
     }
 
     pub fn find_nearest_edge(&self, vertex: Vec3) -> Result<Option<&Edge>, EmError> {
-        let nearest = match self.tree.nearest(vertex) {
-            Ok(p) => p.0,
-            Err(_) => return Ok(None),
+        if !vertex.x.is_finite() || !vertex.y.is_finite() || !vertex.z.is_finite() {
+            return Err(EmError::Value);
+        }
+        if self.edges.is_empty() {
+            return Ok(None);
+        }
+        let Some(nearest) = self.tree.nearest(vertex) else {
+            return Ok(None);
         };
+        let nearest = nearest.0;
         let edges = self.edges_linked_to(nearest, -1.0)?;
-        let dist = |e: &Edge| match distance_point_line_3d(vertex, e.start, e.end) {
-            Ok(d) => d,
-            Err(_) => e.start.distance(vertex),
-        };
         let mut best: Option<(&Edge, f64)> = None;
         for e in edges {
-            let d = dist(e);
+            let d = match distance_point_line_3d(vertex, e.start, e.end) {
+                Ok(d) => d,
+                Err(dxf_math::construct2d::MathError::ZeroDivision) => e.start.distance(vertex),
+                Err(_) => return Err(EmError::Value),
+            };
             if best.map_or(true, |(_, bd)| d < bd) {
                 best = Some((e, d));
             }
@@ -1164,7 +1175,7 @@ mod tests {
     #[test]
     fn deposit_degrees_and_loops() {
         let dep = Deposit::new(square(), GAP_TOL).unwrap();
-        assert_eq!(dep.degree(Vec3::from_xy(0.0, 0.0)), 2);
+        assert_eq!(dep.degree(Vec3::from_xy(0.0, 0.0)).unwrap(), 2);
         assert_eq!(dep.max_degree(), Ok(2));
         assert_eq!(find_all_loops(&dep, TIMEOUT).unwrap().len(), 1);
         assert_eq!(find_loop(&dep, TIMEOUT).unwrap().len(), 4);

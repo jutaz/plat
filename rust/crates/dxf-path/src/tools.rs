@@ -389,7 +389,7 @@ pub fn chamfer2(points: &[Vec3], a: f64, b: f64) -> Result<Path, PyErr> {
 
 pub fn triangulate(paths: &[Path], max_sagitta: f64, min_segments: i64) -> Result<Vec<[(f64, f64); 3]>, PyErr> {
     let mut out = vec![];
-    for polygon in group_paths(&single_paths(paths)).unwrap_or_default() {
+    for polygon in group_paths(&single_paths(paths)).map_err(|_| "ValueError")? {
         let flat = |p: &Path| -> Result<Vec<(f64, f64)>, PyErr> {
             Ok(p.flattening(max_sagitta, min_segments)?.iter().map(|v| (v.x, v.y)).collect())
         };

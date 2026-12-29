@@ -31,17 +31,29 @@ fn xyz(v: Vec3) -> [f64; 3] {
     [v.x, v.y, v.z]
 }
 
+fn parse_f64(v: &Value) -> Result<f64, &'static str> {
+    if let Some(n) = v.as_f64() { return Ok(n); }
+    if let Some(s) = v.as_str() {
+        match s {
+            "nan" => return Ok(f64::NAN),
+            "inf" => return Ok(f64::INFINITY),
+            "-inf" => return Ok(f64::NEG_INFINITY),
+            _ => {}
+        }
+    }
+    Err("TypeError")
+}
 fn vec3(v: &Value) -> Result<Vec3, &'static str> {
     let Some(arr) = v.as_array() else { return Err("TypeError") };
     let mut f = Vec::with_capacity(arr.len());
     for x in arr {
-        f.push(x.as_f64().ok_or("TypeError")?);
+        f.push(parse_f64(x)?);
     }
     em::vec3_from_seq(&f).map_err(err)
 }
 
 fn tol(v: &Value) -> f64 {
-    v.as_f64().unwrap_or(em::GAP_TOL)
+    parse_f64(v).unwrap_or(em::GAP_TOL)
 }
 
 fn timeout(v: &Value) -> f64 {
