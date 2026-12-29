@@ -12,7 +12,7 @@ import pytest
 from ezdxf.acc import USE_C_EXT
 from ezdxf.math import BoundingBox2d, Matrix44, Vec2
 from ezdxf.math.clipping import ClippingRect2d, InvertedClippingPolygon2d
-from ezdxf.npshapes import NumpyPoints2d
+from ezdxf.npshapes import NumpyPath2d, NumpyPoints2d
 from ezdxf.path import Path
 from ezdxf.tools import clipping_portal as cp
 from ezdxf.tools.clipping_portal import (
@@ -218,133 +218,6 @@ def make_shape_obj(spec):
         return InvertedClippingPolygon(pts, outer)
     raise AssertionError(kind)
 
-def shape_call_py(shape, fn, c):
-    try:
-        if shape in ("rect","convex","concave","inverted"):
-            s = make_shape_obj(c["spec"])
-            if fn == "clip_point":
-                r = s.clip_point(Vec2(*nvec(c["point"])))
-                return None if r is None else vt(r)
-            if fn == "clip_line":
-                r = s.clip_line(Vec2(*nvec(c["a"])), Vec2(*nvec(c["b"])))
-                return [[vt(a), vt(b)] for a,b in r]
-            if fn == "clip_polyline":
-                inp = NumpyPoints2d([Vec2(*nvec(p)) for p in c["points"]])
-                r = s.clip_polyline(inp)
-                return [vts(list(part.vertices())) for part in r], vts(list(inp.vertices()))
-            if fn == "clip_polygon":
-                inp = NumpyPoints2d([Vec2(*nvec(p)) for p in c["points"]])
-                r = s.clip_polygon(inp)
-                return [vts(list(part.vertices())) for part in r], vts(list(inp.vertices()))
-            if fn == "clip_paths":
-                paths = [build_path(p) for p in c["paths"]]
-                r = list(s.clip_paths(paths, float(num(c["max_sagitta"]))))
-                return [path_state(p) for p in r]
-            if fn == "clip_filled_paths":
-                paths = [build_path(p) for p in c["paths"]]
-                r = list(s.clip_filled_paths(paths, float(num(c["max_sagitta"]))))
-                return [path_state(p) for p in r]
-            if fn == "is_completely_inside":
-                return s.is_completely_inside(BoundingBox2d([Vec2(*nvec(p)) for p in c["box"]]))
-            if fn == "is_completely_outside":
-                return s.is_completely_outside(BoundingBox2d([Vec2(*nvec(p)) for p in c["box"]]))
-            raise AssertionError(fn)
-        if shape == "best":
-            s = find_best_clipping_shape([Vec2(*nvec(p)) for p in c["points"]])
-            bb = s.bbox()
-            return {"kind": type(s).__name__, "bbox": [bool(bb.has_data), vt(bb.extmin), vt(bb.extmax), vt(bb.size)] if bb.has_data else [False]}
-        if shape == "portal":
-            p = ClippingPortal()
-            for spec, m in c["stages"]:
-                s = make_shape_obj(spec)
-                mm = None if m is None else Matrix44(m)
-                p.push(s, mm)
-            if fn == "clip_point":
-                r = p.clip_point(Vec2(*nvec(c["point"])))
-                return None if r is None else vt(r)
-            if fn == "clip_line":
-                r = p.clip_line(Vec2(*nvec(c["a"])), Vec2(*nvec(c["b"])))
-                return [[vt(a), vt(b)] for a,b in r]
-            if fn == "clip_polyline":
-                inp = NumpyPoints2d([Vec2(*nvec(p)) for p in c["points"]])
-                r = p.clip_polyline(inp)
-                return [vts(list(part.vertices())) for part in r], vts(list(inp.vertices()))
-            if fn == "clip_polygon":
-                inp = NumpyPoints2d([Vec2(*nvec(p)) for p in c["points"]])
-                r = p.clip_polygon(inp)
-                return [vts(list(part.vertices())) for part in r], vts(list(inp.vertices()))
-            if fn == "clip_paths":
-                paths = [build_path(p) for p in c["paths"]]
-                r = p.clip_paths(paths, float(num(c["max_sagitta"])))
-                return [path_state(p) for p in r]
-            if fn == "clip_filled_paths":
-                paths = [build_path(p) for p in c["paths"]]
-                r = p.clip_filled_paths(paths, float(num(c["max_sagitta"])))
-                return [path_state(p) for p in r]
-            raise AssertionError(fn)
-        if shape == "rect2d":
-            try:
-                r = ClippingRect2d(Vec2(*nvec(c["min"])), Vec2(*nvec(c["max"])), float(num(c["abs_tol"])))
-            except Exception as e:
-                return {"error": type(e).__name__}
-            if fn == "new":
-                return {"ok": True, "bbox": [vt(r._bbox.extmin), vt(r._bbox.extmax)]}
-            if fn == "is_inside":
-                try:
-                    return r.is_inside(Vec2(*nvec(c["point"])))
-                except Exception as e:
-                    return {"error": type(e).__name__}
-            if fn == "clip_line":
-                try:
-                    return [[vt(a), vt(b)] for a,b in r.clip_line(Vec2(*nvec(c["a"])), Vec2(*nvec(c["b"])))]
-                except Exception as e:
-                    return {"error": type(e).__name__}
-            if fn == "clip_polyline":
-                try:
-                    return [vts(part) for part in r.clip_polyline([Vec2(*nvec(p)) for p in c["points"]])]
-                except Exception as e:
-                    return {"error": type(e).__name__}
-            if fn == "clip_polygon":
-                try:
-                    return [vts(part) for part in r.clip_polygon([Vec2(*nvec(p)) for p in c["points"]])]
-                except Exception as e:
-                    return {"error": type(e).__name__}
-            if fn == "has_intersection":
-                return r.has_intersection(BoundingBox2d([Vec2(*nvec(p)) for p in c["box"]]))
-            raise AssertionError(fn)
-        if shape == "inverted2d":
-            try:
-                r = InvertedClippingPolygon2d([Vec2(*nvec(p)) for p in c["points"]], BoundingBox2d([Vec2(*nvec(p)) for p in c["outer"]]), float(num(c["abs_tol"])))
-            except Exception as e:
-                return {"error": type(e).__name__}
-            if fn == "new":
-                return {"ok": True}
-            if fn == "is_inside":
-                try:
-                    return r.is_inside(Vec2(*nvec(c["point"])))
-                except Exception as e:
-                    return {"error": type(e).__name__}
-            if fn == "clip_line":
-                try:
-                    return [[vt(a), vt(b)] for a,b in r.clip_line(Vec2(*nvec(c["a"])), Vec2(*nvec(c["b"])))]
-                except Exception as e:
-                    return {"error": type(e).__name__}
-            if fn == "clip_polyline":
-                try:
-                    return [vts(part) for part in r.clip_polyline([Vec2(*nvec(p)) for p in c["points"]])]
-                except Exception as e:
-                    return {"error": type(e).__name__}
-            if fn == "clip_polygon":
-                try:
-                    return [vts(part) for part in r.clip_polygon([Vec2(*nvec(p)) for p in c["points"]])]
-                except Exception as e:
-                    return {"error": type(e).__name__}
-            raise AssertionError(fn)
-        raise AssertionError(shape)
-    except Exception as e:
-        return {"error": type(e).__name__}
-
-
 def build_path(spec):
     p = Path(tuple(spec["s0"]))
     for op in spec["ops"]:
@@ -362,7 +235,7 @@ def build_path(spec):
 
 
 def path_state(p):
-    return [[[vt(v) for v in sub.control_vertices()], list(sub.command_codes())] for sub in p.sub_paths()]
+    return [vts(list(p.control_vertices())), list(p.command_codes())]
 
 
 # generate cases
@@ -525,6 +398,52 @@ for shape, specs in SHAPE_GROUPS:
     case(shape,"is_completely_inside", spec=spec, box=[NANP, vt([1,1])])
     case(shape,"is_completely_outside", spec=spec, box=[INFP, vt([1,1])])
 
+# more nan/inf cases (spread over shapes and functions)
+NAN = ["nan", "nan"]
+INF = ["inf", "inf"]
+NINF = ["-inf", 0.0]
+BAD_PTS = [NAN, INF, NINF, ["nan", 1.0], [1.0, "inf"]]
+for shape, specs in SHAPE_GROUPS:
+    spec = specs[0]
+    for bp in BAD_PTS:
+        case(shape, "clip_point", spec=spec, point=bp)
+    case(shape, "clip_line", spec=spec, a=NAN, b=INF)
+    case(shape, "clip_line", spec=spec, a=NINF, b=vt([1,1]))
+    case(shape, "clip_polyline", spec=spec, points=[NAN, vt([1,1]), vt([2,2])])
+    case(shape, "clip_polyline", spec=spec, points=[vt([0,0]), INF])
+    case(shape, "clip_polygon", spec=spec, points=[NAN, vt([1,0]), vt([0,1])])
+    case(shape, "clip_polygon", spec=spec, points=[INF, NINF, vt([0,1])])
+    case(shape, "is_completely_inside", spec=spec, box=[NAN, vt([1,1])])
+    case(shape, "is_completely_outside", spec=spec, box=[NAN, INF])
+    case(shape, "clip_paths", spec=spec, paths=[mkpath([0,0],[line_to([1,1])])], max_sagitta="nan")
+    case(shape, "clip_filled_paths", spec=spec, paths=[mkpath([0,0],[line_to([1,1])])], max_sagitta="inf")
+
+# rect2d nan/inf points
+for bp in [NAN, INF, NINF]:
+    case("rect2d","is_inside", min=vt([0,0]), max=vt([1,1]), abs_tol=tok(0.0), point=bp)
+    case("rect2d","clip_line", min=vt([0,0]), max=vt([1,1]), abs_tol=tok(0.0), a=bp, b=vt([1,1]))
+    case("rect2d","clip_line", min=vt([0,0]), max=vt([1,1]), abs_tol=tok(0.0), a=vt([0,0]), b=bp)
+    case("rect2d","clip_polyline", min=vt([0,0]), max=vt([1,1]), abs_tol=tok(0.0), points=[bp, vt([1,1])])
+    case("rect2d","clip_polygon", min=vt([0,0]), max=vt([1,1]), abs_tol=tok(0.0), points=[bp, vt([1,0]), vt([0,1])])
+
+# inverted2d nan/inf points
+for bp in [NAN, INF, NINF]:
+    case("inverted2d","is_inside", points=vts([[-1,-1],[1,-1],[1,1],[-1,1]]), outer=vts([[-5,-5],[5,5]]), abs_tol=tok(0.0), point=bp)
+    case("inverted2d","clip_line", points=vts([[-1,-1],[1,-1],[1,1],[-1,1]]), outer=vts([[-5,-5],[5,5]]), abs_tol=tok(0.0), a=bp, b=vt([1,1]))
+    case("inverted2d","clip_polyline", points=vts([[-1,-1],[1,-1],[1,1],[-1,1]]), outer=vts([[-5,-5],[5,5]]), abs_tol=tok(0.0), polyline=[bp, vt([1,1])])
+    case("inverted2d","clip_polygon", points=vts([[-1,-1],[1,-1],[1,1],[-1,1]]), outer=vts([[-5,-5],[5,5]]), abs_tol=tok(0.0), polygon=[bp, vt([1,0]), vt([0,1])])
+
+# portal nan/inf
+for bp in [NAN, INF]:
+    case("portal","clip_point", stages=[[rect_spec([[-2,-2],[2,2]]), None]], point=bp)
+    case("portal","clip_line", stages=[[rect_spec([[-2,-2],[2,2]]), None]], a=bp, b=vt([1,1]))
+    case("portal","clip_polyline", stages=[[rect_spec([[-2,-2],[2,2]]), None]], points=[bp, vt([1,1])])
+    case("portal","clip_polygon", stages=[[rect_spec([[-2,-2],[2,2]]), None]], points=[bp, vt([1,0]), vt([0,1])])
+
+# best nan/inf
+case("best","find_best_clipping_shape", points=[NAN, vt([1,0]), vt([0,1])])
+case("best","find_best_clipping_shape", points=[INF, vt([1,0]), vt([0,1])])
+
 # more error cases
 case("best","find_best_clipping_shape", points=[])
 case("rect","clip_line", spec=rect_spec([]), a=vt([0,0]), b=vt([1,1]))
@@ -551,11 +470,11 @@ def expected(case):
                 r = s.clip_polygon(inp)
                 return [vts(list(part.vertices())) for part in r], vts(list(inp.vertices()))
             if fn == "clip_paths":
-                paths = [build_path(p) for p in case["paths"]]
+                paths = [NumpyPath2d(build_path(p)) for p in case["paths"]]
                 r = list(s.clip_paths(paths, float(num(case["max_sagitta"]))))
                 return [path_state(p) for p in r]
             if fn == "clip_filled_paths":
-                paths = [build_path(p) for p in case["paths"]]
+                paths = [NumpyPath2d(build_path(p)) for p in case["paths"]]
                 r = list(s.clip_filled_paths(paths, float(num(case["max_sagitta"]))))
                 return [path_state(p) for p in r]
             if fn == "is_completely_inside":
@@ -590,11 +509,11 @@ def expected(case):
                 r = p.clip_polygon(inp)
                 return [vts(list(part.vertices())) for part in r], vts(list(inp.vertices()))
             if fn == "clip_paths":
-                paths = [build_path(p) for p in case["paths"]]
+                paths = [NumpyPath2d(build_path(p)) for p in case["paths"]]
                 r = p.clip_paths(paths, float(num(case["max_sagitta"])))
                 return [path_state(p) for p in r]
             if fn == "clip_filled_paths":
-                paths = [build_path(p) for p in case["paths"]]
+                paths = [NumpyPath2d(build_path(p)) for p in case["paths"]]
                 r = p.clip_filled_paths(paths, float(num(case["max_sagitta"])))
                 return [path_state(p) for p in r]
             raise AssertionError(fn)
