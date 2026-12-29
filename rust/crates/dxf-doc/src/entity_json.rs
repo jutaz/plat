@@ -144,9 +144,95 @@ pub fn dump_entity(db: &EntityDb, id: Id) -> Res<Value> {
                 out["seqend"] = json!({"attribs": sattribs});
             }
         }
+        "MULTILEADER" | "MLEADER" => {
+            if let Some(ml) = &record.extra.mleader {
+                out["context"] = mleader_context_to_json(&ml.context);
+                out["arrow_heads"] = Value::Array(ml.arrow_heads.iter().map(|(i,h)| json!([i,h])).collect());
+            }
+        }
         _ => {}
     }
     Ok(out)
+}
+
+fn mleader_context_to_json(c: &crate::mleader::Context) -> Value {
+    let mut o = Map::new();
+    o.insert("scale".into(), json!(c.scale));
+    o.insert("base_point".into(), json!(c.base_point));
+    o.insert("char_height".into(), json!(c.char_height));
+    o.insert("arrow_head_size".into(), json!(c.arrow_head_size));
+    o.insert("landing_gap_size".into(), json!(c.landing_gap_size));
+    o.insert("plane_origin".into(), json!(c.plane_origin));
+    o.insert("plane_x_axis".into(), json!(c.plane_x_axis));
+    o.insert("plane_y_axis".into(), json!(c.plane_y_axis));
+    o.insert("plane_normal_reversed".into(), json!(c.plane_normal_reversed));
+    o.insert("text_attachment_direction".into(), json!(c.attachment_type));
+    // leaders
+    let leaders = c.leaders.iter().map(|ld| {
+        let lines = ld.lines.iter().map(|l| {
+            let breaks = l.breaks.iter().map(|b| match b {
+                crate::mleader::Break::Index(i) => json!(i),
+                crate::mleader::Break::Vertex(p) => json!(p),
+            }).collect::<Vec<_>>();
+            json!({
+                "vertices": l.vertices,
+                "breaks": breaks,
+                "index": l.index,
+                "color": l.color,
+            })
+        }).collect::<Vec<_>>();
+        json!({
+            "lines": lines,
+            "last_leader_point": ld.last_leader_point,
+            "dogleg_vector": ld.dogleg_vector,
+            "dogleg_length": ld.dogleg_length,
+            "index": ld.index,
+            "attachment_direction": ld.attachment_direction,
+            "breaks": ld.breaks,
+        })
+    }).collect::<Vec<_>>();
+    o.insert("leaders".into(), Value::Array(leaders));
+    if let Some(mt) = &c.mtext {
+        o.insert("mtext".into(), json!({
+            "default_content": mt.default_content,
+            "extrusion": mt.extrusion,
+            "style_handle": mt.style_handle,
+            "insert": mt.insert,
+            "text_direction": mt.text_direction,
+            "rotation": mt.rotation,
+            "width": mt.width,
+            "defined_height": mt.defined_height,
+            "line_spacing_factor": mt.line_spacing_factor,
+            "line_spacing_style": mt.line_spacing_style,
+            "color": mt.color,
+            "alignment": mt.alignment,
+            "flow_direction": mt.flow_direction,
+            "bg_color": mt.bg_color,
+            "bg_scale_factor": mt.bg_scale_factor,
+            "bg_transparency": mt.bg_transparency,
+            "use_window_bg_color": mt.use_window_bg_color,
+            "has_bg_fill": mt.has_bg_fill,
+            "column_type": mt.column_type,
+            "use_auto_height": mt.use_auto_height,
+            "column_width": mt.column_width,
+            "column_gutter_width": mt.column_gutter_width,
+            "column_flow_reversed": mt.column_flow_reversed,
+            "column_sizes": mt.column_sizes,
+            "use_word_break": mt.use_word_break,
+        }));
+    }
+    if let Some(b) = &c.block {
+        o.insert("block".into(), json!({
+            "block_record_handle": b.block_record_handle,
+            "extrusion": b.extrusion,
+            "insert": b.insert,
+            "scale": b.scale,
+            "rotation": b.rotation,
+            "color": b.color,
+            "matrix": b.matrix,
+        }));
+    }
+    Value::Object(o)
 }
 
 fn pattern_to_json(lines: &[PatternLine]) -> Value {
@@ -366,9 +452,93 @@ pub fn apply_entity_json(db: &mut EntityDb, id: Id, ent: &Value) -> Res<()> {
                 db.records[id].extra.vertices = verts;
             }
         }
+        "MULTILEADER" | "MLEADER" => {
+            if let Some(ctx) = ent.get("context") {
+                if let Some(ml) = db.records[id].extra.mleader.as_mut() {
+                    apply_mleader_context(&mut ml.context, ctx);
+                }
+            }
+        }
         _ => {}
     }
     Ok(())
+}
+
+fn jv3(v: &Value, key: &str) -> Option<[f64;3]> {
+    let a = v.get(key)?.as_array()?;
+    Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(0.0)])
+}
+fn jf(v: &Value, key: &str) -> Option<f64> { v.get(key)?.as_f64() }
+fn ji(v: &Value, key: &str) -> Option<i64> { v.get(key)?.as_i64() }
+fn jvec3(v: &Value) -> Option<[f64;3]> {
+    let a = v.as_array()?;
+    Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(0.0)])
+}
+
+fn apply_mleader_context(c: &mut crate::mleader::Context, v: &Value) {
+    if let Some(x) = jf(v, "scale") { c.scale = x; }
+    if let Some(x) = jv3(v, "base_point") { c.base_point = x; }
+    if let Some(x) = jf(v, "char_height") { c.char_height = x; }
+    if let Some(x) = jf(v, "arrow_head_size") { c.arrow_head_size = x; }
+    if let Some(x) = jf(v, "landing_gap_size") { c.landing_gap_size = x; }
+    if let Some(x) = jv3(v, "plane_origin") { c.plane_origin = x; }
+    if let Some(x) = jv3(v, "plane_x_axis") { c.plane_x_axis = x; }
+    if let Some(x) = jv3(v, "plane_y_axis") { c.plane_y_axis = x; }
+    if let Some(x) = ji(v, "plane_normal_reversed") { c.plane_normal_reversed = x; }
+    if let Some(leaders) = v.get("leaders").and_then(|x| x.as_array()) {
+        for (i, lv) in leaders.iter().enumerate() {
+            if let Some(ld) = c.leaders.get_mut(i) {
+                if let Some(x) = jv3(lv, "last_leader_point") { ld.last_leader_point = x; }
+                if let Some(x) = jv3(lv, "dogleg_vector") { ld.dogleg_vector = x; }
+                if let Some(x) = jf(lv, "dogleg_length") { ld.dogleg_length = x; }
+                if let Some(arr) = lv.get("breaks").and_then(|x| x.as_array()) {
+                    ld.breaks = arr.iter().filter_map(jvec3).collect();
+                }
+                if let Some(lines) = lv.get("lines").and_then(|x| x.as_array()) {
+                    for (j, linev) in lines.iter().enumerate() {
+                        if let Some(line) = ld.lines.get_mut(j) {
+                            if let Some(arr) = linev.get("vertices").and_then(|x| x.as_array()) {
+                                line.vertices = arr.iter().filter_map(jvec3).collect();
+                            }
+                            if let Some(arr) = linev.get("breaks").and_then(|x| x.as_array()) {
+                                line.breaks = arr.iter().filter_map(|b| {
+                                    if let Some(idx) = b.as_i64() { return Some(crate::mleader::Break::Index(idx)); }
+                                    jvec3(b).map(crate::mleader::Break::Vertex)
+                                }).collect();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if let Some(mt) = v.get("mtext") {
+        if let Some(m) = c.mtext.as_mut() {
+            if let Some(x) = jv3(mt, "extrusion") { m.extrusion = x; }
+            if let Some(x) = jv3(mt, "insert") { m.insert = x; }
+            if let Some(x) = jv3(mt, "text_direction") { m.text_direction = x; }
+            if let Some(x) = jf(mt, "rotation") { m.rotation = x; }
+            if let Some(x) = jf(mt, "width") { m.width = x; }
+            if let Some(x) = jf(mt, "defined_height") { m.defined_height = x; }
+            if let Some(x) = jf(mt, "column_width") { m.column_width = x; }
+            if let Some(x) = jf(mt, "column_gutter_width") { m.column_gutter_width = x; }
+            if let Some(arr) = mt.get("column_sizes").and_then(|x| x.as_array()) {
+                m.column_sizes = arr.iter().filter_map(|n| n.as_f64()).collect();
+            }
+            if let Some(s) = mt.get("default_content").and_then(|x| x.as_str()) { m.default_content = s.to_string(); }
+        }
+    }
+    if let Some(bv) = v.get("block") {
+        if let Some(b) = c.block.as_mut() {
+            if let Some(x) = jv3(bv, "extrusion") { b.extrusion = x; }
+            if let Some(x) = jv3(bv, "insert") { b.insert = x; }
+            if let Some(x) = jv3(bv, "scale") { b.scale = x; }
+            if let Some(x) = jf(bv, "rotation") { b.rotation = Some(x); }
+            if let Some(arr) = bv.get("matrix").and_then(|x| x.as_array()) {
+                b.matrix = arr.iter().filter_map(|n| n.as_f64()).collect();
+            }
+        }
+    }
 }
 
 fn req_f64(v: Option<&Value>) -> Res<f64> {

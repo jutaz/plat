@@ -95,7 +95,7 @@ fn run_block_ref_case(
     let case = json!({"id": 0, "ty": case_ty, "insert": dump(doc, insert)?, "blocks": blocks});
     let mut parts = |ent: &Value| -> Result<Vec<Value>, String> {
         let ty = ent.get("type").and_then(|v| v.as_str()).unwrap_or("");
-        if ty == "MULTILEADER" {
+        if ty == "MULTILEADER" || ty == "MLEADER" {
             let Some(provider) = mleader_ve.as_mut() else {
                 return Err("MissingMLeaderVirtualEntitiesHook".to_string());
             };
