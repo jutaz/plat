@@ -485,7 +485,14 @@ pub fn path_to_json(p: &Path) -> Value {
     out
 }
 
-pub fn path_from_json(d: &Value) -> Result<Path, PyErr> {
+pub fn path_from_json(d: &Value) -> Path {
+    match try_path_from_json(d) {
+        Ok(p) => p,
+        Err(_) => Path::default(),
+    }
+}
+
+pub fn try_path_from_json(d: &Value) -> Result<Path, PyErr> {
     let mut p = Path::try_new(vec_from_json(&d["start"]))?;
     for c in d["commands"].as_array().expect("commands") {
         let v = |i: usize| vec_from_json(&c[i]);

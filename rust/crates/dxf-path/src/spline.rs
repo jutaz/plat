@@ -127,7 +127,7 @@ pub fn spline_from_json(v: &Value) -> Result<BSpline, PyErr> {
 pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
     Some(match fn_ {
         "add_spline" => (|| {
-            let mut p = path_from_json(&a[0])?;
+            let mut p = try_path_from_json(&a[0])?;
             let s = spline_from_json(&a[1])?;
             add_spline(&mut p, &s, a[2].as_i64().unwrap(), a[3].as_bool().unwrap())?;
             Ok(path_to_json(&p))

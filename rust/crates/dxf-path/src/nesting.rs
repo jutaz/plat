@@ -118,7 +118,7 @@ pub fn group_paths(paths: &[Path]) -> Result<Vec<Vec<Path>>, GeoError> {
 fn node_from_json(v: &Value) -> Result<Node, PyErr> {
     match v {
         Value::Array(a) => Ok(Node::List(a.iter().map(node_from_json).collect::<Result<_,_>>()?)),
-        _ => Ok(Node::Path(path_from_json(v)?)),
+        _ => Ok(Node::Path(try_path_from_json(v)?)),
     }
 }
 
@@ -138,7 +138,7 @@ fn paths_json(p: &[Path]) -> Value {
 }
 
 fn paths_from_json(v: &Value) -> Result<Vec<Path>, PyErr> {
-    v.as_array().expect("paths").iter().map(path_from_json).collect()
+    v.as_array().expect("paths").iter().map(try_path_from_json).collect()
 }
 
 pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {

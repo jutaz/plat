@@ -357,7 +357,7 @@ pub fn to_mpolygons(paths: &[Path], distance: f64, segments: i64, extrusion: Vec
 }
 
 fn paths_from(v: &Value) -> Res<Vec<Path>> {
-    v.as_array().expect("paths").iter().map(|x| path_from_json(x).map_err(|e| e)).collect()
+    v.as_array().expect("paths").iter().map(|x| try_path_from_json(x).map_err(|e| e)).collect()
 }
 
 fn vec_opt(v: &Value, default: Vec3) -> Vec3 {

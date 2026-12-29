@@ -465,7 +465,7 @@ pub fn add_bezier3p(path: &mut Path, curves: &[Vec<Vec3>]) -> Result<(), PyErr> 
 // ---- runner dispatch ----
 
 fn paths_from(v: &Value) -> Result<Vec<Path>, PyErr> {
-    v.as_array().expect("paths").iter().map(|x| path_from_json(x)).collect()
+    v.as_array().expect("paths").iter().map(|x| try_path_from_json(x)).collect()
 }
 
 fn paths_to(p: &[Path]) -> Value {
@@ -514,7 +514,7 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
             "transform_paths" => paths_to(&transform_paths(&paths_from(&a[0])?, &matrix_from(&a[1]))?),
             "transform_paths_to_ocs" => paths_to(&transform_paths_to_ocs(&paths_from(&a[0])?, vec_from_json(&a[1]))?),
             "bbox" => bb_json(&bbox(&paths_from(&a[0])?, flag(1))),
-            "precise_bbox" => bb_json(&precise_bbox(&path_from_json(&a[0])?)),
+            "precise_bbox" => bb_json(&precise_bbox(&try_path_from_json(&a[0])?)),
             "fit_paths_into_box" => {
                 let src = a[3].as_array().map(|pts| {
                     let p: Vec<[f64; 3]> = pts.iter().map(|v| arr(vec_from_json(v))).collect();
@@ -523,10 +523,10 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
                 paths_to(&fit_paths_into_box(&paths_from(&a[0])?, vec_from_json(&a[1]), flag(2), src)?)
             }
             "have_close_control_vertices" => {
-                json!(have_close_control_vertices(&path_from_json(&a[0])?, &path_from_json(&a[1])?, f(2), f(3)))
+                json!(have_close_control_vertices(&try_path_from_json(&a[0])?, &try_path_from_json(&a[1])?, f(2), f(3)))
             }
-            "lines_to_curve3" => path_to_json(&lines_to_curve3(&path_from_json(&a[0])?)?),
-            "lines_to_curve4" => path_to_json(&lines_to_curve4(&path_from_json(&a[0])?)?),
+            "lines_to_curve3" => path_to_json(&lines_to_curve3(&try_path_from_json(&a[0])?)?),
+            "lines_to_curve4" => path_to_json(&lines_to_curve4(&try_path_from_json(&a[0])?)?),
             "fillet" => path_to_json(&fillet(&vecs_from(&a[0]), f(1))?),
             "polygonal_fillet" => path_to_json(&polygonal_fillet(&vecs_from(&a[0]), f(1), n(2))?),
             "chamfer" => path_to_json(&chamfer(&vecs_from(&a[0]), f(1))?),
@@ -548,14 +548,14 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
                 tris.sort_by(|a, b| a.partial_cmp(b).unwrap());
                 Value::Array(tris.iter().map(|t| Value::Array(t.iter().map(|p| json!([p.0, p.1])).collect())).collect())
             }
-            "is_rectangular" => json!(is_rectangular(&path_from_json(&a[0])?, flag(1))),
+            "is_rectangular" => json!(is_rectangular(&try_path_from_json(&a[0])?, flag(1))),
             "add_bezier4p" => {
-                let mut p = path_from_json(&a[0])?;
+                let mut p = try_path_from_json(&a[0])?;
                 add_bezier4p(&mut p, &curves_from(&a[1]))?;
                 path_to_json(&p)
             }
             "add_bezier3p" => {
-                let mut p = path_from_json(&a[0])?;
+                let mut p = try_path_from_json(&a[0])?;
                 add_bezier3p(&mut p, &curves_from(&a[1]))?;
                 path_to_json(&p)
             }

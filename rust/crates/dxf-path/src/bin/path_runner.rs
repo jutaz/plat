@@ -32,8 +32,8 @@ fn script(start: &Value, ops: &[Value]) -> Result<Value, PyErr> {
             "close" => path.close(),
             "close_sub_path" => path.close_sub_path(),
             "start" => path.set_start(v(1))?,
-            "append_path" => path.append_path(&path_from_json(&op[1])?)?,
-            "extend_multi_path" => path.extend_multi_path(&path_from_json(&op[1])?)?,
+            "append_path" => path.append_path(&try_path_from_json(&op[1])?)?,
+            "extend_multi_path" => path.extend_multi_path(&try_path_from_json(&op[1])?)?,
             "to_wcs" => path.to_wcs(&Ocs::new(v(1)), f(2))?,
             "transform" => {
                 let vals: Vec<f64> = op[1].as_array().unwrap().iter().map(|x| f64_tok(x)).collect();
