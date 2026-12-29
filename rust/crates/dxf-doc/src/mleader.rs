@@ -316,7 +316,7 @@ impl BlockData {
         let sy = self.scale[1] * wcs.uniform_scale;
         let sz = ocs.transform_thickness(self.scale[2]);
         self.scale = [sx, sy, sz];
-        self.rotation = Some(ocs.transform_angle(self.rotation.unwrap_or(0.0)));
+        let rot = match self.rotation { Some(r) => r, None => 0.0 }; self.rotation = Some(ocs.transform_angle(rot));
         let base = if self.matrix.len() == 16 {
             dxf_math::Matrix44::from_slice(&self.matrix).map_err(|_| PyErr::DxfValueError)?
         } else {

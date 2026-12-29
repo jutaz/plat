@@ -686,46 +686,32 @@ fn geometry_blocks_dump(doc: &Drawing) -> Res<Value> {
     Ok(Value::Object(map))
 }
 
-pub fn run_block_parts_case_with_hooks(
+fn run_block_parts_case_inner(
     case: &Value,
     render_dimension: &mut RenderDimensionFn<'_>,
     mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>,
     setup: &mut Option<&mut dyn FnMut(&mut Drawing) -> Res<()>>,
-) -> Value {
-    let dxf = case.get("dxf").and_then(Value::as_str).unwrap_or_else(|| panic!("case needs dxf"));
-    let mut doc = match Drawing::load(dxf.as_bytes()) {
-        Ok(doc) => doc,
-        Err(e) => return json!({"error": e.to_string()}),
-    };
+) -> Res<Value> {
+    let dxf = case.get("dxf").and_then(Value::as_str).expect("case needs dxf");
+    let mut doc = Drawing::load(dxf.as_bytes())?;
     if case.get("setup").and_then(Value::as_bool).unwrap_or(false) {
         if let Some(setup_fn) = setup.as_mut() {
-            if let Err(e) = setup_fn(&mut doc) {
-                return json!({"error": e.to_string()});
-            }
+            setup_fn(&mut doc)?;
         }
     }
     let handle = case.get("insert_handle").and_then(Value::as_str).unwrap_or_else(|| panic!("case needs insert_handle"));
-    let insert = match find_by_handle(&doc, handle) {
-        Ok(id) => id,
-        Err(_) => panic!("missing insert handle {handle}"),
-    };
-    let function = case.get("function").and_then(Value::as_str).unwrap_or_else(|| panic!("case needs function"));
+    let insert = match find_by_handle(&doc, handle) { Ok(id) => id, Err(_) => panic!("missing insert handle {handle}") };
+    let function = case.get("function").and_then(Value::as_str).expect("case needs function");
     let redraw_order = case.get("redraw_order").and_then(Value::as_bool).unwrap_or(false);
     let target_layout_name = case.get("target_layout").and_then(Value::as_str);
 
     let mut result = Map::new();
     match function {
         "virtual_block_reference_entities" => {
-            let (items, skipped) = match run_block_ref_case(&mut doc, insert, "virtual_block_ref", redraw_order, mleader_ve) {
-                Ok(v) => v,
-                Err(e) => return json!({"error": e.to_string()}),
-            };
+            let (items, skipped) = run_block_ref_case(&mut doc, insert, "virtual_block_ref", redraw_order, mleader_ve)?;
             let mut entities = Vec::new();
             for (id, _parts) in &items {
-                match dump(&doc, *id) {
-                    Ok(v) => entities.push(v),
-                    Err(e) => return json!({"error": e.to_string()}),
-                }
+                entities.push(dump(&doc, *id)?);
             }
             result.insert("entities".to_string(), Value::Array(entities));
             result.insert("skipped".to_string(), Value::Array(skipped));
@@ -735,24 +721,19 @@ pub fn run_block_parts_case_with_hooks(
                 if let Some((_, layout)) = doc.layouts.iter().find(|(n, _)| n == name || n.eq_ignore_ascii_case(name)) {
                     Some(layout.block_record)
                 } else {
-                    match doc.tables.get(BLOCK_RECORD, &PyVal::Str(name.to_string())) {
-                        Ok(ids) => Some(ids[0]),
+                    let ids = match doc.tables.get(BLOCK_RECORD, &PyVal::Str(name.to_string())) {
+                        Ok(ids) => ids,
                         Err(_) => panic!("unknown target layout {name}"),
-                    }
+                    };
+                    Some(ids[0])
                 }
             } else {
                 None
             };
-            let r = match explode_block_reference(&mut doc, insert, target, redraw_order, render_dimension, mleader_ve) {
-                Ok(v) => v,
-                Err(e) => return json!({"error": e.to_string()}),
-            };
+            let r = explode_block_reference(&mut doc, insert, target, redraw_order, render_dimension, mleader_ve)?;
             let mut entities = Vec::new();
             for id in &r.entity_ids {
-                match dump(&doc, *id) {
-                    Ok(v) => entities.push(v),
-                    Err(e) => return json!({"error": e.to_string()}),
-                }
+                entities.push(dump(&doc, *id)?);
             }
             result.insert("entities".to_string(), Value::Array(entities));
         }
@@ -768,14 +749,22 @@ pub fn run_block_parts_case_with_hooks(
         if !layout_names.iter().any(|n| n == t) { layout_names.push(t.to_string()); }
     }
     for name in layout_names {
-        if let Ok(v) = layout_dump_json(&doc, &name) {
-            layouts.insert(name, v);
-        }
+        let v = layout_dump_json(&doc, &name)?;
+        layouts.insert(name, v);
     }
     result.insert("layouts".to_string(), Value::Object(layouts));
-    match geometry_blocks_dump(&doc) {
-        Ok(v) => { result.insert("geometry_blocks".to_string(), v); }
-        Err(e) => return json!({"error": e.to_string()}),
+    result.insert("geometry_blocks".to_string(), geometry_blocks_dump(&doc)?);
+    Ok(json!({"ok": Value::Object(result)}))
+}
+
+pub fn run_block_parts_case_with_hooks(
+    case: &Value,
+    render_dimension: &mut RenderDimensionFn<'_>,
+    mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>,
+    setup: &mut Option<&mut dyn FnMut(&mut Drawing) -> Res<()>>,
+) -> Value {
+    match run_block_parts_case_inner(case, render_dimension, mleader_ve, setup) {
+        Ok(v) => v,
+        Err(e) => json!({"error": e.to_string()}),
     }
-    json!({"ok": Value::Object(result)})
 }
