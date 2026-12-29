@@ -270,6 +270,14 @@ impl MeshBuilder {
             _ => {
                 let mut indices = Vec::new();
                 for &vertex in vertices {
+                    if vertex.x.is_nan() || vertex.y.is_nan() || vertex.z.is_nan() {
+                        // NaN never compares equal (Python isclose returns False for NaN);
+                        // keep each NaN vertex distinct to preserve structure.
+                        let index = self.vertices.len();
+                        self.vertices.push(vertex);
+                        indices.push(index);
+                        continue;
+                    }
                     let key = key_bits(round_vec(vertex, self.precision));
                     match self.ledger.get(&key).copied() {
                         None => {

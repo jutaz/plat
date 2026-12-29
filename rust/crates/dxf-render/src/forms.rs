@@ -44,6 +44,9 @@ pub fn ellipse(count: i64, rx: f64, ry: f64, start: f64, end: f64, elevation: f6
     let mut out = Vec::new();
     for p in 0..count.max(0) {
         let alpha = start + p as f64 * delta;
+        if alpha.is_infinite() {
+            return Err(VALUE_ERROR);
+        }
         out.push(v3(alpha.cos() * rx, alpha.sin() * ry, elevation));
     }
     Ok(out)
@@ -142,6 +145,9 @@ pub fn ngon(
     let mut angle = rotation;
     let mut out = Vec::new();
     for _ in 0..count {
+        if angle.is_infinite() {
+            return Err(VALUE_ERROR);
+        }
         out.push(v3(radius * angle.cos(), radius * angle.sin(), elevation));
         angle += delta;
     }
@@ -189,7 +195,9 @@ pub fn gear(
     let base_radius = outside_radius - height;
     let alpha_top = (top_width / 2.0 / outside_radius).asin();
     let alpha_bottom = (bottom_width / 2.0 / base_radius).asin();
-    if alpha_top.is_nan() || alpha_bottom.is_nan() {
+    if (alpha_top.is_nan() || alpha_bottom.is_nan())
+        && !(top_width.is_nan() || bottom_width.is_nan() || outside_radius.is_nan() || base_radius.is_nan())
+    {
         return Err(VALUE_ERROR);
     }
     let alpha_difference = (alpha_bottom - alpha_top) / 2.0;
@@ -257,10 +265,28 @@ pub fn translate(vertices: &[Vec3], vec: Vec3) -> Vec<Vec3> {
     vertices.iter().map(|p| vec.add(*p)).collect()
 }
 
+fn v2_hypot(x: f64, y: f64) -> f64 {
+    if x.is_nan() || y.is_nan() {
+        return x + y;
+    }
+    let ax = x.abs();
+    let ay = y.abs();
+    let m = if ax > ay { ax } else { ay };
+    if m == 0.0 {
+        return 0.0;
+    }
+    if m.is_infinite() {
+        return m;
+    }
+    let x = x / m;
+    let y = y / m;
+    m * (x * x + y * y).sqrt()
+}
+
 /// Cython `Vec3.rotate`.
 pub fn vec_rotate(v: Vec3, angle: f64) -> Vec3 {
     let a = v.y.atan2(v.x) + angle;
-    let m = v.x.hypot(v.y);
+    let m = v2_hypot(v.x, v.y);
     let r = Vec3::from_angle(a, m);
     v3(r.x, r.y, v.z)
 }
@@ -564,7 +590,7 @@ pub fn cylinder(count: i64, radius: f64, top_radius: Option<f64>, top_center: Ve
         base_profile.reverse();
         top_profile.reverse();
     }
-    from_profiles_linear(&[base_profile, top_profile], false, true, caps)
+    from_profiles_linear(&[base_profile, top_profile], false, caps, true)
 }
 
 fn heading_ucs(origin: Vec3, heading: Vec3) -> Result<Ucs, Err> {
@@ -598,7 +624,7 @@ pub fn cone_2p(count: i64, radius: f64, base_center: Vec3, apex: Vec3, caps: boo
     Ok(mesh)
 }
 
-pub fn from_profiles_linear(profiles: &[Vec<Vec3>], close: bool, quads: bool, caps: bool) -> Result<MeshBuilder, Err> {
+pub fn from_profiles_linear(profiles: &[Vec<Vec3>], close: bool, caps: bool, quads: bool) -> Result<MeshBuilder, Err> {
     let mut mesh = merger();
     let profiles: Vec<Vec<Vec3>> = if close {
         profiles.iter().map(|p| close_poly(p)).collect::<Result<_, _>>()?
@@ -648,12 +674,12 @@ pub fn spline_interpolated_profiles(profiles: &[Vec<Vec3>], subdivide: i64) -> R
     Ok(out)
 }
 
-pub fn from_profiles_spline(profiles: &[Vec<Vec3>], subdivide: i64, close: bool, quads: bool, caps: bool) -> Result<MeshBuilder, Err> {
+pub fn from_profiles_spline(profiles: &[Vec<Vec3>], subdivide: i64, close: bool, caps: bool, quads: bool) -> Result<MeshBuilder, Err> {
     if profiles.len() <= 3 {
         return Err(VALUE_ERROR);
     }
     let interpolated = spline_interpolated_profiles(profiles, subdivide)?;
-    from_profiles_linear(&interpolated, close, quads, caps)
+    from_profiles_linear(&interpolated, close, caps, quads)
 }
 
 pub fn rotation_form(count: i64, profile: &[Vec3], angle: f64, axis: Vec3, caps: bool) -> Result<MeshBuilder, Err> {
@@ -668,7 +694,7 @@ pub fn rotation_form(count: i64, profile: &[Vec3], angle: f64, axis: Vec3, caps:
         profile = transform_all(&m, &profile);
         profiles.push(profile.clone());
     }
-    from_profiles_linear(&profiles, false, true, caps)
+    from_profiles_linear(&profiles, false, caps, true)
 }
 
 pub fn sphere(count: i64, stacks: i64, radius: f64, quads: bool) -> Result<MeshBuilder, Err> {
@@ -909,6 +935,6 @@ pub fn debug_sweep_profiles(profile: &[Vec3], path: &[Vec3], close: bool) -> Res
 
 pub fn sweep(profile: &[Vec3], path: &[Vec3], close: bool, quads: bool, caps: bool) -> Result<MeshBuilder, Err> {
     let profiles = sweep_profile(profile, path)?;
-    from_profiles_linear(&profiles, close, quads, caps)
+    from_profiles_linear(&profiles, close, caps, quads)
 }
 
