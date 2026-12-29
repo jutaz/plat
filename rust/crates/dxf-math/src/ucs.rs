@@ -59,13 +59,11 @@ pub fn checked_ocs(extrusion: Vec3) -> Result<Ocs, GeoError> {
 
 /// Mirrors `Matrix44.axis_rotate` of the Cython oracle.
 pub fn axis_rotate(axis: Vec3, angle: f64) -> Result<Matrix44, GeoError> {
-    let axis = checked_non_null_vec(axis)?;
-    if !angle.is_finite() {
-        // Matrix44.axis_rotate in Python takes angle as float; NaN/inf angle
-        // is allowed by as_float? angle validation happens in UCS.rotate.
-        // But axis_rotate itself is also called directly by runner.
-        // Python Matrix44.axis_rotate doesn't validate angle finiteness;
-        // it computes cos/sin. Keep consistent by allowing.
+    if !is_finite_vec(axis) {
+        return Err(GeoError::Value);
+    }
+    if axis.magnitude() == 0.0 {
+        return Err(GeoError::ZeroDivision);
     }
     let (cos_a, sin_a) = (angle.cos(), angle.sin());
     let omc = 1.0 - cos_a;
