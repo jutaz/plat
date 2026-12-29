@@ -210,7 +210,7 @@ impl ConvexClip {
             clipped = dedupe_consecutive(&clipped, topology_tol);
         }
         if clipped.len() < 3 || zero_area(&clipped) {
-            return vec![];
+            return vec![vec![]];
         }
         vec![clipped]
     }
@@ -397,7 +397,8 @@ impl InvertedClippingPolygon2d {
         let bbox = crate::bbox::BBox::new(2, &[[extmin.0, extmin.1, 0.0], [extmax.0, extmax.1, 0.0]]);
         // store bbox override in ConcaveClip-like structure by reusing ConcaveClip fields
         // We'll make a ConcaveClip directly.
-        let inner = ConcaveClip { poly: open_clip, abs_tol, space, local_poly: local, local_topology_tol, bbox_override: Some(((extmin.0, extmin.1),(extmax.0, extmax.1))) };
+        let boundary_tolerance = if abs_tol == TOLERANCE { 0.0 } else { abs_tol };
+        let inner = ConcaveClip { poly: open_clip, abs_tol, boundary_tolerance, space, local_poly: local, local_topology_tol, bbox_override: Some(((extmin.0, extmin.1),(extmax.0, extmax.1))) };
         // but wait: Python keeps bbox as outer_bounds (a BoundingBox2d). And is_inside uses that bbox.
         // Also _clipping_polygon is the closed one? Python stores closed in _clipping_polygon but uses open for local.
         // Our ConcaveClip stores poly as open (normalized). That matches.
@@ -627,6 +628,7 @@ where F: FnMut(P2, P2) -> Vec<(P2, P2)>
 pub struct ConcaveClip {
     pub(crate) poly: Vec<P2>,
     pub(crate) abs_tol: f64,
+    pub(crate) boundary_tolerance: f64,
     pub(crate) space: LocalSpace,
     pub(crate) local_poly: Vec<P2>,
     pub(crate) local_topology_tol: f64,
@@ -634,9 +636,11 @@ pub struct ConcaveClip {
 }
 impl ConcaveClip {
     pub fn new(vertices: Vec<P2>, abs_tol: f64) -> Result<ConcaveClip, GeoError> {
+        if !abs_tol.is_finite() || abs_tol < 0.0 { return Err(GeoError::Value); }
         let (clip, space, local) = normalize_clipping_polygon(&vertices, abs_tol, "clipping polygon", None)?;
         let local_topology_tol = local_topology_tolerance(&local);
-        Ok(ConcaveClip { poly: clip, abs_tol, space, local_poly: local, local_topology_tol, bbox_override: None })
+        let boundary_tolerance = if abs_tol == TOLERANCE { 0.0 } else { abs_tol };
+        Ok(ConcaveClip { poly: clip, abs_tol, boundary_tolerance, space, local_poly: local, local_topology_tol, bbox_override: None })
     }
 
     pub(crate) fn bb(&self) -> (P2, P2) {
@@ -671,65 +675,139 @@ impl ConcaveClip {
     /// Mirrors `is_inside` (bbox gate + point-in-polygon).
     pub fn is_inside(&self, point: P2) -> Result<bool, MathError> {
         let bb = self.bb();
-        if !Self::bbox_inside(&bb, point) {
+        if !Self::bbox_contains(&bb, point, self.abs_tol) {
             return Ok(false);
         }
-        Ok(is_point_in_polygon_2d(point, &self.poly, self.abs_tol)? >= 0)
+        Ok(self.is_inside_local(self.space.to_local(point))?)
+    }
+
+    fn bbox_contains(bb: &(P2,P2), p: P2, abs_tol: f64) -> bool {
+        p.0 >= bb.0.0 - abs_tol && p.0 <= bb.1.0 + abs_tol && p.1 >= bb.0.1 - abs_tol && p.1 <= bb.1.1 + abs_tol
+    }
+    fn bbox_overlaps_tol(a: &(P2,P2), b: &(P2,P2), abs_tol: f64) -> bool {
+        !(a.0.0 > b.1.0 + abs_tol || a.1.0 + abs_tol < b.0.0 || a.0.1 > b.1.1 + abs_tol || a.1.1 + abs_tol < b.0.1)
+    }
+    fn is_inside_local(&self, local_point: P2) -> Result<bool, MathError> {
+        Ok(is_point_in_polygon_2d(local_point, &self.local_poly, self.abs_tol)? >= 0)
+    }
+    fn tolerant_line_segments(&self, p0: P2, p1: P2, local_start: P2, local_end: P2) -> Result<Vec<(P2,P2)>, MathError> {
+        let line = LocalLine::from_points(local_start, local_end);
+        let Some(line) = line else {
+            if self.is_inside_local(local_start)? { return Ok(vec![(p0,p1)]); }
+            return Ok(vec![]);
+        };
+        let s_start = line.parameter(local_start);
+        let s_end = line.parameter(local_end);
+        if !(s_start < s_end) {
+            if self.is_inside_local(local_start)? { return Ok(vec![(p0,p1)]); }
+            return Ok(vec![]);
+        }
+        let tolerance = self.abs_tol;
+        let mut candidates = vec![s_start, s_end];
+        let polygon = &self.local_poly;
+        let size = polygon.len();
+        let mut add_candidate = |value: f64| { if value > s_start && value < s_end { candidates.push(value); } };
+        for &vertex in polygon {
+            add_candidate(line.parameter(vertex));
+            let distance = line.signed_distance(vertex);
+            if distance.abs() <= tolerance {
+                let offset_sq = tolerance * tolerance - distance * distance;
+                let offset = offset_sq.max(0.0).sqrt();
+                let center = line.parameter(vertex);
+                add_candidate(center - offset);
+                add_candidate(center + offset);
+            }
+        }
+        for index in 0..size {
+            let start = polygon[index];
+            let end = polygon[(index + 1) % size];
+            let edge_dx = end.0 - start.0;
+            let edge_dy = end.1 - start.1;
+            let edge_length = (edge_dx*edge_dx + edge_dy*edge_dy).sqrt();
+            if edge_length == 0.0 { continue; }
+            let edge_ux = edge_dx / edge_length;
+            let edge_uy = edge_dy / edge_length;
+            let edge_nx = -edge_uy;
+            let edge_ny = edge_ux;
+            let denominator = line.nx * edge_ux + line.ny * edge_uy;
+            if denominator.abs() <= 1e-10 { continue; }
+            for sign in [-1.0f64, 1.0f64] {
+                let offset = tolerance * sign;
+                let offset_x = start.0 + edge_nx * offset;
+                let offset_y = start.1 + edge_ny * offset;
+                let numerator = line.nx * offset_x + line.ny * offset_y;
+                let along = (line.c - numerator) / denominator;
+                if !(-tolerance <= along && along <= edge_length + tolerance) { continue; }
+                let point_x = offset_x + edge_ux * along;
+                let point_y = offset_y + edge_uy * along;
+                add_candidate(line.parameter((point_x, point_y)));
+            }
+        }
+        candidates.sort_by(|a,b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        let mut intervals: Vec<(f64,f64)> = vec![];
+        let mut interval_start: Option<f64> = None;
+        let mut interval_end = 0.0f64;
+        for i in 0..(candidates.len().saturating_sub(1)) {
+            let low = candidates[i];
+            let high = candidates[i+1];
+            if high <= low { continue; }
+            let midpoint_s = low * 0.5 + high * 0.5;
+            let midpoint = line.point(midpoint_s);
+            if self.is_inside_local(midpoint)? {
+                if interval_start.is_none() { interval_start = Some(low); }
+                interval_end = high;
+            } else if let Some(st) = interval_start {
+                intervals.push((st, interval_end));
+                interval_start = None;
+            }
+        }
+        if let Some(st) = interval_start { intervals.push((st, interval_end)); }
+        let mut segments = vec![];
+        for (st, en) in intervals {
+            let start_point = if st == s_start { p0 } else { self.space.to_world(line.point(st)) };
+            let end_point = if en == s_end { p1 } else { self.space.to_world(line.point(en)) };
+            segments.push((start_point, end_point));
+        }
+        Ok(segments)
     }
 
     /// Mirrors `clip_line`.
     pub fn clip_line(&self, start: P2, end: P2) -> Result<Vec<(P2, P2)>, MathError> {
+        let p0 = start; let p1 = end;
         let bb = self.bb();
-        if !Self::bbox_overlap(&bb, &Self::bbox_of(&[start, end])) {
-            return Ok(vec![]);
-        }
-        let local_intersections = polygon_line_intersections_validated(&self.local_poly, (self.space.to_local(start), self.space.to_local(end)), self.abs_tol);
+        let line_box = Self::bbox_of(&[p0,p1]);
+        if !Self::bbox_overlaps_tol(&bb, &line_box, self.abs_tol) { return Ok(vec![]); }
+        if p0 == p1 { if self.is_inside(p0)? { return Ok(vec![(p0,p1)]); } return Ok(vec![]); }
+        let local_start = self.space.to_local(p0);
+        let local_end = self.space.to_local(p1);
+        if local_start == local_end { if self.is_inside_local(local_start)? { return Ok(vec![(p0,p1)]); } return Ok(vec![]); }
+        if self.boundary_tolerance > 0.0 { return self.tolerant_line_segments(p0,p1,local_start,local_end); }
+        let local_intersections = polygon_line_intersections_validated(&self.local_poly, (local_start, local_end), self.abs_tol);
         let mut intersections: Vec<P2> = local_intersections.into_iter().map(|p| self.space.to_world(p)).collect();
-        let start_inside = is_point_in_polygon_2d(start, &self.poly, TOLERANCE)? >= 0;
-        if intersections.is_empty() {
-            if start_inside {
-                return Ok(vec![(start, end)]);
-            }
-            return Ok(vec![]);
-        }
-        let end_inside =
-            is_point_in_polygon_2d(end, &self.poly, self.abs_tol)? >= 0;
-        if end_inside && !close(*intersections.last().unwrap(), end, self.abs_tol) {
-            intersections.push(end);
-        }
-        if start_inside && !close(intersections[0], start, self.abs_tol) {
-            intersections.insert(0, start);
-        }
-        if intersections.len() > 1
-            && close(intersections[0], intersections[1], self.abs_tol)
-        {
-            intersections.remove(0);
-        }
-        if intersections.len() > 1 {
-            let n = intersections.len();
-            if close(intersections[n - 1], intersections[n - 2], self.abs_tol) {
-                intersections.pop();
-            }
-        }
-        if has_collinear_edge(&self.poly, start, end).unwrap_or(false) {
+        let start_inside = self.is_inside_local(local_start)?;
+        if intersections.is_empty() { if start_inside { return Ok(vec![(p0, p1)]); } return Ok(vec![]); }
+        let end_inside = self.is_inside_local(local_end)?;
+        let topology_tolerance = self.local_topology_tol;
+        if end_inside && !close(*intersections.last().unwrap(), p1, topology_tolerance) { intersections.push(p1); }
+        if start_inside && !close(intersections[0], p0, topology_tolerance) { intersections.insert(0, p0); }
+        if intersections.len() > 1 && close(intersections[0], intersections[1], topology_tolerance) { intersections.remove(0); }
+        let n = intersections.len();
+        if n > 1 && close(intersections[n - 1], intersections[n - 2], topology_tolerance) { intersections.pop(); }
+        if has_collinear_edge(&self.poly, p0, p1).map_err(|_| MathError::Value)? {
             let mut segments = vec![];
             for w in intersections.windows(2) {
                 let (a, b) = (w[0], w[1]);
-                if close(a, b, self.abs_tol) {
-                    continue;
-                }
-                if is_point_in_polygon_2d(lerp(a, b, 0.5), &self.poly, self.abs_tol)? >= 0 {
-                    segments.push((a, b));
-                }
+                if close(a, b, topology_tolerance) { continue; }
+                let midpoint = lerp(a, b, 0.5);
+                if self.is_inside(midpoint)? { segments.push((a, b)); }
             }
             return Ok(segments);
         }
-        // Oracle: `take2` pairs (0,1) (2,3) ... — drops a trailing odd point.
-        Ok(intersections
-            .chunks(2)
-            .filter_map(|w| if w.len() == 2 { Some((w[0], w[1])) } else { None })
-            .collect())
+        let mut segments = vec![];
+        for w in intersections.chunks(2) { if w.len() == 2 { if close(w[0], w[1], topology_tolerance) { continue; } segments.push((w[0], w[1])); } }
+        Ok(segments)
     }
+
     /// Mirrors `clip_polyline` (segment stitching, not `_clip_polyline`).
     pub fn clip_polyline(&self, polyline: &[P2]) -> Result<Vec<Vec<P2>>, MathError> {
         let mut segments: Vec<Vec<P2>> = vec![];
@@ -888,6 +966,30 @@ pub fn polygon_line_intersections(polygon: &[P2], line: (P2, P2), abs_tol: f64) 
 }
 
 
+fn lerp_scalar(a: f64, b: f64, t: f64) -> f64 {
+    if t <= 0.0 { return a; }
+    if t >= 1.0 { return b; }
+    a + (b - a) * t
+}
+
+fn clamp_coordinate(value: f64, a: f64, b: f64) -> f64 {
+    let (lower, upper) = if a <= b { (a, b) } else { (b, a) };
+    value.min(upper).max(lower)
+}
+
+fn clip_intersection_coordinate(start: f64, end: f64, boundary: f64, other_start: f64, other_end: f64) -> Option<f64> {
+    let (base_t, other_t, base_v, other_v) = if (boundary - start).abs() <= (boundary - end).abs() {
+        (start, end, other_start, other_end)
+    } else {
+        (end, start, other_end, other_start)
+    };
+    let dt = other_t - base_t;
+    if dt == 0.0 { return None; }
+    let weight = (boundary - base_t) / dt;
+    let result = lerp_scalar(base_v, other_v, weight);
+    Some(clamp_coordinate(result, other_start, other_end))
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct CohenSutherland {
     pub x_min: f64,
@@ -930,19 +1032,17 @@ impl CohenSutherland {
             }
             // Oracle: `code1 if code1 > code0 else code0`.
             let code = if code1 > code0 { code1 } else { code0 };
-            let (mut x, mut y) = (x0, y0);
-            if code & TOP != 0 {
-                x = x0 + (x1 - x0) * (self.y_max - y0) / (y1 - y0);
-                y = self.y_max;
-            } else if code & BOTTOM != 0 {
-                x = x0 + (x1 - x0) * (self.y_min - y0) / (y1 - y0);
-                y = self.y_min;
-            } else if code & RIGHT != 0 {
-                y = y0 + (y1 - y0) * (self.x_max - x0) / (x1 - x0);
-                x = self.x_max;
-            } else if code & LEFT != 0 {
-                y = y0 + (y1 - y0) * (self.x_min - x0) / (x1 - x0);
-                x = self.x_min;
+            let (x, y);
+            if code & (TOP | BOTTOM) != 0 {
+                let yb = if code & TOP != 0 { self.y_max } else { self.y_min };
+                let Some(xi) = clip_intersection_coordinate(y0, y1, yb, x0, x1) else { return vec![]; };
+                x = xi;
+                y = yb;
+            } else {
+                let xb = if code & RIGHT != 0 { self.x_max } else { self.x_min };
+                let Some(yi) = clip_intersection_coordinate(x0, x1, xb, y0, y1) else { return vec![]; };
+                x = xb;
+                y = yi;
             }
             if code == code0 {
                 x0 = x;

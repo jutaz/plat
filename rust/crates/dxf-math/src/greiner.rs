@@ -429,6 +429,6 @@ impl ConcaveClip {
         let space = crate::clipping::LocalSpace::from_points(&poly);
         let local_poly: Vec<P2> = poly.iter().map(|v| space.to_local(*v)).collect();
         let local_topology_tol = crate::clipping::local_topology_tolerance(&local_poly);
-        Ok(ConcaveClip { poly, abs_tol, space, local_poly, local_topology_tol, bbox_override: Some(outer) })
+        let boundary_tolerance = if abs_tol == TOLERANCE { 0.0 } else { abs_tol }; Ok(ConcaveClip { poly, abs_tol, boundary_tolerance, space, local_poly, local_topology_tol, bbox_override: Some(outer) })
     }
 }
