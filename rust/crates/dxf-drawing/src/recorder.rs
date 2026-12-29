@@ -165,11 +165,11 @@ impl BackendInterface for Recorder {
     }
 
     fn draw_point(&mut self, pos: P2, p: &BackendProps) {
-        self.store(Kind::Points(Points2d::new(&[pos])), p);
+        self.store(Kind::Points(Points2d { v: vec![pos] }), p);
     }
 
     fn draw_line(&mut self, start: P2, end: P2, p: &BackendProps) {
-        self.store(Kind::Points(Points2d::new(&[start, end])), p);
+        self.store(Kind::Points(Points2d { v: vec![start, end] }), p);
     }
 
     fn draw_solid_lines(&mut self, lines: &[(P2, P2)], p: &BackendProps) {
@@ -405,7 +405,7 @@ pub fn crop_records_rect(records: &[RecordRef], crop: &BBox, distance: f64) -> R
                         keep = true;
                     } else if count == 2 {
                         for (a, b) in clipper.clip_line(points.v[0], points.v[1])? {
-                            out.push(new_record(Kind::Points(Points2d::new(&[a, b])), &like));
+                            out.push(new_record(Kind::Points(Points2d { v: vec![a, b] }), &like));
                         }
                     } else {
                         for polygon in clipper.clip_polygon(&pts(points.v.clone()))? {

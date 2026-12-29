@@ -751,7 +751,7 @@ pub(crate) fn empty_box_path(start: P2, end: P2, width: f64, height: f64) -> Res
     p.line_to(v(start.0 + 0.0, start.1 + height))?;
     p.close()?;
     p.move_to(v(end.0, end.1))?;
-    Ok(to_glyph_path(&p))
+    to_glyph_path(&p).map_err(|_| "invalid glyph path")
 }
 
 pub type GetCodes<'a> = &'a dyn Fn(i64) -> Result<&'a [i64], E>;
@@ -993,7 +993,7 @@ impl<'a> ShapeRenderer<'a> {
     }
 }
 
-pub fn to_glyph_path(p: &Path) -> Path2d {
+pub fn to_glyph_path(p: &Path) -> Result<Path2d, dxf_shapes::npshapes::ShapeError> {
     let cv: Vec<P2> = p.control_vertices().iter().map(|v| (v.x, v.y)).collect();
     let s = p.start();
     let codes: Vec<i8> = p.command_codes().iter().map(|&c| c as i8).collect();
@@ -1014,7 +1014,7 @@ pub fn render_shapes(
             Err(e) => return Err(e),
         }
     }
-    Ok(to_glyph_path(&ctx.p))
+    to_glyph_path(&ctx.p).map_err(|_| "invalid glyph path")
 }
 
 pub(crate) fn bbox2(v: &[P2]) -> (P2, P2) {
@@ -1107,7 +1107,7 @@ impl GlyphCache {
             Ok(()) | Err(STACK_UNDERFLOW) => {}
             Err(e) => return Err(e),
         }
-        Ok(to_glyph_path(&ctx.p))
+        to_glyph_path(&ctx.p).map_err(|_| "invalid glyph path")
     }
 
     pub fn get_shape(&mut self, n: i64) -> Result<Path2d, E> {

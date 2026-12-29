@@ -34,7 +34,7 @@ impl Glyph {
             add_2d_polyline(&mut p, &convert_bulge_values(polyline))?;
             final_path.extend_multi_path(&p)?;
         }
-        Ok(to_glyph_path(&final_path))
+        to_glyph_path(&final_path).map_err(|_| "invalid glyph path")
     }
 }
 

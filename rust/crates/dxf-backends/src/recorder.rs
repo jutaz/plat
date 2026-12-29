@@ -116,11 +116,11 @@ impl Recorder {
     }
 
     pub fn draw_point(&mut self, pos: P2, p: &RecProps) {
-        self.store(Kind::Points(Points2d::new(&[pos])), p);
+        self.store(Kind::Points(Points2d { v: vec![pos] }), p);
     }
 
     pub fn draw_line(&mut self, a: P2, b: P2, p: &RecProps) {
-        self.store(Kind::Points(Points2d::new(&[a, b])), p);
+        self.store(Kind::Points(Points2d { v: vec![a, b] }), p);
     }
 
     pub fn draw_solid_lines(&mut self, lines: &[(P2, P2)], p: &RecProps) {
@@ -332,7 +332,7 @@ fn crop_records_rect(records: &[RecordRef], crop: &BBox, distance: f64) -> Resul
                     1 => keep = true,
                     2 => {
                         for (a, b) in clipper.clip_line(points.v[0], points.v[1])? {
-                            out.push(new_record(Kind::Points(Points2d::new(&[a, b])), &like));
+                            out.push(new_record(Kind::Points(Points2d { v: vec![a, b] }), &like));
                         }
                     }
                     _ => {

@@ -459,7 +459,7 @@ impl TtfFont {
             let mut pen = PathPen::new();
             let _ = face.outline_glyph(gid, &mut pen);
             let path = pen.finish()?;
-            return Ok(to_glyph_path(&path));
+            return to_glyph_path(&path).map_err(|_| "invalid glyph path");
         }
         let mut path = Path::default();
         let top_offset = face
@@ -470,7 +470,7 @@ impl TtfFont {
             )
             .map_or(0.0, |(lsb, x_min)| f64::from(lsb) - f64::from(x_min));
         self.draw_glyf(&face, gid, IDENTITY, top_offset, 0, &mut path)?;
-        Ok(to_glyph_path(&path))
+        to_glyph_path(&path).map_err(|_| "invalid glyph path")
     }
 
     fn glyf_slice<'a>(&self, face: &Face<'a>, gid: GlyphId) -> Option<&'a [u8]> {

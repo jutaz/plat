@@ -10,6 +10,14 @@ use serde_json::{json, Value};
 use std::fs;
 
 fn num(v: &Value) -> f64 {
+    if let Some(s) = v.as_str() {
+        return match s {
+            "inf" => f64::INFINITY,
+            "-inf" => f64::NEG_INFINITY,
+            "nan" => f64::NAN,
+            _ => panic!("number"),
+        };
+    }
     v.as_f64().expect("number")
 }
 
@@ -27,12 +35,30 @@ fn pt3(v: &Value) -> [f64; 3] {
     [num(&a[0]), num(&a[1]), a.get(2).map_or(0.0, num)]
 }
 
+fn jnum(x: f64) -> Value {
+    if x.is_nan() {
+        return json!("nan");
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { json!("inf") } else { json!("-inf") };
+    }
+    json!(x)
+}
+
 fn j2(p: P2) -> Value {
-    json!([p.0, p.1])
+    json!([jnum(p.0), jnum(p.1)])
 }
 
 fn j2s(v: &[P2]) -> Value {
     Value::Array(v.iter().map(|p| j2(*p)).collect())
+}
+
+fn j3v(p: [f64; 3]) -> Value {
+    json!([jnum(p[0]), jnum(p[1]), jnum(p[2])])
+}
+
+fn j3s(v: &[[f64; 3]]) -> Value {
+    Value::Array(v.iter().map(|p| j3v(*p)).collect())
 }
 
 fn err(e: ShapeError) -> Value {
@@ -44,12 +70,21 @@ fn res(r: Result<Value, ShapeError>) -> Value {
 }
 
 fn bbox2(r: Result<(P2, P2), ShapeError>) -> Value {
-    res(r.map(|(lo, hi)| json!([true, j2(lo), j2(hi), j2((hi.0 - lo.0, hi.1 - lo.1))])))
+    res(r.map(|(lo, hi)| {
+        if !lo.0.is_finite() || !lo.1.is_finite() || !hi.0.is_finite() || !hi.1.is_finite() {
+            return json!([false]);
+        }
+        json!([true, j2(lo), j2(hi), j2((hi.0 - lo.0, hi.1 - lo.1))])
+    }))
 }
 
 fn bbox3(r: Result<([f64; 3], [f64; 3]), ShapeError>) -> Value {
     res(r.map(|(lo, hi)| {
-        json!([true, lo, hi, [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]]])
+        let vals = [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]];
+        if vals.iter().any(|v| !v.is_finite()) {
+            return json!([false]);
+        }
+        json!([true, j3v(lo), j3v(hi), j3v([hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]])])
     }))
 }
 
@@ -71,13 +106,13 @@ fn points2d_op(p: &mut Points2d, op: &[Value]) -> Value {
 fn points3d_op(p: &mut Points3d, op: &[Value]) -> Value {
     match op[0].as_str().expect("op") {
         "len" => json!(p.v.len()),
-        "vertices" | "np" => json!(p.v),
-        "extents" => res(p.extents().map(|(lo, hi)| json!([lo, hi]))),
+        "vertices" | "np" => j3s(&p.v),
+        "extents" => res(p.extents().map(|(lo, hi)| json!([j3v(lo), j3v(hi)]))),
         "bbox" => bbox3(p.extents()),
-        "transform" => res(p.transform_inplace(&matrix(&op[1])).map(|_| json!(p.v))),
+        "transform" => res(p.transform_inplace(&matrix(&op[1])).map(|_| j3s(&p.v))),
         "clone_independent" => {
             let before = p.clone();
-            res(p.transform_inplace(&matrix(&op[1])).map(|_| json!([p.v, before.v])))
+            res(p.transform_inplace(&matrix(&op[1])).map(|_| json!([j3s(&p.v), j3s(&before.v)])))
         }
         other => panic!("points3d op {other}"),
     }
@@ -85,9 +120,9 @@ fn points3d_op(p: &mut Points3d, op: &[Value]) -> Value {
 
 /// Spec -> `Path2d`: `null`, `{"from_vertices", "close"}` or the observable
 /// parts of an `ezdxf.path.Path` (`start`, `cv`, `codes`).
-fn build_path(spec: &Value) -> Path2d {
+fn build_path_res(spec: &Value) -> Result<Path2d, ShapeError> {
     if spec.is_null() {
-        return Path2d::empty();
+        return Ok(Path2d::empty());
     }
     if let Some(vs) = spec.get("from_vertices") {
         let raw = vs.as_array().expect("vertices");
@@ -104,6 +139,10 @@ fn build_path(spec: &Value) -> Path2d {
     let cv: Vec<P2> = spec["cv"].as_array().expect("cv").iter().map(pt2).collect();
     let codes: Vec<i8> = spec["codes"].as_array().expect("codes").iter().map(|c| c.as_i64().unwrap() as i8).collect();
     Path2d::from_path_parts(&cv, pt2(&spec["start"]), &codes)
+}
+
+fn build_path(spec: &Value) -> Path2d {
+    build_path_res(spec).expect("build_path")
 }
 
 fn path_state(p: &Path2d) -> Value {
@@ -306,19 +345,31 @@ fn run(c: &Value) -> Value {
             let mut p = if a[0].is_null() {
                 Points2d::default()
             } else {
-                Points2d::new(&a[0].as_array().expect("pts").iter().map(pt2).collect::<Vec<_>>())
+                let pts: Vec<_> = a[0].as_array().expect("pts").iter().map(pt2).collect();
+                match Points2d::new(&pts) {
+                    Ok(p) => p,
+                    Err(e) => return err(e),
+                }
             };
             Value::Array(a[1].as_array().expect("ops").iter().map(|op| points2d_op(&mut p, op.as_array().expect("op"))).collect())
         }
         "points3d" => {
-            let mut p = Points3d::default();
-            if !a[0].is_null() {
-                p.v = a[0].as_array().expect("pts").iter().map(pt3).collect();
-            }
+            let mut p = if a[0].is_null() {
+                Points3d::default()
+            } else {
+                let pts: Vec<_> = a[0].as_array().expect("pts").iter().map(pt3).collect();
+                match Points3d::new(&pts) {
+                    Ok(p) => p,
+                    Err(e) => return err(e),
+                }
+            };
             Value::Array(a[1].as_array().expect("ops").iter().map(|op| points3d_op(&mut p, op.as_array().expect("op"))).collect())
         }
         "path" => {
-            let mut p = build_path(&a[0]);
+            let mut p = match build_path_res(&a[0]) {
+                Ok(p) => p,
+                Err(e) => return err(e),
+            };
             Value::Array(a[1].as_array().expect("ops").iter().map(|op| path_op(&mut p, op.as_array().expect("op"))).collect())
         }
         "concat" => {
@@ -328,6 +379,10 @@ fn run(c: &Value) -> Value {
         "single_paths" => {
             let paths: Vec<Path2d> = a[0].as_array().expect("paths").iter().map(build_path).collect();
             Value::Array(np::single_paths(&paths).iter().map(path_state).collect())
+        }
+        "orient_paths" => {
+            let paths: Vec<Path2d> = a[0].as_array().expect("paths").iter().map(build_path).collect();
+            res(np::orient_paths(&paths).map(|v| Value::Array(v.iter().map(path_state).collect())))
         }
         "shape" => match make_shape(&a[0]) {
             Err(e) => err(e),

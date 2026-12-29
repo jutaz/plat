@@ -146,6 +146,24 @@ pub fn extents3(v: &[[f64; 3]]) -> Result<([f64; 3], [f64; 3]), ShapeError> {
     Ok((lo, hi))
 }
 
+fn validate_finite2(points: &[P2]) -> Result<(), ShapeError> {
+    for p in points {
+        if !p.0.is_finite() || !p.1.is_finite() {
+            return Err(ShapeError::Value);
+        }
+    }
+    Ok(())
+}
+
+fn validate_finite3(points: &[[f64; 3]]) -> Result<(), ShapeError> {
+    for p in points {
+        if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() {
+            return Err(ShapeError::Value);
+        }
+    }
+    Ok(())
+}
+
 /// `NumpyPoints2d`: only the observable array is kept.
 #[derive(Debug, Clone, Default)]
 pub struct Points2d {
@@ -153,8 +171,14 @@ pub struct Points2d {
 }
 
 impl Points2d {
-    pub fn new(points: &[P2]) -> Self {
-        Points2d { v: points.to_vec() }
+    pub fn new(points: &[P2]) -> Result<Self, ShapeError> {
+        validate_finite2(points)?;
+        Ok(Points2d { v: points.to_vec() })
+    }
+
+    pub fn from_vec(v: Vec<P2>) -> Result<Self, ShapeError> {
+        validate_finite2(&v)?;
+        Ok(Points2d { v })
     }
 
     pub fn len(&self) -> usize {
@@ -184,6 +208,11 @@ pub struct Points3d {
 }
 
 impl Points3d {
+    pub fn new(points: &[[f64; 3]]) -> Result<Self, ShapeError> {
+        validate_finite3(points)?;
+        Ok(Points3d { v: points.to_vec() })
+    }
+
     pub fn extents(&self) -> Result<([f64; 3], [f64; 3]), ShapeError> {
         extents3(&self.v)
     }
@@ -220,13 +249,17 @@ impl Path2d {
 
     /// `NumpyPath2d(path)` from `path.control_vertices()`, `path.start`
     /// and `path.command_codes()`.
-    pub fn from_path_parts(control_vertices: &[P2], start: P2, codes: &[i8]) -> Self {
+    pub fn from_path_parts(control_vertices: &[P2], start: P2, codes: &[i8]) -> Result<Self, ShapeError> {
         let v = if control_vertices.is_empty() {
             vec![start]
         } else {
             control_vertices.to_vec()
         };
-        Path2d { v, c: codes.to_vec() }
+        if v.is_empty() {
+            return Ok(Path2d { v: vec![], c: codes.to_vec() });
+        }
+        validate_finite2(&v)?;
+        Ok(Path2d { v, c: codes.to_vec() })
     }
 
     /// `NumpyPath2d.from_vertices(vertices, close)`; `is_close(first, last)`
@@ -235,16 +268,17 @@ impl Path2d {
         vertices: &[P2],
         first_last_close: impl Fn() -> bool,
         close: bool,
-    ) -> Self {
+    ) -> Result<Self, ShapeError> {
+        validate_finite2(vertices)?;
         if vertices.is_empty() {
-            return Path2d::empty();
+            return Ok(Path2d::empty());
         }
         let mut v = vertices.to_vec();
         if close && !first_last_close() {
             v.push(v[0]);
         }
         let n = v.len() - 1;
-        Path2d { v, c: vec![CMD_LINE_TO; n] }
+        Ok(Path2d { v, c: vec![CMD_LINE_TO; n] })
     }
 
     pub fn len(&self) -> usize {
@@ -400,6 +434,12 @@ impl Path2d {
     }
 
     pub fn flattening(&self, distance: f64, segments: i64) -> Result<Vec<P2>, ShapeError> {
+        if !distance.is_finite() || distance <= 0.0 {
+            return Err(ShapeError::Value);
+        }
+        if segments < 1 {
+            return Err(ShapeError::Value);
+        }
         if self.c.is_empty() {
             return Ok(vec![]);
         }
@@ -515,4 +555,128 @@ pub fn clockwise_orientation(v: &[P2]) -> Result<bool, ShapeError> {
 /// `single_paths()`.
 pub fn single_paths(paths: &[Path2d]) -> Vec<Path2d> {
     paths.iter().flat_map(|p| p.sub_paths()).collect()
+}
+
+fn path_bbox2d(p: &Path2d) -> Result<Option<dxf_math::bbox::BBox>, ShapeError> {
+    if p.v.is_empty() {
+        return Ok(None);
+    }
+    let (lo, hi) = extents2(&p.v)?;
+    let min = [lo.0, lo.1, 0.0];
+    let max = [hi.0, hi.1, 0.0];
+    let mut b = dxf_math::bbox::BBox::empty(2);
+    b.extend(&[min, max]).map_err(|_| ShapeError::Value)?;
+    Ok(Some(b))
+}
+
+/// `orient_paths()`: outer paths CCW, holes CW.
+pub fn orient_paths(paths: &[Path2d]) -> Result<Vec<Path2d>, ShapeError> {
+    let subs: Vec<Path2d> = single_paths(paths);
+    if subs.len() < 2 {
+        return Ok(paths.to_vec());
+    }
+
+    #[derive(Clone)]
+    struct BoxStruct {
+        bbox: dxf_math::bbox::BBox,
+        path: Path2d,
+    }
+    #[derive(Clone)]
+    enum Node {
+        Path(Path2d),
+        List(Vec<Node>),
+    }
+    enum Raw {
+        Box(BoxStruct),
+        List(Vec<Raw>),
+    }
+
+    fn area(item: &BoxStruct) -> f64 {
+        let s = item.bbox.size();
+        s[0] * s[1]
+    }
+
+    fn separate(
+        exterior: &dxf_math::bbox::BBox,
+        candidates: Vec<BoxStruct>,
+    ) -> Result<(Vec<BoxStruct>, Vec<BoxStruct>), ShapeError> {
+        let mut holes: Vec<BoxStruct> = vec![];
+        let mut outside: Vec<BoxStruct> = vec![];
+        for c in candidates {
+            let center = c.bbox.center();
+            if exterior.inside(center).map_err(|_| ShapeError::Value)? {
+                holes.push(c);
+            } else {
+                outside.push(c);
+            }
+        }
+        Ok((holes, outside))
+    }
+
+    fn polygon_structure(mut outside: Vec<BoxStruct>) -> Result<Vec<Raw>, ShapeError> {
+        let mut polygons: Vec<Raw> = vec![];
+        while let Some(exterior) = outside.pop() {
+            let (holes, rest) = separate(&exterior.bbox, outside)?;
+            outside = rest;
+            let mut polygon: Vec<Raw> = vec![Raw::Box(exterior)];
+            if !holes.is_empty() {
+                polygon.extend(polygon_structure(holes)?);
+            }
+            polygons.push(Raw::List(polygon));
+        }
+        Ok(polygons)
+    }
+
+    fn as_nested(raw: Vec<Raw>) -> Vec<Node> {
+        raw.into_iter()
+            .map(|r| match r {
+                Raw::Box(b) => Node::Path(b.path),
+                Raw::List(l) => Node::List(as_nested(l)),
+            })
+            .collect()
+    }
+
+    let mut boxed: Vec<BoxStruct> = Vec::new();
+    for p in subs {
+        if let Some(bbox) = path_bbox2d(&p)? {
+            boxed.push(BoxStruct { bbox, path: p });
+        }
+    }
+    boxed.sort_by(|a, b| match area(a).partial_cmp(&area(b)) {
+        Some(o) => o,
+        None => std::cmp::Ordering::Equal,
+    });
+
+    let polygons = as_nested(polygon_structure(boxed)?);
+
+    fn deconstruct(
+        nodes: &[Node],
+        level: usize,
+        ccw: &mut Vec<Path2d>,
+        cw: &mut Vec<Path2d>,
+    ) -> Result<(), ShapeError> {
+        for n in nodes {
+            match n {
+                Node::List(l) => deconstruct(l, level + 1, ccw, cw)?,
+                Node::Path(p) => {
+                    let mut q = p.clone();
+                    if level % 2 == 1 {
+                        q.counter_clockwise()?;
+                        ccw.push(q);
+                    } else {
+                        q.clockwise()?;
+                        cw.push(q);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    let mut ccw: Vec<Path2d> = vec![];
+    let mut cw: Vec<Path2d> = vec![];
+    deconstruct(&polygons, 0, &mut ccw, &mut cw)?;
+    let mut out = ccw;
+    out.extend(cw);
+    Ok(out)
 }

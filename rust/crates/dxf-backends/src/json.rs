@@ -187,7 +187,7 @@ impl Base {
     }
 }
 
-fn path_to_path2d(p: &Path) -> Path2d {
+fn path_to_path2d(p: &Path) -> Result<Path2d, dxf_shapes::npshapes::ShapeError> {
     let cv: Vec<P2> = p.control_vertices().iter().map(|v| (v.x, v.y)).collect();
     let st = p.start();
     let codes: Vec<i8> = p.command_codes().iter().map(|c| *c as i8).collect();
@@ -208,8 +208,8 @@ pub fn orient_paths(paths: &[Path2d]) -> Result<Vec<Path2d>, PyErr> {
     let boxed: Vec<Path> = sub.iter().map(path2d_to_path).collect();
     let polygons = make_polygon_structure(&boxed).map_err(|_| "ValueError")?;
     let (ccw, cw) = winding_deconstruction(&polygons);
-    let mut outer: Vec<Path2d> = ccw.iter().map(path_to_path2d).collect();
-    let mut holes: Vec<Path2d> = cw.iter().map(path_to_path2d).collect();
+    let mut outer: Vec<Path2d> = ccw.iter().map(|p| path_to_path2d(p).map_err(shape)).collect::<Result<_, _>>()?;
+    let mut holes: Vec<Path2d> = cw.iter().map(|p| path_to_path2d(p).map_err(shape)).collect::<Result<_, _>>()?;
     for p in outer.iter_mut() {
         p.counter_clockwise().map_err(shape)?;
     }
@@ -409,7 +409,10 @@ pub fn geojson_polygons(path: &Path2d, max_sagitta: f64, tf: Transform) -> Resul
     }
     let boxed: Vec<Path> = sub_paths.iter().map(path2d_to_path).collect();
     let polygons = make_polygon_structure(&boxed).map_err(|_| "ValueError")?;
-    let ring = |p: &Path, hole: bool| geojson_ring(&path_to_path2d(p), hole, max_sagitta, tf);
+    let ring = |p: &Path, hole: bool| {
+        let p2 = path_to_path2d(p).map_err(shape)?;
+        geojson_ring(&p2, hole, max_sagitta, tf)
+    };
     let mut out = vec![];
     for polygon in &polygons {
         let items = match polygon {

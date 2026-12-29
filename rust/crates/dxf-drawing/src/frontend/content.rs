@@ -225,7 +225,7 @@ impl<'a> Frontend<'a> {
         }
         props.color = line_color;
         for l in &loops {
-            self.p_path(to_path2d(l), &props)?;
+            self.p_path(to_path2d(l)?, &props)?;
         }
         Ok(())
     }
@@ -234,7 +234,8 @@ impl<'a> Frontend<'a> {
         if loops.is_empty() {
             return Ok(());
         }
-        self.p_filled_paths(loops.iter().map(to_path2d).collect(), props)
+        let paths = loops.iter().map(|p| to_path2d(p)).collect::<Result<Vec<_>, _>>()?;
+        self.p_filled_paths(paths, props)
     }
 
     /// `_draw_viewports`: sort by status, drop invisible and the active viewport.

@@ -131,11 +131,11 @@ fn floats(v: &Value) -> Vec<f64> {
     v.as_array().into_iter().flatten().filter_map(Value::as_f64).collect()
 }
 
-fn to_path2d(p: &Path) -> Path2d {
+fn to_path2d(p: &Path) -> Result<Path2d, String> {
     let cv: Vec<P2> = p.control_vertices().iter().map(|v| (v.x, v.y)).collect();
     let st = p.start();
     let codes: Vec<i8> = p.command_codes().iter().map(|c| *c as i8).collect();
-    Path2d::from_path_parts(&cv, (st.x, st.y), &codes)
+    Path2d::from_path_parts(&cv, (st.x, st.y), &codes).map_err(|e| e.name().to_string())
 }
 
 const BOUNDARY_PATH_EXTERNAL: i64 = 1;
@@ -705,7 +705,7 @@ impl<'a> Frontend<'a> {
             "POINT" => self.draw_point_entity(spec, p),
             "LINE" | "XLINE" | "RAY" => self.draw_line_entity(spec, p),
             "CIRCLE" | "ARC" | "ELLIPSE" | "SPLINE" => {
-                let path = to_path2d(&make_path(spec)?);
+                let path = to_path2d(&make_path(spec)?)?;
                 self.p_path(path, p)
             }
             "3DFACE" | "SOLID" | "TRACE" => self.draw_solid_entity(spec, p),
@@ -772,7 +772,7 @@ impl<'a> Frontend<'a> {
                     if let Some(e) = extrusion {
                         attribs["extrusion"] = json!([e.x, e.y, e.z]);
                     }
-                    let path = to_path2d(&make_path(&json!({"type": "CIRCLE", "attribs": attribs}))?);
+                    let path = to_path2d(&make_path(&json!({"type": "CIRCLE", "attribs": attribs}))?)?;
                     self.p_path(path, p)?;
                 }
             }
@@ -794,7 +794,7 @@ impl<'a> Frontend<'a> {
             let inv = int(a, "invisible_edges", 0);
             let visible: Vec<bool> = (0..4).map(|i| inv & (1 << i) == 0).collect();
             if visible.iter().all(|v| *v) {
-                self.p_path(to_path2d(&path_from_vertices(&points, false).map_err(|e| e.to_string())?), p)?;
+                self.p_path(to_path2d(&path_from_vertices(&points, false).map_err(|e| e.to_string())?)?, p)?;
             } else {
                 for i in 0..4 {
                     if visible[i] {
@@ -881,7 +881,7 @@ impl<'a> Frontend<'a> {
             (points, has_width, vattr(a, "elevation", Vec3::new()).z)
         };
         if !has_width {
-            let path = to_path2d(&make_path(spec)?);
+            let path = to_path2d(&make_path(spec)?)?;
             if path.len() > 0 {
                 self.p_path(path, p)?;
             }
@@ -896,7 +896,7 @@ impl<'a> Frontend<'a> {
                 .map(|v| ocs.to_wcs(Vec3::from_xyz(v.0, v.1, elevation)))
                 .collect();
             let path = path_from_vertices(&pts, false).map_err(|e| e.to_string())?;
-            self.p_path(to_path2d(&path), p)?;
+            self.p_path(to_path2d(&path)?, p)?;
         }
         let polygons: Vec<Vec<P2>> = if ocs.transform {
             tb.polygons_wcs(&ocs, elevation)
@@ -917,7 +917,7 @@ impl<'a> Frontend<'a> {
     }
 
     fn draw_face(&mut self, face: &[Vec3], p: &Props) -> R<()> {
-        self.p_path(to_path2d(&path_from_vertices(face, true).map_err(|e| e.to_string())?), p)
+        self.p_path(to_path2d(&path_from_vertices(face, true).map_err(|e| e.to_string())?)?, p)
     }
 
     /// `draw_mesh_entity`: `MeshBuilder.from_mesh` (plain builder: vertices kept,
@@ -1166,7 +1166,7 @@ impl<'a> Frontend<'a> {
                 if sub.len() > 0 {
                     sub.close().map_err(|e| e.to_string())?;
                     if !textbox {
-                        loops.push(to_path2d(&sub));
+                        loops.push(to_path2d(&sub)?);
                     }
                 }
             }
@@ -1217,7 +1217,7 @@ impl<'a> Frontend<'a> {
         self.draw_entities(ents, false, false)?;
         if self.xclipframe != 0 {
             let verts: Vec<Vec3> = inner.iter().map(|q| v3_of_p2(*q)).collect();
-            self.p_path(to_path2d(&path_from_vertices(&verts, true).map_err(|e| e.to_string())?), p)?;
+            self.p_path(to_path2d(&path_from_vertices(&verts, true).map_err(|e| e.to_string())?)?, p)?;
         }
         self.portal.pop();
         self.clip_counts.1 += 1;

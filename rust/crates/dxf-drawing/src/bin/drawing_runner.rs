@@ -49,7 +49,7 @@ fn jprops(p: &BackendProps) -> Value {
     json!([p.color, p.lineweight, p.layer, p.pen, p.handle])
 }
 
-fn path_of(v: &Value) -> Path2d {
+fn path_of(v: &Value) -> Result<Path2d, dxf_shapes::npshapes::ShapeError> {
     if let Some(vs) = v.get("from_vertices") {
         let verts = pts_of(vs);
         let close = v["close"].as_bool().unwrap();
@@ -68,7 +68,7 @@ fn path_of(v: &Value) -> Path2d {
             (a[0].as_str().unwrap().chars().next().unwrap(), a[1..].iter().map(p2).collect())
         })
         .collect();
-    build_path(p2(&v["start"]), &ops)
+    Ok(build_path(p2(&v["start"]), &ops))
 }
 
 fn jpath(p: &Path2d) -> Value {
@@ -193,7 +193,7 @@ fn script(ops: &[Value]) -> Value {
                     Ok(Value::Null)
                 }
                 "path" => {
-                    rec.draw_path(&path_of(&o[1]), &props(&o[2]));
+                    rec.draw_path(&path_of(&o[1]).unwrap(), &props(&o[2]));
                     Ok(Value::Null)
                 }
                 "polygon" => {
@@ -201,7 +201,7 @@ fn script(ops: &[Value]) -> Value {
                     Ok(Value::Null)
                 }
                 "filled_paths" => {
-                    let ps: Vec<Path2d> = o[1].as_array().unwrap().iter().map(path_of).collect();
+                    let ps: Vec<Path2d> = o[1].as_array().unwrap().iter().map(|v| path_of(v).unwrap()).collect();
                     rec.draw_filled_paths(&ps, &props(&o[2]));
                     Ok(Value::Null)
                 }
