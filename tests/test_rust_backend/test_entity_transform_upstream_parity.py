@@ -80,17 +80,32 @@ def base_attribs(ty, extrusion, oblique=None):
             a["oblique"] = oblique
         return a
     if ty == "MTEXT":
-        return {"insert": [0.0, 0.0, 0.0], "text": "", "char_height": 1.0, "extrusion": e}
+        return {"insert": [0.0, 0.0, 0.0], "char_height": 1.0, "extrusion": e}
     raise ValueError(ty)
 
-def build_for(ty, extrusion, matrix_name, oblique=None, content=None):
+# Values which are neither zero nor a default, so that every attribute has to go
+# through the transformation.
+RICH = {
+    "LINE": {"start": [1.0, -2.0, 0.5], "end": [4.0, 2.0, 3.0], "thickness": 0.7},
+    "CIRCLE": {"center": [1.0, -2.0, 0.5], "thickness": 0.7},
+    "ARC": {"center": [1.0, -2.0, 0.5], "start_angle": 350.0, "end_angle": 20.0, "thickness": -0.7},
+    "LWPOLYLINE": {"elevation": 1.5, "thickness": 0.7, "const_width": 0.2},
+    "TEXT": {"insert": [1.0, -2.0, 0.5], "align_point": [3.0, 1.0, 0.5], "halign": 1,
+             "rotation": 33.0, "oblique": 15.0, "width": 0.8, "height": 2.5, "thickness": 0.7},
+    "SHAPE": {"insert": [1.0, -2.0, 0.5], "rotation": 33.0, "oblique": 15.0, "xscale": 0.8,
+              "size": 2.5, "thickness": 0.7},
+    "MTEXT": {"insert": [1.0, -2.0, 0.5], "rotation": 33.0, "char_height": 2.5, "width": 7.0},
+}
+
+
+def build_for(ty, extrusion, matrix_name, oblique=None, content=None, rich=False):
     attribs = base_attribs(ty, extrusion, oblique)
+    if rich:
+        attribs.update(RICH[ty])
     if ty == "LWPOLYLINE":
         entity = {"type": ty, "attribs": attribs, "points": [[0.0, 0.0], [1.0, 2.0], [2.0, 0.0]]}
     elif ty == "MTEXT":
-        attribs = dict(attribs)
-        attribs["text"] = content if content is not None else ""
-        entity = {"type": ty, "attribs": attribs}
+        entity = {"type": ty, "attribs": attribs, "text": content or ""}
     else:
         entity = {"type": ty, "attribs": attribs}
     dump = dump_entity(build_entity(entity))
@@ -103,6 +118,7 @@ def transform_cases():
         for ext in EXTRUSIONS:
             for mn in MATRIX_NAMES:
                 out.append(build_for(ty, ext, mn))
+                out.append(build_for(ty, ext, mn, content="\\H2.5;a\\H.5x;b", rich=True))
             if ty in ("SHAPE", "TEXT"):
                 for oblique in (180.0, -180.0):
                     for mn in MATRIX_NAMES:

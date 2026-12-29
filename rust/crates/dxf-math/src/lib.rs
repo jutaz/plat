@@ -34,50 +34,53 @@ pub use ocs::{Ocs, OcsTransform, InsertSystem};
 pub use vec2::Vec2;
 pub use vec3::Vec3;
 
-/// Mirrors Python `math.remainder`: round half to even.
-pub fn remainder(x: f64, y: f64) -> f64 {
+/// Mirrors Python `math.remainder` (`m_remainder` in CPython): the exact
+/// remainder of the division rounded half to even. Raises ValueError for an
+/// infinite `x` and for `y == 0`.
+pub fn remainder(x: f64, y: f64) -> Result<f64, constructions::GeoError> {
     if x.is_nan() || y.is_nan() {
-        return f64::NAN;
+        return Ok(f64::NAN);
     }
-    if y == 0.0 {
-        // Python raises ValueError; Rust has no error channel here.
-        return f64::NAN;
-    }
-    if x.is_infinite() {
-        // Python raises ValueError for remainder(inf, y).
-        return f64::NAN;
+    if x.is_infinite() || y == 0.0 {
+        return Err(constructions::GeoError::Value);
     }
     if y.is_infinite() {
-        return x;
+        return Ok(x);
     }
     let absx = x.abs();
     let absy = y.abs();
-    let mut r = absx % absy;
-    if r > absy / 2.0 {
-        r -= absy;
-    } else if r == absy / 2.0 {
-        // round half to even
-        let q = (absx - r) / absy;
-        if q % 2.0 != 0.0 {
-            r -= absy;
-        }
-    }
-    if x < 0.0 {
-        -r
+    let m = absx % absy;
+    let c = absy - m;
+    let r = if m < c {
+        m
+    } else if m > c {
+        -c
     } else {
-        r
-    }
+        m - 2.0 * ((0.5 * (absx - m)) % absy)
+    };
+    Ok(1.0_f64.copysign(x) * r)
 }
 
 #[cfg(test)]
 mod remainder_tests {
     use super::remainder;
+
     #[test]
-    fn basic() {
-        assert_eq!(remainder(180.0, 360.0), 180.0);
-        assert_eq!(remainder(-180.0, 360.0), -180.0);
-        assert_eq!(remainder(540.0, 360.0), -180.0);
-        assert_eq!(remainder(1e17, 360.0), -80.0);
-        assert_eq!(remainder(1e300, 360.0), 0.0);
+    fn matches_cpython() {
+        for (x, y, want) in [
+            (180.0, 360.0, 180.0),
+            (-180.0, 360.0, -180.0),
+            (540.0, 360.0, -180.0),
+            (900.0, 360.0, 180.0),
+            (1e17, 360.0, -80.0),
+            (1e300, 360.0, 0.0),
+            (5.0, f64::INFINITY, 5.0),
+        ] {
+            assert_eq!(remainder(x, y).expect("finite"), want, "{x} {y}");
+        }
+        assert!(remainder(-0.0, 360.0).expect("finite").is_sign_negative());
+        assert!(remainder(f64::NAN, 360.0).expect("nan").is_nan());
+        assert!(remainder(f64::INFINITY, 360.0).is_err());
+        assert!(remainder(1.0, 0.0).is_err());
     }
 }

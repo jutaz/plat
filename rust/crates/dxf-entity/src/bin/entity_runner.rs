@@ -9100,7 +9100,7 @@ fn run_shape_step(
                 )
                 .map_err(|e| e.to_string())?;
                 let mut a = entity.ns.values_clone();
-                dxf_entity::explode::tx_shape(&mut a, &m).map_err(|e| e)?;
+                dxf_entity::explode::tx_shape(&mut a, &m)?;
                 for (k, v) in &a {
                     entity.ns.unprotected_set(k, v.clone());
                 }

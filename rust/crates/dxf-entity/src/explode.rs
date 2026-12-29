@@ -131,8 +131,10 @@ fn ocs_of(extrusion: Vec3, m: &Matrix44) -> Result<OcsTransform, String> {
 }
 
 fn new_extrusion_of(extrusion: Vec3, m: &Matrix44) -> Result<Vec3, String> {
-    let ocs = dxf_math::OcsTransform::from_extrusion(extrusion, m).map_err(|e| e.name().to_string())?;
-    Ok(ocs.new_extrusion())
+    // Not `OcsTransform::new_extrusion`: that is the z-axis of the new OCS,
+    // which normalizes the vector a second time.
+    let (new_extrusion, _) = transform_extrusion(extrusion, m).map_err(|e| e.name().to_string())?;
+    Ok(new_extrusion)
 }
 
 // ---------------------------------------------------------------------
@@ -571,7 +573,7 @@ pub fn tx_shape(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
         let slant = ocs.transform_deg_angle(rot + 90.0 - oblique);
         let x_angle = x_axis.1.atan2(x_axis.0).to_degrees();
         let new_oblique = x_angle + 90.0 - slant;
-        sf(a, "oblique", dxf_math::remainder(new_oblique, 360.0));
+        sf(a, "oblique", dxf_math::remainder(new_oblique, 360.0).map_err(|e| e.name().to_string())?);
     }
     sf(a, "rotation", x_axis.1.atan2(x_axis.0).to_degrees());
     sf(a, "size", size * height_factor);
