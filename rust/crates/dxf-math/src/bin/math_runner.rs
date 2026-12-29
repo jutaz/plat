@@ -1609,7 +1609,7 @@ fn run(case: &Value) -> Value {
                 .collect();
             Ok(match a[2].as_str().expect("op") {
                 "triangles" => Value::Array(
-                    dxf_math::earcut::earcut_2d(&ext2, &holes2)
+                    dxf_math::earcut::earcut_2d(&ext2, &holes2)?
                         .into_iter()
                         .map(|t| json!([[t[0].0, t[0].1], [t[1].0, t[1].1], [t[2].0, t[2].1]]))
                         .collect(),
