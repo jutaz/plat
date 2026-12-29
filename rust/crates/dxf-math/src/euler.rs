@@ -51,8 +51,9 @@ fn fresnel_series(q: f64) -> (f64, f64) {
     let mut y_sum = y_term;
     for k in 1..MAX_SERIES_TERMS {
         let kf = k as f64;
-        x_term *= -q4 * (4.0 * kf - 3.0) / (4.0 * (2.0 * kf) * (2.0 * kf - 1.0) * (4.0 * kf + 1.0));
-        y_term *= -q4 * (4.0 * kf - 1.0) / (4.0 * (2.0 * kf + 1.0) * (2.0 * kf) * (4.0 * kf + 3.0));
+        let kint = k as i64;
+        x_term *= -q4 * (4 * kint - 3) as f64 / (4.0 * (2 * kint) as f64 * (2 * kint - 1) as f64 * (4 * kint + 1) as f64);
+        y_term *= -q4 * (4 * kint - 1) as f64 / (4.0 * (2 * kint + 1) as f64 * (2 * kint) as f64 * (4 * kint + 3) as f64);
         let next_x = x_sum + x_term;
         let next_y = y_sum + y_term;
         if next_x == x_sum && next_y == y_sum {
@@ -88,7 +89,7 @@ fn fresnel_asymptotic(q: f64) -> (f64, f64) {
             break;
         }
         previous_magnitude = magnitude;
-        let factor = 2.0 * k as f64 + 1.0;
+        let factor = (2 * k as i64 + 1) as f64;
         let (nr, ni) = (factor * coefficient_imag, -factor * coefficient_real);
         coefficient_real = nr;
         coefficient_imag = ni;
