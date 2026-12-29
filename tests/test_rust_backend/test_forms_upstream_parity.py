@@ -375,11 +375,9 @@ def rpoly3(n=None, z=0.0):
 
 
 # --- cube ---
-for center in (False, True):
+# cube has no size arg; vary the only option across 9 distinct values
+for center in (False, True, 0, 1, 2, -1, 0.0, 1.0, 2.0):
     case("cube", center)
-# "nine sizes..." not applicable (no size arg) but include both options plenty
-for _ in range(7):
-    case("cube", RNG.random() < 0.5)
 
 # --- extrude ---
 PATHS = [

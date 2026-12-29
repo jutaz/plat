@@ -91,7 +91,10 @@ fn gerr(e: dxf_math::constructions::GeoError) -> &'static str {
 }
 
 fn b(v: &Value) -> bool {
-    v.as_bool().expect("bool")
+    if let Some(x) = v.as_bool() { return x; }
+    if let Some(x) = v.as_i64() { return x != 0; }
+    if let Some(x) = v.as_f64() { return x != 0.0; }
+    panic!("bool")
 }
 
 fn wrap(r: R) -> Value {
