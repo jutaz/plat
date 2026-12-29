@@ -7,6 +7,7 @@
 //! Entities cross the bridge as canonical dumps: `{"type", "attribs", ...}`
 //! with vectors as `[x, y, z]` lists. Errors are Python exception names.
 
+use crate::explode::py_mod;
 use dxf_math::{bulge, ellipse, Ocs, Vec3};
 use serde_json::{json, Map, Value};
 
@@ -618,8 +619,14 @@ fn flip_edge(edge: &mut Value) -> Result<(), String> {
             edge["center"] = flip2(&get(edge, "center"))?;
             edge["major_axis"] = flip2(&get(edge, "major_axis"))?;
             let (s, e) = (num(&get(edge, "start_angle"))?, num(&get(edge, "end_angle"))?);
-            edge["start_angle"] = json!(flip_deg(s));
-            edge["end_angle"] = json!(flip_deg(e));
+            let full = dxf_math::remainder(e - s, 360.0).map_err(|_| "ValueError".to_string())?.abs() < 1e-9;
+            if e != s && full {
+                edge["start_angle"] = json!(0.0);
+                edge["end_angle"] = json!(360.0);
+            } else {
+                edge["start_angle"] = json!(py_mod(360.0 - e, 360.0));
+                edge["end_angle"] = json!(py_mod(360.0 - s, 360.0));
+            }
             edge["ccw"] = json!(!get(edge, "ccw").as_bool().unwrap_or(true));
         }
         "spline" => {
@@ -699,6 +706,9 @@ pub fn upright(case: &Value) -> Res {
             a.insert("rotation".into(), json!(-rot));
             a.insert("xscale".into(), json!(-xs));
             a.insert("zscale".into(), json!(-zs));
+            if let Some(cs) = a.get("column_spacing").and_then(|v| v.as_f64()) {
+                a.insert("column_spacing".into(), json!(-cs));
+            }
             a.remove("extrusion");
         }
         "ELLIPSE" => {
@@ -738,6 +748,44 @@ pub fn upright(case: &Value) -> Res {
         "HATCH" | "MPOLYGON" => {
             for p in e["paths"].as_array_mut().ok_or("TypeError")? {
                 flip_path(p)?;
+            }
+            if let Some(pat) = e.get("pattern").and_then(|v| v.as_array()).cloned() {
+                let mut out = Vec::new();
+                for line in pat {
+                    let arr = line.as_array().ok_or("TypeError")?;
+                    let angle = num(arr.first().ok_or("TypeError")?)?;
+                    let base = arr.get(1).ok_or("TypeError")?;
+                    let offset = arr.get(2).ok_or("TypeError")?;
+                    let dashes = arr.get(3).cloned().unwrap_or(Value::Array(vec![]));
+                    let fb = flip2(base)?;
+                    let fo = flip2(offset)?;
+                    out.push(json!([py_mod(flip_deg(angle), 360.0), fb, fo, dashes]));
+                }
+                e["pattern"] = Value::Array(out);
+                let pa = a.get("pattern_angle").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                a.insert("pattern_angle".into(), json!(py_mod(-pa, 360.0)));
+            }
+            if let Some(g) = e.get("gradient").cloned() {
+                if let Some(obj) = g.as_object() {
+                    let mut go = obj.clone();
+                    if let Some(rot) = go.get("rotation").and_then(|v| v.as_f64()) {
+                        go.insert("rotation".into(), json!(py_mod(flip_deg(rot), 360.0)));
+                    }
+                    e["gradient"] = Value::Object(go);
+                }
+            }
+            if let Some(seeds) = e.get("seeds").and_then(|v| v.as_array()).cloned() {
+                let mut out = Vec::new();
+                for s in seeds {
+                    let a = s.as_array().ok_or("TypeError")?;
+                    let x = num(a.first().ok_or("TypeError")?)?;
+                    let y = num(a.get(1).ok_or("TypeError")?)?;
+                    out.push(json!([-x, y]));
+                }
+                e["seeds"] = Value::Array(out);
+            }
+            if let Some(ov) = a.get("offset_vector").cloned() {
+                a.insert("offset_vector".into(), flip2(&ov)?);
             }
             flip_elevation(&mut a)?;
             a.remove("extrusion");
@@ -816,9 +864,8 @@ fn virtual_edge(
         }
         Some("arc") => {
             let c = p("center")?;
-            a.insert("center".into(), vj(Vec3::from_xyz(c.0, c.1, 0.0)));
+            a.insert("center".into(), vj(Vec3::from_xyz(c.0, c.1, elevation)));
             a.insert("radius".into(), json!(f("radius")?));
-            a.insert("elevation".into(), json!(elevation));
             a.insert("start_angle".into(), json!(f("start_angle")?));
             a.insert("end_angle".into(), json!(f("end_angle")?));
             a.insert("extrusion".into(), vj(uz));
@@ -828,10 +875,16 @@ fn virtual_edge(
             let c = p("center")?;
             let m = p("major_axis")?;
             let ratio = f("ratio")?;
-            let sp = ellipse::angle_to_param(ratio, f("start_angle")?.to_radians())
+            let start_angle = f("start_angle")?;
+            let end_angle = f("end_angle")?;
+            let sp = ellipse::angle_to_param(ratio, start_angle.to_radians())
                 .map_err(|_| "ZeroDivisionError".to_string())?;
-            let ep = ellipse::angle_to_param(ratio, f("end_angle")?.to_radians())
-                .map_err(|_| "ZeroDivisionError".to_string())?;
+            let ep = if end_angle != 0.0 && py_mod(end_angle, 360.0).abs() < 1e-12 {
+                std::f64::consts::TAU
+            } else {
+                ellipse::angle_to_param(ratio, end_angle.to_radians())
+                    .map_err(|_| "ZeroDivisionError".to_string())?
+            };
             a.insert("center".into(), vj(to_wcs(c.0, c.1)));
             a.insert("major_axis".into(), vj(ocs.to_wcs(Vec3::from_xyz(m.0, m.1, 0.0))));
             a.insert("ratio".into(), json!(ratio));
