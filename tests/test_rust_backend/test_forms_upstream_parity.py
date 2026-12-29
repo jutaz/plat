@@ -804,8 +804,8 @@ for profile in (SWP, SWP_OPEN, TRI, EMPTY):
         case("debug_sweep_profiles", profile, path, True)
         for close in (False, True):
             for caps in (False, True):
-                for ccw in (False, True):
-                    case("sweep", profile, path, close, caps, ccw)
+                for quads in (False, True):
+                    case("sweep", profile, path, close, quads, caps)
 
 # some nan/inf cases for sweeps
 for bad in SPECIAL:
@@ -1107,8 +1107,8 @@ def _add_ref_sweep_bulk():
         case("debug_sweep_profiles", SWP_OPEN, p, False)
         for close in (False,True):
             for caps in (False,True):
-                case("sweep", SWP, p, close, caps, False)
-                case("sweep", SWP_OPEN, p, close, caps, True)
+                case("sweep", SWP, p, close, True, caps)
+                case("sweep", SWP_OPEN, p, close, False, caps)
     for bad in SPECIAL:
         case("sweep_profile", SWP, [[0,0,0],[0,bad,1]])
         case("debug_sweep_profiles", SWP, [[0,0,0],[0,0,bad]], True)
@@ -1304,7 +1304,7 @@ def _dispatch_mesh(fn, a):
     if fn == "debug_sweep_profiles":
         return [vlist(p) for p in forms.debug_sweep_profiles(vl(a[0]), vl(a[1]), a[2])]
     if fn == "sweep":
-        return mesh(forms.sweep(_nums(a[0]), _nums(a[1]), close=a[2], caps=a[3], ccw=a[4]))
+        return mesh(forms.sweep(_nums(a[0]), _nums(a[1]), close=a[2], quads=a[3], caps=a[4]))
     raise NotImplementedError(fn)
 
 
