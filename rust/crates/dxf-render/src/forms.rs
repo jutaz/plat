@@ -41,12 +41,15 @@ pub fn ellipse(count: i64, rx: f64, ry: f64, start: f64, end: f64, elevation: f6
         return Err(ZERO_DIVISION);
     }
     let delta = (end - start) / (count - 1) as f64;
-    Ok((0..count.max(0))
-        .map(|p| {
-            let alpha = start + p as f64 * delta;
-            v3(alpha.cos() * rx, alpha.sin() * ry, elevation)
-        })
-        .collect())
+    let mut out = Vec::new();
+    for p in 0..count.max(0) {
+        let alpha = start + p as f64 * delta;
+        if alpha.is_infinite() {
+            return Err(VALUE_ERROR);
+        }
+        out.push(v3(alpha.cos() * rx, alpha.sin() * ry, elevation));
+    }
+    Ok(out)
 }
 
 pub fn euler_spiral(count: i64, length: f64, curvature: f64, elevation: f64) -> Result<Vec<Vec3>, Err> {
@@ -90,15 +93,26 @@ pub fn boxf(sx: f64, sy: f64, center: bool) -> Vec<Vec3> {
     }
 }
 
-pub fn open_arrow(size: f64, angle: f64) -> Vec<Vec3> {
-    let h = (angle / 2.0).to_radians().sin() * size;
-    vec![v3(-size, h, 0.0), v3(0.0, 0.0, 0.0), v3(-size, -h, 0.0)]
+fn sin_deg(v: f64) -> Result<f64, Err> {
+    let r = v.to_radians();
+    if r.is_infinite() { return Err(VALUE_ERROR); }
+    Ok(r.sin())
+}
+fn tan_deg(v: f64) -> Result<f64, Err> {
+    let r = v.to_radians();
+    if r.is_infinite() { return Err(VALUE_ERROR); }
+    Ok(r.tan())
 }
 
-pub fn arrow2(size: f64, angle: f64, beta: f64) -> Vec<Vec3> {
-    let h = (angle / 2.0).to_radians().sin() * size;
-    let back_step = beta.to_radians().tan() * h;
-    vec![v3(-size, h, 0.0), v3(0.0, 0.0, 0.0), v3(-size, -h, 0.0), v3(-size + back_step, 0.0, 0.0)]
+pub fn open_arrow(size: f64, angle: f64) -> Result<Vec<Vec3>, Err> {
+    let h = sin_deg(angle / 2.0)? * size;
+    Ok(vec![v3(-size, h, 0.0), v3(0.0, 0.0, 0.0), v3(-size, -h, 0.0)])
+}
+
+pub fn arrow2(size: f64, angle: f64, beta: f64) -> Result<Vec<Vec3>, Err> {
+    let h = sin_deg(angle / 2.0)? * size;
+    let back_step = tan_deg(beta)? * h;
+    Ok(vec![v3(-size, h, 0.0), v3(0.0, 0.0, 0.0), v3(-size, -h, 0.0), v3(-size + back_step, 0.0, 0.0)])
 }
 
 pub fn ngon(
@@ -112,11 +126,15 @@ pub fn ngon(
     if count < 3 {
         return Err(VALUE_ERROR);
     }
+    if rotation.is_infinite() {
+        return Err(VALUE_ERROR);
+    }
     let radius = if let Some(length) = length {
         if length <= 0.0 {
             return Err(VALUE_ERROR);
         }
-        length / 2.0 / (PI / count as f64).sin()
+        let denom = (PI / count as f64).sin();
+        length / 2.0 / denom
     } else if let Some(r) = radius {
         if r <= 0.0 {
             return Err(VALUE_ERROR);
@@ -129,7 +147,12 @@ pub fn ngon(
     let mut angle = rotation;
     let mut out = Vec::new();
     for _ in 0..count {
-        out.push(v3(radius * angle.cos(), radius * angle.sin(), elevation));
+        let c = angle.cos();
+        let s = angle.sin();
+        if (c.is_nan() || s.is_nan()) && angle.is_infinite() {
+            return Err(VALUE_ERROR);
+        }
+        out.push(v3(radius * c, radius * s, elevation));
         angle += delta;
     }
     if close {
@@ -176,7 +199,7 @@ pub fn gear(
     let base_radius = outside_radius - height;
     let alpha_top = (top_width / 2.0 / outside_radius).asin();
     let alpha_bottom = (bottom_width / 2.0 / base_radius).asin();
-    if alpha_top.is_nan() || alpha_bottom.is_nan() {
+    if alpha_top.is_nan() || alpha_bottom.is_nan() || alpha_top.is_infinite() || alpha_bottom.is_infinite() {
         return Err(VALUE_ERROR);
     }
     let alpha_difference = (alpha_bottom - alpha_top) / 2.0;
@@ -186,6 +209,9 @@ pub fn gear(
     let mut out = Vec::new();
     for _ in 0..4 * count {
         let radius = if state == 0 || state == 1 { outside_radius } else { base_radius };
+        if angle.is_infinite() {
+            return Err(VALUE_ERROR);
+        }
         out.push(v3(radius * angle.cos(), radius * angle.sin(), elevation));
         match state {
             0 => angle += alpha_top,
@@ -232,6 +258,7 @@ pub fn turtle(commands: &str, start: (f64, f64), angle: f64) -> Result<Vec<(f64,
             _ => {
                 let length = py_float(cmd)?;
                 let rad = angle * (PI / 180.0);
+                if rad.is_infinite() { return Err(VALUE_ERROR); }
                 cursor = (cursor.0 + rad.cos() * length, cursor.1 + rad.sin() * length);
                 out.push(cursor);
             }

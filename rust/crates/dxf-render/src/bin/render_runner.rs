@@ -268,8 +268,8 @@ fn run_inner(fn_: &str, a: &[Value]) -> R {
         "euler_spiral" => forms::euler_spiral(i(&a[0]), f(&a[1]), f(&a[2]), f(&a[3])).map(|v| jvs(&v)),
         "square" => Ok(jvs(&forms::square(f(&a[0]), a[1].as_bool().unwrap()))),
         "box" => Ok(jvs(&forms::boxf(f(&a[0]), f(&a[1]), a[2].as_bool().unwrap()))),
-        "open_arrow" => Ok(jvs(&forms::open_arrow(f(&a[0]), f(&a[1])))),
-        "arrow2" => Ok(jvs(&forms::arrow2(f(&a[0]), f(&a[1]), f(&a[2])))),
+        "open_arrow" => forms::open_arrow(f(&a[0]), f(&a[1])).map(|v| jvs(&v)),
+        "arrow2" => forms::arrow2(f(&a[0]), f(&a[1]), f(&a[2])).map(|v| jvs(&v)),
         "ngon" => forms::ngon(i(&a[0]), opt_f(&a[1]), opt_f(&a[2]), f(&a[3]), f(&a[4]), a[5].as_bool().unwrap())
             .map(|v| jvs(&v)),
         "star" => forms::star(i(&a[0]), f(&a[1]), f(&a[2]), f(&a[3]), f(&a[4]), a[5].as_bool().unwrap())
