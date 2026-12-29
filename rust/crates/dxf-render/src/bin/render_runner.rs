@@ -11,7 +11,15 @@ use std::fs;
 type R = Result<Value, &'static str>;
 
 fn f(v: &Value) -> f64 {
-    v.as_f64().expect("number")
+    if let Some(x) = v.as_f64() {
+        return x;
+    }
+    match v.as_str() {
+        Some("nan") => f64::NAN,
+        Some("inf") => f64::INFINITY,
+        Some("-inf") => f64::NEG_INFINITY,
+        _ => panic!("number"),
+    }
 }
 
 fn i(v: &Value) -> i64 {
@@ -35,8 +43,18 @@ fn pvs(v: &Value) -> Vec<Vec3> {
     v.as_array().expect("vecs").iter().map(pv).collect()
 }
 
+fn jf(x: f64) -> Value {
+    if x.is_nan() {
+        return json!("nan");
+    }
+    if x.is_infinite() {
+        return if x.is_sign_positive() { json!("inf") } else { json!("-inf") };
+    }
+    json!(x)
+}
+
 fn jv(v: &Vec3) -> Value {
-    json!([v.x, v.y, v.z])
+    json!([jf(v.x), jf(v.y), jf(v.z)])
 }
 
 fn jvs(vs: &[Vec3]) -> Value {
@@ -48,7 +66,7 @@ fn jmesh(m: &MeshBuilder) -> Value {
 }
 
 fn jdefs(d: &[(Vec3, f64)]) -> Value {
-    Value::Array(d.iter().map(|(l, n)| json!([jv(l), n])).collect())
+    Value::Array(d.iter().map(|(l, n)| json!([jv(l), jf(*n)])).collect())
 }
 
 fn jprofiles(ps: &[Vec<Vec3>]) -> Value {
@@ -59,9 +77,9 @@ fn pprofiles(v: &Value) -> Vec<Vec<Vec3>> {
     v.as_array().expect("profiles").iter().map(pvs).collect()
 }
 
-fn pframe(v: &Value) -> Ucs {
+fn pframe(v: &Value) -> Result<Ucs, &'static str> {
     let a = v.as_array().expect("frame");
-    Ucs::new(pv(&a[3]), Some(pv(&a[0])), Some(pv(&a[1])), Some(pv(&a[2]))).expect("frame")
+    Ucs::new(pv(&a[3]), Some(pv(&a[0])), Some(pv(&a[1])), Some(pv(&a[2]))).map_err(gerr)
 }
 
 fn jframe(u: &Ucs) -> Value {
@@ -267,7 +285,7 @@ fn run_inner(fn_: &str, a: &[Value]) -> R {
         "rotate" => Ok(jvs(&forms::rotate(&pvs(&a[0]), f(&a[1]), a[2].as_bool().unwrap()))),
         "scale" => Ok(jvs(&forms::scale(&pvs(&a[0]), pv(&a[1])))),
         "close_polygon" => forms::close_polygon(&pvs(&a[0]), f(&a[1]), f(&a[2])).map(|v| jvs(&v)),
-        "helix" => Ok(jvs(&forms::helix(f(&a[0]), f(&a[1]), f(&a[2]), i(&a[3]), a[4].as_bool().unwrap()))),
+        "helix" => forms::helix(f(&a[0]), f(&a[1]), f(&a[2]), i(&a[3]), a[4].as_bool().unwrap()).map(|v| jvs(&v)),
         "script" => script(a[0].as_array().expect("ops")),
         "merge_connected_paths" => mesh::merge_connected_paths(&idx(&a[0]), &idx(&a[1])).map(|v| json!(v)),
         "merge_full_patch" => Ok(json!(mesh::merge_full_patch(&idx(&a[0]), &idx(&a[1])))),
@@ -308,9 +326,13 @@ fn run_inner(fn_: &str, a: &[Value]) -> R {
         "sphere" => forms::sphere(i(&a[0]), i(&a[1]), f(&a[2]), b(&a[3])).map(|m| jmesh(&m)),
         "torus" => forms::torus(i(&a[0]), i(&a[1]), f(&a[2]), f(&a[3]), f(&a[4]), f(&a[5]), b(&a[6])).map(|m| jmesh(&m)),
         "reference_frame_z" => forms::reference_frame_z(pv(&a[0]), pv(&a[1])).map(|u| jframe(&u)).map_err(gerr),
-        "reference_frame_ext" => forms::reference_frame_ext(&pframe(&a[0]), pv(&a[1])).map(|u| jframe(&u)).map_err(gerr),
+        "reference_frame_ext" => {
+            let frame = pframe(&a[0])?;
+            forms::reference_frame_ext(&frame, pv(&a[1])).map(|u| jframe(&u)).map_err(gerr)
+        }
         "make_next_reference_frame" => {
-            forms::make_next_reference_frame(&pframe(&a[0]), pv(&a[1]), pv(&a[2])).map(|u| jframe(&u)).map_err(gerr)
+            let frame = pframe(&a[0])?;
+            forms::make_next_reference_frame(&frame, pv(&a[1]), pv(&a[2])).map(|u| jframe(&u)).map_err(gerr)
         }
         "intersection_profiles" => forms::intersection_profiles(&pprofiles(&a[0]), &pprofiles(&a[1])).map(|p| jprofiles(&p)),
         "sweep_profile" => forms::sweep_profile(&pvs(&a[0]), &pvs(&a[1])).map(|p| jprofiles(&p)),
@@ -494,7 +516,7 @@ fn mesh_dispatch(name: &str, a: &[Value]) -> R {
     // [vertices, faces, matrix|null, ucs|null, ...]
     let m = MeshBuilder::from_parts(pvs(&a[0]), faces_of(&a[1]));
     let mat = if a[2].is_null() { None } else { Some(matrix(&a[2])) };
-    let ucs = if a[3].is_null() { None } else { Some(pframe(&a[3])) };
+    let ucs = if a[3].is_null() { None } else { Some(pframe(&a[3])?) };
     match name {
         "mesh_render_mesh" => {
             let (v, f) = m.render_mesh(mat.as_ref(), ucs.as_ref());

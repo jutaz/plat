@@ -255,19 +255,28 @@ pub fn close_polygon(vertices: &[Vec3], rel_tol: f64, abs_tol: f64) -> Result<Ve
     Ok(poly)
 }
 
-pub fn helix(radius: f64, pitch: f64, turns: f64, resolution: i64, ccw: bool) -> Vec<Vec3> {
+pub const OVERFLOW_ERROR: Err = "OverflowError";
+
+pub fn helix(radius: f64, pitch: f64, turns: f64, resolution: i64, ccw: bool) -> Result<Vec<Vec3>, Err> {
     let mut step = 1.0 / resolution.max(1) as f64;
     if !ccw {
         step = -step;
     }
-    let total = (turns / step.abs()) as i64;
-    (0..=total)
+    let total_f = turns / step.abs();
+    if total_f.is_nan() {
+        return Err(VALUE_ERROR);
+    }
+    if total_f.is_infinite() {
+        return Err(OVERFLOW_ERROR);
+    }
+    let total = total_f as i64;
+    Ok((0..=total)
         .map(|i| {
             let t = step * i as f64;
             let angle = t * TAU;
             v3(angle.cos() * radius, angle.sin() * radius, t.abs() * pitch)
         })
-        .collect()
+        .collect())
 }
 
 // --- mesh forms ---------------------------------------------------------------
@@ -416,7 +425,14 @@ pub fn divide_path_into_steps(path: &[Vec3], max_step: f64) -> Result<Vec<Vec3>,
             if max_step == 0.0 {
                 return Err(ZERO_DIVISION);
             }
-            let parts = (length / max_step).ceil() as i64;
+            let parts_f = (length / max_step).ceil();
+            if parts_f.is_nan() {
+                return Err(VALUE_ERROR);
+            }
+            if !parts_f.is_finite() {
+                return Err(OVERFLOW_ERROR);
+            }
+            let parts = parts_f as i64;
             if parts == 0 {
                 return Err(ZERO_DIVISION);
             }
