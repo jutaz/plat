@@ -353,6 +353,55 @@ for _ in range(80):
     case("world_mercator_to_gps", _s(rnd.uniform(-2e7, 2e7)), _s(rnd.uniform(-2e7, 2e7)), rnd.choice([1e-6, 1e-9, 1e-3, 1e-12]))
 
 
+
+# --- greiner_hormann ---
+from ezdxf.math import clipping as _cl
+
+_GH_OPS = ("union", "intersection", "difference")
+_GH_BAD = [
+    ("two vertices", [[0.0, 0.0], [1.0, 1.0]]),
+    ("no vertices", []),
+    ("zero area", [[0.0, 0.0], [1.0, 1.0], [2.0, 2.0]]),
+    ("nan", [[0.0, 0.0], ["nan", 1.0], [2.0, 0.0]]),
+    ("inf", [[0.0, 0.0], ["inf", 1.0], [2.0, 0.0]]),
+]
+_SQ = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]]
+for _name, bad in _GH_BAD:
+    for op in _GH_OPS:
+        case("greiner_hormann", bad, _SQ, op)
+        case("greiner_hormann", _SQ, bad, op)
+
+# seeded random polygon pairs
+for seed in (11, 12, 13, 41, 42, 43):
+    rr = random.Random(seed)
+    for _ in range(60):
+        a = rr.choice(["convex", "concave", "rect", "self"])
+        b = rr.choice(["convex", "concave", "rect", "self"])
+        def _gh_poly(kind, cx, cy, s, n=5):
+            if kind == "convex":
+                return [[cx + s * math.cos(math.tau * i / n), cy + s * math.sin(math.tau * i / n)] for i in range(n)]
+            if kind == "concave":
+                return [[cx, cy], [cx + s, cy], [cx + s, cy + s], [cx + s * 0.5, cy + s * 0.3], [cx, cy + s]]
+            if kind == "self":
+                return [[cx, cy], [cx + s, cy + s], [cx + s, cy], [cx, cy + s]]
+            return [[cx, cy], [cx + s, cy], [cx + s, cy + s], [cx, cy + s]]
+        p1 = _gh_poly(a, rr.uniform(-2, 2), rr.uniform(-2, 2), rr.uniform(0.5, 3.0), rr.randint(3, 7))
+        p2 = _gh_poly(b, rr.uniform(-2, 2), rr.uniform(-2, 2), rr.uniform(0.5, 3.0), rr.randint(3, 7))
+        op = rr.choice(_GH_OPS)
+        case("greiner_hormann", p1, p2, op)
+
+# touching / shared edge / shared vertex / one inside other
+case("greiner_hormann", [[0,0],[2,0],[2,2],[0,2]], [[2,0],[4,0],[4,2],[2,2]], "union")
+case("greiner_hormann", [[0,0],[2,0],[2,2],[0,2]], [[2,0],[4,0],[4,2],[2,2]], "intersection")
+case("greiner_hormann", [[0,0],[2,0],[2,2],[0,2]], [[2,0],[4,0],[4,2],[2,2]], "difference")
+case("greiner_hormann", [[0,0],[2,0],[2,2],[0,2]], [[2,2],[4,2],[4,4],[2,4]], "union")
+case("greiner_hormann", [[0,0],[2,0],[2,2],[0,2]], [[2,2],[4,2],[4,4],[2,4]], "intersection")
+case("greiner_hormann", [[0,0],[2,0],[2,2],[0,2]], [[2,2],[4,2],[4,4],[2,4]], "difference")
+case("greiner_hormann", [[0,0],[4,0],[4,4],[0,4]], [[1,1],[3,1],[3,3],[1,3]], "union")
+case("greiner_hormann", [[0,0],[4,0],[4,4],[0,4]], [[1,1],[3,1],[3,3],[1,3]], "intersection")
+case("greiner_hormann", [[0,0],[4,0],[4,4],[0,4]], [[1,1],[3,1],[3,3],[1,3]], "difference")
+case("greiner_hormann", [[1,1],[3,1],[3,3],[1,3]], [[0,0],[4,0],[4,4],[0,4]], "difference")
+
 def python_expected(case: dict):
     fn = case["fn"]
     a = case["args"]
@@ -387,6 +436,19 @@ def python_expected(case: dict):
             return _norm(pyc.gps_to_world_mercator(_num(a[0]), _num(a[1])))
         if fn == "world_mercator_to_gps":
             return _norm(pyc.world_mercator_to_gps(_num(a[0]), _num(a[1]), tol=_num(a[2])))
+        if fn == "greiner_hormann":
+            p1 = _v2s(a[0])
+            p2 = _v2s(a[1])
+            op = a[2]
+            if op == "union":
+                r = _cl.greiner_hormann_union(p1, p2)
+            elif op == "intersection":
+                r = _cl.greiner_hormann_intersection(p1, p2)
+            elif op == "difference":
+                r = _cl.greiner_hormann_difference(p1, p2)
+            else:
+                raise AssertionError(op)
+            return _norm(r)
         raise AssertionError(fn)
     except ZeroDivisionError:
         return {"error": "ZeroDivisionError"}
@@ -394,6 +456,8 @@ def python_expected(case: dict):
         return {"error": "ValueError"}
     except TypeError:
         return {"error": "TypeError"}
+    except _cl.IntersectionError:
+        return {"error": "IntersectionError"}
     except ArithmeticError:
         return {"error": "ArithmeticError"}
 

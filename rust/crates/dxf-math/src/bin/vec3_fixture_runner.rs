@@ -412,6 +412,7 @@ fn run_mat4_case(case: &Value) -> Value {
                 Err(dxf_math::construct2d::MathError::Value) => json!({"error": "ValueError"}),
                 Err(dxf_math::construct2d::MathError::ZeroDivision) => json!({"error": "ZeroDivisionError"}),
                 Err(dxf_math::construct2d::MathError::Type) => json!({"error": "TypeError"}),
+                Err(dxf_math::construct2d::MathError::Intersection) => json!({"error": "IntersectionError"}),
                 Err(dxf_math::construct2d::MathError::Assertion) => json!({"error": "AssertionError"}),
             }
         }
@@ -434,6 +435,7 @@ fn run_mat4_case(case: &Value) -> Value {
                     Err(dxf_math::construct2d::MathError::ZeroDivision) => json!({"error": "ZeroDivisionError"}),
                     Err(dxf_math::construct2d::MathError::Value) => json!({"error": "ValueError"}),
                     Err(dxf_math::construct2d::MathError::Type) => json!({"error": "TypeError"}),
+                    Err(dxf_math::construct2d::MathError::Intersection) => json!({"error": "IntersectionError"}),
                     Err(dxf_math::construct2d::MathError::Assertion) => json!({"error": "AssertionError"}),
                 },
                 Err(e) => e,
@@ -446,6 +448,7 @@ fn run_mat4_case(case: &Value) -> Value {
                     Err(dxf_math::construct2d::MathError::ZeroDivision) => json!({"error": "ZeroDivisionError"}),
                     Err(dxf_math::construct2d::MathError::Value) => json!({"error": "ValueError"}),
                     Err(dxf_math::construct2d::MathError::Type) => json!({"error": "TypeError"}),
+                    Err(dxf_math::construct2d::MathError::Intersection) => json!({"error": "IntersectionError"}),
                     Err(dxf_math::construct2d::MathError::Assertion) => json!({"error": "AssertionError"}),
                 },
                 Err(e) => e,
@@ -458,6 +461,7 @@ fn run_mat4_case(case: &Value) -> Value {
                     Err(dxf_math::construct2d::MathError::ZeroDivision) => json!({"error": "ZeroDivisionError"}),
                     Err(dxf_math::construct2d::MathError::Value) => json!({"error": "ValueError"}),
                     Err(dxf_math::construct2d::MathError::Type) => json!({"error": "TypeError"}),
+                    Err(dxf_math::construct2d::MathError::Intersection) => json!({"error": "IntersectionError"}),
                     Err(dxf_math::construct2d::MathError::Assertion) => json!({"error": "AssertionError"}),
                 },
                 Err(e) => e,

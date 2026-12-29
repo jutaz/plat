@@ -33,6 +33,7 @@ pub enum ShapeError {
     ZeroDivision,
     Recursion,
     Assertion,
+    Intersection,
 }
 
 impl ShapeError {
@@ -45,6 +46,7 @@ impl ShapeError {
             ShapeError::ZeroDivision => "ZeroDivisionError",
             ShapeError::Recursion => "RecursionError",
             ShapeError::Assertion => "AssertionError",
+            ShapeError::Intersection => "IntersectionError",
         }
     }
 }
@@ -67,6 +69,7 @@ impl From<MathError> for ShapeError {
             MathError::Value => ShapeError::Value,
             MathError::Type => ShapeError::Type,
             MathError::Assertion => ShapeError::Assertion,
+            MathError::Intersection => ShapeError::Intersection,
         }
     }
 }

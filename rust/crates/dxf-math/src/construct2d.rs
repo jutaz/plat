@@ -14,6 +14,7 @@ pub enum MathError {
     Value,
     Type,
     Assertion,
+    Intersection,
 }
 
 /// Python `round()` (half to even) for finite values.

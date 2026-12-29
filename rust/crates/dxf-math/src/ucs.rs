@@ -286,6 +286,7 @@ impl Ucs {
             crate::construct2d::MathError::ZeroDivision => GeoError::ZeroDivision,
             crate::construct2d::MathError::Value => GeoError::Value,
             crate::construct2d::MathError::Type => GeoError::Type,
+            crate::construct2d::MathError::Intersection => GeoError::Value,
             crate::construct2d::MathError::Assertion => GeoError::Assertion,
         })
     }

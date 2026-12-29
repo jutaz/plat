@@ -535,7 +535,7 @@ fn points(v: &Value) -> Vec<Point> {
 }
 
 fn checked(r: Result<Value, MathError>) -> Value {
-    r.unwrap_or_else(|e| json!({"error": match e { MathError::ZeroDivision => "ZeroDivisionError", MathError::Value => "ValueError", MathError::Type => "TypeError", MathError::Assertion => "AssertionError" }}))
+    r.unwrap_or_else(|e| json!({"error": match e { MathError::ZeroDivision => "ZeroDivisionError", MathError::Value => "ValueError", MathError::Type => "TypeError", MathError::Assertion => "AssertionError", MathError::Intersection => "IntersectionError" }}))
 }
 
 fn flag(v: Option<&Value>, default: bool) -> bool {
@@ -632,7 +632,7 @@ fn run(case: &Value) -> Value {
             let c = dxf_math::clipping::ConvexClip::new(
                 points(&a[0]), flag(a.get(1), true), a.get(2).map_or(c2::TOLERANCE, num),
             )?;
-            let mg = |e: MathError| match e { MathError::ZeroDivision=>GeoError::ZeroDivision, MathError::Value=>GeoError::Value, MathError::Type=>GeoError::Type, MathError::Assertion=>GeoError::Assertion };
+            let mg = |e: MathError| match e { MathError::ZeroDivision=>GeoError::ZeroDivision, MathError::Value=>GeoError::Value, MathError::Type=>GeoError::Type, MathError::Assertion=>GeoError::Assertion, MathError::Intersection=>GeoError::Value };
             Ok(match a[3].as_str().expect("query") {
                 "clip_line" => json!(c.clip_line(point(&a[4][0]), point(&a[4][1])).map_err(mg)?
                     .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>()),
@@ -655,7 +655,7 @@ fn run(case: &Value) -> Value {
                 vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)], false, tol,
             )?;
             let cs = dxf_math::clipping::CohenSutherland { x_min: x0, x_max: x1, y_min: y0, y_max: y1 };
-            let mg = |e: MathError| match e { MathError::ZeroDivision=>GeoError::ZeroDivision, MathError::Value=>GeoError::Value, MathError::Type=>GeoError::Type, MathError::Assertion=>GeoError::Assertion };
+            let mg = |e: MathError| match e { MathError::ZeroDivision=>GeoError::ZeroDivision, MathError::Value=>GeoError::Value, MathError::Type=>GeoError::Type, MathError::Assertion=>GeoError::Assertion, MathError::Intersection=>GeoError::Value };
             Ok(match a[3].as_str().expect("query") {
                 "clip_line" => json!(cs.clip_line(point(&a[4][0]), point(&a[4][1]))
                     .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>()),
@@ -674,7 +674,7 @@ fn run(case: &Value) -> Value {
             let c = dxf_math::clipping::ConcaveClip::new(
                 points(&a[0]), a.get(1).map_or(c2::TOLERANCE, num),
             )?;
-            let mg = |e: MathError| match e { MathError::ZeroDivision=>GeoError::ZeroDivision, MathError::Value=>GeoError::Value, MathError::Type=>GeoError::Type, MathError::Assertion=>GeoError::Assertion };
+            let mg = |e: MathError| match e { MathError::ZeroDivision=>GeoError::ZeroDivision, MathError::Value=>GeoError::Value, MathError::Type=>GeoError::Type, MathError::Assertion=>GeoError::Assertion, MathError::Intersection=>GeoError::Value };
             Ok(match a[2].as_str().expect("query") {
                 "clip_line" => json!(c.clip_line(point(&a[3][0]), point(&a[3][1])).map_err(mg)?
                     .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>()),
@@ -755,7 +755,7 @@ fn run(case: &Value) -> Value {
                 hi = (hi.0.max(p.0), hi.1.max(p.1));
             }
             let c = dxf_math::clipping::ConcaveClip::inverted(&points(&a[0]), (lo, hi), num(&a[2]))?;
-            let mg = |e: MathError| match e { MathError::ZeroDivision=>GeoError::ZeroDivision, MathError::Value=>GeoError::Value, MathError::Type=>GeoError::Type, MathError::Assertion=>GeoError::Assertion };
+            let mg = |e: MathError| match e { MathError::ZeroDivision=>GeoError::ZeroDivision, MathError::Value=>GeoError::Value, MathError::Type=>GeoError::Type, MathError::Assertion=>GeoError::Assertion, MathError::Intersection=>GeoError::Value };
             Ok(match a[3].as_str().expect("query") {
                 "polygon" => poly_list(c.clip_polygon(&points(&a[4]))?),
                 "clip_line" => json!(c.clip_line(point(&a[4][0]), point(&a[4][1])).map_err(mg)?
@@ -2009,7 +2009,7 @@ fn run_m7_ucs(a: &[Value]) -> Value {
 
 fn run_construct3d_upstream(a: &[Value]) -> Value {
     let op = a[0].as_str().expect("op");
-    let err = |e: MathError| json!({"error": match e { MathError::ZeroDivision => "ZeroDivisionError", MathError::Value => "ValueError", MathError::Type => "TypeError", MathError::Assertion => "AssertionError" }});
+    let err = |e: MathError| json!({"error": match e { MathError::ZeroDivision => "ZeroDivisionError", MathError::Value => "ValueError", MathError::Type => "TypeError", MathError::Assertion => "AssertionError", MathError::Intersection => "IntersectionError" }});
     match op {
         "is_planar_face" => c3::is_planar_face(&vecs(&a[1]), num(&a[2])).map(|v| json!(v)).unwrap_or_else(err),
         "subdivide_face" => c3::subdivide_face(&vecs(&a[1]), flag(a.get(2), true))
