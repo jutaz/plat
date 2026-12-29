@@ -223,16 +223,16 @@ impl HatchLine {
         Intersection::none()
     }
 
-    pub fn intersect_cubic_bezier_curve(&self, curve: &[Vec3; 4]) -> Vec<Intersection> {
+    pub fn intersect_cubic_bezier_curve(&self, curve: &[Vec3; 4]) -> Result<Vec<Intersection>, dxf_math::constructions::GeoError> {
         let p1 = self.origin.add(self.direction);
         let bez = Bezier::new(curve, 4).expect("4 points");
-        intersection_params_ray_cubic_bezier(self.origin, p1, curve)
+        Ok(intersection_params_ray_cubic_bezier(self.origin, p1, curve)?
             .into_iter()
             .map(|t| {
                 let p = bez.point(t).expect("t in range");
                 Intersection::new(IntersectionType::Regular, Vec2::from_xy(p.x, p.y), NONE_VEC2)
             })
-            .collect()
+            .collect())
     }
 }
 
@@ -243,7 +243,7 @@ fn bezier4poly(a: f64, b: f64, c: f64, d: f64) -> [f64; 4] {
     [-a + b3 - c3 + d, a3 - b * 6.0 + c3, -a3 + b3, a]
 }
 
-fn intersection_params_ray_cubic_bezier(p0: Vec2, p1: Vec2, cp: &[Vec3; 4]) -> Vec<f64> {
+fn intersection_params_ray_cubic_bezier(p0: Vec2, p1: Vec2, cp: &[Vec3; 4]) -> Result<Vec<f64>, dxf_math::constructions::GeoError> {
     let a = p1.y - p0.y;
     let b = p0.x - p1.x;
     let c = p0.x * (p0.y - p1.y) + p0.y * (p1.x - p0.x);
@@ -254,12 +254,12 @@ fn intersection_params_ray_cubic_bezier(p0: Vec2, p1: Vec2, cp: &[Vec3; 4]) -> V
         a * bx[1] + b * by[1],
         a * bx[2] + b * by[2],
         a * bx[3] + b * by[3] + c,
-    ).unwrap_or_default()
+    )?
     .into_iter()
     .filter(|v| 0.0 <= *v && *v <= 1.0)
     .collect();
     r.sort_by(|x, y| x.partial_cmp(y).unwrap());
-    r
+    Ok(r)
 }
 
 pub type Seg = (Vec2, Vec2);
@@ -552,7 +552,7 @@ pub fn intersect_path(baseline: &HatchBaseLine, path: &HPath) -> Hits {
             PathElement::Cubic(cp) => {
                 let dists: Vec<f64> = cp.iter().map(|p| baseline.signed_distance(v2(*p))).collect();
                 for d in hatch_line_distances(&dists, baseline.normal_distance) {
-                    for ip in baseline.hatch_line(d).intersect_cubic_bezier_curve(&cp) {
+                    for ip in baseline.hatch_line(d).intersect_cubic_bezier_curve(&cp).unwrap_or_default() {
                         out.push((ip, d));
                     }
                 }

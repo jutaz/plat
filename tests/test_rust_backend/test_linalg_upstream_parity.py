@@ -269,6 +269,52 @@ case("linalg_binom", 34, 17)
 case("linalg_binom", 0, 5)
 
 
+# --- extra cubic upstream cases (double/triple roots, D around 0, large/small) ---
+rc = random.Random(99)
+for _ in range(300):
+    a_ = rc.choice([rc.uniform(-5, 5), 1.0, 0.0, 1e300, 1e-300, rc.uniform(-1e-6, 1e-6)])
+    b_ = rc.choice([rc.uniform(-5, 5), 2.0, 0.0, 1e300, 1e-300])
+    c_ = rc.choice([rc.uniform(-5, 5), 3.0, 0.0, 1e300, 1e-300])
+    d_ = rc.choice([rc.uniform(-5, 5), 4.0, 0.0, 1e300, 1e-300])
+    case("linalg_cubic", a_, b_, c_, d_)
+
+# --- binom all k 0..40 with several i ---
+for k in range(0, 41):
+    for i in (0, 1, k // 2, k):
+        case("linalg_binom", k, i)
+case("linalg_binom", 100, 50)
+case("linalg_binom", 1000, 500)
+case("linalg_binom", 1100, 550)
+
+# --- empty matrices for every function ---
+case("linalg_gauss_vector", [], [])
+case("linalg_gauss_matrix", [], [])
+case("linalg_gauss_jordan", [], [])
+case("linalg_gauss_jordan_inverse", [])
+case("linalg_lu", [], "matrix")
+case("linalg_tridiag_matrix", [], [], [], [])
+case("linalg_detect_banded", [], True)
+case("linalg_compact_banded", [], 1, 1)
+case("linalg_quadratic", 0, 0, 0)
+case("linalg_cubic", 0, 0, 0, 0)
+
+# --- tridiagonal diagonals wrong length ---
+case("linalg_tridiag_vector", [1, 2, 3], [1, 2], [1, 2], [1, 2, 3])
+case("linalg_tridiag_vector", [1, 2, 3], [1, 2, 3], [1, 2, 3, 4], [1, 2, 3])
+case("linalg_tridiag_vector", [1, 2, 3], [1, 2, 3], [1, 2], [1, 2, 3, 4])
+
+# --- band widths negative or too large ---
+case("linalg_compact_banded", BANDED, -1, 1)
+case("linalg_compact_banded", BANDED, 1, -1)
+case("linalg_compact_banded", BANDED, 100, 1)
+case("linalg_compact_banded", BANDED, 1, 100)
+
+# --- more error cases ---
+for i in range(20):
+    case("linalg_compact_banded", BANDED, -i - 1, 1)
+    case("linalg_compact_banded", BANDED, 1, -i - 1)
+    case("linalg_tridiag_vector", [1, 2, 3], [1, 2, 3], [1, 2], [1, 2, 3, 4])
+    case("linalg_quadratic", 1, 1, 1, -1)
 def _dispatch(fn, a):
     a = [_to_num(x) for x in a]
     if fn == "linalg_gauss_vector":

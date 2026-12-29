@@ -22,6 +22,7 @@ pub enum GeoError {
     DxfValue,
     Assertion,
     Unsupported,
+    Overflow,
 }
 
 impl GeoError {
@@ -38,6 +39,7 @@ impl GeoError {
             GeoError::DxfValue => "DXFValueError",
             GeoError::Assertion => "AssertionError",
             GeoError::Unsupported => "Unsupported",
+            GeoError::Overflow => "OverflowError",
         }
     }
 }

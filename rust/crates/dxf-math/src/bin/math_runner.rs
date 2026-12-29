@@ -1739,10 +1739,10 @@ fn run_m7_curve(a: &[Value]) -> Value {
             Ok(c) => arr(&c),
             Err(e) => curve_err(e),
         },
-        "ray_cubic" => json!(bm::intersection_ray_cubic_bezier_2d(vec3(&a[1]), vec3(&a[2]), &vecs(&a[3]))
-            .into_iter()
-            .map(|p| json!([p.0, p.1]))
-            .collect::<Vec<_>>()),
+        "ray_cubic" => match bm::intersection_ray_cubic_bezier_2d(vec3(&a[1]), vec3(&a[2]), &vecs(&a[3])) {
+            Ok(v) => json!(v.into_iter().map(|p| json!([p.0, p.1])).collect::<Vec<_>>()),
+            Err(e) => json!({"error": e.name()}),
+        },
         "interpolation" => match dxf_math::parametrize::cubic_bezier_curves(&vecs(&a[1])) {
             Ok(cs) => Value::Array(cs.iter().map(|c| arr(&c.control_points())).collect()),
             Err(_) => json!({"error": "ValueError"}),

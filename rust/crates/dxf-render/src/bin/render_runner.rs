@@ -416,7 +416,10 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
             let b = baseline_of(&a[0])?;
             let cp: Vec<Vec3> = pvs(&a[2]);
             let cp: [Vec3; 4] = [cp[0], cp[1], cp[2], cp[3]];
-            Ok(Value::Array(b.hatch_line(f(&a[1])).intersect_cubic_bezier_curve(&cp).iter().map(jip).collect()))
+            Ok(Value::Array(match b.hatch_line(f(&a[1])).intersect_cubic_bezier_curve(&cp) {
+                Ok(v) => v.iter().map(jip).collect(),
+                Err(e) => return Ok(json!({"error": e.name()})),
+            }))
         }
         "hatch_polygons" => {
             let b = baseline_of(&a[0])?;

@@ -373,14 +373,6 @@ fn solve_tridiag(a: &[f64], b: &[f64], c: &[f64], r: &[f64]) -> Result<Vec<f64>,
 /// Mirrors `linalg.tridiagonal_vector_solver`. Diagonals as
 /// `[a0..an-1], [b0..bn-1], [c0..cn-2]` (a0 unused, cn-1 absent).
 pub fn tridiagonal_vector_solver(a: &[f64], b: &[f64], c: &[f64], r: &[f64]) -> Result<Vec<f64>, GeoError> {
-    // validate A structure like Python _as_tridiagonal
-    if a.len() != b.len() {
-        // Python: lower diagonal must same length as central
-        // but _as_tridiagonal only checks len(diagonals)==3 first.
-        // For our API a,b,c are already diagonals; check lengths.
-    }
-    // Mirror _as_tridiagonal: A must contain 3 diagonals, but here diagonals are separate.
-    // Validate lengths.
     let n = b.len();
     if a.len() != n {
         return Err(GeoError::Value);
@@ -391,7 +383,11 @@ pub fn tridiagonal_vector_solver(a: &[f64], b: &[f64], c: &[f64], r: &[f64]) -> 
     if r.len() != n {
         return Err(GeoError::Value);
     }
-    if a.iter().any(|v| !v.is_finite()) || b.iter().any(|v| !v.is_finite()) || c.iter().any(|v| !v.is_finite()) || r.iter().any(|v| !v.is_finite()) {
+    if a.iter().any(|v| !v.is_finite())
+        || b.iter().any(|v| !v.is_finite())
+        || c.iter().any(|v| !v.is_finite())
+        || r.iter().any(|v| !v.is_finite())
+    {
         return Err(GeoError::Value);
     }
     solve_tridiag(a, b, c, r)
@@ -404,19 +400,35 @@ pub fn tridiagonal_matrix_solver(
     c: &[f64],
     mat: &[Vec<f64>],
 ) -> Result<Mat, GeoError> {
-    if mat.len() != b.len() {
+    let n = b.len();
+    if a.len() != n {
         return Err(GeoError::Value);
     }
-    let cols = mat[0].len();
+    if c.len() != n && c.len() != n.saturating_sub(1) {
+        return Err(GeoError::Value);
+    }
+    if mat.len() != n {
+        return Err(GeoError::Value);
+    }
+    let cols = if mat.is_empty() { 0 } else { mat[0].len() };
     if mat.iter().any(|r| r.len() != cols) {
         return Err(GeoError::Value);
+    }
+    if a.iter().any(|v| !v.is_finite())
+        || b.iter().any(|v| !v.is_finite())
+        || c.iter().any(|v| !v.is_finite())
+        || mat.iter().flatten().any(|v| !v.is_finite())
+    {
+        return Err(GeoError::Value);
+    }
+    if cols == 0 {
+        return Ok(vec![]);
     }
     let mut solved: Mat = Vec::with_capacity(cols);
     for col in 0..cols {
         let rhs: Vec<f64> = mat.iter().map(|r| r[col]).collect();
         solved.push(solve_tridiag(a, b, c, &rhs)?);
     }
-    let n = b.len();
     Ok((0..n).map(|r| solved.iter().map(|c| c[r]).collect()).collect())
 }
 
@@ -717,32 +729,76 @@ pub fn cubic_equation(a: f64, b: f64, c: f64, d: f64) -> Result<Vec<f64>, GeoErr
     ])
 }
 
-#[cfg_attr(not(target_os = "windows"), link(name = "m"))]
+// Resolve the system libm `cbrt` at runtime instead of linking it at build
+// time. A library crate's `extern "C" { fn cbrt }` (even with
+// `link(name = "m")`) is not guaranteed to be pulled into the final binary,
+// and on Linux the linker may otherwise bind the inlined
+// `compiler_builtins` copy, which differs from glibc's `cbrt` in the last
+// digit. `dlsym(RTLD_DEFAULT, "cbrt")` finds the libc implementation that
+// Python's `math.cbrt` uses. (A symbol version such as `cbrt@GLIBC_2.2.5`
+// exists only on x86_64 Linux, so look the plain name up instead.)
+#[cfg(unix)]
+fn system_cbrt_ptr() -> Option<extern "C" fn(f64) -> f64> {
+    use std::sync::OnceLock;
+    static PTR: OnceLock<usize> = OnceLock::new();
+    let v = *PTR.get_or_init(|| unsafe {
+        let p = libc::dlsym(libc::RTLD_DEFAULT, b"cbrt\0".as_ptr() as *const libc::c_char);
+        p as usize
+    });
+    if v == 0 {
+        None
+    } else {
+        Some(unsafe { std::mem::transmute(v) })
+    }
+}
+
+#[cfg(windows)]
 extern "C" {
     fn cbrt(x: f64) -> f64;
 }
 
 fn cbrt_ffi(x: f64) -> f64 {
-    unsafe { cbrt(x) }
+    // `_cbrt` in linalg.py returns the value itself when it is 0.
+    if x == 0.0 {
+        return x;
+    }
+    #[cfg(unix)]
+    {
+        if let Some(f) = system_cbrt_ptr() {
+            return f(x);
+        }
+    }
+    #[cfg(windows)]
+    {
+        return unsafe { cbrt(x) };
+    }
+    // Fallback (no system cbrt available): should not happen on supported
+    // targets.
+    x.abs().powf(1.0 / 3.0).copysign(x)
 }
 
-/// Mirrors `linalg.binomial_coefficient` (exact-int factorials, float divide).
+/// Mirrors `linalg.binomial_coefficient`.
 pub fn binomial_coefficient(k: i64, i: i64) -> Result<f64, GeoError> {
     if k < 0 || i < 0 {
         return Err(GeoError::Value);
     }
-    if i > k {
+    let mut k_value = k;
+    let mut i_value = i;
+    if i_value > k_value {
         return Ok(0.0);
     }
-    fn fact(n: i64) -> u128 {
-        if n <= 1 { 1 } else { (2..=n as u128).product::<u128>() }
+    i_value = i_value.min(k_value - i_value);
+    let mut result = 1.0;
+    for j in 1..=i_value {
+        let numerator = k_value - i_value + j;
+        let factor = (numerator as f64) / (j as f64);
+        if !factor.is_finite() {
+            return Err(GeoError::Overflow);
+        }
+        result *= factor;
+        if !result.is_finite() {
+            return Err(GeoError::Overflow);
+        }
     }
-    if k > 34 {
-        return Err(GeoError::Value); // overflow-ish; Python raises OverflowError but GeoError has no Overflow; runner maps? 
-    }
-    let res = fact(k) as f64 / (fact(k - i) as f64 * fact(i) as f64);
-    if !res.is_finite() {
-        return Err(GeoError::Value);
-    }
-    Ok(res)
+    Ok(result)
 }

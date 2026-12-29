@@ -1628,7 +1628,7 @@ pub fn local_cubic_from_tangents(
         let a = 16.0 - t0.add(t3).magnitude_square();
         let b = 12.0 * p3.sub(p0).dot(t0.add(t3));
         let c = -36.0 * p3.sub(p0).magnitude_square();
-        let roots = crate::linalg::quadratic_equation(a, b, c, 1e-12).unwrap_or_default();
+        let roots = crate::linalg::quadratic_equation(a, b, c, 1e-12)?;
         if roots.len() != 2 {
             return Err(GeoError::Value);
         }
@@ -1792,26 +1792,26 @@ pub fn degree_elevation(
     let mut ebpts = vec![vec![0.0; dim]; (p + t + 1).max(0) as usize];
     let mut nextbpts = vec![vec![0.0; dim]; (p - 1).max(0) as usize];
     let mut alfs = vec![0.0; (p - 1).max(0) as usize];
-    let binom = |k: i64, i: i64| -> f64 {
+    let binom = |k: i64, i: i64| -> Result<f64, GeoError> {
         if i > k || i < 0 || k < 0 {
-            return 0.0;
+            return Ok(0.0);
         }
         // Oracle `linalg.binomial_coefficient`: exact factorials as
         // floats, `0.0` when `i > k`.
-        crate::linalg::binomial_coefficient(k, i).unwrap_or(0.0)
+        crate::linalg::binomial_coefficient(k, i)
     };
     bezalfs[0][0] = 1.0;
     bezalfs[ph as usize][p as usize] = 1.0;
     for i in 1..=ph2 {
         // Oracle: `1.0 / binom` raises ZeroDivisionError when 0.
-        let inv = 1.0 / binom(ph, i);
+        let inv = 1.0 / binom(ph, i)?;
         if !inv.is_finite() {
             return Err(GeoError::ZeroDivision);
         }
         let mpi = p.min(i);
         let mut j = 0.max(i - t);
         while j <= mpi {
-            bezalfs[i as usize][j as usize] = inv * binom(p, j) * binom(t, i - j);
+            bezalfs[i as usize][j as usize] = inv * binom(p, j)? * binom(t, i - j)?;
             j += 1;
         }
     }
