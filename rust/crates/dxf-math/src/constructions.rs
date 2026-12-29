@@ -100,7 +100,11 @@ fn add(a: V, b: V) -> V {
 }
 
 fn mag(a: V) -> f64 {
-    a.0.hypot(a.1)
+    let (ax, ay) = (a.0.abs(), a.1.abs());
+    let m = ax.max(ay);
+    if m == 0.0 { return 0.0; }
+    if m.is_infinite() { return m; }
+    m * ((a.0 / m) * (a.0 / m) + (a.1 / m) * (a.1 / m)).sqrt()
 }
 
 fn angle_of(a: V) -> f64 {
@@ -108,7 +112,13 @@ fn angle_of(a: V) -> f64 {
 }
 
 fn dist(a: V, b: V) -> f64 {
-    (a.0 - b.0).hypot(a.1 - b.1)
+    let dx = a.0 - b.0;
+    let dy = a.1 - b.1;
+    let (ax, ay) = (dx.abs(), dy.abs());
+    let m = ax.max(ay);
+    if m == 0.0 { return 0.0; }
+    if m.is_infinite() { return m; }
+    m * ((dx / m) * (dx / m) + (dy / m) * (dy / m)).sqrt()
 }
 
 fn lerp(a: V, b: V, f: f64) -> V {
@@ -124,8 +134,8 @@ fn normalize(a: V, length: f64) -> Result<V, GeoError> {
     if m == 0.0 {
         return Err(GeoError::ZeroDivision);
     }
-    let f = length / m;
-    Ok((a.0 * f, a.1 * f))
+    let ratio = length / m;
+    Ok((a.0 * ratio, a.1 * ratio))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -147,7 +157,8 @@ impl Ray {
             if m == 0.0 {
                 return Err(GeoError::Value);
             }
-            let d = (offset.0 / m, offset.1 / m);
+            let ratio = 1.0 / m;
+            let d = (offset.0 * ratio, offset.1 * ratio);
             (d, angle_of(d))
         } else if let Some(a) = angle {
             (from_angle(a, 1.0), a)
@@ -582,8 +593,8 @@ impl BBox {
     pub fn corners(&self) -> [V; 4] {
         let u = self.axis_u();
         let v = self.axis_v();
-        let w2 = mul(u, self.width / 2.0);
-        let h2 = mul(v, self.height / 2.0);
+        let w2 = mul(u, self.width * 0.5);
+        let h2 = mul(v, self.height * 0.5);
         let c = self.center;
         [sub(sub(c, w2), h2), sub(add(c, w2), h2), add(add(c, w2), h2), add(sub(c, w2), h2)]
     }
@@ -723,7 +734,7 @@ impl BBox {
                 let t = (x - p0.0) / dx;
                 let y = p0.1 + t * dy;
                 if seg_ymin <= y && y <= seg_ymax && -h2 - tol_v <= y && y <= h2 + tol_v {
-                    local_points.push((x, y.min(h2).max(-h2)));
+                    local_points.push((x, y.max(-h2).min(h2)));
                 }
             }
         } else {
@@ -745,7 +756,7 @@ impl BBox {
                         // For collinear overlap, intersection points are the clipped endpoints.
                         local_points.push((x, lo.max(-h2).min(h2)));
                         if (hi.min(h2) - lo.max(-h2)).abs() > tol_v {
-                            local_points.push((x, hi.min(h2).max(-h2)));
+                            local_points.push((x, hi.max(-h2).min(h2)));
                         }
                     }
                 }
@@ -759,7 +770,7 @@ impl BBox {
                 let t = (y - p0.1) / dy;
                 let x = p0.0 + t * dx;
                 if seg_xmin <= x && x <= seg_xmax && -w2 - tol_u <= x && x <= w2 + tol_u {
-                    local_points.push((x.min(w2).max(-w2), y));
+                    local_points.push((x.max(-w2).min(w2), y));
                 }
             }
         } else {
@@ -776,7 +787,7 @@ impl BBox {
                     } else {
                         local_points.push((lo.max(-w2).min(w2), y));
                         if (hi.min(w2) - lo.max(-w2)).abs() > tol_u {
-                            local_points.push((hi.min(w2).max(-w2), y));
+                            local_points.push((hi.max(-w2).min(w2), y));
                         }
                     }
                 }
