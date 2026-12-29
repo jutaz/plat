@@ -535,7 +535,7 @@ fn points(v: &Value) -> Vec<Point> {
 }
 
 fn checked(r: Result<Value, MathError>) -> Value {
-    r.unwrap_or_else(|e| json!({"error": match e { MathError::ZeroDivision => "ZeroDivisionError", MathError::Value => "ValueError", MathError::Assertion => "AssertionError" }}))
+    r.unwrap_or_else(|e| json!({"error": match e { MathError::ZeroDivision => "ZeroDivisionError", MathError::Value => "ValueError", MathError::Type => "TypeError", MathError::Assertion => "AssertionError" }}))
 }
 
 fn flag(v: Option<&Value>, default: bool) -> bool {
@@ -573,7 +573,7 @@ fn run(case: &Value) -> Value {
         "distance_point_line_2d" => checked(c2::distance_point_line_2d(point(&a[0]), point(&a[1]), point(&a[2])).map(|v| json!(v))),
         "circle_radius_3p" => checked(c2::circle_radius_3p(vec3(&a[0]), vec3(&a[1]), vec3(&a[2])).map(|v| json!(v))),
         "area" => json!(c2::area(&points(&a[0]))),
-        "is_convex_polygon_2d" => json!(c2::is_convex_polygon_2d(&points(&a[0]), flag(a.get(1), false), a.get(2).map_or(1e-6, num))),
+        "is_convex_polygon_2d" => checked(c2::is_convex_polygon_2d(&points(&a[0]), flag(a.get(1), false), a.get(2).map_or(1e-6, num)).map(|v| json!(v))),
         "convex_hull_2d" => checked(c2::convex_hull_2d(&points(&a[0])).map(|h| Value::Array(h.into_iter().map(pt).collect()))),
         "closest_point" => {
             let pts: Vec<Vec3> = a[1].as_array().expect("points").iter().map(vec3).collect();
@@ -2005,7 +2005,7 @@ fn run_m7_ucs(a: &[Value]) -> Value {
 
 fn run_construct3d_upstream(a: &[Value]) -> Value {
     let op = a[0].as_str().expect("op");
-    let err = |e: MathError| json!({"error": match e { MathError::ZeroDivision => "ZeroDivisionError", MathError::Value => "ValueError", MathError::Assertion => "AssertionError" }});
+    let err = |e: MathError| json!({"error": match e { MathError::ZeroDivision => "ZeroDivisionError", MathError::Value => "ValueError", MathError::Type => "TypeError", MathError::Assertion => "AssertionError" }});
     match op {
         "is_planar_face" => c3::is_planar_face(&vecs(&a[1]), num(&a[2])).map(|v| json!(v)).unwrap_or_else(err),
         "subdivide_face" => c3::subdivide_face(&vecs(&a[1]), flag(a.get(2), true))

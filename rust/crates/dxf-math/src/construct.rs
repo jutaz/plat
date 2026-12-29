@@ -3,8 +3,11 @@
 use crate::construct2d::{MathError, P2, TOLERANCE};
 use crate::vec3::Vec3;
 
+const REL_TOL: f64 = 1e-9;
+const ABS_TOL: f64 = 1e-12;
+
 fn isclose2(a: P2, b: P2) -> bool {
-    crate::ocs::py_isclose(a.0, b.0, 1e-12) && crate::ocs::py_isclose(a.1, b.1, 1e-12)
+    crate::ocs::py_isclose(a.0, b.0, ABS_TOL) && crate::ocs::py_isclose(a.1, b.1, ABS_TOL)
 }
 
 pub fn has_clockwise_orientation(vertices: &[P2]) -> Result<bool, MathError> {
@@ -12,14 +15,28 @@ pub fn has_clockwise_orientation(vertices: &[P2]) -> Result<bool, MathError> {
         return Err(MathError::Value);
     }
     let mut v = vertices.to_vec();
-    if !isclose2(v[0], v[v.len() - 1]) {
-        v.push(v[0]);
+    let p1 = v[0];
+    let p2 = v[v.len() - 1];
+    // close polygon:
+    if !isclose2(p1, p2) {
+        v.push(p1);
     }
-    let mut sum = 0.0;
-    for w in v.windows(2) {
-        sum += (w[1].0 - w[0].0) * (w[1].1 + w[0].1);
+
+    // Translate all vertices by the first vertex to reduce the loss of
+    // precision for polygons far from the origin:
+    let (origin_x, origin_y) = p1;
+    let mut s = 0.0;
+    let mut x1 = 0.0;
+    let mut y1 = 0.0;
+    for index in 1..v.len() {
+        let p2 = v[index];
+        let x2 = p2.0 - origin_x;
+        let y2 = p2.1 - origin_y;
+        s += (x2 - x1) * (y2 + y1);
+        x1 = x2;
+        y1 = y2;
     }
-    Ok(sum > 0.0)
+    Ok(s > 0.0)
 }
 
 pub fn intersection_line_line_2d(line1: [P2; 2], line2: [P2; 2], virtual_: bool, abs_tol: f64) -> Option<P2> {

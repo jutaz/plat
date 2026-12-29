@@ -310,7 +310,13 @@ impl ClippingShape {
         if is_axes_aligned_rectangle_2d(polygon) {
             return Self::rect(polygon);
         }
-        if is_convex_polygon_2d(polygon, false, CONVEX_EPSILON) {
+        let convex = is_convex_polygon_2d(polygon, false, CONVEX_EPSILON).map_err(|e| match e {
+            dxf_math::construct2d::MathError::ZeroDivision => ShapeError::ZeroDivision,
+            dxf_math::construct2d::MathError::Value => ShapeError::Value,
+            dxf_math::construct2d::MathError::Type => ShapeError::Type,
+            dxf_math::construct2d::MathError::Assertion => ShapeError::Assertion,
+        })?;
+        if convex {
             return Self::convex(polygon);
         }
         Self::concave(polygon)

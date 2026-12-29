@@ -152,7 +152,7 @@ fn is_convex_face(vertices: &[Vec3]) -> Result<bool, MathError> {
         let p = ocs.from_wcs_checked(v).map_err(|_| MathError::Value)?;
         Ok((p.x, p.y))
     }).collect::<Result<_, MathError>>()?;
-    Ok(crate::construct2d::is_convex_polygon_2d(&projected, false, 1e-6))
+    crate::construct2d::is_convex_polygon_2d(&projected, false, 1e-6)
 }
 
 pub fn normal_vector_3p(a: Vec3, b: Vec3, c: Vec3) -> Result<Vec3, MathError> {
