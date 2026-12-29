@@ -756,3 +756,97 @@ case("triangulate", [circle(2,2)], 0.01, 8)
 case("triangulate", [square(5), square(1,1,1)], 0.1, 8)
 case("triangulate", [P([0,0,0],[1,[1,0,0]],[1,[0,1,0]],[1,[0,0,0]])], 0.01, 4)
 case("triangulate", [square(3)], -1.0, 4)
+
+# ---- Part 1b: shapes.py functions ----
+S = _shapes_mod
+
+# from_vertices
+for verts in [[], [[1,2]], [[0,0],[1,0]], [[0,0],[1,0],[1,1],[0,1]],
+              [[0,0],[0,0],[1,0],[1,0,0],[1,1e-13]], [[0,0,0],[0,0,1e-13]],
+              [[1,2,3],[4,5,6],[1,2,3]], [[0,0],[1,0],[2,0]], [[0,0],[1,1],[2,0],[1,-1]],
+              [[0,0,0],[1,0,0],[1,1,0],[0,1,0]], [[5,5],[5,5]], [[0,0],[1e-14,0]]]:
+    for close in (False, True):
+        case("from_vertices", verts, close)
+for bad in ["nan","inf","-inf"]:
+    case("from_vertices", [[bad,0,0],[1,0,0]], False)
+    case("from_vertices", [[0,0,0],[bad,0,0]], True)
+
+# unit_circle / wedge
+SPANS = [(0, math.tau),(0, math.pi/2),(1.0,2.5),(-1,1),(0,1e-3),(0,8*math.pi),(2,2),(3,1),(-math.pi,math.pi),(0,-math.pi/2)]
+for s,e in SPANS:
+    for seg in (1,2,4,8):
+        case("unit_circle", s, e, seg, None)
+        case("wedge", s, e, seg, None)
+    case("unit_circle", s, e, 1, S.M(Matrix44.scale(2)))
+    case("wedge", s, e, 1, S.M(Matrix44.scale(2)))
+case("unit_circle", 0, math.tau, 0, None)
+case("unit_circle", 0, math.tau, -2, None)
+case("wedge", 0, math.tau, 0, None)
+case("wedge", 0, math.tau, -1, None)
+for bad in ["nan","inf","-inf"]:
+    case("unit_circle", bad, 1.0, 1, None)
+    case("unit_circle", 0.0, bad, 1, None)
+    case("unit_circle", 0.0, 1.0, 1, S.M(Matrix44())) # placeholder not bad
+    case("wedge", bad, 1.0, 1, None)
+    case("wedge", 0.0, bad, 1, None)
+
+# elliptic_transformation
+for args in [([0,0,0],1,1,0), ([1,2,3],2,0.5,math.pi/2), ([-1,0,0],1,1,0),
+             ([0,0,1e-13],3,0.25,0.3), ([0,0],1e-6,1,0), ([0,0],1e-7,1,0),
+             ([0,0],1,1e-7,0), ([0,0],1,1e-6,0), ([0,0],-1,1,0), ([0,0],1,-1,0),
+             ([0,0,0],5,1,math.pi), ([2,2,2],0.1,0.1,0.1), ([0,0,0],100,0.01,0.0),
+             ([0,0,0],1,0.999,1.23), ([3,4,5],2,0.3,-1.0)]:
+    case("elliptic_transformation", *args)
+for bad in ["nan","inf","-inf"]:
+    case("elliptic_transformation", [bad,0,0], 1, 1, 0)
+    case("elliptic_transformation", [0,0,0], bad, 1, 0)
+    case("elliptic_transformation", [0,0,0], 1, bad, 0)
+    case("elliptic_transformation", [0,0,0], 1, 1, bad)
+
+# rect
+for w,h in [(1,1),(3,2),(0,0),(1,0),(0,1),(-1,1),(1,-1),(1e-9,1),(1e-10,1),(1,1e-10),(0.1,7.3),(100,200),(-5,-3)]:
+    case("rect", w, h, None)
+    case("rect", w, h, S.M(Matrix44.z_rotate(math.pi/4)))
+for bad in ["nan","inf","-inf"]:
+    case("rect", bad, 1, None)
+    case("rect", 1, bad, None)
+
+# ngon
+for args in [(3,None,1.0),(4,2.0,1.0),(5,None,2.5),(6,1.0,9.0),(2,None,1.0),(0,None,1.0),
+             (3,0.0,1.0),(3,-1.0,1.0),(3,None,0.0),(3,None,-1.0),(12,None,1e-9),(8,None,5.0),(3,1.0,1.0)]:
+    case("ngon", *args, None)
+    case("ngon", *args, S.M(Matrix44.scale(2)))
+for bad in ["nan","inf","-inf"]:
+    case("ngon", 5, None, bad, None)
+    case("ngon", 5, bad, 1.0, None)
+
+# star
+for args in [(3,1,0.5),(5,2,1),(8,1,3),(2,1,1),(3,0,1),(3,1,0),(3,-1,1),(4,2,1),(6,3,1.5),(10,5,2)]:
+    case("star", *args, None)
+    case("star", *args, S.M(Matrix44.z_rotate(0.3)))
+for bad in ["nan","inf","-inf"]:
+    case("star", 5, bad, 1, None)
+    case("star", 5, 1, bad, None)
+
+# gear
+for args in [(8,0.2,0.4,0.3,2.0),(3,0.5,1.0,0.5,2.0),(2,1,1,1,5),(8,0,1,1,5),(8,1,1,0,5),
+             (8,1,1,5,5),(8,1,1,6,5),(8,5,1,1,2),(20,0.1,0.2,0.3,3.0),(6,0.2,0.2,0.5,1.0)]:
+    case("gear", *args, None)
+    case("gear", *args, S.M(Matrix44.scale(1.5)))
+for bad in ["nan","inf","-inf"]:
+    case("gear", 8, bad, 0.2, 0.3, 2.0, None)
+    case("gear", 8, 0.2, bad, 0.3, 2.0, None)
+    case("gear", 8, 0.2, 0.2, bad, 2.0, None)
+    case("gear", 8, 0.2, 0.2, 0.3, bad, None)
+
+# helix
+for r,p,t,ccw,seg in [(2.0,1.0,10,True,4),(2.0,1.0,10,False,4),(2.0,-1.0,3,True,4),
+                      (1,0.5,0.0,True,4),(1,0.5,0.3,True,4),(1,0.5,2.25,False,3),
+                      (1,0.5,1,True,0),(1,0.5,0,True,0),(1,0.5,2,True,-1),
+                      (1,0.5,1e-7,True,4),(1,0.5,-1.5,True,4),(1,0.0,2.5,True,4),
+                      (1,1,1,True,1),(1,1,1,True,2),(0.1,0.1,5,True,8),(5,2,1.5,False,6)]:
+    case("helix", r,p,t,ccw,seg)
+for bad in ["nan","inf","-inf"]:
+    case("helix", bad, 1.0, 2.0, True, 4)
+    case("helix", 1.0, bad, 2.0, True, 4)
+    case("helix", 1.0, 1.0, bad, True, 4)
