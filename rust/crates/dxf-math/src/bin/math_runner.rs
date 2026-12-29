@@ -324,8 +324,8 @@ fn run_ucs(a: &[Value]) -> Value {
             "direction_from_wcs" => v3j(u.direction_from_wcs(vec3(&a[3]))?),
             "to_ocs" => v3j(u.to_ocs(vec3(&a[3]))?),
             "direction_to_ocs" => v3j(u.direction_to_ocs(vec3(&a[3]))?),
-            "to_ocs_angle_deg" => json!(u.to_ocs_angle_deg(num(&a[3]))?),
-            "to_ocs_angle_rad" => json!(u.to_ocs_angle_rad(num(&a[3]))?),
+            "to_ocs_angle_deg" => jf(u.to_ocs_angle_deg(num(&a[3]))?),
+            "to_ocs_angle_rad" => jf(u.to_ocs_angle_rad(num(&a[3]))?),
             "points_to_wcs" => Value::Array(ucs::ucs_points_to_wcs(&u, &vecs(&a[3]))?.into_iter().map(v3j).collect()),
             "points_from_wcs" => Value::Array(ucs::ucs_points_from_wcs(&u, &vecs(&a[3]))?.into_iter().map(v3j).collect()),
             "points_to_ocs" => Value::Array(ucs::ucs_points_to_ocs(&u, &vecs(&a[3]))?.into_iter().map(v3j).collect()),
@@ -1952,7 +1952,7 @@ fn run_m7_ucs(a: &[Value]) -> Value {
         Ok(match a[4].as_str().expect("query") {
             "axes" => json!([v3j(u.origin()), v3j(u.ux()), v3j(u.uy()), v3j(u.uz())]),
             "is_cartesian" => json!(u.is_cartesian()?),
-            "to_ocs_angle_deg" => json!(u.to_ocs_angle_deg(num(&a[5]))?),
+            "to_ocs_angle_deg" => jf(u.to_ocs_angle_deg(num(&a[5]))?),
             "direction_to_ocs" => v3j(u.direction_to_ocs(vec3(&a[5]))?),
             q => panic!("ucs ctor query {q}"),
         })
@@ -2002,8 +2002,8 @@ fn run_ucs_upstream(a: &[Value]) -> Value {
                     "direction_from_wcs" => v3j(u.direction_from_wcs(vec3(arg.expect("arg")))?),
                     "to_ocs" => v3j(u.to_ocs(vec3(arg.expect("arg")))?),
                     "direction_to_ocs" => v3j(u.direction_to_ocs(vec3(arg.expect("arg")))?),
-                    "to_ocs_angle_deg" => json!(u.to_ocs_angle_deg(num(arg.expect("arg")))?),
-                    "to_ocs_angle_rad" => json!(u.to_ocs_angle_rad(num(arg.expect("arg")))?),
+                    "to_ocs_angle_deg" => jf(u.to_ocs_angle_deg(num(arg.expect("arg")))?),
+                    "to_ocs_angle_rad" => jf(u.to_ocs_angle_rad(num(arg.expect("arg")))?),
                     "points_to_wcs" => Value::Array(u.points_to_wcs(&vecs(arg.expect("arg")))?.into_iter().map(v3j).collect()),
                     "points_from_wcs" => Value::Array(u.points_from_wcs(&vecs(arg.expect("arg")))?.into_iter().map(v3j).collect()),
                     "points_to_ocs" => Value::Array(u.points_to_ocs(&vecs(arg.expect("arg")))?.into_iter().map(v3j).collect()),
@@ -2054,8 +2054,8 @@ fn run_ucs_upstream(a: &[Value]) -> Value {
                     "points_to_wcs" => Value::Array(u.points_to_wcs(&vecs(&a[2])).into_iter().map(v3j).collect()),
                     "points_from_wcs" => Value::Array(u.points_from_wcs(&vecs(&a[2])).into_iter().map(v3j).collect()),
                     "points_to_ocs" => Value::Array(u.points_to_ocs(&vecs(&a[2])).into_iter().map(v3j).collect()),
-                    "to_ocs_angle_deg" => json!(u.to_ocs_angle_deg(num(&a[2]))),
-                    "to_ocs_angle_rad" => json!(u.to_ocs_angle_rad(num(&a[2]))),
+                    "to_ocs_angle_deg" => jf(u.to_ocs_angle_deg(num(&a[2]))),
+                    "to_ocs_angle_rad" => jf(u.to_ocs_angle_rad(num(&a[2]))),
                     "shift" => { u.shift(vec3(&a[2]))?; json!(true) }
                     "moveto" => { u.moveto(vec3(&a[2]))?; json!(true) }
                     "transform" => { u.transform(&mat_in(&a[2]))?; json!(true) }
