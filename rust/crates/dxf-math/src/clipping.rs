@@ -247,9 +247,20 @@ pub fn make_inverted_polygon(
     if inner.len() <= 2 {
         return Err(GeoError::Value);
     }
-    // bounds empty/degenerate check
+    if zero_area(&inner) {
+        return Err(GeoError::Value);
+    }
     if extmin.0 >= extmax.0 || extmin.1 >= extmax.1 {
         return Err(GeoError::Value);
+    }
+    // inner bounds validation
+    for v in &inner {
+        if (v.0 < extmin.0 && !((v.0 - extmin.0).abs() <= abs_tol))
+            || (v.0 > extmax.0 && !((v.0 - extmax.0).abs() <= abs_tol))
+            || (v.1 < extmin.1 && !((v.1 - extmin.1).abs() <= abs_tol))
+            || (v.1 > extmax.1 && !((v.1 - extmax.1).abs() <= abs_tol)) {
+            return Err(GeoError::Value);
+        }
     }
     // Oracle: CCW rect vertices, then reversed to clockwise.
     let mut outer = vec![extmin, (extmax.0, extmin.1), extmax, (extmin.0, extmax.1)];
@@ -265,275 +276,8 @@ pub fn make_inverted_polygon(
     Ok(result)
 }
 
-/// Greiner-Hormann `line_intersection` (excludes segment endpoints).
-/// Returns `(point, us, uc)`; `None` when parallel or touching endpoints.
-pub fn gh_line_intersection(s1: P2, s2: P2, c1: P2, c2: P2, tol: f64) -> Option<(P2, f64, f64)> {
-    let den = (c2.1 - c1.1) * (s2.0 - s1.0) - (c2.0 - c1.0) * (s2.1 - s1.1);
-    if den.abs() < tol {
-        return None;
-    }
-    let us = ((c2.0 - c1.0) * (s1.1 - c1.1) - (c2.1 - c1.1) * (s1.0 - c1.0)) / den;
-    let (lwr, upr) = (tol, 1.0 - tol);
-    if !(lwr < us && us < upr) {
-        return None;
-    }
-    let uc = ((s2.0 - s1.0) * (s1.1 - c1.1) - (s2.1 - s1.1) * (s1.0 - c1.0)) / den;
-    if lwr < uc && uc < upr {
-        return Some(((s1.0 + us * (s2.0 - s1.0), s1.1 + us * (s2.1 - s1.1)), us, uc));
-    }
-    None
-}
-
-#[derive(Debug, Clone)]
-struct GhNode {
-    vtx: P2,
-    alpha: f64,
-    intersect: bool,
-    entry: bool,
-    checked: bool,
-    next: usize,
-    prev: usize,
-    neighbor: Option<usize>,
-}
-
-/// Arena-based doubly-linked circular vertex lists (index 0 of each
-/// polygon is its `first`). Insertion order and traversal match the
-/// oracle's linked-list walk exactly.
-struct GhArena {
-    nodes: Vec<GhNode>,
-}
-
-impl GhArena {
-    fn add(&mut self, first: &mut Option<usize>, vtx: P2) -> usize {
-        let id = self.nodes.len();
-        self.nodes.push(GhNode {
-            vtx,
-            alpha: 0.0,
-            intersect: false,
-            entry: true,
-            checked: false,
-            next: id,
-            prev: id,
-            neighbor: None,
-        });
-        match *first {
-            None => *first = Some(id),
-            Some(f) => {
-                let last = self.nodes[f].prev;
-                self.nodes[id].next = f;
-                self.nodes[id].prev = last;
-                self.nodes[f].prev = id;
-                self.nodes[last].next = id;
-            }
-        }
-        id
-    }
-
-    fn next_non_intersect(&self, mut v: usize) -> usize {
-        while self.nodes[v].intersect {
-            v = self.nodes[v].next;
-        }
-        v
-    }
-
-    /// Oracle `GHPolygon.insert`: walk from `start` while
-    /// `curr != end and curr.alpha < vertex.alpha`.
-    fn insert_sorted(&mut self, vertex_id: usize, start: usize, end: usize) {
-        let alpha = self.nodes[vertex_id].alpha;
-        let mut curr = start;
-        while curr != end && self.nodes[curr].alpha < alpha {
-            curr = self.nodes[curr].next;
-        }
-        let prev = self.nodes[curr].prev;
-        self.nodes[vertex_id].next = curr;
-        self.nodes[vertex_id].prev = prev;
-        self.nodes[prev].next = vertex_id;
-        self.nodes[curr].prev = vertex_id;
-    }
-
-    fn iter_from(&self, first: usize) -> Vec<usize> {
-        let mut out = vec![];
-        let mut s = first;
-        loop {
-            out.push(s);
-            s = self.nodes[s].next;
-            if s == first {
-                break;
-            }
-        }
-        out
-    }
-}
-
-/// Mirrors `GHPolygon` as an index into the shared arena.
-#[derive(Debug, Clone, Copy)]
-struct GhPoly {
-    first: Option<usize>,
-    max_x: f64,
-}
-
-impl GhPoly {
-    fn points(&self, arena: &GhArena) -> Vec<P2> {
-        match self.first {
-            None => vec![],
-            Some(f) => {
-                let mut pts: Vec<P2> = arena.iter_from(f).iter().map(|id| arena.nodes[*id].vtx).collect();
-                // Oracle closes the ring when ends are not close.
-                if !pts.is_empty() && !(crate::ocs::py_isclose(pts[0].0, pts.last().unwrap().0, 1e-12) && crate::ocs::py_isclose(pts[0].1, pts.last().unwrap().1, 1e-12)) {
-                    let first = pts[0];
-                    pts.push(first);
-                }
-                pts
-            }
-        }
-    }
-}
-
-fn gh_is_inside(vertex: P2, poly: &GhPoly, arena: &GhArena, abs_tol: f64) -> bool {
-    is_point_in_polygon_2d(vertex, &poly.points(arena), abs_tol) >= 0
-}
-
-/// Greiner-Hormann boolean op over two polygons.
-/// `s_entry`/`c_entry` select union/intersection/difference like the oracle.
-pub(crate) fn gh_clip(p1: &[P2], p2: &[P2], s_entry: bool, c_entry: bool, abs_tol: f64) -> Vec<Vec<P2>> {
-    let mut arena = GhArena { nodes: vec![] };
-    let mut subj = GhPoly { first: None, max_x: 1e6 };
-    let mut clip = GhPoly { first: None, max_x: 1e6 };
-    for v in p1 {
-        let id = arena.add(&mut subj.first, *v);
-        subj.max_x = subj.max_x.max(v.0);
-    }
-    for v in p2 {
-        let id = arena.add(&mut clip.first, *v);
-        clip.max_x = clip.max_x.max(v.0);
-    }
-    let (Some(sf), Some(cf)) = (subj.first, clip.first) else {
-        return vec![];
-    };
-    // Phase 1: find intersections.
-    for sv in arena.iter_from(sf) {
-        if arena.nodes[sv].intersect {
-            continue;
-        }
-        for cv in arena.iter_from(cf) {
-            if arena.nodes[cv].intersect {
-                continue;
-            }
-            let sv_next = arena.next_non_intersect(arena.nodes[sv].next);
-            let cv_next = arena.next_non_intersect(arena.nodes[cv].next);
-            let r = gh_line_intersection(
-                arena.nodes[sv].vtx,
-                arena.nodes[sv_next].vtx,
-                arena.nodes[cv].vtx,
-                arena.nodes[cv_next].vtx,
-                abs_tol,
-            );
-            let Some((ip, us, uc)) = r else {
-                continue;
-            };
-            let sid = arena.nodes.len();
-            arena.nodes.push(GhNode {
-                vtx: ip,
-                alpha: us,
-                intersect: true,
-                entry: false,
-                checked: false,
-                next: sid,
-                prev: sid,
-                neighbor: None,
-            });
-            let cid = arena.nodes.len();
-            arena.nodes.push(GhNode {
-                vtx: ip,
-                alpha: uc,
-                intersect: true,
-                entry: false,
-                checked: false,
-                next: sid,
-                prev: sid,
-                neighbor: None,
-            });
-            arena.nodes[sid].neighbor = Some(cid);
-            arena.nodes[cid].neighbor = Some(sid);
-            arena.insert_sorted(sid, sv, sv_next);
-            arena.insert_sorted(cid, cv, cv_next);
-        }
-    }
-    // Phase 2: entry/exit flags.
-    let mut se = s_entry ^ gh_is_inside(arena.nodes[sf].vtx, &clip, &arena, abs_tol);
-    for sv in arena.iter_from(sf) {
-        if arena.nodes[sv].intersect {
-            arena.nodes[sv].entry = se;
-            se = !se;
-        }
-    }
-    let mut ce = c_entry ^ gh_is_inside(arena.nodes[cf].vtx, &subj, &arena, abs_tol);
-    for cv in arena.iter_from(cf) {
-        if arena.nodes[cv].intersect {
-            arena.nodes[cv].entry = ce;
-            ce = !ce;
-        }
-    }
-    // Phase 3: walk clipped polygons.
-    let mut out = vec![];
-    loop {
-        let start = arena.iter_from(sf).into_iter().find(|id| {
-            let n = &arena.nodes[*id];
-            n.intersect && !n.checked
-        });
-        let Some(mut current) = start else {
-            break;
-        };
-        let mut clipped = vec![arena.nodes[current].vtx];
-        loop {
-            // set_checked with neighbor propagation.
-            arena.nodes[current].checked = true;
-            if let Some(nb) = arena.nodes[current].neighbor {
-                if !arena.nodes[nb].checked {
-                    arena.nodes[nb].checked = true;
-                }
-            }
-            if arena.nodes[current].entry {
-                loop {
-                    current = arena.nodes[current].next;
-                    clipped.push(arena.nodes[current].vtx);
-                    if arena.nodes[current].intersect {
-                        break;
-                    }
-                }
-            } else {
-                loop {
-                    current = arena.nodes[current].prev;
-                    clipped.push(arena.nodes[current].vtx);
-                    if arena.nodes[current].intersect {
-                        break;
-                    }
-                }
-            }
-            current = arena.nodes[current].neighbor.unwrap();
-            if arena.nodes[current].checked {
-                break;
-            }
-        }
-        out.push(clipped);
-    }
-    out
-}
-
-/// Mirrors `greiner_hormann_union`.
-pub fn greiner_hormann_union(p1: &[P2], p2: &[P2], abs_tol: f64) -> Vec<Vec<P2>> {
-    gh_clip(p1, p2, false, false, abs_tol)
-}
-
-/// Mirrors `greiner_hormann_intersection`.
-pub fn greiner_hormann_intersection(p1: &[P2], p2: &[P2], abs_tol: f64) -> Vec<Vec<P2>> {
-    gh_clip(p1, p2, true, true, abs_tol)
-}
-
-/// Mirrors `greiner_hormann_difference` (p1 - p2).
-pub fn greiner_hormann_difference(p1: &[P2], p2: &[P2], abs_tol: f64) -> Vec<Vec<P2>> {
-    gh_clip(p1, p2, false, true, abs_tol)
-}
+/// Re-exports of the Greiner-Hormann implementation (see `greiner`).
+pub use crate::greiner::{gh_clip, gh_line_intersection, greiner_hormann_union, greiner_hormann_intersection, greiner_hormann_difference};
 
 // ================= Part 1 helpers =================
 
@@ -661,7 +405,7 @@ fn zero_area(points: &[P2]) -> bool {
     area2(points).abs() <= 8.0 * 2.220446049250313e-16 * points.len() as f64 * scale
 }
 
-fn local_topology_tolerance(points: &[P2]) -> f64 {
+pub(crate) fn local_topology_tolerance(points: &[P2]) -> f64 {
     if points.is_empty() { return 1e-10; }
     let mut min_x = points[0].0; let mut max_x = points[0].0;
     let mut min_y = points[0].1; let mut max_y = points[0].1;
@@ -748,11 +492,16 @@ where F: FnMut(P2, P2) -> Vec<(P2, P2)>
 pub struct ConcaveClip {
     pub(crate) poly: Vec<P2>,
     pub(crate) abs_tol: f64,
+    pub(crate) space: LocalSpace,
+    pub(crate) local_poly: Vec<P2>,
+    pub(crate) local_topology_tol: f64,
     pub(crate) bbox_override: Option<(P2, P2)>,
 }
 impl ConcaveClip {
     pub fn new(vertices: Vec<P2>, abs_tol: f64) -> Result<ConcaveClip, GeoError> {
-        Ok(ConcaveClip { poly: normalize_clip(vertices, abs_tol)?, abs_tol, bbox_override: None })
+        let (clip, space, local) = normalize_clipping_polygon(&vertices, abs_tol, "clipping polygon", None)?;
+        let local_topology_tol = local_topology_tolerance(&local);
+        Ok(ConcaveClip { poly: clip, abs_tol, space, local_poly: local, local_topology_tol, bbox_override: None })
     }
 
     pub(crate) fn bb(&self) -> (P2, P2) {
@@ -799,7 +548,8 @@ impl ConcaveClip {
         if !Self::bbox_overlap(&bb, &Self::bbox_of(&[start, end])) {
             return vec![];
         }
-        let mut intersections = polygon_line_intersections(&self.poly, (start, end), TOLERANCE);
+        let local_intersections = polygon_line_intersections_validated(&self.local_poly, (self.space.to_local(start), self.space.to_local(end)), self.abs_tol);
+        let mut intersections: Vec<P2> = local_intersections.into_iter().map(|p| self.space.to_world(p)).collect();
         let start_inside = is_point_in_polygon_2d(start, &self.poly, TOLERANCE) >= 0;
         if intersections.is_empty() {
             if start_inside {
@@ -886,6 +636,83 @@ pub fn has_collinear_edge(polygon: &[P2], start: P2, end: P2) -> Result<bool, Ge
 }
 
 /// Mirrors `ConcaveClippingPolygon2d` (bbox-gated).
+
+pub fn polygon_line_intersections_validated(polygon: &[P2], line: (P2, P2), abs_tol: f64) -> Vec<P2> {
+    let (start, end) = line;
+    if start == end { return vec![]; }
+    let size = polygon.len();
+    if size < 3 { return vec![]; }
+    let frame = LineFrame::new(start, end, polygon);
+    let Some(ref local_line) = frame.line else { return vec![]; };
+    let local_line = local_line.clone();
+    let local_poly: Vec<P2> = polygon.iter().map(|p| frame.space.to_local(*p)).collect();
+    // span
+    let mut min_x = local_poly[0].0; let mut max_x = local_poly[0].0;
+    let mut min_y = local_poly[0].1; let mut max_y = local_poly[0].1;
+    for lp in &local_poly[1..] {
+        if lp.0 < min_x { min_x = lp.0; } else if lp.0 > max_x { max_x = lp.0; }
+        if lp.1 < min_y { min_y = lp.1; } else if lp.1 > max_y { max_y = lp.1; }
+    }
+    let span = (max_x - min_x).max(max_y - min_y);
+    let topology_tol = if span > 0.0 { TOLERANCE * span } else { TOLERANCE };
+    let s_min = frame.s_start.min(frame.s_end);
+    let s_max = frame.s_start.max(frame.s_end);
+    let mut intersections: Vec<(f64, P2)> = vec![];
+    for index in 0..size {
+        let local_a = local_poly[(index + size - 1) % size];
+        let local_b = local_poly[index];
+        let va = match frame.signed_distance_local(local_a) { Ok(v) => v, Err(_) => continue };
+        let vb = match frame.signed_distance_local(local_b) { Ok(v) => v, Err(_) => continue };
+        let edge_dx = local_b.0 - local_a.0;
+        let edge_dy = local_b.1 - local_a.1;
+        let edge_length = (edge_dx*edge_dx + edge_dy*edge_dy).sqrt();
+        if edge_length == 0.0 { continue; }
+        if (vb - va).abs() <= TOLERANCE * edge_length { continue; }
+        let denominator = va - vb;
+        if denominator == 0.0 { continue; }
+        let us = va / denominator;
+        if !(0.0 <= us && us <= 1.0) { continue; }
+        let edge_nx = -edge_dy / edge_length;
+        let edge_ny = edge_dx / edge_length;
+        let edge_constant = edge_nx * local_a.0 + edge_ny * local_a.1;
+        let determinant = local_line.nx * edge_ny - local_line.ny * edge_nx;
+        if determinant == 0.0 { continue; }
+        let ip_local = (
+            (local_line.c * edge_ny - local_line.ny * edge_constant) / determinant,
+            (local_line.nx * edge_constant - local_line.c * edge_nx) / determinant,
+        );
+        let line_parameter = local_line.parameter(ip_local);
+        if !(s_min <= line_parameter && line_parameter <= s_max) { continue; }
+        let ip = frame.space.to_world(ip_local);
+        if us <= TOLERANCE {
+            let a_prev_local = local_poly[(index + size - 2) % size];
+            let rel_prev = if (local_line.signed_distance(a_prev_local)).abs() <= topology_tol { 0 } else if local_line.signed_distance(a_prev_local) < 0.0 { 1 } else { -1 };
+            // relation uses signed distance of point to line? Python relation_local uses line.signed_distance_local(local_point) for the main line, not edge.
+            let _ = rel_prev;
+        }
+        // relation_local in Python uses frame.relation_local (main line signed distance) with topology_tol
+        // We'll do proper checks:
+        if us <= TOLERANCE {
+            let a_prev_local = local_poly[(index + size - 2) % size];
+            let rel_prev = relation_local_val(&frame, a_prev_local, topology_tol);
+            let rel_next = relation_local_val(&frame, local_b, topology_tol);
+            if rel_prev == rel_next { continue; }
+        } else if us >= 1.0 - TOLERANCE {
+            let b_next_local = local_poly[(index + 1) % size];
+            let rel_prev = relation_local_val(&frame, local_a, topology_tol);
+            let rel_next = relation_local_val(&frame, b_next_local, topology_tol);
+            if rel_prev == rel_next { continue; }
+        }
+        intersections.push((line_parameter, ip));
+    }
+    intersections.sort_by(|a,b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    intersections.into_iter().map(|(_,p)| p).collect()
+}
+
+fn relation_local_val(frame: &LineFrame, lp: P2, tol: f64) -> i32 {
+    let v = frame.signed_distance_local(lp).unwrap_or(0.0);
+    if v.abs() <= tol { 0 } else if v < 0.0 { 1 } else { -1 }
+}
 
 pub fn polygon_line_intersections(polygon: &[P2], line: (P2, P2), abs_tol: f64) -> Vec<P2> {
     let (start, end) = line;
