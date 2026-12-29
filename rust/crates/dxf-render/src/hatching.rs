@@ -481,14 +481,7 @@ pub enum PathElement {
 /// `quadratic_to_cubic_bezier`
 fn quadratic_to_cubic(start: Vec3, control: Vec3, end: Vec3) -> Result<[Vec3; 4], dxf_math::constructions::GeoError> {
     dxf_math::bezier_more::quadratic_to_cubic_bezier(&[start, control, end])
-        .map_err(|e| match e {
-            dxf_math::bezier_more::CurveError::InvalidParameters => dxf_math::constructions::GeoError::InvalidParameters,
-            dxf_math::bezier_more::CurveError::ZeroDivision => dxf_math::constructions::GeoError::ZeroDivision,
-            dxf_math::bezier_more::CurveError::InvalidIndex => dxf_math::constructions::GeoError::InvalidIndex,
-            dxf_math::bezier_more::CurveError::ArithmeticOverflow => dxf_math::constructions::GeoError::ArithmeticOverflow,
-            dxf_math::bezier_more::CurveError::InvalidNumber => dxf_math::constructions::GeoError::InvalidNumber,
-            dxf_math::bezier_more::CurveError::InvalidAxis => dxf_math::constructions::GeoError::InvalidAxis,
-        })
+        .map_err(|_| dxf_math::constructions::GeoError::Value)
 }
 
 fn v2(p: Vec3) -> Vec2 {

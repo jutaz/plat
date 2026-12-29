@@ -170,7 +170,7 @@ pub fn make_path_from_str(
     if let Some(m) = m {
         matrix = matrix.mul(*m);
     }
-    p.transform(&matrix).map_err(|e| e.to_string())
+    p.transform(&matrix)
 }
 
 pub fn make_paths_from_str(

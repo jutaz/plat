@@ -58,11 +58,13 @@ pub struct TextEntity {
 }
 
 impl TextEntity {
-    pub fn from_json(v: &Value) -> TextEntity {
+    pub fn from_json(v: &Value) -> Result<TextEntity, &'static str> {
         let f = |k: &str, d: f64| v[k].as_f64().unwrap_or(d);
         let i = |k: &str, d: i64| v[k].as_i64().unwrap_or(d);
-        let vec = |k: &str, d: Vec3| if v[k].is_null() { d } else { vec_from_json(&v[k]) };
-        TextEntity {
+        let vec = |k: &str, d: Vec3| -> Result<Vec3, &'static str> {
+            if v[k].is_null() { Ok(d) } else { vec_from_json(&v[k]) }
+        };
+        Ok(TextEntity {
             dxftype: v["type"].as_str().map(str::to_string),
             text: v["text"].as_str().unwrap_or("").to_string(),
             font: v["font"].as_str().unwrap_or("").to_string(),
@@ -72,16 +74,16 @@ impl TextEntity {
             oblique: f("oblique", 0.0),
             halign: i("halign", 0),
             valign: i("valign", 0),
-            insert: vec("insert", Vec3::from_xyz(0.0, 0.0, 0.0)),
-            align_point: if v["align_point"].is_null() { None } else { Some(vec_from_json(&v["align_point"])) },
+            insert: vec("insert", Vec3::from_xyz(0.0, 0.0, 0.0))?,
+            align_point: if v["align_point"].is_null() { None } else { Some(vec_from_json(&v["align_point"])?) },
             // the DXF extrusion validator replaces a null vector by the default
             extrusion: {
-                let x = vec("extrusion", Vec3::from_xyz(0.0, 0.0, 1.0));
+                let x = vec("extrusion", Vec3::from_xyz(0.0, 0.0, 1.0))?;
                 if x.magnitude() == 0.0 { Vec3::from_xyz(0.0, 0.0, 1.0) } else { x }
             },
             flags: i("flags", 0),
             graphic: v["graphic"].as_object().cloned().unwrap_or_default(),
-        }
+        })
     }
 
     /// `Text.get_align_enum`.
@@ -156,7 +158,7 @@ pub fn make_path_from_entity(e: &TextEntity) -> Result<Path, E> {
     check_entity_type(e.dxftype.as_deref())?;
     let text = plain_text(&e.text);
     let p = make_path_from_str(&text, &e.font, e.height, e.align_name(), e.fit_length(), None)?;
-    p.transform(&e.wcs_transformation_matrix()?).map_err(|e| e.to_string())
+    p.transform(&e.wcs_transformation_matrix()?)
 }
 
 pub fn make_paths_from_entity(e: &TextEntity) -> Result<Vec<Path>, E> {

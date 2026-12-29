@@ -374,11 +374,8 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Res<Value>> {
     let distance = o["distance"].as_f64().unwrap_or(MAX_DISTANCE);
     let segments = o["segments"].as_i64().unwrap_or(MIN_SEGMENTS);
     let g1_tol = o["g1_tol"].as_f64().unwrap_or(G1_TOL);
-    let extrusion = match vec_opt(&o["extrusion"], Z_AXIS) {
-        Ok(v) => v,
-        Err(e) => return Some(Err(e)),
-    };
     Some((|| -> Res<Value> {
+        let extrusion = vec_opt(&o["extrusion"], Z_AXIS)?;
         let paths = match a.first() { Some(v) => paths_from(v)?, None => vec![] };
         let mut v = match fn_ {
             "to_lwpolylines" => to_lwpolylines(&paths, distance, segments, extrusion)?,

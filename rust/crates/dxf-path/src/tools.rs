@@ -525,7 +525,7 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
     if !supported {
         return None;
     }
-    let f = |i: usize| a[i].as_f64().expect("f64");
+    let f = |i: usize| -> Result<f64, PyErr> { f64_tok(&a[i]) };
     let n = |i: usize| a[i].as_i64().expect("i64");
     let flag = |i: usize| a[i].as_bool().expect("bool");
     Some((|| -> Result<Value, PyErr> {
@@ -537,28 +537,30 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
             "bbox" => bb_json(&bbox(&paths_from(&a[0])?, flag(1))?),
             "precise_bbox" => bb_json(&precise_bbox(&path_from_json(&a[0])?)?),
             "fit_paths_into_box" => {
-                let src = a[3].as_array().map(|pts| {
-                    let p: Result<Vec<[f64; 3]>, PyErr> = pts.iter().map(|v| Ok(arr(vec_from_json(v)?))).collect();
-                    let p = p?;
-                    BBox::new(3, &p)
-                });
+                let src = match a[3].as_array() {
+                    Some(pts) => {
+                        let p: Result<Vec<[f64; 3]>, PyErr> = pts.iter().map(|v| Ok(arr(vec_from_json(v)?))).collect();
+                        Some(BBox::new(3, &p?))
+                    }
+                    None => None,
+                };
                 paths_to(&fit_paths_into_box(&paths_from(&a[0])?, vec_from_json(&a[1])?, flag(2), src)?)
             }
             "have_close_control_vertices" => {
-                json!(have_close_control_vertices(&path_from_json(&a[0])?, &path_from_json(&a[1])?, f(2), f(3)))
+                json!(have_close_control_vertices(&path_from_json(&a[0])?, &path_from_json(&a[1])?, f(2)?, f(3)?))
             }
             "lines_to_curve3" => path_to_json(&lines_to_curve3(&path_from_json(&a[0])?)?),
             "lines_to_curve4" => path_to_json(&lines_to_curve4(&path_from_json(&a[0])?)?),
-            "fillet" => path_to_json(&fillet(&vecs_from(&a[0])?, f(1))?),
-            "polygonal_fillet" => path_to_json(&polygonal_fillet(&vecs_from(&a[0])?, f(1), n(2))?),
-            "chamfer" => path_to_json(&chamfer(&vecs_from(&a[0])?, f(1))?),
-            "chamfer2" => path_to_json(&chamfer2(&vecs_from(&a[0])?, f(1), f(2))?),
+            "fillet" => path_to_json(&fillet(&vecs_from(&a[0])?, f(1)?)?),
+            "polygonal_fillet" => path_to_json(&polygonal_fillet(&vecs_from(&a[0])?, f(1)?, n(2))?),
+            "chamfer" => path_to_json(&chamfer(&vecs_from(&a[0])?, f(1)?)?),
+            "chamfer2" => path_to_json(&chamfer2(&vecs_from(&a[0])?, f(1)?, f(2)?)?),
             "triangulate" => {
-                let ts = triangulate(&paths_from(&a[0])?, f(1), n(2))?;
+                let ts = triangulate(&paths_from(&a[0])?, f(1)?, n(2))?;
                 Value::Array(ts.iter().map(|t| json!([[t[0].0, t[0].1], [t[1].0, t[1].1], [t[2].0, t[2].1]])).collect())
             }
             "triangulate_set" => {
-                let ts = triangulate(&paths_from(&a[0])?, f(1), n(2))?;
+                let ts = triangulate(&paths_from(&a[0])?, f(1)?, n(2))?;
                 let mut tris: Vec<Vec<(f64, f64)>> = ts
                     .iter()
                     .map(|t| {
@@ -583,11 +585,11 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
             }
             "cubic_bezier_bbox" => {
                 let c = vecs_from(&a[0])?;
-                bb_json(&cubic_bezier_bbox([c[0], c[1], c[2], c[3]], f(1))?)
+                bb_json(&cubic_bezier_bbox([c[0], c[1], c[2], c[3]], f(1)?)?)
             }
             "quadratic_bezier_bbox" => {
                 let c = vecs_from(&a[0])?;
-                bb_json(&quadratic_bezier_bbox([c[0], c[1], c[2]], f(1))?)
+                bb_json(&quadratic_bezier_bbox([c[0], c[1], c[2]], f(1)?)?)
             }
             "reverse_bezier_curves" => curves_to(&reverse_bezier_curves(&curves_from(&a[0])?)?),
             _ => unreachable!("supported name"),
