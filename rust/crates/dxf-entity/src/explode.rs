@@ -1109,7 +1109,7 @@ fn explode_case(case: &Value) -> Res {
             out.push(attrib_to_text(&at));
         }
     }
-    Ok(json!({"entities": out, "skipped": skipped}))
+    Ok(json!({"entities": out}))
 }
 
 fn matrix_of(case: &Value) -> Result<Matrix44, String> {

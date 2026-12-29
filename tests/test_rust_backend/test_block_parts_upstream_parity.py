@@ -22,9 +22,69 @@ def _json(v):
         return [_json(x) for x in v]
     if isinstance(v, dict):
         return {k: _json(x) for k, x in v.items()}
-    if hasattr(v, "name"):
+    if hasattr(v, "tolist"):
+        return _json(v.tolist())
+    if hasattr(v, "name") and not isinstance(v, (str, bytes)):
         return v.name
     return v
+
+
+def _path_json(p):
+    if hasattr(p, "vertices"):
+        return {
+            "type": "polyline",
+            "vertices": [[v[0], v[1], v[2]] for v in p.vertices],
+            "is_closed": p.is_closed,
+        }
+    edges = []
+    for e in p.edges:
+        t = type(e).__name__
+        if t == "LineEdge":
+            edges.append({"type": "line", "start": _json(e.start), "end": _json(e.end)})
+        elif t == "ArcEdge":
+            edges.append(
+                {
+                    "type": "arc",
+                    "center": _json(e.center),
+                    "radius": e.radius,
+                    "start_angle": e.start_angle,
+                    "end_angle": e.end_angle,
+                    "ccw": e.ccw,
+                }
+            )
+        elif t == "EllipseEdge":
+            edges.append(
+                {
+                    "type": "ellipse",
+                    "center": _json(e.center),
+                    "major_axis": _json(e.major_axis),
+                    "ratio": e.ratio,
+                    "start_angle": e.start_angle,
+                    "end_angle": e.end_angle,
+                    "ccw": e.ccw,
+                }
+            )
+        elif t == "SplineEdge":
+            edges.append(
+                {
+                    "type": "spline",
+                    "control_points": [_json(p) for p in e.control_points],
+                    "degree": e.degree,
+                    "knot_values": list(e.knot_values),
+                    "fit_points": [_json(p) for p in e.fit_points],
+                    "start_tangent": _json(e.start_tangent) if e.start_tangent is not None else None,
+                    "end_tangent": _json(e.end_tangent) if e.end_tangent is not None else None,
+                    "periodic": e.periodic,
+                }
+            )
+    return {"type": "edge", "edges": edges}
+
+
+def _pattern_json(p):
+    return [
+        [l.angle, _json(l.base_point), _json(l.offset), list(l.dash_length_items)]
+        for l in p.lines
+    ]
 
 
 def dump(e) -> dict:
@@ -34,6 +94,43 @@ def dump(e) -> dict:
         out["text"] = e.text
     if e.dxftype() == "LWPOLYLINE":
         out["points"] = [[p[0], p[1], p[2], p[3], p[4]] for p in e.get_points("xyseb")]
+    if e.dxftype() == "SPLINE":
+        out["control_points"] = [_json(p) for p in e.control_points]
+        out["fit_points"] = [_json(p) for p in e.fit_points]
+        out["knots"] = list(e.knots)
+        out["weights"] = list(e.weights)
+    if e.dxftype() == "POLYLINE":
+        out["vertices"] = [
+            {"attribs": {k: _json(v) for k, v in vtx.dxf.all_existing_dxf_attribs().items() if k not in HIDDEN}}
+            for vtx in e.vertices
+        ]
+    if e.dxftype() == "HATCH":
+        out["paths"] = [_path_json(p) for p in e.paths]
+        pat = e.pattern
+        out["pattern"] = _pattern_json(pat) if pat else []
+    if e.dxftype() == "MESH":
+        out["vertices"] = [_json(p) for p in e.vertices]
+        out["faces"] = [list(f) for f in e.faces]
+        out["edges"] = [list(ed) for ed in e.edges]
+        out["creases"] = list(e.creases)
+    if e.dxftype() == "LEADER":
+        out["vertices"] = [_json(p) for p in e.vertices]
+    if e.dxftype() == "INSERT":
+        attribs_out = []
+        for a in e.attribs:
+            attribs_out.append(
+                {
+                    "type": a.dxftype(),
+                    "attribs": {k: _json(v) for k, v in a.dxf.all_existing_dxf_attribs().items() if k not in HIDDEN},
+                    "text": a.dxf.text,
+                }
+            )
+        if attribs_out:
+            out["attrib_entities"] = attribs_out
+    if e.dxftype() in ("DIMENSION", "ARC_DIMENSION"):
+        geom = attribs.get("geometry")
+        if geom and e.doc is not None and geom in e.doc.blocks:
+            out["geometry_block"] = [dump(x) for x in e.doc.blocks.get(geom)]
     return out
 
 
@@ -63,9 +160,20 @@ def _add_rendered_dim(blk, kind, extrusion=None):
     return dim
 
 
-def _add_unrendered_dim(blk):
+def _add_unrendered_dim(blk, *, with_midpoint=False):
     d = blk.add_linear_dim(base=(0, 2, 0), p1=(0, 0, 0), p2=(5, 0, 0))
-    return d.dimension
+    dim = d.dimension
+    if with_midpoint:
+        dim.dxf.text_midpoint = (2.5, 2.0, 0.0)
+    return dim
+
+
+def _arrow_block_steps(doc):
+    steps = []
+    for name in sorted(doc.blocks.block_names()):
+        if name.startswith("_"):
+            steps.append({"op": "block_raw", "name": name, "entities": [dump(e) for e in doc.blocks.get(name)]})
+    return steps
 
 
 SPECS = []
@@ -80,16 +188,20 @@ scales = [
 for kind in kinds:
     for sname, scale in scales:
         for op in ["virtual_full", "explode_full"]:
-            SPECS.append({"kind": kind, "insert": {"insert": [10, 20, 0], **scale}, "op": op, "render": True, "nested": False, "extrusion": None})
+            SPECS.append({"kind": kind, "insert": {"insert": [10, 20, 0], **scale}, "op": op, "render": True, "nested": False, "extrusion": None, "with_midpoint": False})
 for op in ["virtual_full", "explode_full"]:
-    SPECS.append({"kind": "linear", "insert": {"insert": [0, 0, 0], "rotation": 30, "xscale": 2, "yscale": 1, "zscale": 1}, "op": op, "render": True, "nested": False, "extrusion": None})
+    SPECS.append({"kind": "linear", "insert": {"insert": [0, 0, 0], "rotation": 30, "xscale": 2, "yscale": 1, "zscale": 1}, "op": op, "render": True, "nested": False, "extrusion": None, "with_midpoint": False})
 for op in ["virtual_full", "explode_full"]:
-    SPECS.append({"kind": "linear", "insert": {"insert": [0, 0, 0], "xscale": 2, "yscale": 1, "zscale": 1, "extrusion": [0, 0, -1]}, "op": op, "render": True, "nested": False, "extrusion": (0, 0, -1)})
+    SPECS.append({"kind": "linear", "insert": {"insert": [0, 0, 0], "xscale": 2, "yscale": 1, "zscale": 1, "extrusion": [0, 0, -1]}, "op": op, "render": True, "nested": False, "extrusion": (0, 0, -1), "with_midpoint": False})
 for op in ["virtual_full", "explode_full"]:
-    SPECS.append({"kind": "linear", "insert": {"insert": [0, 0, 0], "xscale": 2, "yscale": 1, "zscale": 1}, "op": op, "render": True, "nested": True, "extrusion": None})
+    SPECS.append({"kind": "linear", "insert": {"insert": [0, 0, 0], "xscale": 2, "yscale": 1, "zscale": 1}, "op": op, "render": True, "nested": True, "extrusion": None, "with_midpoint": False})
 for sname, scale in scales:
     for op in ["virtual_full", "explode_full"]:
-        SPECS.append({"kind": "linear", "insert": {"insert": [10, 20, 0], **scale}, "op": op, "render": False, "nested": False, "extrusion": None})
+        SPECS.append({"kind": "linear", "insert": {"insert": [10, 20, 0], **scale}, "op": op, "render": False, "nested": False, "extrusion": None, "with_midpoint": False})
+# F: no geometry block but text_midpoint set (Python renders the dimension)
+for sname, scale in [("uniform", {"xscale": 2, "yscale": 2, "zscale": 2}), ("nonuniform", {"xscale": 2, "yscale": 1, "zscale": 1})]:
+    for op in ["virtual_full", "explode_full"]:
+        SPECS.append({"kind": "linear", "insert": {"insert": [10, 20, 0], **scale}, "op": op, "render": False, "nested": False, "extrusion": None, "with_midpoint": True})
 
 
 def materialize_case(i, spec):
@@ -101,12 +213,13 @@ def materialize_case(i, spec):
         geom_name = dim.dxf.geometry
         geom_ents = [dump(e) for e in doc.blocks.get(geom_name)]
     else:
-        dim = _add_unrendered_dim(blk)
+        dim = _add_unrendered_dim(blk, with_midpoint=spec["with_midpoint"])
         geom_name = None
         geom_ents = []
     dim_dump = dump(dim)
 
     steps = []
+    steps.extend(_arrow_block_steps(doc))
     if geom_name:
         steps.append({"op": "block_raw", "name": geom_name, "entities": geom_ents})
     steps.append({"op": "block_raw", "name": dim_holder, "entities": [dim_dump]})
@@ -117,9 +230,6 @@ def materialize_case(i, spec):
     return {"id": i, "version": "R2010", "steps": steps}
 
 
-CASES = [materialize_case(i + 1, s) for i, s in enumerate(SPECS)]
-
-
 def _run_expected(spec):
     doc = make_doc()
     dim_holder = "INNER" if spec["nested"] else "B"
@@ -127,21 +237,185 @@ def _run_expected(spec):
     if spec["render"]:
         _add_rendered_dim(blk, spec["kind"], extrusion=spec["extrusion"])
     else:
-        _add_unrendered_dim(blk)
+        _add_unrendered_dim(blk, with_midpoint=spec["with_midpoint"])
     if spec["nested"]:
         outer = doc.blocks.new("B")
         outer.add_blockref("INNER", (2, 0, 0))
     ins_attribs = dict(spec["insert"])
     ins = doc.modelspace().add_blockref("B", ins_attribs.pop("insert", (0, 0, 0)), dxfattribs=ins_attribs)
+    skipped = []
+
+    def on_skip(ent, reason):
+        skipped.append([ent.dxftype(), str(reason)])
+
     if spec["op"] == "virtual_full":
-        ents = list(ins.virtual_entities())
+        ents = list(ezdxf.explode.virtual_block_reference_entities(ins, skipped_entity_callback=on_skip))
+        return {"entities": [dump(e) for e in ents], "skipped": skipped}
+    ents = list(ezdxf.explode.virtual_block_reference_entities(ins, skipped_entity_callback=on_skip))
+    # perform actual explode for side effects (geometry block creation) but compare same entity content
+    ins2_attribs = dict(spec["insert"])
+    ins2 = doc.modelspace().add_blockref("B", ins2_attribs.pop("insert", (0, 0, 0)), dxfattribs=ins2_attribs)
+    exploded = list(ins2.explode())
+    return {"entities": [dump(e) for e in exploded], "skipped": skipped}
+
+
+def _plain_block_cases(start_id):
+    cases = []
+    specs = []
+    # LWPOLYLINE with bulges and widths
+    specs.append(("lwpoly", {"insert": [10, 0, 0], "xscale": 2, "yscale": 1, "zscale": 1}))
+    specs.append(("lwpoly", {"insert": [0, 5, 0], "xscale": 1, "yscale": 1, "zscale": 1}))
+    # MTEXT
+    specs.append(("mtext", {"insert": [3, 4, 0], "xscale": 2, "yscale": 2, "zscale": 2}))
+    # SPLINE
+    specs.append(("spline", {"insert": [1, 2, 0], "xscale": 2, "yscale": 1, "zscale": 1}))
+    # POLYLINE
+    specs.append(("polyline", {"insert": [0, 0, 0], "xscale": 2, "yscale": 2, "zscale": 2}))
+    # HATCH
+    specs.append(("hatch", {"insert": [5, 5, 0], "xscale": 2, "yscale": 2, "zscale": 2}))
+    # MESH
+    specs.append(("mesh", {"insert": [1, 1, 0], "xscale": 2, "yscale": 2, "zscale": 2}))
+    # LEADER
+    specs.append(("leader", {"insert": [2, 2, 0], "xscale": 2, "yscale": 1, "zscale": 1}))
+    # INSERT with ATTRIBs
+    specs.append(("insert_attrib", {"insert": [7, 3, 0], "xscale": 1, "yscale": 1, "zscale": 1}))
+    for i, (kind, ins) in enumerate(specs, start_id):
+        for op in ["virtual_full", "explode_full"]:
+            cases.append((i * 2 - (2 - (0 if op == "virtual_full" else 1)), {"plain": kind, "insert": ins, "op": op}))
+    # rebuild ids sequentially
+    out = []
+    nid = start_id
+    for kind, ins in specs:
+        for op in ["virtual_full", "explode_full"]:
+            out.append((nid, {"plain": kind, "insert": ins, "op": op}))
+            nid += 1
+    return out
+
+
+def _build_plain(doc, kind):
+    blk = doc.blocks.new("P")
+    if kind == "lwpoly":
+        e = blk.add_lwpolyline([(0, 0, 0.2, 0.1, 0.05), (3, 0, 0.0, 0.2, 0.1), (3, 2, -0.3, 0.15, 0.0), (0, 2, 0.0, 0.1, 0.2)], format="xyseb")
+        e.closed = True
+        return [dump(e)]
+    if kind == "mtext":
+        e = blk.add_mtext("Hello\\PWorld", dxfattribs={"char_height": 0.5, "width": 4.0, "insert": (1, 1, 0)})
+        return [dump(e)]
+    if kind == "spline":
+        fit = [(0, 0, 0), (1, 2, 0), (3, 2, 0), (4, 0, 0)]
+        e = blk.add_spline(fit_points=fit)
+        return [dump(e)]
+    if kind == "polyline":
+        e = blk.add_polyline3d([(0, 0, 0), (1, 1, 1), (2, 0, 0), (3, 1, 0)])
+        return [dump(e)]
+    if kind == "hatch":
+        h = blk.add_hatch(color=2)
+        h.paths.add_polyline_path([(0, 0), (2, 0), (2, 1), (0, 1)], is_closed=True)
+        return [dump(h)]
+    if kind == "mesh":
+        m = blk.add_mesh()
+        m.dxf.subdivision_levels = 0
+        m.vertices = [(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)]
+        m.faces = [(0, 1, 2, 3)]
+        return [dump(m)]
+    if kind == "leader":
+        l = blk.add_leader([(0, 0, 0), (1, 2, 0), (3, 2, 0)])
+        return [dump(l)]
+    if kind == "insert_attrib":
+        inner = doc.blocks.new("INNERP")
+        inner.add_attdef("TAG1", insert=(0, 0, 0), dxfattribs={"text": "DEF1", "height": 1.0})
+        ins = blk.add_blockref("INNERP", (1, 1, 0))
+        ins.add_attrib("TAG1", "VAL1", insert=(1, 2, 0), dxfattribs={"height": 1.0})
+        return [dump(ins)]
+    raise ValueError(kind)
+
+
+def _materialize_plain(i, spec):
+    doc = make_doc()
+    ents = _build_plain(doc, spec["plain"])
+    # also include nested inner block if present
+    steps = []
+    if spec["plain"] == "insert_attrib":
+        inner = doc.blocks.get("INNERP")
+        steps.append({"op": "block_raw", "name": "INNERP", "entities": [dump(e) for e in inner]})
+    steps.append({"op": "block_raw", "name": "P", "entities": ents})
+    steps.append({"op": "add_raw", "as": "r", "kind": "INSERT", "attribs": {"name": "P", **spec["insert"]}})
+    steps.append({"op": spec["op"], "ref": "r"})
+    return {"id": i, "version": "R2010", "steps": steps, "plain": spec["plain"], "insert": spec["insert"], "op_name": spec["op"]}
+
+
+PLAIN_SPECS = []
+plain_inserts = {
+    "lwpoly": [
+        {"insert": [10, 0, 0], "xscale": 2, "yscale": 1, "zscale": 1},
+        {"insert": [0, 0, 0], "xscale": 1, "yscale": 1, "zscale": 1},
+    ],
+    "mtext": [
+        {"insert": [3, 4, 0], "xscale": 2, "yscale": 2, "zscale": 2},
+        {"insert": [1, 1, 0], "xscale": 1, "yscale": 2, "zscale": 1},
+    ],
+    "spline": [
+        {"insert": [1, 2, 0], "xscale": 2, "yscale": 1, "zscale": 1},
+        {"insert": [0, 0, 0], "xscale": 1, "yscale": 1, "zscale": 1},
+    ],
+    "polyline": [
+        {"insert": [0, 0, 0], "xscale": 2, "yscale": 2, "zscale": 2},
+        {"insert": [5, 0, 0], "xscale": 1, "yscale": 1, "zscale": 1},
+    ],
+    "hatch": [
+        {"insert": [0, 0, 0], "xscale": 2, "yscale": 2, "zscale": 2},
+        {"insert": [1, 1, 0], "xscale": 1, "yscale": 1, "zscale": 1},
+    ],
+    "mesh": [
+        {"insert": [0, 0, 0], "xscale": 2, "yscale": 2, "zscale": 2},
+        {"insert": [2, 2, 0], "xscale": 1, "yscale": 2, "zscale": 1},
+    ],
+    "leader": [
+        {"insert": [2, 2, 0], "xscale": 2, "yscale": 1, "zscale": 1},
+        {"insert": [0, 0, 0], "xscale": 1, "yscale": 1, "zscale": 1},
+    ],
+    "insert_attrib": [
+        {"insert": [7, 3, 0], "xscale": 1, "yscale": 1, "zscale": 1},
+        {"insert": [0, 0, 0], "xscale": 2, "yscale": 2, "zscale": 2},
+    ],
+}
+for kind in ["lwpoly", "mtext", "spline", "polyline", "hatch", "mesh", "leader", "insert_attrib"]:
+    for ins in plain_inserts[kind]:
+        for op in ["virtual_full", "explode_full"]:
+            PLAIN_SPECS.append({"plain": kind, "insert": ins, "op": op})
+
+
+DIM_CASES = [materialize_case(i + 1, s) for i, s in enumerate(SPECS)]
+PLAIN_CASES = []
+for j, spec in enumerate(PLAIN_SPECS, len(DIM_CASES) + 1):
+    PLAIN_CASES.append(_materialize_plain(j, spec))
+CASES = DIM_CASES + PLAIN_CASES
+ALL_SPECS = SPECS + PLAIN_SPECS
+
+
+def _run_expected_plain(spec):
+    doc = make_doc()
+    _build_plain(doc, spec["plain"])
+    ins_attribs = dict(spec["insert"])
+    ins = doc.modelspace().add_blockref("P", ins_attribs.pop("insert", (0, 0, 0)), dxfattribs=ins_attribs)
+    skipped = []
+
+    def on_skip(ent, reason):
+        skipped.append([ent.dxftype(), str(reason)])
+
+    if spec["op"] == "virtual_full":
+        ents = list(ezdxf.explode.virtual_block_reference_entities(ins, skipped_entity_callback=on_skip))
     else:
-        ents = list(ins.explode())
-    return {"entities": [dump(e) for e in ents], "skipped": []}
+        ents = list(ezdxf.explode.virtual_block_reference_entities(ins, skipped_entity_callback=on_skip))
+        ins2_attribs = dict(spec["insert"])
+        ins2 = doc.modelspace().add_blockref("P", ins2_attribs.pop("insert", (0, 0, 0)), dxfattribs=ins2_attribs)
+        exploded = list(ins2.explode())
+        return {"entities": [dump(e) for e in exploded], "skipped": skipped}
+    return {"entities": [dump(e) for e in ents], "skipped": skipped}
 
 
 def expected(case):
-    spec = SPECS[case["id"] - 1]
+    spec = ALL_SPECS[case["id"] - 1]
     out = []
     for step in case["steps"]:
         op = step["op"]
@@ -149,7 +423,10 @@ def expected(case):
             out.append({"ok": None})
         elif op in ("virtual_full", "explode_full"):
             try:
-                out.append({"ok": _run_expected(spec)})
+                if "plain" in spec:
+                    out.append({"ok": _run_expected_plain(spec)})
+                else:
+                    out.append({"ok": _run_expected(spec)})
             except Exception as ex:
                 out.append({"error": type(ex).__name__})
         else:

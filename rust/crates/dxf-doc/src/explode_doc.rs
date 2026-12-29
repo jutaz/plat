@@ -148,24 +148,19 @@ impl Session {
                 let base = PyVal::List(vec![PyVal::Float(0.0); 3]);
                 let Drawing { tables, blocks, .. } = &mut self.doc;
                 let record = blocks.new_block(tables, &PyVal::Str(name.to_string()), &base, Vec::new())?;
-                for item in step["entities"].as_array().into_iter().flatten() {
-                    let ty = item["type"].as_str().unwrap_or("");
-                    let attribs: Attribs = item["attribs"].as_object().into_iter().flatten().filter(|(k,_)| *k!="handle" && *k!="owner").map(|(k,v)| Ok((k.clone(), PyVal::from_json(v)?))).collect::<Res<_>>()?;
-                    let id = factories::new_virtual(&mut tables.db, ty, &attribs)?;
-                    if ty == "MTEXT" { if let Some(t)=item.get("text").and_then(|v|v.as_str()) { tables.db.records[id].extra.text = Some(t.to_string()); } }
-                    if ty == "LWPOLYLINE" { if let Some(pts)=item.get("points").and_then(|v|v.as_array()) {
-                        let mut out = Vec::new();
-                        for p in pts { if let Some(a)=p.as_array() { if a.len()==5 { out.push([a[0].as_f64().unwrap_or(0.0),a[1].as_f64().unwrap_or(0.0),a[2].as_f64().unwrap_or(0.0),a[3].as_f64().unwrap_or(0.0),a[4].as_f64().unwrap_or(0.0)]); } } }
-                        tables.db.records[id].extra.lw = out;
-                    }}
+                let items = step["entities"].as_array().ok_or(PyErr::TypeError)?;
+                for item in items {
+                    let id = materialize_new_entity_from_json(&mut tables.db, item)?;
                     layout_core::add_entity(&mut tables.db, record, id)?;
                 }
             }
             "add_raw" => {
                 let ty = s(step, "kind");
-                let attribs: Attribs = step["attribs"].as_object().into_iter().flatten().filter(|(k,_)| *k!="handle" && *k!="owner").map(|(k,v)| Ok((k.clone(), PyVal::from_json(v)?))).collect::<Res<_>>()?;
-                let id = factories::new_virtual(&mut self.doc.tables.db, ty, &attribs)?;
-                if ty == "MTEXT" { if let Some(t)=step.get("text").and_then(|v|v.as_str()) { self.doc.tables.db.records[id].extra.text = Some(t.to_string()); } }
+                let mut obj = step.clone();
+                if let Some(map) = obj.as_object_mut() {
+                    map.insert("type".to_string(), Value::String(ty.to_string()));
+                }
+                let id = materialize_new_entity_from_json(&mut self.doc.tables.db, &obj)?;
                 let layout = self.record(MODEL_SPACE)?;
                 layout_core::add_entity(&mut self.doc.tables.db, layout, id)?;
                 self.bind(s(step, "as"), id);
@@ -248,27 +243,168 @@ fn dimension_virtual_parts(doc: &Drawing, dim: Id) -> Res<Vec<Value>> {
 }
 
 fn dump_db(db: &crate::entitydb::EntityDb, id: Id) -> Res<Value> {
-    let record = db.alive(id)?;
-    let attribs: Map<String, Value> = record.entity.ns.ordered_items().into_iter().filter(|(k,_)| k != "handle" && k != "owner").collect();
-    let mut dump = json!({"type": record.entity.dxftype, "attribs": attribs});
-    match record.entity.dxftype.as_str() {
-        "LWPOLYLINE" => dump["points"] = json!(record.extra.lw),
-        "MTEXT" => dump["text"] = json!(record.extra.text.clone().unwrap_or_default()),
-        _ => {}
-    }
-    Ok(dump)
+    crate::entity_json::dump_entity(db, id)
 }
 
 fn dump(doc: &Drawing, id: Id) -> Res<Value> {
+    let mut out = crate::entity_json::dump_entity(&doc.tables.db, id)?;
     let record = doc.tables.db.alive(id)?;
-    let attribs: Map<String, Value> = record.entity.ns.ordered_items().into_iter().filter(|(k,_)| k != "handle" && k != "owner").collect();
-    let mut dump = json!({"type": record.entity.dxftype, "attribs": attribs});
-    match record.entity.dxftype.as_str() {
-        "LWPOLYLINE" => dump["points"] = json!(record.extra.lw),
-        "MTEXT" => dump["text"] = json!(record.extra.text.clone().unwrap_or_default()),
-        _ => {}
+    if record.entity.dxftype == "DIMENSION" || record.entity.dxftype == "ARC_DIMENSION" {
+        if let Some(geom) = out.get("attribs").and_then(|a| a.get("geometry")).and_then(|v| v.as_str()) {
+            if !geom.is_empty() {
+                let ids = doc.tables.get(BLOCK_RECORD, &PyVal::Str(geom.to_string()))?;
+                let content = layout_core::entities(&doc.tables.db, ids[0]);
+                let mut ents = Vec::new();
+                for eid in content {
+                    let d = dump(doc, eid)?;
+                    ents.push(d);
+                }
+                out["geometry_block"] = Value::Array(ents);
+            }
+        }
     }
-    Ok(dump)
+    Ok(out)
+}
+
+fn wcs_to_ocs_matrix(ocs: &dxf_math::Ocs) -> Option<dxf_math::Matrix44> {
+    if !ocs.transform {
+        return None;
+    }
+    let m = ocs.matrix;
+    m.transpose();
+    Some(m)
+}
+
+fn ensure_dimension_geometry(doc: &mut Drawing, dim: Id, virtual_parts: &[Value]) -> Res<()> {
+    let ty = doc.tables.db.alive(dim)?.entity.dxftype.clone();
+    if ty != "DIMENSION" && ty != "ARC_DIMENSION" {
+        return Ok(());
+    }
+    let geom = doc.tables.db.alive(dim)?.entity.ns.attr("geometry").map_err(ns_err)?;
+    if matches!(geom, Value::String(ref s) if !s.is_empty()) {
+        return Ok(());
+    }
+    if virtual_parts.is_empty() {
+        return Ok(());
+    }
+    let extrusion = doc.tables.db.alive(dim)?.entity.ns.attr("extrusion").map_err(ns_err)?;
+    let arr = extrusion.as_array().ok_or(PyErr::TypeError)?;
+    let ex = arr.first().and_then(|v| v.as_f64()).ok_or(PyErr::TypeError)?;
+    let ey = arr.get(1).and_then(|v| v.as_f64()).ok_or(PyErr::TypeError)?;
+    let ez = arr.get(2).and_then(|v| v.as_f64()).ok_or(PyErr::TypeError)?;
+    let ocs = dxf_math::Ocs::new(dxf_math::Vec3::from_xyz(ex, ey, ez));
+    let to_ocs = wcs_to_ocs_matrix(&ocs);
+    let base = PyVal::List(vec![PyVal::Float(0.0); 3]);
+    let Drawing { tables, blocks, .. } = doc;
+    let record = blocks.new_anonymous_block(tables, "D", &base)?;
+    let block_name = match tables.db.alive(record)?.entity.ns.attr("name").map_err(ns_err)? {
+        Value::String(s) => s,
+        _ => return Err(PyErr::DxfStructureError),
+    };
+    for part in virtual_parts {
+        let mut p = part.clone();
+        if let Some(m) = &to_ocs {
+            dxf_entity::explode::transform_entity(&mut p, m).map_err(|name| crate::tables::py_err(&name))?;
+        }
+        let pid = materialize_new_entity_from_json(&mut tables.db, &p)?;
+        layout_core::add_entity(&mut tables.db, record, pid)?;
+    }
+    doc.tables.db.set_ns(dim, "geometry", Value::String(block_name))?;
+    Ok(())
+}
+
+fn materialize_new_entity_from_json(db: &mut crate::entitydb::EntityDb, entity: &Value) -> Res<Id> {
+    let ty = entity["type"].as_str().unwrap_or("");
+    let attribs: Attribs = entity["attribs"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(k, _)| *k != "handle" && *k != "owner")
+        .map(|(k, v)| Ok((k.clone(), PyVal::from_json(v)?)))
+        .collect::<Res<_>>()?;
+    let id = factories::new_virtual(db, ty, &attribs)?;
+    crate::entity_json::apply_entity_json(db, id, entity)?;
+    // handle INSERT attrib_entities
+    if ty == "INSERT" {
+        if let Some(attribs_arr) = entity.get("attrib_entities").and_then(|v| v.as_array()) {
+            let mut subs = Vec::new();
+            for at in attribs_arr {
+                let aid = materialize_new_entity_from_json(db, at)?;
+                subs.push(aid);
+            }
+            if !subs.is_empty() {
+                db.records[id].extra.subs = subs;
+            }
+        }
+    }
+    // handle POLYLINE vertices
+    if ty == "POLYLINE" {
+        if let Some(verts) = entity.get("vertices").and_then(|v| v.as_array()) {
+            let mut subs = Vec::new();
+            for v in verts {
+                let vattribs: Attribs = v.get("attribs").and_then(|x| x.as_object()).into_iter().flatten()
+                    .filter(|(k,_)| *k!="handle" && *k!="owner")
+                    .map(|(k,val)| Ok((k.clone(), PyVal::from_json(val)?))).collect::<Res<_>>()?;
+                let vid = factories::new_virtual(db, "VERTEX", &vattribs)?;
+                subs.push(vid);
+            }
+            if !subs.is_empty() {
+                db.records[id].extra.subs = subs;
+                if let Some(seq) = entity.get("seqend").and_then(|v| v.get("attribs")).and_then(|v| v.as_object()) {
+                    let sattribs: Attribs = seq.iter().filter(|(k,_)| k.as_str()!="handle" && k.as_str()!="owner")
+                        .map(|(k,val)| Ok((k.clone(), PyVal::from_json(val)?))).collect::<Res<_>>()?;
+                    let sid = factories::new_virtual(db, "SEQEND", &sattribs)?;
+                    db.records[id].extra.seqend = Some(sid);
+                }
+            }
+        }
+    }
+    Ok(id)
+}
+
+fn materialize_entity(doc: &mut Drawing, entity: &Value) -> Res<Id> {
+    let ty = entity["type"].as_str().unwrap_or("");
+    let id = if let Some(src) = entity.get("src").and_then(Value::as_u64) {
+        let src = src as Id;
+        let copy = layout_core::copy_entity(&mut doc.tables.db, src)?;
+        // clear geometry when JSON removed it (dimension uniform-scale path)
+        if (ty == "DIMENSION" || ty == "ARC_DIMENSION")
+            && entity.get("attribs").and_then(|a| a.get("geometry")).is_none()
+        {
+            doc.tables.db.alive_mut(copy)?.entity.ns.discard("geometry");
+        }
+        crate::entity_json::apply_entity_json(&mut doc.tables.db, copy, entity)?;
+        // for INSERT attrib_entities may have changed; rebuild simple case
+        if ty == "INSERT" {
+            if let Some(attribs_arr) = entity.get("attrib_entities").and_then(|v| v.as_array()) {
+                // remove old subs
+                let old = std::mem::take(&mut doc.tables.db.records[copy].extra.subs);
+                for s in old { doc.tables.db.destroy_tree(s); }
+                let mut subs = Vec::new();
+                for at in attribs_arr {
+                    let aid = materialize_new_entity_from_json(&mut doc.tables.db, at)?;
+                    subs.push(aid);
+                }
+                doc.tables.db.records[copy].extra.subs = subs;
+            }
+        }
+        copy
+    } else {
+        materialize_new_entity_from_json(&mut doc.tables.db, entity)?
+    };
+
+    // C: dimension kept with virtual parts but no geometry block -> create it
+    if (ty == "DIMENSION" || ty == "ARC_DIMENSION") {
+        let has_geom = matches!(doc.tables.db.alive(id)?.entity.ns.attr("geometry").map_err(ns_err)?, Value::String(ref s) if !s.is_empty());
+        if !has_geom {
+            if let Some(parts) = entity.get("virtual_entities").and_then(|v| v.as_array()) {
+                if !parts.is_empty() {
+                    ensure_dimension_geometry(doc, id, parts)?;
+                }
+            }
+        }
+    }
+    Ok(id)
 }
 
 /// `virtual_block_reference_entities` + `Insert.virtual_entities`.
@@ -314,21 +450,7 @@ pub(crate) fn virtual_entities_full(doc: &mut Drawing, insert: Id) -> Res<(Vec<I
     let skipped = result["value"]["ok"]["skipped"].as_array().cloned().unwrap_or_default();
     let mut out = Vec::new();
     for entity in result["value"]["ok"]["entities"].as_array().cloned().unwrap_or_default() {
-        let attribs: Attribs = entity["attribs"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(k, _)| *k != "handle" && *k != "owner")
-            .map(|(k, v)| Ok((k.clone(), PyVal::from_json(v)?)))
-            .collect::<Res<_>>()?;
-        let id = factories::new_virtual(&mut doc.tables.db, entity["type"].as_str().unwrap_or(""), &attribs)?;
-        if let Some(src) = entity.get("src").and_then(Value::as_u64) {
-            let src = src as Id;
-            if doc.tables.db.records[src].extra.xdict.is_some_and(|d| doc.tables.db.records[d].entity.alive) {
-                let copy = layout_core::copy_entity(&mut doc.tables.db, src)?;
-                doc.tables.db.records[id].extra.xdict = doc.tables.db.records[copy].extra.xdict;
-            }
-        }
+        let id = materialize_entity(doc, &entity)?;
         out.push(id);
     }
     Ok((out, skipped))

@@ -638,19 +638,9 @@ fn ocs_to_wcs(doc: &mut Drawing, copy: Id, ocs: &Ocs, elevation: f64) -> Res<()>
 }
 
 fn translate(doc: &mut Drawing, copy: Id, m: &Matrix44) -> Res<()> {
-    let rec = doc.tables.db.alive(copy)?;
-    let before = rec.entity.ns.values_clone();
-    let mut e = json!({"type": rec.entity.dxftype, "attribs": Value::Object(before.clone())});
-    if rec.entity.dxftype == "MTEXT" {
-        e["text"] = json!(rec.extra.text.clone().unwrap_or_default());
-    }
+    let mut e = dxf_doc::entity_json::dump_entity(&doc.tables.db, copy)?;
     transform_entity(&mut e, m).map_err(|n| py_err(&n))?;
-    for (k, v) in e["attribs"].as_object().cloned().unwrap_or_default() {
-        if before.get(&k) != Some(&v) {
-            set(doc, copy, &k, v)?;
-        }
-    }
-    Ok(())
+    dxf_doc::entity_json::apply_entity_json(&mut doc.tables.db, copy, &e)
 }
 
 fn virtual_entities(doc: &mut Drawing, dim: Id) -> Res<Vec<Id>> {
