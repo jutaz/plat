@@ -115,7 +115,7 @@ impl Concave {
         if n > 1 && v2_isclose_abs(ips[n - 1], ips[n - 2], tol) {
             ips.pop();
         }
-        if has_collinear_edge(&self.poly, start, end).unwrap_or(false) {
+        if has_collinear_edge(&self.poly, start, end)? {
             let mut segments = vec![];
             for w in ips.windows(2) {
                 let (a, b) = (w[0], w[1]);
@@ -410,7 +410,7 @@ impl ClippingShape {
                 let polyline = sub.flattening(max_sagitta, FLATTEN_SEGMENTS)?;
                 for part in self.clipper.clip_polyline(&polyline)? {
                     if !part.is_empty() {
-                        out.push(Path2d::from_vertices(&part, || false, false));
+                        out.push(Path2d::from_vertices(&part, || false, false)?);
                     }
                 }
             }
@@ -442,7 +442,7 @@ impl ClippingShape {
                         continue;
                     }
                     let closed = || v2_isclose(part[0], part[part.len() - 1]);
-                    out.push(Path2d::from_vertices(&part, closed, true));
+                    out.push(Path2d::from_vertices(&part, closed, true)?);
                 }
             }
         }
