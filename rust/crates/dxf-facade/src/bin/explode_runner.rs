@@ -2,9 +2,6 @@
 //!
 //! Usage: explode_runner <input.json> <output.json>
 
-use dxf_doc::drawing::Drawing;
-use dxf_doc::entitydb::{Id, Res};
-use dxf_doc::explode_doc::RenderDimensionFn;
 use serde_json::{json, Value};
 use std::fs;
 
@@ -21,11 +18,7 @@ fn main() {
         .expect("cases")
         .iter()
         .map(|c| {
-            let mut render_dimension: RenderDimensionFn<'_> =
-                Some(&mut |doc: &mut Drawing, dim: Id| -> Res<()> {
-                    dxf_dimrender::doc_render::render_dimension(doc, dim)
-                });
-            let value = dxf_facade::run_explode_session(c, &mut render_dimension);
+            let value = dxf_facade::run_explode_session(c);
             json!({"id": c["id"], "value": value})
         })
         .collect();

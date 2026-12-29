@@ -563,6 +563,103 @@ fn tx_dimension(a: &mut Attribs, m: &Matrix44, arc: bool) -> Result<(), String> 
     Ok(())
 }
 
+fn tx_mleader_context(ctx: &mut Map<String, Value>, m: &Matrix44, scale: f64) -> Result<(), String> {
+    if let Some(v) = ctx.get("scale").and_then(|v| v.as_f64()) { ctx.insert("scale".into(), json!(v * scale)); }
+    if let Some(v) = ctx.get("base_point") { ctx.insert("base_point".into(), vj(mt(m, vec3(v)?))); }
+    if let Some(v) = ctx.get("char_height").and_then(|v| v.as_f64()) { ctx.insert("char_height".into(), json!(v * scale)); }
+    if let Some(v) = ctx.get("arrow_head_size").and_then(|v| v.as_f64()) { ctx.insert("arrow_head_size".into(), json!(v * scale)); }
+    if let Some(v) = ctx.get("landing_gap_size").and_then(|v| v.as_f64()) { ctx.insert("landing_gap_size".into(), json!(v * scale)); }
+    if let Some(v) = ctx.get("plane_origin") { ctx.insert("plane_origin".into(), vj(mt(m, vec3(v)?))); }
+    if let Some(v) = ctx.get("plane_x_axis") { ctx.insert("plane_x_axis".into(), vj(normalize(md(m, vec3(v)?), 1.0)?)); }
+    if let Some(v) = ctx.get("plane_y_axis") { ctx.insert("plane_y_axis".into(), vj(normalize(md(m, vec3(v)?), 1.0)?)); }
+    // plane_normal_reversed
+    let px = ctx.get("plane_x_axis").and_then(|v| vec3(v).ok()).unwrap_or(Vec3::from_xyz(1.0,0.0,0.0));
+    let py = ctx.get("plane_y_axis").and_then(|v| vec3(v).ok()).unwrap_or(Vec3::from_xyz(0.0,1.0,0.0));
+    let plane_z = px.cross(py).normalize(1.0);
+    let z_axis = normalize(md(m, Z_AXIS), 1.0)?;
+    let reversed = if z_axis.sub(plane_z.mul(-1.0)).magnitude() < 1e-9 { 1i64 } else { 0i64 };
+    ctx.insert("plane_normal_reversed".into(), json!(reversed));
+    // leaders
+    if let Some(leaders) = ctx.get_mut("leaders").and_then(|v| v.as_array_mut()) {
+        for leader in leaders.iter_mut() {
+            if let Some(lo) = leader.as_object_mut() {
+                if let Some(v) = lo.get("last_leader_point") { lo.insert("last_leader_point".into(), vj(mt(m, vec3(v)?))); }
+                if let Some(v) = lo.get("dogleg_vector") { lo.insert("dogleg_vector".into(), vj(md(m, vec3(v)?))); }
+                if let Some(v) = lo.get("break_start_point") { lo.insert("break_start_point".into(), vj(mt(m, vec3(v)?))); }
+                if let Some(v) = lo.get("break_end_point") { lo.insert("break_end_point".into(), vj(mt(m, vec3(v)?))); }
+                if let Some(v) = lo.get("dogleg_length").and_then(|v| v.as_f64()) { lo.insert("dogleg_length".into(), json!(v * scale)); }
+                if let Some(lines) = lo.get_mut("lines").and_then(|v| v.as_array_mut()) {
+                    for line in lines.iter_mut() {
+                        if let Some(lno) = line.as_object_mut() {
+                            if let Some(pts) = lno.get_mut("vertices").and_then(|v| v.as_array_mut()) {
+                                for p in pts.iter_mut() { let vv = vec3(p)?; *p = vj(mt(m, vv)); }
+                            }
+                            if let Some(v) = lno.get("break_start_point") { lno.insert("break_start_point".into(), vj(mt(m, vec3(v)?))); }
+                            if let Some(v) = lno.get("break_end_point") { lno.insert("break_end_point".into(), vj(mt(m, vec3(v)?))); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // mtext
+    if let Some(mtext) = ctx.get_mut("mtext").and_then(|v| v.as_object_mut()) {
+        if let Some(v) = mtext.get("insert") { mtext.insert("insert".into(), vj(mt(m, vec3(v)?))); }
+        if let Some(v) = mtext.get("text_direction") { mtext.insert("text_direction".into(), vj(md(m, vec3(v)?))); }
+        if let Some(v) = mtext.get("extrusion") { mtext.insert("extrusion".into(), vj(normalize(md(m, vec3(v)?), 1.0)?)); }
+        if let Some(v) = mtext.get("char_height").and_then(|v| v.as_f64()) { mtext.insert("char_height".into(), json!(v * scale)); }
+    }
+    // block
+    if let Some(block) = ctx.get_mut("block").and_then(|v| v.as_object_mut()) {
+        if let Some(v) = block.get("insert") { block.insert("insert".into(), vj(mt(m, vec3(v)?))); }
+        if let Some(v) = block.get("extrusion") { block.insert("extrusion".into(), vj(normalize(md(m, vec3(v)?), 1.0)?)); }
+        // scale vector
+        if let Some(v) = block.get("scale") {
+            let svv = vec3(v)?;
+            block.insert("scale".into(), vj(Vec3::from_xyz(svv.x * scale, svv.y * scale, svv.z * scale)));
+        }
+        // rotation: transform direction
+        if let Some(rot) = block.get("rotation").and_then(|v| v.as_f64()) {
+            let dir = from_deg(rot);
+            let nd = md(m, dir);
+            block.insert("rotation".into(), json!(nd.y.atan2(nd.x).to_degrees()));
+        }
+    }
+    Ok(())
+}
+
+fn tx_multileader(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
+    let sx = md(m, Vec3::from_xyz(1.0, 0.0, 0.0)).magnitude();
+    let sy = md(m, Vec3::from_xyz(0.0, 1.0, 0.0)).magnitude();
+    let sz = md(m, Vec3::from_xyz(0.0, 0.0, 1.0)).magnitude();
+    if !isclose(sx, sy) {
+        return Err(NON_UNIFORM.into());
+    }
+    let plane_x = e.get("context").and_then(|c| c.get("plane_x_axis")).and_then(|v| vec3(v).ok()).unwrap_or(X_AXIS);
+    let plane_y = e.get("context").and_then(|c| c.get("plane_y_axis")).and_then(|v| vec3(v).ok()).unwrap_or(Y_AXIS);
+    if plane_x.z.abs() > 1e-12 || plane_y.z.abs() > 1e-12 {
+        if !(isclose(sx, sy) && isclose(sy, sz)) {
+            return Err(NON_UNIFORM.into());
+        }
+    }
+    let scale = sx;
+    if let Some(ctx) = e.get_mut("context").and_then(|v| v.as_object_mut()) {
+        tx_mleader_context(ctx, m, scale)?;
+    }
+    // copy redundant attrs from context
+    if let Some(ctx) = e.get("context").and_then(|v| v.as_object()) {
+        if let Some(v) = ctx.get("arrow_head_size").and_then(|v| v.as_f64()) { sf(a, "arrow_head_size", v); }
+        if let Some(v) = ctx.get("scale").and_then(|v| v.as_f64()) { sf(a, "scale", v); }
+        if let Some(block) = ctx.get("block").and_then(|v| v.as_object()) {
+            if let Some(v) = block.get("rotation").and_then(|v| v.as_f64()) { sf(a, "block_rotation", v); }
+            if let Some(v) = block.get("scale") { a.insert("block_scale_vector".into(), v.clone()); }
+        }
+    }
+    if let Some(dl) = gf(a, "dogleg_length")? { sf(a, "dogleg_length", dl * scale); }
+    if let Some(obj) = e.as_object_mut() { obj.remove("proxy_graphic"); }
+    Ok(())
+}
+
 pub fn tx_shape(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
     let insert = gvd(a, "insert", Vec3::new())?;
     sv(a, "insert", mt(m, insert));
@@ -856,6 +953,7 @@ pub fn transform_entity(e: &mut Value, m: &Matrix44) -> Result<(), String> {
             sv(&mut a, "unit_vector", normalize(md(m, u), 1.0)?);
         }
         "SHAPE" => tx_shape(&mut a, m)?,
+        "MULTILEADER" => tx_multileader(e, &mut a, m)?,
         _ => return Err("NotImplementedError".into()),
     }
     e["attribs"] = Value::Object(a);
@@ -954,8 +1052,16 @@ fn transform_into(
     let err = match transform_entity(&mut c, m) {
         Ok(()) => {
             if ty == "DIMENSION" || ty == "ARC_DIMENSION" {
-                if let Some(parts) = c.get_mut("virtual_entities").and_then(|v| v.as_array_mut()) {
-                    transform_virtual_parts(parts, m)?;
+                if c.get("virtual_entities").and_then(|v| v.as_array()).is_some() {
+                    if let Some(parts) = c.get_mut("virtual_entities").and_then(|v| v.as_array_mut()) {
+                        transform_virtual_parts(parts, m)?;
+                    }
+                } else {
+                    let mut parts = parts_of(&ent)?;
+                    if !parts.is_empty() {
+                        transform_virtual_parts(&mut parts, m)?;
+                        c["virtual_entities"] = Value::Array(parts);
+                    }
                 }
                 if let Some(a) = c.get_mut("attribs").and_then(|v| v.as_object_mut()) {
                     a.remove("geometry");
@@ -1175,7 +1281,7 @@ fn explode_case(case: &Value, parts_of: PartsOf<'_>) -> Res {
             out.push(attrib_to_text(&at)?);
         }
     }
-    Ok(json!({"entities": out}))
+    Ok(json!({"entities": out, "skipped": skipped}))
 }
 
 pub fn run_with_parts(case: &Value, parts_of: PartsOf<'_>) -> Value {

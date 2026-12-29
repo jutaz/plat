@@ -199,8 +199,9 @@ def _add_unrendered_dim(blk, *, kind="linear", with_midpoint=False):
 
 def _arrow_block_steps(doc):
     steps = []
+    skip = {"_ARCHTICK", "_CLOSEDBLANK", "_CLOSEDFILLED"}
     for name in sorted(doc.blocks.block_names()):
-        if name.startswith("_"):
+        if name.startswith("_") and name.upper() not in skip:
             block = doc.blocks.get(name)
             steps.append({"op": "block_raw", "name": block.name, "entities": [dump(e) for e in block]})
     return steps
@@ -248,6 +249,19 @@ for kind in ["linear","aligned","radius","diameter","angular","arc","ordinate","
         for nested in [False, True]:
             for op in ["virtual_full", "explode_full"]:
                 SPECS.append({"kind": kind, "insert": {"insert": [10, 20, 0], **scale}, "op": op, "render": False, "nested": nested, "extrusion": None, "with_midpoint": True})
+
+# extra rendered/unrendered combinations
+for kind in ["linear","aligned","radius","diameter","angular","arc"]:
+    for sname, scale in [("mirror_y", {"xscale": 1, "yscale": -1, "zscale": 1}), ("mirror_xy", {"xscale": -1, "yscale": -1, "zscale": 1})]:
+        for op in ["virtual_full", "explode_full"]:
+            SPECS.append({"kind": kind, "insert": {"insert": [10, 20, 0], **scale}, "op": op, "render": True, "nested": False, "extrusion": None, "with_midpoint": False})
+            SPECS.append({"kind": kind, "insert": {"insert": [10, 20, 0], **scale}, "op": op, "render": False, "nested": False, "extrusion": None, "with_midpoint": True})
+# rendered nested
+for kind in ["linear","angular","radius"]:
+    for sname, scale in scales:
+        for op in ["virtual_full", "explode_full"]:
+            SPECS.append({"kind": kind, "insert": {"insert": [10, 20, 0], **scale}, "op": op, "render": True, "nested": True, "extrusion": None, "with_midpoint": False})
+
 
 
 
@@ -403,11 +417,15 @@ plain_inserts = {
         {"insert": [1, 2, 0], "xscale": 1, "yscale": 1, "zscale": 1, "rotation": 30},
         {"insert": [-1, 2, 0], "xscale": -1, "yscale": 1, "zscale": 1},
         {"insert": [0, 0, 0], "xscale": 1, "yscale": 2, "zscale": 1},
+        {"insert": [0, 0, 0], "xscale": 1, "yscale": 1, "zscale": 1, "rotation": 45},
+        {"insert": [2, 3, 0], "xscale": -1, "yscale": -1, "zscale": 1},
     ],
     "mtext": [
         {"insert": [3, 4, 0], "xscale": 2, "yscale": 2, "zscale": 2},
         {"insert": [1, 1, 0], "xscale": 1, "yscale": 2, "zscale": 1},
         {"insert": [0, 0, 0], "xscale": 1, "yscale": 1, "zscale": 1},
+        {"insert": [2, 2, 0], "xscale": -1, "yscale": 1, "zscale": 1},
+        {"insert": [0, 0, 0], "xscale": 2, "yscale": 1, "zscale": 1},
     ],
     "mtext_rotated": [
         {"insert": [3, 4, 0], "xscale": 2, "yscale": 2, "zscale": 2},
@@ -420,6 +438,8 @@ plain_inserts = {
         {"insert": [3, 3, 0], "xscale": 2, "yscale": 2, "zscale": 2},
         {"insert": [0, 0, 0], "xscale": -1, "yscale": 1, "zscale": 1},
         {"insert": [2, 0, 0], "xscale": 1, "yscale": 2, "zscale": 1},
+        {"insert": [0, 0, 0], "xscale": 1, "yscale": 1, "zscale": 1, "rotation": 45},
+        {"insert": [1, 1, 0], "xscale": 2, "yscale": 2, "zscale": 2, "rotation": 30},
     ],
     "polyline": [
         {"insert": [0, 0, 0], "xscale": 2, "yscale": 2, "zscale": 2},
@@ -427,6 +447,8 @@ plain_inserts = {
         {"insert": [1, 1, 0], "xscale": 2, "yscale": 1, "zscale": 1},
         {"insert": [0, 0, 0], "xscale": -1, "yscale": 1, "zscale": 1},
         {"insert": [2, 2, 0], "xscale": 1, "yscale": 2, "zscale": 1},
+        {"insert": [0, 0, 0], "xscale": 1, "yscale": 1, "zscale": 1, "rotation": 90},
+        {"insert": [3, 3, 0], "xscale": -1, "yscale": -1, "zscale": 1},
     ],
     "hatch": [
         {"insert": [0, 0, 0], "xscale": 2, "yscale": 2, "zscale": 2},
@@ -453,6 +475,9 @@ plain_inserts = {
         {"insert": [7, 3, 0], "xscale": 1, "yscale": 1, "zscale": 1},
         {"insert": [0, 0, 0], "xscale": 2, "yscale": 2, "zscale": 2},
         {"insert": [1, 1, 0], "xscale": 1, "yscale": 1, "zscale": 1, "rotation": 15},
+        {"insert": [2, 2, 0], "xscale": 2, "yscale": 1, "zscale": 1},
+        {"insert": [0, 0, 0], "xscale": -1, "yscale": 1, "zscale": 1},
+        {"insert": [3, 0, 0], "xscale": 1, "yscale": 1, "zscale": 1, "rotation": 90},
     ],
 }
 for kind in ["lwpoly", "mtext", "spline", "polyline", "hatch", "mesh", "leader", "insert_attrib", "mtext_rotated"]:
