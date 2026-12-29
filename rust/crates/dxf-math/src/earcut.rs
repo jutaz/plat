@@ -89,17 +89,12 @@ impl Cx {
     ) -> Option<usize> {
         let mut last: Option<usize> = None;
         if ccw == (signed_area(pts) < 0.0) {
-            let mut k = start;
             for (j, &(x, y)) in pts.iter().enumerate() {
-                let _ = j;
-                last = Some(self.insert_node(k, base + j, x, y, last));
-                k += 1;
+                last = Some(self.insert_node(start + j, base + j, x, y, last));
             }
         } else {
-            let mut end = start + pts.len();
             for (j, &(x, y)) in pts.iter().enumerate().rev() {
-                last = Some(self.insert_node(end, base + j, x, y, last));
-                end -= 1;
+                last = Some(self.insert_node(start + j, base + j, x, y, last));
             }
         }
         if let Some(l) = last {
@@ -544,6 +539,7 @@ impl Cx {
                     qx = x;
                     m = Some(if self.nodes[p].x < self.nodes[pn].x { p } else { pn });
                     if x == hx {
+                        // hole touches outer segment; pick leftmost endpoint
                         return m;
                     }
                 }
@@ -553,12 +549,11 @@ impl Cx {
                 break;
             }
         }
-        let m = m?;
+        let mut m = m?;
         let (mx, my) = (self.nodes[m].x, self.nodes[m].y);
         let stop = m;
         let mut tan_min = f64::INFINITY;
-        let mut out = m;
-        p = m;
+        let mut p = m;
         loop {
             let (px, py) = (self.nodes[p].x, self.nodes[p].y);
             if hx >= px && px >= mx && hx != px
@@ -581,7 +576,7 @@ impl Cx {
                                 || (px == self.nodes[m].x
                                     && self.sector_contains_sector(m, p)))))
                 {
-                    out = p;
+                    m = p;
                     tan_min = tan;
                 }
             }
@@ -590,7 +585,7 @@ impl Cx {
                 break;
             }
         }
-        Some(out)
+        Some(m)
     }
 
     fn locally_inside(&self, a: usize, b: usize) -> bool {
