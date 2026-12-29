@@ -85,8 +85,8 @@ fn determinant(m: &[f64; 16]) -> f64 {
 }
 
 fn inverse(m: &[f64; 16]) -> Res<[f64; 16]> {
-    let mat = dxf_math::Matrix44::from_slice(m).map_err(|e| e.to_string())?;
-    let inv = dxf_math::geom_more::inverse(&mat).map_err(|_| "ZeroDivisionError".to_string())?;
+    let mat = dxf_math::Matrix44::from_slice(m).expect("matrix");
+    let inv = dxf_math::geom_more::inverse(&mat).map_err(|_| PyErr::Named("ZeroDivisionError"))?;
     Ok(inv.as_array())
 }
 
