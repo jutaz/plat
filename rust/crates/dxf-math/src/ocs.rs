@@ -340,15 +340,33 @@ impl OcsTransform {
 /// transformed OCS axes plus the uniform-xy-scale flag.
 pub fn transform_extrusion(extrusion: Vec3, m: &Matrix44) -> (Vec3, bool) {
     let ocs = Ocs::new(extrusion);
-    let xa = ocs.to_wcs(Vec3::from_xyz(1.0, 0.0, 0.0));
-    let ya = ocs.to_wcs(Vec3::from_xyz(0.0, 1.0, 0.0));
+    let xa = ocs.ux();
+    let ya = ocs.uy();
     let xt = m.transform_direction(xa.x, xa.y, xa.z);
     let yt = m.transform_direction(ya.x, ya.y, ya.z);
     let x_axis = Vec3::from_xyz(xt[0], xt[1], xt[2]);
     let y_axis = Vec3::from_xyz(yt[0], yt[1], yt[2]);
-    // math.isclose(x.mag2, y.mag2, abs_tol=1e-9) with default rel_tol=1e-9.
-    let uniform = py_isclose(x_axis.magnitude_square(), y_axis.magnitude_square(), 1e-9);
-    (x_axis.cross(y_axis).normalize(1.0), uniform)
+    let mag_x = x_axis.magnitude();
+    let mag_y = y_axis.magnitude();
+    if mag_x == 0.0 || mag_y == 0.0 {
+        // Degenerate; Python raises TransformError. Rust returns best-effort.
+    }
+    let unit_x = if mag_x == 0.0 { x_axis } else { x_axis.normalize(1.0) };
+    let unit_y = if mag_y == 0.0 { y_axis } else { y_axis.normalize(1.0) };
+    let scale = mag_x.max(mag_y);
+    let abs_tol = 1e-12 * scale;
+    let mags_close = py_isclose(mag_x, mag_y, abs_tol);
+    let dot = unit_x.x * unit_y.x + unit_x.y * unit_y.y + unit_x.z * unit_y.z;
+    let orth = dot.abs() <= 1e-9;
+    let uniform = mags_close && orth;
+    let normal = unit_x.cross(unit_y);
+    let nm = normal.magnitude();
+    let new_extrusion = if nm == 0.0 {
+        Vec3::from_xyz(0.0, 0.0, 1.0)
+    } else {
+        normal.normalize(1.0)
+    };
+    (new_extrusion, uniform)
 }
 
 /// Mirrors `arc_segment_count(radius, angle, sagitta)` in `math/arc.py`.

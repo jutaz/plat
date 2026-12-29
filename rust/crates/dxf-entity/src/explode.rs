@@ -131,6 +131,24 @@ fn ocs_of(extrusion: Vec3, m: &Matrix44) -> Result<OcsTransform, String> {
 }
 
 fn new_extrusion_of(extrusion: Vec3, m: &Matrix44) -> Result<Vec3, String> {
+    let ocs = Ocs::new(extrusion);
+    let xa = ocs.ux();
+    let ya = ocs.uy();
+    let xt = m.transform_direction(xa.x, xa.y, xa.z);
+    let yt = m.transform_direction(ya.x, ya.y, ya.z);
+    let x_axis = Vec3::from_xyz(xt[0], xt[1], xt[2]);
+    let y_axis = Vec3::from_xyz(yt[0], yt[1], yt[2]);
+    let mag_x = x_axis.magnitude();
+    let mag_y = y_axis.magnitude();
+    if mag_x == 0.0 || mag_y == 0.0 {
+        return Err("TransformError".into());
+    }
+    let unit_x = Vec3::from_xyz(x_axis.x/mag_x, x_axis.y/mag_x, x_axis.z/mag_x);
+    let unit_y = Vec3::from_xyz(y_axis.x/mag_y, y_axis.y/mag_y, y_axis.z/mag_y);
+    let normal = unit_x.cross(unit_y);
+    if normal.magnitude() <= 1e-12 {
+        return Err("TransformError".into());
+    }
     let (e, _) = transform_extrusion(extrusion, m);
     if !finite(e) || e.magnitude() == 0.0 {
         return Err("TransformError".into());
@@ -141,31 +159,6 @@ fn new_extrusion_of(extrusion: Vec3, m: &Matrix44) -> Result<Vec3, String> {
 // ---------------------------------------------------------------------
 // number formatting helpers
 // ---------------------------------------------------------------------
-
-/// Python `f"{x:.3g}"` for finite x.
-fn fmt_3g(x: f64) -> String {
-    if x == 0.0 {
-        return if x.is_sign_negative() { "-0".into() } else { "0".into() };
-    }
-    let sci = format!("{:.2e}", x);
-    let (mant, exp) = sci.split_once('e').unwrap();
-    let exp: i32 = exp.parse().unwrap();
-    if !(-4..3).contains(&exp) {
-        let mant = if mant.contains('.') {
-            mant.trim_end_matches('0').trim_end_matches('.')
-        } else {
-            mant
-        };
-        return format!("{}e{}{:02}", mant, if exp < 0 { '-' } else { '+' }, exp.abs());
-    }
-    let prec = (2 - exp).max(0) as usize;
-    let s = format!("{:.*}", prec, x);
-    if s.contains('.') {
-        s.trim_end_matches('0').trim_end_matches('.').to_string()
-    } else {
-        s
-    }
-}
 
 /// Python `round(x, 10)`.
 fn round10(x: f64) -> f64 {
@@ -181,6 +174,9 @@ fn scale_mtext_inline_commands(content: &str, factor: f64) -> String {
         return content.to_string();
     }
     let factor = factor.abs();
+    if factor == 1.0 {
+        return content.to_string();
+    }
     let mut parts = content.split("\\H");
     let mut out = parts.next().unwrap_or("").to_string();
     for part in parts {
@@ -197,7 +193,15 @@ fn scale_mtext_inline_commands(content: &str, factor: f64) -> String {
         let head: String = chars[..idx].iter().collect();
         let tail: String = chars[idx..].iter().collect();
         let value = match head.parse::<f64>() {
-            Ok(v) => fmt_3g(v * factor),
+            Ok(v) => {
+                let height = v * factor;
+                if !height.is_finite() {
+                    // return original head
+                    head.clone()
+                } else {
+                    dxf_tools::texthelp::fmt_g_prec(height, 12)
+                }
+            }
             Err(_) => String::new(),
         };
         out.push_str("\\H");
@@ -310,8 +314,8 @@ fn tx_text(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
         let oblique = gfd(a, "oblique", 0.0)?;
         let vec = from_deg(old_rot + 90.0 - oblique);
         let new_oblique = new_rot + 90.0 - ocs.transform_direction(vec).angle_deg();
+        y_scale = ocs.transform_length(vec, 1.0) * new_oblique.to_radians().cos() / oblique.to_radians().cos();
         sf(a, "oblique", new_oblique);
-        y_scale *= new_oblique.to_radians().cos();
     }
     let width = gfd(a, "width", 1.0)?;
     sf(a, "width", width * (x_scale / y_scale));
@@ -609,11 +613,37 @@ fn tx_shape(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
     sv(a, "insert", mt(m, insert));
     let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
     let rot = gfd(a, "rotation", 0.0)?;
-    sf(a, "rotation", ocs.transform_deg_angle(rot));
     let size = gfd(a, "size", 1.0)?;
-    sf(a, "size", ocs.transform_length(Vec3::from_xyz(0.0, size, 0.0), 1.0));
     let xs = gfd(a, "xscale", 1.0)?;
-    sf(a, "xscale", ocs.transform_length(Vec3::from_xyz(xs, 0.0, 0.0), xs));
+    let oblique = gfd(a, "oblique", 0.0)?;
+    let vrot = from_deg(rot);
+    let vrot90 = from_deg(rot + 90.0);
+    let xt = ocs.transform_direction(vrot);
+    let yt = ocs.transform_direction(vrot90);
+    let x_axis = (xt.x, xt.y);
+    let y_axis = (yt.x, yt.y);
+    let width_factor = dxf_math::Vec2 { x: x_axis.0, y: x_axis.1 }.magnitude();
+    let det = x_axis.0 * y_axis.1 - x_axis.1 * y_axis.0;
+    let height_factor = if width_factor == 0.0 { 0.0 } else { det / width_factor };
+    if !ocs.scale_uniform {
+        let slant = ocs.transform_deg_angle(rot + 90.0 - oblique);
+        let x_angle = x_axis.1.atan2(x_axis.0).to_degrees();
+        let new_oblique = x_angle + 90.0 - slant;
+        let r = new_oblique / 360.0;
+        let q = if (r - r.floor()).abs() == 0.5 || (r.ceil() - r).abs() == 0.5 {
+            // round half to even
+            let t = r.trunc();
+            if t.rem_euclid(2.0) == 0.0 { t } else { t + r.signum() }
+        } else {
+            r.round()
+        };
+        sf(a, "oblique", new_oblique - q * 360.0);
+    }
+    sf(a, "rotation", x_axis.1.atan2(x_axis.0).to_degrees());
+    sf(a, "size", size * height_factor);
+    if height_factor != 0.0 {
+        sf(a, "xscale", xs * (width_factor / height_factor));
+    }
     if let Some(t) = gf(a, "thickness")? {
         sf(a, "thickness", ocs.transform_thickness(t));
     }
@@ -785,7 +815,7 @@ fn tx_hatch(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> 
         for (n, o) in scaled.iter_mut().zip(&lines) {
             let ang = o.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0);
             let dir = ocs.transform_direction(Vec3::from_deg_angle(ang, 1.0));
-            let stretch = (dir.x * dir.x + dir.y * dir.y).sqrt();
+            let stretch = dxf_math::Vec2 { x: dir.x, y: dir.y }.magnitude();
             if stretch > 1e-12 {
                 n[0] = json!(dir.y.atan2(dir.x).to_degrees().rem_euclid(360.0));
             }
