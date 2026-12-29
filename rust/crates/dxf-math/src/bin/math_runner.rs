@@ -1786,48 +1786,53 @@ fn run_m7_mat(a: &[Value]) -> Value {
     }
 }
 
-/// Cython `Vec2/Vec3.__cinit__` argument handling; `args` are the call args.
-fn m7_ctor(args: &[Value], is3: bool) -> Value {
-    let err = |n: &str| json!({"error": n});
-    let items: Vec<Value> = match args.len() {
-        0 => return if is3 { json!([0.0, 0.0, 0.0]) } else { json!([0.0, 0.0]) },
-        1 => match args[0].as_array() {
-            Some(seq) => seq.clone(),
-            None => return err("TypeError"),
-        },
-        _ => args.to_vec(),
-    };
-    let count = items.len();
-    if count > 3 || count < 2 {
-        return err("TypeError");
-    }
-    let z = items.get(2).map_or(0.0, num);
-    if is3 { json!([num(&items[0]), num(&items[1]), z]) } else { json!([num(&items[0]), num(&items[1])]) }
-}
-
 /// `[kind, "getitem"|"lt"|"eq"|"ctor", ...]` shared by Vec2 (n=2) and Vec3 (n=3).
 fn m7_vec_common(op: &str, a: &[Value], n: usize) -> Option<Value> {
     let comps = |v: &Value| -> Vec<f64> { nums(v) };
     match op {
-        "ctor" => Some(m7_ctor(a[1].as_array().expect("ctor args"), n == 3)),
+        "ctor" => {
+            let args = a[1].as_array().expect("ctor args");
+            if n == 3 {
+                match dxf_math::Vec3::from_call(args) {
+                    Ok(v) => Some(json!([v.x, v.y, v.z])),
+                    Err(e) => Some(json!({"error": e.to_string()})),
+                }
+            } else {
+                match dxf_math::Vec2::from_call(args) {
+                    Ok(v) => Some(json!([v.x, v.y])),
+                    Err(e) => Some(json!({"error": e.to_string()})),
+                }
+            }
+        }
         "getitem" => {
-            // Cython `__getitem__(int index)`: a slice is a TypeError, no negative indexing.
-            let Some(i) = a[2].as_i64() else { return Some(json!({"error": "TypeError"})) };
-            let c = comps(&a[1]);
-            Some(if (0..n as i64).contains(&i) { json!(c[i as usize]) } else { json!({"error": "IndexError"}) })
+            let vval = &a[1];
+            let Some(i) = a[2].as_i64() else {
+                // construction may still fail; check first
+                let cres_ok = if n == 3 { dxf_math::Vec3::from_call(std::slice::from_ref(vval)).is_ok() } else { dxf_math::Vec2::from_call(std::slice::from_ref(vval)).is_ok() };
+                return Some(if cres_ok { json!({"error": "TypeError"}) } else { json!({"error": "TypeError"}) });
+            };
+            if n == 3 {
+                match dxf_math::Vec3::from_call(std::slice::from_ref(vval)) {
+                    Err(e) => Some(json!({"error": e.to_string()})),
+                    Ok(v) => match v.get(i) { Ok(x)=>Some(json!(x)), Err(e)=>Some(json!({"error": e.to_string()})) },
+                }
+            } else {
+                match dxf_math::Vec2::from_call(std::slice::from_ref(vval)) {
+                    Err(e) => Some(json!({"error": e.to_string()})),
+                    Ok(v) => match v.get(i) { Ok(x)=>Some(json!(x)), Err(e)=>Some(json!({"error": e.to_string()})) },
+                }
+            }
         }
         "lt" => {
-            // Cython `__lt__`: x, then y, then z (Vec3); x then y (Vec2).
-            let (p, q) = (comps(&a[1]), comps(&a[2]));
-            Some(json!(if p[0] != q[0] {
-                p[0] < q[0]
-            } else if p[1] != q[1] {
-                p[1] < q[1]
-            } else if n == 3 {
-                p[2] < q[2]
+            if n == 3 {
+                let v1 = match dxf_math::Vec3::from_call(std::slice::from_ref(&a[1])) { Ok(v)=>v, Err(e)=>return Some(json!({"error": e.to_string()})) };
+                let v2 = match dxf_math::Vec3::from_call(std::slice::from_ref(&a[2])) { Ok(v)=>v, Err(e)=>return Some(json!({"error": e.to_string()})) };
+                Some(json!(v1.lt(v2)))
             } else {
-                false
-            }))
+                let v1 = match dxf_math::Vec2::from_call(std::slice::from_ref(&a[1])) { Ok(v)=>v, Err(e)=>return Some(json!({"error": e.to_string()})) };
+                let v2 = match dxf_math::Vec2::from_call(std::slice::from_ref(&a[2])) { Ok(v)=>v, Err(e)=>return Some(json!({"error": e.to_string()})) };
+                Some(json!(v1.lt(v2)))
+            }
         }
         "eq" => Some(json!(comps(&a[1])[..n] == comps(&a[2])[..n])),
         _ => None,
