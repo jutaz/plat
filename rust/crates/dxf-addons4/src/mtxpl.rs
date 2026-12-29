@@ -204,7 +204,7 @@ impl ContentRenderer for TextRenderer {
         };
         let mut transformed = false;
         if let Some(m) = m {
-            state = transform_text(state, m);
+            state = transform_text(state, m).map_err(|e| e.name())?;
             transformed = true;
         }
         let mut dxf = Map::new();
