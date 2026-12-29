@@ -132,8 +132,8 @@ fn ocs_of(extrusion: Vec3, m: &Matrix44) -> Result<OcsTransform, String> {
 
 fn new_extrusion_of(extrusion: Vec3, m: &Matrix44) -> Result<Vec3, String> {
     let (e, _) = transform_extrusion(extrusion, m);
-    if !finite(e) {
-        return Err(ZERO_DIV.into());
+    if !finite(e) || e.magnitude() == 0.0 {
+        return Err("TransformError".into());
     }
     Ok(e)
 }
@@ -274,25 +274,30 @@ fn ellipse_transform(e: &mut EllipseGeom, m: &Matrix44) -> Result<(), String> {
     let (old_start, old_end) = (e.start_param, e.end_param);
     let old_minor = ell_minor(e.major_axis, e.extrusion, e.ratio)?;
     let (mut new_major, mut new_minor) = (md(m, e.major_axis), md(m, old_minor));
-    let dot = normalize(new_major, 1.0)?.dot(normalize(new_minor, 1.0)?);
+    let dot = normalize(new_major, 1.0).map_err(|_| "ArithmeticError".to_string())?.dot(normalize(new_minor, 1.0).map_err(|_| "ArithmeticError".to_string())?);
     let (mut new_ratio, new_ext, adjust);
     if dot.abs() > 1e-6 {
         let (maj, min, r) = ellipse::rytz(new_major, new_minor).map_err(ge)?;
         new_major = maj;
         new_minor = min;
         new_ratio = r;
-        new_ext = normalize(maj.cross(min), 1.0)?;
+        new_ext = normalize(maj.cross(min), 1.0).map_err(|_| "ArithmeticError".to_string())?;
         adjust = true;
     } else {
         new_ratio = new_minor.magnitude() / new_major.magnitude();
-        new_ext = normalize(new_major.cross(new_minor), 1.0)?;
+        new_ext = normalize(new_major.cross(new_minor), 1.0).map_err(|_| "ArithmeticError".to_string())?;
         new_minor = ell_minor(new_major, new_ext, new_ratio)?;
         adjust = false;
     }
+    let major_mag = new_major.magnitude();
+    let minor_mag = new_minor.magnitude();
+    if !major_mag.is_finite() || !minor_mag.is_finite() || major_mag == 0.0 || minor_mag <= 1e-12 * major_mag {
+        return Err("ArithmeticError".into());
+    }
     let (mut sp, mut ep) = (old_start, old_end);
     if adjust && !py_isclose(sp, ep, 1e-9, 1e-9) {
-        let x_axis = normalize(new_major, 1.0)?;
-        let y_axis = normalize(new_minor, 1.0)?;
+        let x_axis = normalize(new_major, 1.0).map_err(|_| "ArithmeticError".to_string())?;
+        let y_axis = normalize(new_minor, 1.0).map_err(|_| "ArithmeticError".to_string())?;
         let old_span = py_mod(old_end - old_start, TAU);
         let param = |v: Vec3| py_mod((y_axis.dot(v) / new_ratio).atan2(x_axis.dot(v)), TAU);
         let spt = mt(m, ell_vertex(sp, e.major_axis, old_minor, e.center, e.ratio)?);
@@ -420,12 +425,76 @@ fn tx_insert(e: &mut Value, m: &Matrix44) -> Result<(), String> {
         extrusion: gvd(&a, "extrusion", Z_AXIS)?,
     };
     let n = sys.transform(m, 1e-9).map_err(|x| x.name().to_string())?;
+
+    // _transformed_grid_spacing
+    let row_spacing = gfd(&a, "row_spacing", 0.0)?;
+    let col_spacing = gfd(&a, "column_spacing", 0.0)?;
+    let has_row = row_spacing.abs() > 1e-12;
+    let has_col = col_spacing.abs() > 1e-12;
+    let row_count = gfd(&a, "row_count", 1.0)? as i64;
+    let col_count = gfd(&a, "column_count", 1.0)? as i64;
+    let use_rows = row_count > 1 && has_row;
+    let use_cols = col_count > 1 && has_col;
+
+    let ocs = Ocs::new(gvd(&a, "extrusion", Z_AXIS)?);
+    let rotation = gfd(&a, "rotation", 0.0)?;
+    // spacing step helper
+    let spacing_step = |along_x: f64, along_y: f64| -> Vec3 {
+        let mut offset = Vec3::from_xyz(along_x, along_y, 0.0);
+        if rotation != 0.0 {
+            let r=rotation.to_radians(); let mag=(offset.x*offset.x+offset.y*offset.y).sqrt(); let a=offset.y.atan2(offset.x)+r; offset = Vec3::from_xyz(a.cos()*mag, a.sin()*mag, offset.z);
+        }
+        let w = ocs.to_wcs(offset);
+        let t = m.transform_direction(w.x, w.y, w.z);
+        Vec3::from_xyz(t[0], t[1], t[2])
+    };
+    // We'll compute new spacings
+    let mut new_row: Option<f64> = None;
+    let mut new_col: Option<f64> = None;
+    if has_row || has_col {
+        let new_ocs = Ocs::new(n.extrusion);
+        let new_rotation = n.rotation;
+        let axis_spacing = |step: Vec3, axis: i32, used: bool| -> Result<Option<f64>, String> {
+            let mut local = new_ocs.from_wcs(step);
+            if new_rotation != 0.0 {
+                let r=(-new_rotation).to_radians(); let mag=(local.x*local.x+local.y*local.y).sqrt(); let a=local.y.atan2(local.x)+r; local = Vec3::from_xyz(a.cos()*mag, a.sin()*mag, local.z);
+            }
+            let (value, projected) = if axis == 0 {
+                (local.x, Vec3::from_xyz(local.x, 0.0, 0.0))
+            } else {
+                (local.y, Vec3::from_xyz(0.0, local.y, 0.0))
+            };
+            let tol = 1e-12 * step.magnitude().max(1.0);
+            if !local.isclose(projected, 1e-9, tol) {
+                if used {
+                    return Err("InsertTransformationError".into());
+                }
+                return Ok(None);
+            }
+            Ok(Some(value))
+        };
+        if has_row {
+            let step = spacing_step(0.0, row_spacing);
+            new_row = axis_spacing(step, 1, use_rows)?;
+        }
+        if has_col {
+            let step = spacing_step(col_spacing, 0.0);
+            new_col = axis_spacing(step, 0, use_cols)?;
+        }
+    }
+
     sv(&mut a, "insert", n.insert);
     sf(&mut a, "rotation", n.rotation);
     sv(&mut a, "extrusion", n.extrusion);
     sf(&mut a, "xscale", n.scale[0]);
     sf(&mut a, "yscale", n.scale[1]);
     sf(&mut a, "zscale", n.scale[2]);
+    if let Some(v) = new_row {
+        sf(&mut a, "row_spacing", v);
+    }
+    if let Some(v) = new_col {
+        sf(&mut a, "column_spacing", v);
+    }
     e["attribs"] = Value::Object(a);
     if let Some(list) = e.get_mut("attrib_entities").and_then(|v| v.as_array_mut()) {
         for at in list.iter_mut() {
@@ -579,6 +648,12 @@ fn tx_mtext(a: &mut Attribs, text: &mut String, m: &Matrix44) -> Result<(), Stri
 
 fn tx_dimension(a: &mut Attribs, m: &Matrix44, arc: bool) -> Result<(), String> {
     let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
+    if !ocs.scale_uniform {
+        return Err("NonUniformScalingError".into());
+    }
+    if !has(a, "insert") && !has(a, "text_midpoint") {
+        return Err("DXFStructureError".into());
+    }
     for k in ["text_midpoint", "defpoint5", "insert"] {
         if let Some(v) = gv(a, k)? {
             sv(a, k, ocs.transform_vertex(v));

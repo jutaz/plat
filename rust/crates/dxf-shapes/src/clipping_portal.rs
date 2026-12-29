@@ -115,7 +115,7 @@ impl Concave {
         if n > 1 && v2_isclose_abs(ips[n - 1], ips[n - 2], tol) {
             ips.pop();
         }
-        if has_collinear_edge(&self.poly, start, end) {
+        if has_collinear_edge(&self.poly, start, end).unwrap_or(false) {
             let mut segments = vec![];
             for w in ips.windows(2) {
                 let (a, b) = (w[0], w[1]);
@@ -256,7 +256,7 @@ impl ClippingShape {
         let remove_all = size[0] * size[1] < REMOVE_ALL_AREA;
         let lo = (bbox.min[0], bbox.min[1]);
         let hi = (bbox.max[0], bbox.max[1]);
-        let poly = ConvexClip::new(vec![lo, (hi.0, lo.1), hi, (lo.0, hi.1)], false, TOLERANCE)?;
+        let poly = ConvexClip::new(vec![lo, (hi.0, lo.1), hi, (lo.0, hi.1)], false, 0.0)?;
         let cs = CohenSutherland { x_min: lo.0, x_max: hi.0, y_min: lo.1, y_max: hi.1 };
         Ok(ClippingShape {
             kind: Kind::Rect,

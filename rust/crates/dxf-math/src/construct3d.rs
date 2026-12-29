@@ -73,14 +73,12 @@ pub fn distance_point_line_3d(point: Vec3, start: Vec3, end: Vec3) -> Result<f64
     if close3(start, end, 1e-12) {
         return Err(MathError::ZeroDivision);
     }
-    let v1 = point.sub(start);
-    let dir = end.sub(start);
-    if dir.magnitude() == 0.0 {
+    let line = end.sub(start);
+    let length = line.magnitude();
+    if length == 0.0 {
         return Err(MathError::ZeroDivision);
     }
-    let v2 = dir.project(v1);
-    let diff = v1.magnitude_square() - v2.magnitude_square();
-    Ok(if diff <= 0.0 { 0.0 } else { diff.sqrt() })
+    Ok(point.sub(start).cross(line).magnitude() / length)
 }
 
 pub fn intersection_line_line_3d(line1: [Vec3; 2], line2: [Vec3; 2], virtual_: bool, abs_tol: f64) -> Result<Option<Vec3>, MathError> {
@@ -109,11 +107,8 @@ pub fn linear_vertex_spacing(start: Vec3, end: Vec3, count: i64) -> Vec<Vec3> {
         return vec![start; count as usize];
     }
     let mut out = vec![start];
-    let step = distance.normalize(distance.magnitude() / (count - 1) as f64);
-    let mut cur = start;
-    for _ in 1..count - 1 {
-        cur = cur.add(step);
-        out.push(cur);
+    for index in 1..count - 1 {
+        out.push(start.lerp(end, index as f64 / (count - 1) as f64));
     }
     out.push(end);
     out
@@ -123,13 +118,30 @@ pub fn spherical_envelope(points: &[Vec3]) -> Result<(Vec3, f64), MathError> {
     if points.is_empty() {
         return Err(MathError::Value);
     }
-    let mut sum = Vec3::new();
+    let origin = points[0];
+    let count = points.len() as f64;
+    let mut sx = 0.0;
+    let mut sy = 0.0;
+    let mut sz = 0.0;
     for p in points {
-        sum = sum.add(*p);
+        sx += p.x - origin.x;
+        sy += p.y - origin.y;
+        sz += p.z - origin.z;
     }
-    let centroid = sum.div(points.len() as f64);
-    let radius = points.iter().map(|p| centroid.distance(*p)).fold(f64::MIN, f64::max);
-    Ok((centroid, radius))
+    let cx = sx / count;
+    let cy = sy / count;
+    let cz = sz / count;
+    let mut max_sq = 0.0;
+    for p in points {
+        let dx = p.x - origin.x - cx;
+        let dy = p.y - origin.y - cy;
+        let dz = p.z - origin.z - cz;
+        let dist_sq = dx * dx + dy * dy + dz * dz;
+        if dist_sq > max_sq {
+            max_sq = dist_sq;
+        }
+    }
+    Ok((Vec3::from_xyz(origin.x + cx, origin.y + cy, origin.z + cz), max_sq.sqrt()))
 }
 
 pub fn angle_between(a: Vec3, b: Vec3) -> Result<f64, MathError> {
@@ -213,7 +225,7 @@ impl Plane {
     pub fn from_3p(a: Vec3, b: Vec3, c: Vec3) -> Result<Plane, MathError> {
         // Oracle catches ZeroDivisionError and raises ValueError.
         let n = unit(b.sub(a).cross(c.sub(a))).map_err(|_| MathError::Value)?;
-        Ok(Plane { normal: n, distance: n.dot(a) })
+        Plane::new(n, n.dot(a))
     }
 
     pub fn from_vector(v: Vec3) -> Result<Plane, MathError> {
@@ -253,9 +265,16 @@ impl Plane {
     }
 
     pub fn is_coplanar_plane(self, other: Plane, abs_tol: f64) -> bool {
-        // Oracle: Vec3.isclose defaults rel_tol=1e-9, abs_tol=1e-12.
-        self.normal.isclose(other.normal, 1e-9, abs_tol)
-            || self.normal.isclose(other.normal.mul(-1.0), 1e-9, abs_tol)
+        let tol = abs_tol;
+        let same = self.normal.isclose(other.normal, 0.0, tol);
+        if same {
+            return (self.distance - other.distance).abs() < tol;
+        }
+        let opp = self.normal.isclose(other.normal.mul(-1.0), 0.0, tol);
+        if opp {
+            return (self.distance + other.distance).abs() < tol;
+        }
+        false
     }
 
     pub fn vertex_location_state(self, v: Vec3, abs_tol: f64) -> i64 {

@@ -30,6 +30,6 @@ pub mod misc_more;
 
 pub use ellipse::ConstructionEllipse;
 pub use mat4::Matrix44;
-pub use ocs::{Ocs, OcsTransform};
+pub use ocs::{Ocs, OcsTransform, InsertSystem};
 pub use vec2::Vec2;
 pub use vec3::Vec3;

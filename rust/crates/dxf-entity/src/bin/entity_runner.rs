@@ -9006,14 +9006,7 @@ fn run_solid_step(
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
-                // Null extrusion raises ZeroDivisionError in the oracle
-                // (OCS() normalize); mirror the error kind explicitly.
-                if let Some(e) = solid_state(entity).extrusion {
-                    if e.x.abs() <= 1e-12 && e.y.abs() <= 1e-12 && e.z.abs() <= 1e-12 {
-                        return Err("ZeroDivisionError".to_string());
-                    }
-                }
-                let out = graphic::transform_solid(solid_state(entity), &m);
+                let out = graphic::transform_solid(solid_state(entity), &m)?;
                 apply_solid_state(entity, out);
                 Ok(graphic::solid_state_json(&out))
             }

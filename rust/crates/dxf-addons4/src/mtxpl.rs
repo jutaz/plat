@@ -155,7 +155,7 @@ impl ContentRenderer for ColumnBackgroundRenderer {
                 extrusion: None,
             };
             if let Some(m) = m {
-                state = transform_solid(state, m);
+                state = transform_solid(state, m).unwrap();
             }
             let mut dxf = Map::new();
             attribs.fill(&mut dxf);
