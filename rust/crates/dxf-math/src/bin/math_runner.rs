@@ -1028,12 +1028,11 @@ fn run(case: &Value) -> Value {
         "tvector" => geo((|| {
             let method = a[0].as_str().expect("method");
             if method == "uniform_n" {
-                return Ok(json!(dxf_math::parametrize::uniform_t_vector(a[1].as_i64().expect("n"))?));
+                return Ok(jvec(dxf_math::parametrize::uniform_t_vector(a[1].as_i64().expect("n"))?));
             }
             let pts = vecs(&a[1]);
             Ok(match method {
                 "uniform" => jvec(dxf_math::parametrize::uniform_t_vector(pts.len() as i64)?),
-                "uniform_n" => jvec(dxf_math::parametrize::uniform_t_vector(a[1].as_i64().expect("n"))?),
                 "distance" => jvec(dxf_math::parametrize::distance_t_vector(&pts)?),
                 "centripetal" => jvec(dxf_math::parametrize::centripetal_t_vector(&pts)?),
                 "arc" => jvec(dxf_math::parametrize::arc_t_vector(&pts)?),

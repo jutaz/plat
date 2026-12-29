@@ -61,86 +61,75 @@ impl GeoError {
 
 const ABS_TOL: f64 = 1e-12;
 
-/// `math.fsum` (Shewchuk exact summation).
+/// `math.fsum`, a port of CPython's `math_fsum` (Shewchuk exact summation).
+/// Finite values whose partial sum leaves the float range are an error, even
+/// if the exact total would fit.
 pub fn fsum(values: &[f64]) -> Result<f64, GeoError> {
-    let mut has_nan = false;
-    let mut has_pos_inf = false;
-    let mut has_neg_inf = false;
-    for &x in values {
-        if x.is_nan() {
-            has_nan = true;
-        } else if x.is_infinite() {
-            if x.is_sign_positive() {
-                has_pos_inf = true;
-            } else {
-                has_neg_inf = true;
-            }
-        }
-    }
-    if has_nan {
-        return Ok(f64::NAN);
-    }
-    if has_pos_inf && has_neg_inf {
-        return Err(GeoError::Value);
-    }
-    if has_pos_inf {
-        return Ok(f64::INFINITY);
-    }
-    if has_neg_inf {
-        return Ok(f64::NEG_INFINITY);
-    }
-
     let mut partials: Vec<f64> = Vec::new();
-    for &x0 in values {
-        let mut x = x0;
-        let mut i = 0usize;
-        for k in 0..partials.len() {
-            let mut y = partials[k];
+    let mut special_sum = 0.0f64;
+    let mut inf_sum = 0.0f64;
+    for &value in values {
+        let mut x = value;
+        let mut kept = 0usize;
+        for j in 0..partials.len() {
+            let mut y = partials[j];
             if x.abs() < y.abs() {
                 std::mem::swap(&mut x, &mut y);
             }
             let hi = x + y;
             let lo = y - (hi - x);
             if lo != 0.0 {
-                partials[i] = lo;
-                i += 1;
+                partials[kept] = lo;
+                kept += 1;
             }
             x = hi;
         }
-        partials.truncate(i);
-        partials.push(x);
+        partials.truncate(kept);
+        if x == 0.0 {
+            continue;
+        }
+        if x.is_finite() {
+            partials.push(x);
+            continue;
+        }
+        if value.is_finite() {
+            return Err(GeoError::Overflow);
+        }
+        if value.is_infinite() {
+            inf_sum += value;
+        }
+        special_sum += value;
+        partials.clear();
     }
-    let mut n = partials.len();
-    if n == 0 {
+    if special_sum != 0.0 {
+        return if inf_sum.is_nan() { Err(GeoError::Value) } else { Ok(special_sum) };
+    }
+
+    let Some(mut hi) = partials.pop() else {
         return Ok(0.0);
-    }
-    n -= 1;
-    let mut hi = partials[n];
+    };
     let mut lo = 0.0f64;
-    while n > 0 {
+    while let Some(y) = partials.pop() {
         let x = hi;
-        n -= 1;
-        let y = partials[n];
         hi = x + y;
-        let yr = hi - x;
-        lo = y - yr;
+        lo = y - (hi - x);
         if lo != 0.0 {
             break;
         }
     }
-    if n > 0 && ((lo < 0.0 && partials[n - 1] < 0.0) || (lo > 0.0 && partials[n - 1] > 0.0)) {
-        let y = lo * 2.0;
-        let x = hi + y;
-        let yr = x - hi;
-        if y == yr {
-            hi = x;
+    // Round half to even across the remaining partials.
+    if let Some(&next) = partials.last() {
+        if (lo < 0.0 && next < 0.0) || (lo > 0.0 && next > 0.0) {
+            let y = lo * 2.0;
+            let x = hi + y;
+            if y == x - hi {
+                hi = x;
+            }
         }
-    }
-    if hi.is_nan() || hi.is_infinite() {
-        return Err(GeoError::Overflow);
     }
     Ok(hi)
 }
+
 /// CPython 3.12+ `sum()` on floats: Neumaier-compensated summation
 /// (gh-100425 made `sum` exact-ish). Bit-identical to `math.fsum` on the
 /// probed inputs; naive left-to-right `+` differs by 1 ulp.
@@ -159,63 +148,68 @@ pub fn py_sum(v: &[f64]) -> f64 {
     }
 }
 
-/// Euclidean norm for any number of coordinates, ported in the spirit of
-/// CPython's `vector_norm`/`math.hypot`: handles overflow/underflow by scaling
-/// and preserves subnormal inputs.
+/// `2^exp` for `-1024 <= exp <= 1023`, exact also where the result is subnormal.
+fn pow2(exp: i32) -> f64 {
+    let half = exp / 2;
+    2f64.powi(half) * 2f64.powi(exp - half)
+}
+
+/// Exponent of C's `frexp`: `x = m * 2^exp` with `0.5 <= m < 1`, for finite `x > 0`.
+fn frexp_exponent(x: f64) -> i32 {
+    const SUBNORMAL_SHIFT: i32 = 54;
+    let biased = |v: f64| ((v.to_bits() >> 52) & 0x7ff) as i32;
+    if x < f64::MIN_POSITIVE {
+        return biased(x * 2f64.powi(SUBNORMAL_SHIFT)) - 1022 - SUBNORMAL_SHIFT;
+    }
+    biased(x) - 1022
+}
+
+/// `math.hypot`, a port of CPython's `vector_norm` (Modules/mathmodule.c), so
+/// that the last digit agrees: lossless squares and sums, then one
+/// differential correction of the square root.
 pub fn py_hypot(values: &[f64]) -> f64 {
-    if values.is_empty() {
-        return 0.0;
+    let max = values.iter().fold(0.0f64, |m, v| if v.abs() > m { v.abs() } else { m });
+    if max.is_infinite() {
+        return max;
     }
-    let mut max = 0.0f64;
-    let mut has_inf = false;
-    let mut has_nan = false;
-    for &x in values {
-        let ax = x.abs();
-        if ax.is_infinite() {
-            has_inf = true;
-        } else if ax.is_nan() {
-            has_nan = true;
-        } else if ax > max {
-            max = ax;
-        }
-    }
-    if has_inf {
-        return f64::INFINITY;
-    }
-    if has_nan {
+    if values.iter().any(|v| v.is_nan()) {
         return f64::NAN;
     }
-    if max == 0.0 {
-        return 0.0;
+    if max == 0.0 || values.len() <= 1 {
+        return max;
+    }
+    let max_exponent = frexp_exponent(max);
+    if max_exponent < -1023 {
+        // The scale factor below would overflow: lift the subnormals first.
+        let lifted: Vec<f64> = values.iter().map(|v| v / f64::MIN_POSITIVE).collect();
+        return f64::MIN_POSITIVE * py_hypot(&lifted);
     }
 
-    let (scale, inv) = if max < f64::MIN_POSITIVE {
-        (2f64.powi(1022), 2f64.powi(-1022))
-    } else {
-        let exp = max.log2().floor() as i32;
-        (2f64.powi(-exp), 2f64.powi(exp))
+    let square = |x: f64, y: f64| {
+        let hi = x * y;
+        (hi, x.mul_add(y, -hi))
     };
-
-    let mut sum: f64 = 0.0;
-    let mut csum: f64 = 0.0;
-    for &x in values {
-        let v = x.abs() * scale;
-        if v == 0.0 {
-            continue;
-        }
-        let v2 = v * v;
-        let err = v.mul_add(v, -v2);
-        let y = v2 - csum;
-        let t = sum + y;
-        csum = (t - sum) - y;
-        csum -= err;
-        sum = t;
+    let fast_sum = |a: f64, b: f64| {
+        let hi = a + b;
+        (hi, (a - hi) + b)
+    };
+    let scale = pow2(-max_exponent);
+    let (mut csum, mut frac1, mut frac2) = (1.0, 0.0, 0.0);
+    for v in values {
+        let x = v.abs() * scale;
+        let (product, product_error) = square(x, x);
+        let (sum, sum_error) = fast_sum(csum, product);
+        csum = sum;
+        frac1 += product_error;
+        frac2 += sum_error;
     }
-    let h = sum.sqrt();
-    let h2 = h * h;
-    let h2_err = h.mul_add(h, -h2);
-    let resid = (sum - h2) + (-csum - h2_err);
-    (h + resid / (2.0 * h)) * inv
+    let h = (csum - 1.0 + (frac1 + frac2)).sqrt();
+    let (product, product_error) = square(-h, h);
+    let (sum, sum_error) = fast_sum(csum, product);
+    frac1 += product_error;
+    frac2 += sum_error;
+    let rest = sum - 1.0 + (frac1 + frac2);
+    (h + rest / (2.0 * h)) / scale
 }
 
 fn sub(a: V, b: V) -> V {

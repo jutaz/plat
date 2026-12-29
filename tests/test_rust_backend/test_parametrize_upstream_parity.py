@@ -330,6 +330,17 @@ for i in range(20):
     add_card(pts, rnd.choice([0.0,1.0,-1.0,0.25,2.0]))
 
 
+# ---- sums and squares at the edge of the float range (seeded) ----
+EDGE = [0.0, 5e-324, 1e-154, 1.0, 1e154, 1.7e308, -1.7e308]
+for _ in range(60):
+    pts = [[rnd.choice(EDGE) for _ in range(3)] for _ in range(rnd.randint(3, 8))]
+    add_create(pts, rnd.choice(["distance", "centripetal", "arc"]))
+    case("arc_t_vector", "tvector", "arc", pts)
+    case("chord_length", "tvector", "chord_length", pts)
+    case("estimate_tangents", "tangents", "estimate", pts, "bezier", False)
+    case("estimate_end_tangent_magnitude", "tangents", "endmag", pts, rnd.choice(["chord", "arc", "bezier-4"]))
+
+
 # ---- dispatch ----
 
 def _v3(p):
