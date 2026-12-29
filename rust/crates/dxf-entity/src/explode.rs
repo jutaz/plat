@@ -114,7 +114,7 @@ fn isclose(a: f64, b: f64) -> bool {
     py_isclose(a, b, 1e-9, 0.0)
 }
 
-fn py_mod(a: f64, b: f64) -> f64 {
+pub(crate) fn py_mod(a: f64, b: f64) -> f64 {
     let mut r = a % b;
     if r != 0.0 {
         if (b < 0.0) != (r < 0.0) {
@@ -336,7 +336,7 @@ fn tx_insert(e: &mut Value, m: &Matrix44) -> Result<(), String> {
             } else {
                 (local.y, Vec3::from_xyz(0.0, local.y, 0.0))
             };
-            let tol = 1e-12 * step.magnitude().max(1.0);
+            let tol = 1e-9 * step.magnitude().max(1.0);
             if !local.isclose(projected, 1e-9, tol) {
                 if used {
                     return Err("InsertTransformationError".into());
@@ -928,9 +928,6 @@ fn transform_into(
     let mut c = ent.clone();
     let err = match transform_entity(&mut c, m) {
         Ok(()) => {
-            if ty == "INSERT" && c.get("attrib_entities").is_none() {
-                c["attrib_entities"] = json!([]);
-            }
             out.push(c);
             return Ok(());
         }

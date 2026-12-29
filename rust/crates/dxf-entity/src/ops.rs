@@ -7,6 +7,7 @@
 //! Entities cross the bridge as canonical dumps: `{"type", "attribs", ...}`
 //! with vectors as `[x, y, z]` lists. Errors are Python exception names.
 
+use crate::explode::py_mod;
 use dxf_math::{bulge, ellipse, Ocs, Vec3};
 use serde_json::{json, Map, Value};
 
@@ -554,18 +555,6 @@ fn flip_deg(angle: f64) -> f64 {
     (if angle >= 0.0 { 180.0 } else { -180.0 }) - angle
 }
 
-fn py_mod(a: f64, b: f64) -> f64 {
-    let mut r = a % b;
-    if r != 0.0 {
-        if (b < 0.0) != (r < 0.0) {
-            r += b;
-        }
-    } else {
-        r = 0.0f64.copysign(b);
-    }
-    r
-}
-
 fn flip3(v: Vec3) -> Vec3 {
     Vec3::from_xyz(-v.x, v.y, -v.z)
 }
@@ -764,7 +753,7 @@ pub fn upright(case: &Value) -> Res {
                 let mut out = Vec::new();
                 for line in pat {
                     let arr = line.as_array().ok_or("TypeError")?;
-                    let angle = num(&arr[0])?;
+                    let angle = num(arr.first().ok_or("TypeError")?)?;
                     let base = arr.get(1).ok_or("TypeError")?;
                     let offset = arr.get(2).ok_or("TypeError")?;
                     let dashes = arr.get(3).cloned().unwrap_or(Value::Array(vec![]));
@@ -789,8 +778,8 @@ pub fn upright(case: &Value) -> Res {
                 let mut out = Vec::new();
                 for s in seeds {
                     let a = s.as_array().ok_or("TypeError")?;
-                    let x = num(&a[0])?;
-                    let y = num(&a[1])?;
+                    let x = num(a.first().ok_or("TypeError")?)?;
+                    let y = num(a.get(1).ok_or("TypeError")?)?;
                     out.push(json!([-x, y]));
                 }
                 e["seeds"] = Value::Array(out);

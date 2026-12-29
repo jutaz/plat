@@ -24,6 +24,7 @@ from .test_explode_insert_parity import (
     ent as ei_ent,
     insert as ei_insert,
     block as ei_block,
+    norm as ei_norm,
 )
 
 FLIPPED = [0, 0, -1]
@@ -452,20 +453,10 @@ def block_cases():
     return out
 
 
-def _strip_layer(o):
-    if isinstance(o, dict):
-        o.pop("layer", None)
-        for v in o.values():
-            _strip_layer(v)
-    elif isinstance(o, list):
-        for v in o:
-            _strip_layer(v)
-
 def expected(case):
     if case["ty"] in ("virtual_block_ref", "explode_block_ref"):
         f = ei_f_virtual if case["ty"] == "virtual_block_ref" else ei_f_explode
         r = json.loads(json.dumps(f(case)))
-        _strip_layer(r)
         return r
     if case["ty"] == "upright":
         return json.loads(json.dumps(f_upright(case)))
@@ -481,7 +472,15 @@ def all_virtual_cases():
 
 
 def all_block_cases():
-    return [dict(c, id=f"b{i}") for i, c in enumerate(block_cases())]
+    out = []
+    for i, c in enumerate(block_cases()):
+        # Rust gets the entities as Python stores them, with all default attributes
+        blocks = {
+            name: dict(b, entities=[ei_norm(e) for e in b["entities"]])
+            for name, b in c["blocks"].items()
+        }
+        out.append(dict(c, id=f"b{i}", blocks=blocks, insert=ei_norm(c["insert"])))
+    return out
 
 
 @pytest.mark.parametrize("name", ["up"])
@@ -499,7 +498,6 @@ def test_upright_explode_upstream_blocks(name, tmp_path):
     for case in cases:
         want = expected(case)
         got = actual[case["id"]]
-        _strip_layer(got)
         if got != want:
             mismatches.append((case["id"], want, got))
     assert not mismatches, f"Rust/Python mismatches: {mismatches}"
