@@ -44,9 +44,6 @@ pub fn ellipse(count: i64, rx: f64, ry: f64, start: f64, end: f64, elevation: f6
     let mut out = Vec::new();
     for p in 0..count.max(0) {
         let alpha = start + p as f64 * delta;
-        if alpha.is_infinite() {
-            return Err(VALUE_ERROR);
-        }
         out.push(v3(alpha.cos() * rx, alpha.sin() * ry, elevation));
     }
     Ok(out)
@@ -126,9 +123,7 @@ pub fn ngon(
     if count < 3 {
         return Err(VALUE_ERROR);
     }
-    if rotation.is_infinite() {
-        return Err(VALUE_ERROR);
-    }
+
     let radius = if let Some(length) = length {
         if length <= 0.0 {
             return Err(VALUE_ERROR);
@@ -147,12 +142,7 @@ pub fn ngon(
     let mut angle = rotation;
     let mut out = Vec::new();
     for _ in 0..count {
-        let c = angle.cos();
-        let s = angle.sin();
-        if (c.is_nan() || s.is_nan()) && angle.is_infinite() {
-            return Err(VALUE_ERROR);
-        }
-        out.push(v3(radius * c, radius * s, elevation));
+        out.push(v3(radius * angle.cos(), radius * angle.sin(), elevation));
         angle += delta;
     }
     if close {
@@ -199,7 +189,7 @@ pub fn gear(
     let base_radius = outside_radius - height;
     let alpha_top = (top_width / 2.0 / outside_radius).asin();
     let alpha_bottom = (bottom_width / 2.0 / base_radius).asin();
-    if alpha_top.is_nan() || alpha_bottom.is_nan() || alpha_top.is_infinite() || alpha_bottom.is_infinite() {
+    if alpha_top.is_nan() || alpha_bottom.is_nan() {
         return Err(VALUE_ERROR);
     }
     let alpha_difference = (alpha_bottom - alpha_top) / 2.0;
@@ -209,9 +199,6 @@ pub fn gear(
     let mut out = Vec::new();
     for _ in 0..4 * count {
         let radius = if state == 0 || state == 1 { outside_radius } else { base_radius };
-        if angle.is_infinite() {
-            return Err(VALUE_ERROR);
-        }
         out.push(v3(radius * angle.cos(), radius * angle.sin(), elevation));
         match state {
             0 => angle += alpha_top,
@@ -258,7 +245,6 @@ pub fn turtle(commands: &str, start: (f64, f64), angle: f64) -> Result<Vec<(f64,
             _ => {
                 let length = py_float(cmd)?;
                 let rad = angle * (PI / 180.0);
-                if rad.is_infinite() { return Err(VALUE_ERROR); }
                 cursor = (cursor.0 + rad.cos() * length, cursor.1 + rad.sin() * length);
                 out.push(cursor);
             }
@@ -289,6 +275,9 @@ pub fn scale(vertices: &[Vec3], s: Vec3) -> Vec<Vec3> {
 }
 
 pub fn close_polygon(vertices: &[Vec3], rel_tol: f64, abs_tol: f64) -> Result<Vec<Vec3>, Err> {
+    if rel_tol < 0.0 || abs_tol < 0.0 {
+        return Err(VALUE_ERROR);
+    }
     let mut poly = vertices.to_vec();
     let first = *poly.first().ok_or(INDEX_ERROR)?;
     let last = *poly.last().ok_or(INDEX_ERROR)?;
