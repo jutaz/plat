@@ -70,6 +70,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: npm
+          cache-dependency-path: node/package-lock.json
+      - run: npm ci
       - uses: actions/download-artifact@v4
         with:
           pattern: node-binding-*
@@ -88,13 +91,49 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: node/package-lock.json
+      - run: npm ci
       - uses: actions/download-artifact@v4
         with:
           pattern: node-binding-*
           path: node/artifacts
           merge-multiple: true
       - run: npx napi artifacts --output-dir ./artifacts
-      - run: npm pack --dry-run
+      - name: pack main and all platform packages
+        run: |
+          npm pack
+          for d in npm/*/; do (cd "$d" && npm pack); done
+      - name: verify platform tarballs contain their .node file
+        run: |
+          for f in npm/*/*.tgz; do
+            if ! tar -tzf "$f" | grep -q '\.node$'; then echo "missing .node in $f"; exit 1; fi
+          done
+      - name: install and round-trip in an empty project
+        run: |
+          rm -rf /tmp/scratchpad/packcheck && mkdir -p /tmp/scratchpad/packcheck
+          cd /tmp/scratchpad/packcheck
+          npm init -y >/dev/null
+          npm install /home/dev/orca/workspaces/ezdxf/plat-node/*.tgz /home/dev/orca/workspaces/ezdxf/plat-node/npm/linux-x64-gnu/*.tgz
+          cat > cjs.cjs <<'EOF'
+          const m = require("@jutaz/plat");
+          const doc = m.newDxf();
+          const s = doc.writeString();
+          const d2 = m.loadDxf(Buffer.from(s));
+          console.log("cjs roundtrip", d2.layouts());
+          EOF
+          node cjs.cjs
+          cat > esm.mjs <<'EOF'
+          import { newDxf, loadDxf } from "@jutaz/plat";
+          const doc = newDxf();
+          const s = doc.writeString();
+          const d2 = loadDxf(new TextEncoder().encode(s));
+          console.log("esm roundtrip", d2.layouts());
+          EOF
+          node esm.mjs
 
   dts-drift:
     runs-on: ubuntu-22.04
