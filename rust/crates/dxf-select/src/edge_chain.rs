@@ -126,7 +126,7 @@ fn edge_path(edges: &[Edge], payloads: &HashMap<usize, Ent>) -> R<Vec<PEdge>> {
 }
 
 fn arc_path(c: P2, radius: f64, sa: f64, ea: f64) -> R<Path> {
-    let mut path = Path::new(Vec3::new());
+    let mut path = Path::default();
     let radius = radius.abs();
     if radius <= 1e-12 {
         return Ok(path);
@@ -153,12 +153,12 @@ fn arc_path(c: P2, radius: f64, sa: f64, ea: f64) -> R<Path> {
 }
 
 fn path2d(edges: &[Edge], payloads: &HashMap<usize, Ent>) -> R<Value> {
-    let mut main = Path::new(Vec3::new());
+    let mut main = Path::default();
     for edge in edges {
         let sub = match payloads.get(&edge.id) {
             Some(Ent::Line { s, e }) => {
-                let mut p = Path::new(v3(*s));
-                p.line_to(v3(*e));
+                let mut p = Path::new(v3(*s)).map_err(|e| e.to_string())?;
+                p.line_to(v3(*e)).map_err(|e| e.to_string())?;
                 p
             }
             Some(Ent::Arc { c, r, sa, ea }) => arc_path(*c, *r, *sa, *ea)?,

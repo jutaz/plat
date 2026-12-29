@@ -795,7 +795,7 @@ impl<'a> Frontend<'a> {
             let inv = int(a, "invisible_edges", 0);
             let visible: Vec<bool> = (0..4).map(|i| inv & (1 << i) == 0).collect();
             if visible.iter().all(|v| *v) {
-                self.p_path(to_path2d(&path_from_vertices(&points, false)), p)?;
+                self.p_path(to_path2d(&path_from_vertices(&points, false).map_err(|e| e.to_string())?), p)?;
             } else {
                 for i in 0..4 {
                     if visible[i] {
@@ -896,7 +896,7 @@ impl<'a> Frontend<'a> {
                 .iter()
                 .map(|v| ocs.to_wcs(Vec3::from_xyz(v.0, v.1, elevation)))
                 .collect();
-            let path = path_from_vertices(&pts, false);
+            let path = path_from_vertices(&pts, false).map_err(|e| e.to_string())?;
             self.p_path(to_path2d(&path), p)?;
         }
         let polygons: Vec<Vec<P2>> = if ocs.transform {
@@ -918,7 +918,7 @@ impl<'a> Frontend<'a> {
     }
 
     fn draw_face(&mut self, face: &[Vec3], p: &Props) -> R<()> {
-        self.p_path(to_path2d(&path_from_vertices(face, true)), p)
+        self.p_path(to_path2d(&path_from_vertices(face, true).map_err(|e| e.to_string())?), p)
     }
 
     /// `draw_mesh_entity`: `MeshBuilder.from_mesh` (plain builder: vertices kept,
@@ -1209,7 +1209,7 @@ impl<'a> Frontend<'a> {
         self.draw_entities(ents, false, false)?;
         if self.xclipframe != 0 {
             let verts: Vec<Vec3> = inner.iter().map(|q| v3_of_p2(*q)).collect();
-            self.p_path(to_path2d(&path_from_vertices(&verts, true)), p)?;
+            self.p_path(to_path2d(&path_from_vertices(&verts, true).map_err(|e| e.to_string())?), p)?;
         }
         self.portal.pop();
         self.clip_counts.1 += 1;

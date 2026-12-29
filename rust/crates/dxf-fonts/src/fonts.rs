@@ -275,7 +275,7 @@ impl MonospaceFont {
 
     pub fn text_path_ex(&self, text: &str, cap_height: f64, width_factor: f64) -> Path2d {
         let w = self.text_width_ex(text, cap_height, width_factor);
-        let mut p = Path::new(Vec3::from_xyz(0.0, 0.0, 0.0));
+        let mut p = Path::default();
         p.line_to(Vec3::from_xyz(w, 0.0, 0.0));
         p.line_to(Vec3::from_xyz(w, cap_height, 0.0));
         p.line_to(Vec3::from_xyz(0.0, cap_height, 0.0));

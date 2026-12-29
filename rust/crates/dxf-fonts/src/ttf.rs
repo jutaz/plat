@@ -65,7 +65,7 @@ struct PathPen {
 
 impl PathPen {
     fn new() -> PathPen {
-        PathPen { path: Path::new(Vec3::new()), contour_start: (0.0, 0.0), pending_line: None }
+        PathPen { path: Path::default(), contour_start: (0.0, 0.0), pending_line: None }
     }
 
     fn flush(&mut self) {
@@ -383,7 +383,7 @@ impl TtfFont {
             let _ = face.outline_glyph(gid, &mut pen);
             return to_glyph_path(&pen.path);
         }
-        let mut path = Path::new(Vec3::new());
+        let mut path = Path::default();
         let top_offset = face
             .glyph_hor_side_bearing(gid)
             .zip(self.glyf_slice(&face, gid).and_then(|d| d.get(2..4).map(|b| i16::from_be_bytes([b[0], b[1]]))))

@@ -177,8 +177,8 @@ fn edge_segment(edge: &Edge, ocs: Option<&Ocs>, elevation: f64) -> Res<Option<Pa
     let extrusion = ocs.map_or(Z_AXIS, Ocs::uz);
     match edge {
         Edge::Line { start, end } => {
-            let mut p = Path::new(wcs(ocs, Vec3::from_xyz(start[0], start[1], elevation)));
-            p.line_to(wcs(ocs, Vec3::from_xyz(end[0], end[1], elevation)));
+            let mut p = Path::new(wcs(ocs, Vec3::from_xyz(start[0], start[1], elevation))).map_err(|e| PyErr::Named(e))?;
+            p.line_to(wcs(ocs, Vec3::from_xyz(end[0], end[1], elevation))).map_err(|e| PyErr::Named(e))?;
             Ok(Some(p))
         }
         Edge::Arc { center, radius, start_angle, end_angle, .. } => {

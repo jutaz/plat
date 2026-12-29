@@ -79,7 +79,7 @@ impl Interpreter {
                 "bz" => self.cmd_bezier(a, false)?,
                 "br" => self.cmd_bezier(a, true)?,
                 "pe" => self.cmd_pe(a)?,
-                "pm" => self.cmd_pm(a),
+                "pm" => self.cmd_pm(a)?,
                 "fp" => self.cmd_fp(a)?,
                 "ep" => self.plotter.edge_polygon().map(|_| true)?,
                 _ => false,
@@ -421,7 +421,7 @@ impl Interpreter {
         Ok(true)
     }
 
-    fn cmd_pm(&mut self, args: &[Vec<u8>]) -> bool {
+    fn cmd_pm(&mut self, args: &[Vec<u8>]) -> Result<bool, PyErr> {
         let mut status = 0;
         if !args.is_empty() {
             status = to_int(&args[0], status);
@@ -429,9 +429,9 @@ impl Interpreter {
         if status == 2 {
             self.plotter.exit_polygon_mode();
         } else {
-            self.plotter.enter_polygon_mode(status);
+            self.plotter.enter_polygon_mode(status)?;
         }
-        true
+        Ok(true)
     }
 
     fn cmd_fp(&mut self, args: &[Vec<u8>]) -> Result<bool, PyErr> {

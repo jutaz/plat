@@ -199,7 +199,7 @@ fn all_lines_to_curve(path: &Path, count: i64) -> Result<Path, PyErr> {
         return Ok(Path::default());
     }
     let mut start = path.start();
-    let mut np = Path::new(path.start());
+    let mut np = Path::new(path.start())?;
     for e in &els {
         if e.cmd == LINE_TO {
             if close(start, e.end()) {
@@ -262,23 +262,23 @@ pub fn fillet(points: &[Vec3], radius: f64) -> Result<Path, PyErr> {
     if radius <= 0.0 {
         return Err("ValueError");
     }
-    let mut p = Path::new(points[0]);
+    let mut p = Path::new(points[0])?;
     for i in 0..points.len() - 2 {
         let (p0, p1, p3) = (points[i], points[i + 1], points[i + 2]);
         let Some((start_point, angle, ucs)) = local_fillet_ucs(p0, p1, p3, radius) else {
-            p.line_to(p1);
+            p.line_to(p1)?;
             continue;
         };
-        p.line_to(start_point);
+        p.line_to(start_point)?;
         for params in cubic_bezier_arc_parameters(0.0, angle, 1).map_err(geo_err)? {
             let mut w: Vec<Vec3> = Vec::with_capacity(params.len());
             for v in &params {
                 w.push(ucs.to_wcs(v.mul(radius)).map_err(geo_err)?);
             }
-            p.curve4_to(w[3], w[1], w[2]);
+            p.curve4_to(w[3], w[1], w[2])?;
         }
     }
-    p.line_to(*points.last().unwrap());
+    p.line_to(*points.last().unwrap())?;
     Ok(p)
 }
 
@@ -292,20 +292,20 @@ pub fn polygonal_fillet(points: &[Vec3], radius: f64, count: i64) -> Result<Path
     if radius <= 0.0 {
         return Err("ValueError");
     }
-    let mut p = Path::new(points[0]);
+    let mut p = Path::new(points[0])?;
     for i in 0..points.len() - 2 {
         let (p0, p1, p3) = (points[i], points[i + 1], points[i + 2]);
         let Some((_, angle, ucs)) = local_fillet_ucs(p0, p1, p3, radius) else {
-            p.line_to(p1);
+            p.line_to(p1)?;
             continue;
         };
         let segments = segment_count(angle, count);
         let delta = angle / segments as f64;
         for k in 0..=segments {
-            p.line_to(ucs.to_wcs(Vec3::from_angle(k as f64 * delta, radius)).map_err(geo_err)?);
+            p.line_to(ucs.to_wcs(Vec3::from_angle(k as f64 * delta, radius)).map_err(geo_err)?)?;
         }
     }
-    p.line_to(*points.last().unwrap());
+    p.line_to(*points.last().unwrap())?;
     Ok(p)
 }
 
@@ -320,7 +320,7 @@ fn chamfer_dirs(p0: Vec3, p1: Vec3, p3: Vec3) -> Option<(Vec3, Vec3)> {
 
 pub fn chamfer(points: &[Vec3], length: f64) -> Result<Path, PyErr> {
     check_points(points)?;
-    let mut p = Path::new(points[0]);
+    let mut p = Path::new(points[0])?;
     for i in 0..points.len() - 2 {
         let (p0, p1, p3) = (points[i], points[i + 1], points[i + 2]);
         let dist = chamfer_dirs(p0, p1, p3).and_then(|(d1, d2)| {
@@ -332,29 +332,29 @@ pub fn chamfer(points: &[Vec3], length: f64) -> Result<Path, PyErr> {
             Some((d1, d2, ((length / 2.0) / s).abs()))
         });
         let Some((dir1, dir2, a)) = dist else {
-            p.line_to(p1);
+            p.line_to(p1)?;
             continue;
         };
-        p.line_to(p1.add(dir1.mul(a)));
-        p.line_to(p1.add(dir2.mul(a)));
+        p.line_to(p1.add(dir1.mul(a)))?;
+        p.line_to(p1.add(dir2.mul(a)))?;
     }
-    p.line_to(*points.last().unwrap());
+    p.line_to(*points.last().unwrap())?;
     Ok(p)
 }
 
 pub fn chamfer2(points: &[Vec3], a: f64, b: f64) -> Result<Path, PyErr> {
     check_points(points)?;
-    let mut p = Path::new(points[0]);
+    let mut p = Path::new(points[0])?;
     for i in 0..points.len() - 2 {
         let (p0, p1, p3) = (points[i], points[i + 1], points[i + 2]);
         let Some((dir1, dir2)) = chamfer_dirs(p0, p1, p3) else {
-            p.line_to(p1);
+            p.line_to(p1)?;
             continue;
         };
-        p.line_to(p1.add(dir1.mul(a)));
-        p.line_to(p1.add(dir2.mul(b)));
+        p.line_to(p1.add(dir1.mul(a)))?;
+        p.line_to(p1.add(dir2.mul(b)))?;
     }
-    p.line_to(*points.last().unwrap());
+    p.line_to(*points.last().unwrap())?;
     Ok(p)
 }
 

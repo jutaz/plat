@@ -90,11 +90,7 @@ impl Path {
         Path { vertices: vec![start], start_index: vec![], commands: vec![], has_sub_paths: false, user_data: None }
     }
 
-    pub fn new(start: Vec3) -> Path {
-        Path::new_unchecked(start)
-    }
-
-    pub fn try_new(start: Vec3) -> Result<Path, PyErr> {
+    pub fn new(start: Vec3) -> Result<Path, PyErr> {
         Ok(Path::new_unchecked(check_finite(start)?))
     }
 
@@ -495,7 +491,7 @@ pub fn path_to_json(p: &Path) -> Value {
 }
 
 pub fn path_from_json(d: &Value) -> Result<Path, PyErr> {
-    let mut p = Path::try_new(vec_from_json(&d["start"]))?;
+    let mut p = Path::new(vec_from_json(&d["start"]))?;
     for c in d.get("commands").and_then(|v| v.as_array()).ok_or("TypeError")? {
         let ca = c.as_array().ok_or("TypeError")?;
         let cmd = ca.get(0).and_then(|v| v.as_u64()).ok_or("TypeError")? as u8;

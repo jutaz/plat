@@ -378,7 +378,7 @@ impl GlyphCache {
         let (lo, hi) = bbox2(&a.v);
         let start = a.start().map_err(|e| e.name())?;
         let end = a.end().map_err(|e| e.name())?;
-        Ok(empty_box_path(start, end, hi.0 - lo.0, hi.1 - lo.1))
+        empty_box_path(start, end, hi.0 - lo.0, hi.1 - lo.1)
     }
 
     fn render_shape(&self, n: i64) -> Result<Path2d, E> {

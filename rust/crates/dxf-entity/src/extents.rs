@@ -357,8 +357,8 @@ fn bspline_of(cps: &[Vec3], degree: i64, knots: &[f64], weights: &[f64], tol: f6
 fn make_path(e: &Ent) -> R<Path> {
     match e {
         Ent::Line { start, end } => {
-            let mut p = Path::new(*start);
-            p.line_to(*end);
+            let mut p = Path::new(*start)?;
+            p.line_to(*end)?;
             Ok(p)
         }
         Ent::Circle { center, radius, ext } => {
@@ -387,7 +387,7 @@ fn make_path(e: &Ent) -> R<Path> {
         Ent::Solid { vtx, ext, .. } => {
             let ocs = Ocs::new(*ext);
             let pts: Vec<Vec3> = solid_ocs_vertices(vtx).into_iter().map(|v| ocs.to_wcs(v)).collect();
-            Ok(from_vertices(&pts, true))
+            from_vertices(&pts, true).map_err(|e| e.to_string())
         }
         Ent::Face { vtx } => {
             let g = |i: usize| vtx[i].unwrap_or_default();
@@ -397,7 +397,7 @@ fn make_path(e: &Ent) -> R<Path> {
                     v.push(v3);
                 }
             }
-            Ok(from_vertices(&v, true))
+            from_vertices(&v, true).map_err(|e| e.to_string())
         }
         Ent::Spline { degree, cps, knots, weights, tol } => {
             let s = bspline_of(cps, *degree, knots, weights, *tol)?;
@@ -421,7 +421,7 @@ fn make_path(e: &Ent) -> R<Path> {
             let closed = flags & 1 != 0;
             if flags & POLY_3D != 0 {
                 let pts: Vec<Vec3> = verts.iter().map(|v| v.loc).collect();
-                return Ok(from_vertices(&pts, closed));
+                return from_vertices(&pts, closed).map_err(|e| e.to_string());
             }
             let z = elevation.map(|e| e.z).unwrap_or(verts[0].loc.z);
             let xyb: Vec<(f64, f64, f64)> = verts.iter().map(|v| (v.loc.x, v.loc.y, v.bulge)).collect();
@@ -897,7 +897,7 @@ pub(crate) fn make_primitive(e: &Ent) -> R<Prim> {
     let with = |kind: Kind, path: Path| Prim { ent: e.clone(), kind, path: Some(path), mesh: vec![] };
     Ok(match e {
         Ent::Line { .. } => with(Kind::Line, make_path(e)?),
-        Ent::Point { location } => with(Kind::Point, Path::new(*location)),
+        Ent::Point { location } => with(Kind::Point, Path::new(*location)?),
         Ent::Circle { .. } | Ent::Arc { .. } | Ent::Ellipse { .. } | Ent::Spline { .. } => with(Kind::Curve, make_path(e)?),
         Ent::Solid { .. } | Ent::Face { .. } => with(Kind::Converted, make_path(e)?),
         Ent::Lw { .. } => {

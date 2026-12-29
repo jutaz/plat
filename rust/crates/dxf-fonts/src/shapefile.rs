@@ -774,15 +774,15 @@ pub fn py_sum(values: &[f64]) -> f64 {
 }
 
 /// `GlyphCache.get_empty_box` tail: closed box at `start`, pen parked at `end`.
-pub(crate) fn empty_box_path(start: P2, end: P2, width: f64, height: f64) -> Path2d {
+pub(crate) fn empty_box_path(start: P2, end: P2, width: f64, height: f64) -> Result<Path2d, E> {
     let v = |x: f64, y: f64| Vec3::from_xyz(x, y, 0.0);
-    let mut p = Path::new(v(start.0, start.1));
-    p.line_to(v(start.0 + width, start.1 + 0.0));
-    p.line_to(v(start.0 + width, start.1 + height));
-    p.line_to(v(start.0 + 0.0, start.1 + height));
+    let mut p = Path::new(v(start.0, start.1))?;
+    p.line_to(v(start.0 + width, start.1 + 0.0))?;
+    p.line_to(v(start.0 + width, start.1 + height))?;
+    p.line_to(v(start.0 + 0.0, start.1 + height))?;
     p.close();
-    p.move_to(v(end.0, end.1));
-    to_glyph_path(&p)
+    p.move_to(v(end.0, end.1))?;
+    Ok(to_glyph_path(&p))
 }
 
 pub type GetCodes<'a> = &'a dyn Fn(i64) -> Result<&'a [i64], E>;
@@ -1038,7 +1038,7 @@ pub fn render_shapes(
     start: P2,
     reset_to_baseline: bool,
 ) -> Result<Path2d, E> {
-    let mut ctx = ShapeRenderer::new(Path::new(Vec3::from_xyz(start.0, start.1, 0.0)), get_codes, stacked);
+    let mut ctx = ShapeRenderer::new(Path::new(Vec3::from_xyz(start.0, start.1, 0.0))?, get_codes, stacked);
     for &n in numbers {
         match ctx.render(n, reset_to_baseline) {
             Ok(()) | Err(UNSUPPORTED_SHAPE_NUMBER) => {}
@@ -1127,7 +1127,7 @@ impl GlyphCache {
             start = glyph.start().map_err(|e| e.name())?;
             end = glyph.end().map_err(|e| e.name())?;
         }
-        Ok(empty_box_path(start, end, width, height))
+        empty_box_path(start, end, width, height)
     }
 
     fn render_shape(&self, n: i64) -> Result<Path2d, E> {

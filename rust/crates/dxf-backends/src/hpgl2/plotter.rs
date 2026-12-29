@@ -80,9 +80,10 @@ impl PolygonBuffer {
         }
     }
 
-    fn reset(&mut self, location: Vec2) {
-        self.path = Path::new(vec3(location));
+    fn reset(&mut self, location: Vec2) -> Result<(), PyErr> {
+        self.path = Path::new(vec3(location))?;
         self.start_new_sub_polygon = false;
+        Ok(())
     }
 }
 
@@ -198,15 +199,16 @@ impl Plotter {
         self.properties.set_pen_color(index, c);
     }
 
-    pub fn enter_polygon_mode(&mut self, status: i64) {
+    pub fn enter_polygon_mode(&mut self, status: i64) -> Result<(), PyErr> {
         self.is_polygon_mode = true;
         self.backend_is_polygon = true;
         if status == 0 {
             let loc = self.page_location();
-            self.polygon_buffer.reset(loc);
+            self.polygon_buffer.reset(loc)?;
         } else if status == 1 {
             self.polygon_buffer.close_path();
         }
+        Ok(())
     }
 
     pub fn exit_polygon_mode(&mut self) {
@@ -319,8 +321,8 @@ impl Plotter {
         self.move_to_abs(end);
         if self.is_pen_down {
             let pts = self.page.page_points(&[ctrl1, ctrl2, end]);
-            let mut p = Path::new(vec3(current));
-            p.curve4_to(vec3(pts[2]), vec3(pts[0]), vec3(pts[1]));
+            let mut p = Path::new(vec3(current))?;
+            p.curve4_to(vec3(pts[2]), vec3(pts[0]), vec3(pts[1]))?;
             self.backend_paths(vec![p], false)?;
         }
         Ok(())

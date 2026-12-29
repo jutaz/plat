@@ -11,20 +11,20 @@ fn check_finite(v: Vec3) -> Result<Vec3, PyErr> {
     if v.x.is_finite() && v.y.is_finite() && v.z.is_finite() { Ok(v) } else { Err("ValueError") }
 }
 
-pub fn from_vertices(vertices: &[Vec3], close: bool) -> Path {
+pub fn from_vertices(vertices: &[Vec3], close: bool) -> Result<Path, PyErr> {
     if vertices.len() < 2 {
-        return Path::default();
+        return Ok(Path::default());
     }
-    let mut path = Path::new(vertices[0]);
+    let mut path = Path::new(vertices[0])?;
     for &v in &vertices[1..] {
         if !path.end().isclose(v, 1e-9, 1e-12) {
-            let _ = path.line_to(v);
+            path.line_to(v)?;
         }
     }
     if close {
         path.close();
     }
-    path
+    Ok(path)
 }
 
 fn finish(path: Path, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
@@ -87,7 +87,7 @@ pub fn rect(width: f64, height: f64, transform: Option<&Matrix44>) -> Result<Pat
     let path = from_vertices(
         &[Vec3::from_xy(w2, h2), Vec3::from_xy(-w2, h2), Vec3::from_xy(-w2, -h2), Vec3::from_xy(w2, -h2)],
         true,
-    );
+    )?;
     finish(path, transform)
 }
 
@@ -127,7 +127,7 @@ pub fn helix(radius: f64, pitch: f64, turns: f64, ccw: bool, segments: i64) -> R
     };
 
     let segments = segments.max(4);
-    let mut path = Path::new(Vec3::from_xyz(radius, 0.0, 0.0));
+    let mut path = Path::new(Vec3::from_xyz(radius, 0.0, 0.0))?;
     let b = param_b(PI / segments as f64)?;
     let full_turns = turns.floor() as i64;
     if full_turns > 0 {
@@ -156,7 +156,7 @@ fn render_err(e: dxf_render::forms::Err) -> PyErr {
     e
 }
 
-fn from_forms(vertices: Vec<Vec3>, transform: Option<&Matrix44>) -> Path {
+fn from_forms(vertices: Vec<Vec3>, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
     let vertices: Vec<Vec3> = match transform {
         None => vertices,
         Some(m) => vertices
@@ -172,17 +172,17 @@ fn from_forms(vertices: Vec<Vec3>, transform: Option<&Matrix44>) -> Path {
 
 pub fn ngon(count: i64, length: Option<f64>, radius: f64, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
     let v = dxf_render::forms::ngon(count, length, Some(radius), 0.0, 0.0, false).map_err(render_err)?;
-    Ok(from_forms(v, transform))
+    from_forms(v, transform)
 }
 
 pub fn star(count: i64, r1: f64, r2: f64, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
     let v = dxf_render::forms::star(count, r1, r2, 0.0, 0.0, false).map_err(render_err)?;
-    Ok(from_forms(v, transform))
+    from_forms(v, transform)
 }
 
 pub fn gear(count: i64, top: f64, bottom: f64, height: f64, outside: f64, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
     let v = dxf_render::forms::gear(count, top, bottom, height, outside, 0.0, false).map_err(render_err)?;
-    Ok(from_forms(v, transform))
+    from_forms(v, transform)
 }
 
 fn f64_tok(v: &Value) -> f64 {
@@ -207,7 +207,7 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
     Some(match fn_ {
         "from_vertices" => {
             let verts: Vec<Vec3> = a[0].as_array().unwrap().iter().map(vec_from_json).collect();
-            Ok(path_to_json(&from_vertices(&verts, a[1].as_bool().unwrap())))
+            from_vertices(&verts, a[1].as_bool().unwrap()).map(|p| path_to_json(&p))
         }
         "unit_circle" => unit_circle(f(0), f(1), n(2), mat_from_json(&a[3]).as_ref()).map(|p| path_to_json(&p)),
         "wedge" => wedge(f(0), f(1), n(2), mat_from_json(&a[3]).as_ref()).map(|p| path_to_json(&p)),

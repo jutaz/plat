@@ -18,7 +18,7 @@ fn f64_tok(v: &Value) -> f64 {
 }
 
 fn script(start: &Value, ops: &[Value]) -> Result<Value, PyErr> {
-    let mut path = Path::try_new(vec_from_json(start))?;
+    let mut path = Path::new(vec_from_json(start))?;
     let mut out: Vec<Value> = vec![];
     for op in ops {
         let name = op[0].as_str().expect("op");
