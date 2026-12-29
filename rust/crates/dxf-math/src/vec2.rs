@@ -137,6 +137,33 @@ impl Vec2 {
             y: -self.y,
         }
     }
+
+    pub fn magnitude(self) -> f64 {
+        // scaled hypot matching Python v2_hypot
+        if self.x.is_nan() || self.y.is_nan() {
+            return self.x + self.y;
+        }
+        let ax = self.x.abs();
+        let ay = self.y.abs();
+        let mut m = if ax > ay { ax } else { ay };
+        if m == 0.0 {
+            return 0.0;
+        }
+        if m.is_infinite() {
+            return m;
+        }
+        let x = self.x / m;
+        let y = self.y / m;
+        m * (x * x + y * y).sqrt()
+    }
+
+    pub fn isclose(self, other: Self, rel_tol: f64, abs_tol: f64) -> bool {
+        fn close(a: f64, b: f64, rel_tol: f64, abs_tol: f64) -> bool {
+            let diff = (a - b).abs();
+            diff <= (rel_tol * b.abs()).max(rel_tol * a.abs()).max(abs_tol)
+        }
+        close(self.x, other.x, rel_tol, abs_tol) && close(self.y, other.y, rel_tol, abs_tol)
+    }
 }
 
 impl Default for Vec2 {

@@ -118,6 +118,49 @@ fn run_vec3_case(case: &Value) -> Value {
             let v = to_vec3(case.get("a").expect("a")).project(to_vec3(case.get("b").expect("b")));
             json!([v.x, v.y, v.z])
         }
+        "orthogonal" => {
+            let v = to_vec3(case.get("a").expect("a"));
+            let ccw = case.get("ccw").and_then(|x| x.as_bool()).unwrap_or(true);
+            let r = dxf_math::geom_more::v3_orthogonal(v, ccw);
+            json!([r.x, r.y, r.z])
+        }
+        "rotate" => {
+            let v = to_vec3(case.get("a").expect("a"));
+            let r = dxf_math::geom_more::v3_rotate(v, case.get("b").and_then(|x| x.as_f64()).unwrap_or(0.0));
+            json!([r.x, r.y, r.z])
+        }
+        "rotate_deg" => {
+            let v = to_vec3(case.get("a").expect("a"));
+            let r = dxf_math::geom_more::v3_rotate(v, case.get("b").and_then(|x| x.as_f64()).unwrap_or(0.0) * (std::f64::consts::PI / 180.0));
+            json!([r.x, r.y, r.z])
+        }
+        "spatial_angle" => match dxf_math::geom_more::v3_spatial_angle(to_vec3(case.get("a").expect("a"))) { Ok(x)=>json!(x), Err(_)=>json!({"error":"ZeroDivisionError"}) },
+        "spatial_angle_deg" => match dxf_math::geom_more::v3_spatial_angle(to_vec3(case.get("a").expect("a"))) { Ok(x)=>json!(x.to_degrees()), Err(_)=>json!({"error":"ZeroDivisionError"}) },
+        "angle_between" => match dxf_math::geom_more::v3_angle_between(to_vec3(case.get("a").expect("a")), to_vec3(case.get("b").expect("b"))) { Ok(x)=>json!(x), Err(_)=>json!({"error":"ZeroDivisionError"}) },
+        "angle_about" => match dxf_math::geom_more::v3_angle_about(to_vec3(case.get("a").expect("a")), to_vec3(case.get("b").expect("b")), to_vec3(case.get("c").expect("c"))) { Ok(x)=>json!(x), Err(_)=>json!({"error":"ZeroDivisionError"}) },
+        "angle" => json!(to_vec3(case.get("a").expect("a")).angle()),
+        "angle_deg" => json!(to_vec3(case.get("a").expect("a")).angle_deg()),
+        "magnitude" => json!(to_vec3(case.get("a").expect("a")).magnitude()),
+        "truediv" => {
+            let s = case.get("b").and_then(|v| v.as_f64()).unwrap_or(1.0);
+            let v = to_vec3(case.get("a").expect("a")) / s;
+            json!([v.x, v.y, v.z])
+        }
+        "sum" => {
+            let vs: Vec<Vec3> = case.get("a").expect("a").as_array().unwrap().iter().map(to_vec3).collect();
+            let r = vs.into_iter().fold(Vec3::new(), |a,b| a+b);
+            json!([r.x, r.y, r.z])
+        }
+        "lt" => json!(to_vec3(case.get("a").expect("a")).lt(to_vec3(case.get("b").expect("b")))),
+        "get" => {
+            let v = to_vec3(case.get("a").expect("a"));
+            let idx = case.get("index").and_then(|x| x.as_i64()).expect("index");
+            match v.get(idx) { Ok(x)=>json!(x), Err(e)=>json!({"error": e.to_string()}) }
+        }
+        "ctor" => {
+            let args = case.get("args").expect("args").as_array().cloned().unwrap_or_default();
+            match Vec3::from_call(&args) { Ok(v)=>json!([v.x,v.y,v.z]), Err(e)=>json!({"error": e.to_string()}) }
+        }
         _ => json!({"error": format!("unknown vec3 op: {op}")}),
     }
 }
@@ -173,6 +216,49 @@ fn run_vec2_case(case: &Value) -> Value {
                 Ok(x) => json!(x),
                 Err(e) => json!({"error": e.to_string()}),
             }
+        }
+        "angle" => json!(dxf_math::geom_more::v2_angle((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y))),
+        "angle_deg" => json!(dxf_math::geom_more::v2_angle_deg((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y))),
+        "from_angle" => {
+            let r = dxf_math::geom_more::v2_from_angle(case.get("a").and_then(|x| x.as_f64()).unwrap_or(0.0), case.get("b").and_then(|x| x.as_f64()).unwrap_or(1.0));
+            json!([r.0, r.1])
+        }
+        "from_deg_angle" => {
+            let r = dxf_math::geom_more::v2_from_deg_angle(case.get("a").and_then(|x| x.as_f64()).unwrap_or(0.0), case.get("b").and_then(|x| x.as_f64()).unwrap_or(1.0));
+            json!([r.0, r.1])
+        }
+        "det" => json!(dxf_math::geom_more::v2_det((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), (to_vec2(case.get("b").expect("b")).x, to_vec2(case.get("b").expect("b")).y))),
+        "angle_between" => match dxf_math::geom_more::v2_angle_between((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), (to_vec2(case.get("b").expect("b")).x, to_vec2(case.get("b").expect("b")).y)) { Ok(x)=>json!(x), Err(_)=>json!({"error":"ZeroDivisionError"}) },
+        "orthogonal" => {
+            let ccw = case.get("ccw").and_then(|x| x.as_bool()).unwrap_or(true);
+            let r = dxf_math::geom_more::v2_orthogonal((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), ccw);
+            json!([r.0, r.1])
+        }
+        "rotate" => {
+            let r = dxf_math::geom_more::v2_rotate((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), case.get("b").and_then(|x| x.as_f64()).unwrap_or(0.0));
+            json!([r.0, r.1])
+        }
+        "rotate_deg" => {
+            let r = dxf_math::geom_more::v2_rotate_deg((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), case.get("b").and_then(|x| x.as_f64()).unwrap_or(0.0));
+            json!([r.0, r.1])
+        }
+        "lerp" => {
+            let f = case.get("factor").and_then(|x| x.as_f64()).unwrap_or(0.5);
+            let r = dxf_math::geom_more::v2_lerp((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), (to_vec2(case.get("b").expect("b")).x, to_vec2(case.get("b").expect("b")).y), f);
+            json!([r.0, r.1])
+        }
+        "project" => match dxf_math::geom_more::v2_project((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), (to_vec2(case.get("b").expect("b")).x, to_vec2(case.get("b").expect("b")).y)) { Ok(r)=>json!([r.0,r.1]), Err(_)=>json!({"error":"ZeroDivisionError"}) },
+        "normalize" => {
+            let len = case.get("b").and_then(|x| x.as_f64()).unwrap_or(1.0);
+            match dxf_math::geom_more::v2_normalize((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), len) { Ok(r)=>json!([r.0,r.1]), Err(_)=>json!({"error":"ZeroDivisionError"}) }
+        }
+        "truediv" => match dxf_math::geom_more::v2_truediv((to_vec2(case.get("a").expect("a")).x, to_vec2(case.get("a").expect("a")).y), case.get("b").and_then(|x| x.as_f64()).unwrap_or(1.0)) { Ok(r)=>json!([r.0,r.1]), Err(_)=>json!({"error":"ZeroDivisionError"}) },
+        "magnitude" => json!(to_vec2(case.get("a").expect("a")).magnitude()),
+        "is_close" => json!(to_vec2(case.get("a").expect("a")).isclose(to_vec2(case.get("b").expect("b")), 1e-9, 1e-12)),
+        "lt" => json!(to_vec2(case.get("a").expect("a")).lt(to_vec2(case.get("b").expect("b")))),
+        "ctor" => {
+            let args = case.get("args").expect("args").as_array().cloned().unwrap_or_default();
+            match Vec2::from_call(&args) { Ok(v)=>json!([v.x,v.y]), Err(e)=>json!({"error": e.to_string()}) }
         }
         _ => json!({"error": format!("unknown vec2 op: {op}")}),
     }

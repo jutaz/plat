@@ -1807,9 +1807,7 @@ fn m7_vec_common(op: &str, a: &[Value], n: usize) -> Option<Value> {
         "getitem" => {
             let vval = &a[1];
             let Some(i) = a[2].as_i64() else {
-                // construction may still fail; check first
-                let cres_ok = if n == 3 { dxf_math::Vec3::from_call(std::slice::from_ref(vval)).is_ok() } else { dxf_math::Vec2::from_call(std::slice::from_ref(vval)).is_ok() };
-                return Some(if cres_ok { json!({"error": "TypeError"}) } else { json!({"error": "TypeError"}) });
+                return Some(json!({"error": "TypeError"}));
             };
             if n == 3 {
                 match dxf_math::Vec3::from_call(std::slice::from_ref(vval)) {
