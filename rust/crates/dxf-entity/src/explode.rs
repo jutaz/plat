@@ -308,7 +308,10 @@ fn tx_insert(e: &mut Value, m: &Matrix44) -> Result<(), String> {
     let spacing_step = |along_x: f64, along_y: f64| -> Vec3 {
         let mut offset = Vec3::from_xyz(along_x, along_y, 0.0);
         if rotation != 0.0 {
-            let r=rotation.to_radians(); let mag=(offset.x*offset.x+offset.y*offset.y).sqrt(); let a=offset.y.atan2(offset.x)+r; offset = Vec3::from_xyz(a.cos()*mag, a.sin()*mag, offset.z);
+            let r = rotation.to_radians();
+            let mag = Vec3::from_xyz(offset.x, offset.y, 0.0).magnitude();
+            let a = offset.y.atan2(offset.x) + r;
+            offset = Vec3::from_xyz(a.cos() * mag, a.sin() * mag, offset.z);
         }
         let w = ocs.to_wcs(offset);
         let t = m.transform_direction(w.x, w.y, w.z);
@@ -323,14 +326,17 @@ fn tx_insert(e: &mut Value, m: &Matrix44) -> Result<(), String> {
         let axis_spacing = |step: Vec3, axis: i32, used: bool| -> Result<Option<f64>, String> {
             let mut local = new_ocs.from_wcs(step);
             if new_rotation != 0.0 {
-                let r=(-new_rotation).to_radians(); let mag=(local.x*local.x+local.y*local.y).sqrt(); let a=local.y.atan2(local.x)+r; local = Vec3::from_xyz(a.cos()*mag, a.sin()*mag, local.z);
+                let r = (-new_rotation).to_radians();
+                let mag = Vec3::from_xyz(local.x, local.y, 0.0).magnitude();
+                let a = local.y.atan2(local.x) + r;
+                local = Vec3::from_xyz(a.cos() * mag, a.sin() * mag, local.z);
             }
             let (value, projected) = if axis == 0 {
                 (local.x, Vec3::from_xyz(local.x, 0.0, 0.0))
             } else {
                 (local.y, Vec3::from_xyz(0.0, local.y, 0.0))
             };
-            let tol = 1e-9 * step.magnitude().max(1.0);
+            let tol = 1e-12 * step.magnitude().max(1.0);
             if !local.isclose(projected, 1e-9, tol) {
                 if used {
                     return Err("InsertTransformationError".into());
@@ -922,6 +928,9 @@ fn transform_into(
     let mut c = ent.clone();
     let err = match transform_entity(&mut c, m) {
         Ok(()) => {
+            if ty == "INSERT" && c.get("attrib_entities").is_none() {
+                c["attrib_entities"] = json!([]);
+            }
             out.push(c);
             return Ok(());
         }
