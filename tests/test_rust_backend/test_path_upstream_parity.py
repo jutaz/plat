@@ -76,6 +76,16 @@ def nmat(m):
     return [num(x) for x in m]
 
 
+def un(x):
+    if isinstance(x, str) and x in ("nan", "inf", "-inf"):
+        return float(x)
+    if isinstance(x, list):
+        return [un(v) for v in x]
+    if isinstance(x, dict):
+        return {k: un(v) for k, v in x.items()}
+    return x
+
+
 def dec(d: dict) -> Path:
     p = Path(nvec(d["start"]))
     for c in d["commands"]:
@@ -326,22 +336,23 @@ def expected(c: dict):
     fn = c["fn"]
     if fn == "path":
         return run_script(*c["args"])
+    cu = un(c)
     if fn == "add_ellipse":
         try:
-            return _add_ellipse_expected(c)
+            return _add_ellipse_expected(cu)
         except Exception as e:
             return {"error": type(e).__name__}
     if fn == "add_2d_polyline":
         try:
-            return _add_2d_polyline_expected(c)
+            return _add_2d_polyline_expected(cu)
         except Exception as e:
             return {"error": type(e).__name__}
     if fn in TOOLS_FNS:
-        return _tools_mod.expected(c)
+        return _tools_mod.expected(cu)
     if fn in SHAPES_FNS:
-        return _shapes_mod.expected(c)
+        return _shapes_mod.expected(cu)
     if fn in CONVERTER_FNS:
-        return _converter_expected(c)
+        return _converter_expected(cu)
     raise AssertionError(fn)
 
 
@@ -690,12 +701,14 @@ for pts in [CORNER, ZIGZAG, [[0,0,0],[5,0,0],[10,0,0]], [[0,0,0],[5,0,0],[0,0,0]
 for bad in ["nan","inf","-inf"]:
     case("fillet", CORNER, bad)
     case("polygonal_fillet", CORNER, bad, 8)
-    case("polygonal_fillet", CORNER, 1.0, bad)
     case("chamfer", CORNER, bad)
     case("chamfer2", CORNER, bad, 1.0)
     case("chamfer2", CORNER, 1.0, bad)
     case("fillet", [[bad,0,0],[1,0,0],[1,1,0]], 1.0)
     case("chamfer", [[0,0,0],[bad,0,0],[1,1,0]], 1.0)
+# polygonal_fillet count is integer: use 0,1,negative,large (not nan/inf)
+for count in (0, 1, -1, -100, 1000):
+    case("polygonal_fillet", CORNER, 1.0, count)
 
 # triangulate
 case("triangulate", [circle(3,8), circle(1,8)], 0.01, 16)
@@ -1012,11 +1025,12 @@ for ps in [
     case("single_paths", ps)
 
 for n in ("path","path1","multi","curve3","g1","nested","empty"):
-    _add_conv("to_splines_and_polylines", [n], distance=0.2)
-    _add_conv("to_splines_and_polylines", [n], segments=8)
+    _add_conv("to_splines_and_polylines", [n], g1_tol=1e-4)
+    _add_conv("to_splines_and_polylines", [n], g1_tol=1e-2)
     _add_conv("to_splines_and_polylines", [n], g1_tol=0.5)
     _add_conv("to_bsplines_and_vertices", [n])
     _add_conv("to_bsplines_and_vertices", [n], g1_tol=0.2)
+    _add_conv("to_bsplines_and_vertices", [n], g1_tol=1.0)
     _add_conv("to_polylines3d", [n], segments=8)
     _add_conv("to_polylines3d", [n], distance=0.2)
     _add_conv("to_lines", [n], segments=8)
