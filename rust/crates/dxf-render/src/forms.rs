@@ -766,7 +766,7 @@ fn sweep_start_end(profile: &[Vec3], path: &[Vec3]) -> Result<(Vec<Vec<Vec3>>, V
         let (origin, target) = (w[0], w[1]);
         let heading = target.sub(origin);
         frame = make_next_reference_frame(&frame, heading, origin).map_err(geo)?;
-        let sp: Vec<Vec3> = profile.iter().map(|v| frame.to_wcs(*v)).collect();
+        let sp: Vec<Vec3> = profile.iter().map(|v| frame.to_wcs(*v)).collect::<Result<_, _>>().map_err(geo)?;
         ends.push(sp.iter().map(|v| v.add(heading)).collect());
         starts.push(sp);
     }

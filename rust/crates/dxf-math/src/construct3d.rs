@@ -371,13 +371,11 @@ fn inside_3d_polygon(ip: Vec3, vertices: &[Vec3], normal: Vec3, boundary: bool, 
     use crate::construct::is_point_in_polygon_2d;
     use crate::ucs::checked_ocs;
     let ocs = checked_ocs(normal).ok()?;
-    let poly: Vec<(f64, f64)> = vertices
-        .iter()
-        .map(|v| {
-            let w = ocs.from_wcs(*v);
-            (w.x, w.y)
-        })
-        .collect();
+    let mut poly: Vec<(f64, f64)> = Vec::with_capacity(vertices.len());
+    for v in vertices {
+        let w = ocs.from_wcs(*v);
+        poly.push((w.x, w.y));
+    }
     let q = ocs.from_wcs(ip);
     let state = is_point_in_polygon_2d((q.x, q.y), &poly, abs_tol);
     if state > 0 || (boundary && state == 0) {

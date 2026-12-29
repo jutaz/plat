@@ -23,6 +23,7 @@ pub enum GeoError {
     Assertion,
     Unsupported,
     Overflow,
+    NotImplemented,
 }
 
 impl GeoError {
@@ -40,6 +41,7 @@ impl GeoError {
             GeoError::Assertion => "AssertionError",
             GeoError::Unsupported => "Unsupported",
             GeoError::Overflow => "OverflowError",
+            GeoError::NotImplemented => "NotImplementedError",
         }
     }
 }

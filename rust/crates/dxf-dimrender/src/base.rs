@@ -960,7 +960,7 @@ impl Geometry {
 
     pub fn to_wcs(&self, p: Vec3) -> Vec3 {
         match &self.ucs {
-            Some(u) => u.to_wcs(p),
+            Some(u) => match u.to_wcs(p) { Ok(v) => v, Err(_) => p },
             None => p,
         }
     }

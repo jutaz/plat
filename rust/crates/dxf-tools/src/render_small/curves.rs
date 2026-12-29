@@ -96,22 +96,7 @@ pub fn cubic_bezier_from_ellipse(
     end_param: f64,
     segments: i64,
 ) -> Result<Vec<[Vec3; 4]>, GeoError> {
-    use dxf_math::ellipse::{ellipse_minor_axis, EllipseGeom};
-    let e = EllipseGeom::new(center, major, extrusion, ratio, start_param, end_param, true)?;
-    let span = e.param_span();
-    if span.abs() < 1e-9 {
-        return Ok(vec![]);
-    }
-    let y_axis = ellipse_minor_axis(major, extrusion, ratio)?;
-    let start = py_mod(start_param, std::f64::consts::TAU);
-    let mut end = start + span;
-    while start > end {
-        end += std::f64::consts::TAU;
-    }
-    Ok(dxf_math::bezier::cubic_bezier_arc_parameters(start, end, segments)?
-        .into_iter()
-        .map(|cps| cps.map(|p| center.add(major.mul(p.x)).add(y_axis.mul(p.y))))
-        .collect())
+    dxf_math::bezier::cubic_bezier_from_ellipse(center, major, extrusion, ratio, start_param, end_param, segments)
 }
 
 /// Python float `%` (sign of the divisor).

@@ -258,7 +258,7 @@ fn mtext_prim(spec: &Value, a: &Attribs) -> R<Out> {
         Vec3::from_xyz(rect_width, -rect_height, 0.0),
         Vec3::from_xyz(0.0, -rect_height, 0.0),
     ];
-    let wcs: Vec<Vec3> = corners.iter().map(|c| ucs.to_wcs(c.add(shift))).collect();
+    let wcs: Vec<Vec3> = corners.iter().map(|c| ucs.to_wcs(c.add(shift))).collect::<Result<_, _>>().map_err(|e| e.name().to_string())?;
     from_path(from_vertices(&wcs, true))
 }
 

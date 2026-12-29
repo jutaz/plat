@@ -301,7 +301,10 @@ pub fn fillet(points: &[Vec3], radius: f64) -> Result<Path, PyErr> {
         };
         p.line_to(start_point);
         for params in cubic_bezier_arc_parameters(0.0, angle, 1).map_err(geo_err)? {
-            let w: Vec<Vec3> = params.iter().map(|v| ucs.to_wcs(v.mul(radius))).collect();
+            let mut w: Vec<Vec3> = Vec::with_capacity(params.len());
+            for v in &params {
+                w.push(ucs.to_wcs(v.mul(radius)).map_err(geo_err)?);
+            }
             p.curve4_to(w[3], w[1], w[2]);
         }
     }
@@ -329,7 +332,7 @@ pub fn polygonal_fillet(points: &[Vec3], radius: f64, count: i64) -> Result<Path
         let segments = segment_count(angle, count);
         let delta = angle / segments as f64;
         for k in 0..=segments {
-            p.line_to(ucs.to_wcs(Vec3::from_angle(k as f64 * delta, radius)));
+            p.line_to(ucs.to_wcs(Vec3::from_angle(k as f64 * delta, radius)).map_err(geo_err)?);
         }
     }
     p.line_to(*points.last().unwrap());

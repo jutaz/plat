@@ -56,19 +56,13 @@ fn close(a: Vec3, b: Vec3) -> bool {
 }
 
 fn bezier_from_ellipse(g: &EllipseGeom) -> Res<Vec<Vec<Vec3>>> {
-    let span = g.param_span();
-    if span.abs() < 1e-9 {
-        return Ok(vec![]);
-    }
-    let start = py_mod(g.start_param, TAU);
-    let mut end = start + span;
-    while start > end {
-        end += TAU;
-    }
-    let curves = cubic_bezier_arc_parameters(start, end, 1).map_err(geo_err)?;
+    let curves = dxf_math::bezier::cubic_bezier_from_ellipse(
+        g.center, g.major_axis, g.extrusion, g.ratio, g.start_param, g.end_param, 1,
+    )
+    .map_err(geo_err)?;
     Ok(curves
         .iter()
-        .map(|c| c.iter().map(|p| g.center.add(g.major_axis.mul(p.x)).add(g.minor_axis.mul(p.y))).collect())
+        .map(|c| c.iter().map(|p| *p).collect())
         .collect())
 }
 
