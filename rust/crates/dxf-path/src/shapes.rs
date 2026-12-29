@@ -185,16 +185,27 @@ pub fn gear(count: i64, top: f64, bottom: f64, height: f64, outside: f64, transf
     from_forms(v, transform)
 }
 
-fn f64_tok(v: &Value) -> f64 {
-    if let Some(x) = v.as_f64() { return x; }
-    if let Some(s) = v.as_str() { return match s { "nan" => f64::NAN, "inf" => f64::INFINITY, "-inf" => f64::NEG_INFINITY, _ => f64::NAN }; }
-    f64::NAN
+fn f64_tok(v: &Value) -> Result<f64, PyErr> {
+    if let Some(x) = v.as_f64() { return Ok(x); }
+    if let Some(s) = v.as_str() {
+        return match s {
+            "nan" => Ok(f64::NAN),
+            "inf" => Ok(f64::INFINITY),
+            "-inf" => Ok(f64::NEG_INFINITY),
+            _ => Err("ValueError"),
+        };
+    }
+    Err("ValueError")
 }
 
-fn mat_from_json(v: &Value) -> Option<Matrix44> {
-    let a = v.as_array()?;
-    let vals: Vec<f64> = a.iter().map(|x| f64_tok(x)).collect();
-    Matrix44::from_slice(&vals).ok()
+fn mat_from_json(v: &Value) -> Result<Option<Matrix44>, PyErr> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    let a = v.as_array().ok_or("TypeError")?;
+    let vals: Result<Vec<f64>, PyErr> = a.iter().map(f64_tok).collect();
+    let vals = vals?;
+    Ok(Some(Matrix44::from_slice(&vals).map_err(|_| "ValueError")?))
 }
 
 fn mat_to_json(m: &Matrix44) -> Value {
@@ -206,19 +217,19 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
     let n = |i: usize| a[i].as_i64().expect("i64");
     Some(match fn_ {
         "from_vertices" => {
-            let verts: Vec<Vec3> = a[0].as_array().unwrap().iter().map(vec_from_json).collect();
-            from_vertices(&verts, a[1].as_bool().unwrap()).map(|p| path_to_json(&p))
+            let verts: Result<Vec<Vec3>, PyErr> = a[0].as_array().unwrap().iter().map(vec_from_json).collect();
+            from_vertices(&verts?, a[1].as_bool().unwrap()).map(|p| path_to_json(&p))
         }
-        "unit_circle" => unit_circle(f(0), f(1), n(2), mat_from_json(&a[3]).as_ref()).map(|p| path_to_json(&p)),
-        "wedge" => wedge(f(0), f(1), n(2), mat_from_json(&a[3]).as_ref()).map(|p| path_to_json(&p)),
+        "unit_circle" => unit_circle(f(0), f(1), n(2), mat_from_json(&a[3])?.as_ref()).map(|p| path_to_json(&p)),
+        "wedge" => wedge(f(0), f(1), n(2), mat_from_json(&a[3])?.as_ref()).map(|p| path_to_json(&p)),
         "elliptic_transformation" => {
-            elliptic_transformation(vec_from_json(&a[0]), f(1), f(2), f(3)).map(|m| mat_to_json(&m))
+            elliptic_transformation(vec_from_json(&a[0])?, f(1), f(2), f(3)).map(|m| mat_to_json(&m))
         }
-        "basic_transformation" => Ok(mat_to_json(&basic_transformation(vec_from_json(&a[0]), vec_from_json(&a[1]), f(2)))),
-        "rect" => rect(f(0), f(1), mat_from_json(&a[2]).as_ref()).map(|p| path_to_json(&p)),
-        "ngon" => ngon(n(0), a[1].as_f64(), f(2), mat_from_json(&a[3]).as_ref()).map(|p| path_to_json(&p)),
-        "star" => star(n(0), f(1), f(2), mat_from_json(&a[3]).as_ref()).map(|p| path_to_json(&p)),
-        "gear" => gear(n(0), f(1), f(2), f(3), f(4), mat_from_json(&a[5]).as_ref()).map(|p| path_to_json(&p)),
+        "basic_transformation" => Ok(mat_to_json(&basic_transformation(vec_from_json(&a[0])?, vec_from_json(&a[1])?, f(2)))),
+        "rect" => rect(f(0), f(1), mat_from_json(&a[2])?.as_ref()).map(|p| path_to_json(&p)),
+        "ngon" => ngon(n(0), a[1].as_f64(), f(2), mat_from_json(&a[3])?.as_ref()).map(|p| path_to_json(&p)),
+        "star" => star(n(0), f(1), f(2), mat_from_json(&a[3])?.as_ref()).map(|p| path_to_json(&p)),
+        "gear" => gear(n(0), f(1), f(2), f(3), f(4), mat_from_json(&a[5])?.as_ref()).map(|p| path_to_json(&p)),
         "helix" => helix(f(0), f(1), f(2), a[3].as_bool().unwrap(), n(4)).map(|p| path_to_json(&p)),
         _ => return None,
     })

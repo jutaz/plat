@@ -436,31 +436,30 @@ pub fn vec_to_json(v: Vec3) -> Value {
     json!([v.x, v.y, v.z])
 }
 
-fn f64_from_json(v: &Value) -> f64 {
+fn f64_from_json(v: &Value) -> Result<f64, PyErr> {
     if let Some(x) = v.as_f64() {
-        return x;
+        return Ok(x);
     }
     if let Some(s) = v.as_str() {
         return match s {
-            "nan" => f64::NAN,
-            "inf" => f64::INFINITY,
-            "-inf" => f64::NEG_INFINITY,
-            _ => f64::NAN,
+            "nan" => Ok(f64::NAN),
+            "inf" => Ok(f64::INFINITY),
+            "-inf" => Ok(f64::NEG_INFINITY),
+            _ => Err("ValueError"),
         };
     }
-    // explicit null is not a number; missing z is handled by vec_from_json
-    f64::NAN
+    Err("ValueError")
 }
 
-pub fn vec_from_json(v: &Value) -> Vec3 {
-    let a = v.as_array().expect("vec");
-    let x = f64_from_json(a.get(0).unwrap_or(&Value::Null));
-    let y = f64_from_json(a.get(1).unwrap_or(&Value::Null));
+pub fn vec_from_json(v: &Value) -> Result<Vec3, PyErr> {
+    let a = v.as_array().ok_or("TypeError")?;
+    let x = f64_from_json(a.get(0).ok_or("ValueError")?)?;
+    let y = f64_from_json(a.get(1).ok_or("ValueError")?)?;
     let z = match a.get(2) {
         None => 0.0,
-        Some(v) => f64_from_json(v),
+        Some(v) => f64_from_json(v)?,
     };
-    Vec3::from_xyz(x, y, z)
+    Ok(Vec3::from_xyz(x, y, z))
 }
 
 pub fn path_to_json(p: &Path) -> Value {
@@ -488,11 +487,11 @@ pub fn path_to_json(p: &Path) -> Value {
 }
 
 pub fn path_from_json(d: &Value) -> Result<Path, PyErr> {
-    let mut p = Path::new(vec_from_json(&d["start"]))?;
+    let mut p = Path::new(vec_from_json(&d["start"])?)?;
     for c in d.get("commands").and_then(|v| v.as_array()).ok_or("TypeError")? {
         let ca = c.as_array().ok_or("TypeError")?;
         let cmd = ca.get(0).and_then(|v| v.as_u64()).ok_or("TypeError")? as u8;
-        let v = |i: usize| -> Result<Vec3, PyErr> { Ok(vec_from_json(ca.get(i).ok_or("ValueError")?)) };
+        let v = |i: usize| -> Result<Vec3, PyErr> { vec_from_json(ca.get(i).ok_or("ValueError")?) };
         match cmd {
             LINE_TO => p.line_to(v(1)?)?,
             MOVE_TO => p.move_to(v(1)?)?,

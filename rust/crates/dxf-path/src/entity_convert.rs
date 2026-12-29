@@ -347,21 +347,38 @@ fn paths_from(v: &Value) -> Res<Vec<Path>> {
     v.as_array().expect("paths").iter().map(|x| path_from_json(x).map_err(|e| e)).collect()
 }
 
-fn vec_opt(v: &Value, default: Vec3) -> Vec3 {
+fn vec_opt(v: &Value, default: Vec3) -> Result<Vec3, PyErr> {
     if v.is_null() {
-        default
+        Ok(default)
     } else {
         vec_from_json(v)
     }
 }
 
 pub fn run(fn_: &str, a: &[Value]) -> Option<Res<Value>> {
+    let supported = matches!(
+        fn_,
+        "to_lwpolylines"
+            | "to_polylines2d"
+            | "to_polylines3d"
+            | "to_lines"
+            | "to_hatches"
+            | "to_mpolygons"
+            | "to_splines_and_polylines"
+            | "to_bsplines_and_vertices"
+    );
+    if !supported {
+        return None;
+    }
     let o = a.get(1).cloned().unwrap_or(Value::Null);
     let distance = o["distance"].as_f64().unwrap_or(MAX_DISTANCE);
     let segments = o["segments"].as_i64().unwrap_or(MIN_SEGMENTS);
     let g1_tol = o["g1_tol"].as_f64().unwrap_or(G1_TOL);
-    let extrusion = vec_opt(&o["extrusion"], Z_AXIS);
-    let res = (|| -> Res<Value> {
+    let extrusion = match vec_opt(&o["extrusion"], Z_AXIS) {
+        Ok(v) => v,
+        Err(e) => return Some(Err(e)),
+    };
+    Some((|| -> Res<Value> {
         let paths = match a.first() { Some(v) => paths_from(v)?, None => vec![] };
         let mut v = match fn_ {
             "to_lwpolylines" => to_lwpolylines(&paths, distance, segments, extrusion)?,
@@ -372,7 +389,7 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Res<Value>> {
             "to_mpolygons" => to_mpolygons(&paths, distance, segments, extrusion, o["dxfattribs"].as_object().cloned().unwrap_or_default())?,
             "to_splines_and_polylines" => to_splines_and_polylines(&paths, g1_tol)?,
             "to_bsplines_and_vertices" => paths.first().map(|p| to_bsplines_and_vertices(p, g1_tol).map(|parts| return_parts(&parts))).unwrap_or(Ok(vec![]))?,
-            _ => return Err("__NO_MATCH__"),
+            _ => unreachable!("supported name"),
         };
         if fn_ != "to_bsplines_and_vertices" {
             for e in v.iter_mut() {
@@ -380,11 +397,7 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Res<Value>> {
             }
         }
         Ok(Value::Array(v))
-    })();
-    match res {
-        Err("__NO_MATCH__") => None,
-        other => Some(other),
-    }
+    })())
 }
 
 fn return_parts(parts: &[PathParts]) -> Vec<Value> {

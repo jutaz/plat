@@ -478,23 +478,27 @@ pub enum PathElement {
     Cubic([Vec3; 4]),
 }
 
-fn v3_scaled_third(v: Vec3) -> Vec3 {
-    v.mul(2.0).div(3.0)
-}
-
 /// `quadratic_to_cubic_bezier`
-fn quadratic_to_cubic(start: Vec3, control: Vec3, end: Vec3) -> [Vec3; 4] {
-    dxf_math::bezier_more::quadratic_to_cubic_bezier(&[start, control, end]).expect("finite quadratic bezier")
+fn quadratic_to_cubic(start: Vec3, control: Vec3, end: Vec3) -> Result<[Vec3; 4], dxf_math::constructions::GeoError> {
+    dxf_math::bezier_more::quadratic_to_cubic_bezier(&[start, control, end])
+        .map_err(|e| match e {
+            dxf_math::bezier_more::CurveError::InvalidParameters => dxf_math::constructions::GeoError::InvalidParameters,
+            dxf_math::bezier_more::CurveError::ZeroDivision => dxf_math::constructions::GeoError::ZeroDivision,
+            dxf_math::bezier_more::CurveError::InvalidIndex => dxf_math::constructions::GeoError::InvalidIndex,
+            dxf_math::bezier_more::CurveError::ArithmeticOverflow => dxf_math::constructions::GeoError::ArithmeticOverflow,
+            dxf_math::bezier_more::CurveError::InvalidNumber => dxf_math::constructions::GeoError::InvalidNumber,
+            dxf_math::bezier_more::CurveError::InvalidAxis => dxf_math::constructions::GeoError::InvalidAxis,
+        })
 }
 
 fn v2(p: Vec3) -> Vec2 {
     Vec2::from_xy(p.x, p.y)
 }
 
-pub fn path_elements(path: &HPath) -> Vec<PathElement> {
+pub fn path_elements(path: &HPath) -> Result<Vec<PathElement>, dxf_math::constructions::GeoError> {
     let mut out = Vec::new();
     if path.cmds.is_empty() {
-        return out;
+        return Ok(out);
     }
     let mut start = path.start;
     let mut path_start = start;
@@ -513,19 +517,19 @@ pub fn path_elements(path: &HPath) -> Vec<PathElement> {
                 }
             }
             PathCmd::Curve4 { ctrl1, ctrl2, .. } => out.push(PathElement::Cubic([start, ctrl1, ctrl2, end])),
-            PathCmd::Curve3 { ctrl, .. } => out.push(PathElement::Cubic(quadratic_to_cubic(start, ctrl, end))),
+            PathCmd::Curve3 { ctrl, .. } => out.push(PathElement::Cubic(quadratic_to_cubic(start, ctrl, end)?)),
         }
         start = end;
     }
     if !isclose3(path_start, start) {
         out.push(PathElement::Line(v2(start), v2(path_start)));
     }
-    out
+    Ok(out)
 }
 
 pub fn intersect_path(baseline: &HatchBaseLine, path: &HPath) -> Result<Hits, dxf_math::constructions::GeoError> {
     let mut out = Vec::new();
-    for el in path_elements(path) {
+    for el in path_elements(path)? {
         match el {
             PathElement::Cubic(cp) => {
                 let dists: Vec<f64> = cp.iter().map(|p| baseline.signed_distance(v2(*p))).collect();
