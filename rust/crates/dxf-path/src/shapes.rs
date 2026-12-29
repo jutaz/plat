@@ -26,7 +26,7 @@ pub fn from_vertices(vertices: &[Vec3], close: bool) -> Path {
 fn finish(path: Path, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
     match transform {
         None => Ok(path),
-        Some(m) => path.transform(m),
+        Some(m) => path.transform_checked(m),
     }
 }
 

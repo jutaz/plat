@@ -103,10 +103,7 @@ impl Path {
         Path { vertices, start_index, commands, has_sub_paths, user_data: None }
     }
 
-    pub fn transform(&self, m: &Matrix44) -> Result<Path, PyErr> {
-        if !m.is_finite() {
-            return Err("ValueError");
-        }
+    pub fn transform(&self, m: &Matrix44) -> Path {
         let mut p = self.clone();
         p.vertices = self
             .vertices
@@ -116,7 +113,14 @@ impl Path {
                 Vec3::from_xyz(r[0], r[1], r[2])
             })
             .collect();
-        Ok(p)
+        p
+    }
+
+    pub fn transform_checked(&self, m: &Matrix44) -> Result<Path, PyErr> {
+        if !m.is_finite() {
+            return Err("ValueError");
+        }
+        Ok(self.transform(m))
     }
 
     /// `Path.user_data`: copied by value here (JSON data cannot alias).
