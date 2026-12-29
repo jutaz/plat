@@ -142,6 +142,86 @@ def dump(e) -> dict:
         geom = attribs.get("geometry")
         if geom and e.doc is not None and geom in e.doc.blocks:
             out["geometry_block"] = [dump(x) for x in e.doc.blocks.get(geom)]
+    if e.dxftype() in ("MULTILEADER", "MLEADER"):
+        ctx = e.context
+        def vec(v):
+            return [float(v.x), float(v.y), float(v.z)]
+        def dump_leader_line(line):
+            breaks = []
+            for b in line.breaks:
+                if isinstance(b, (int,)):
+                    breaks.append(int(b))
+                else:
+                    try:
+                        breaks.append(vec(b))
+                    except Exception:
+                        breaks.append(b)
+            return {"vertices": [vec(v) for v in line.vertices], "breaks": breaks, "index": line.index, "color": line.color}
+        def dump_leader(ld):
+            return {
+                "lines": [dump_leader_line(l) for l in ld.lines],
+                "last_leader_point": vec(ld.last_leader_point),
+                "dogleg_vector": vec(ld.dogleg_vector),
+                "dogleg_length": float(ld.dogleg_length),
+                "index": ld.index,
+                "attachment_direction": ld.attachment_direction,
+                "breaks": [vec(b) for b in ld.breaks],
+            }
+        c = {
+            "scale": float(ctx.scale),
+            "base_point": vec(ctx.base_point),
+            "char_height": float(ctx.char_height),
+            "arrow_head_size": float(ctx.arrow_head_size),
+            "landing_gap_size": float(ctx.landing_gap_size),
+            "plane_origin": vec(ctx.plane_origin),
+            "plane_x_axis": vec(ctx.plane_x_axis),
+            "plane_y_axis": vec(ctx.plane_y_axis),
+            "plane_normal_reversed": int(ctx.plane_normal_reversed),
+            "text_attachment_direction": int(ctx.attachment_type),
+            "leaders": [dump_leader(ld) for ld in ctx.leaders],
+        }
+        if ctx.mtext is not None:
+            mt = ctx.mtext
+            c["mtext"] = {
+                "default_content": mt.default_content,
+                "extrusion": vec(mt.extrusion),
+                "style_handle": str(mt.style_handle),
+                "insert": vec(mt.insert),
+                "text_direction": vec(mt.text_direction),
+                "rotation": float(mt.rotation),
+                "width": float(mt.width),
+                "defined_height": float(mt.defined_height),
+                "line_spacing_factor": float(mt.line_spacing_factor),
+                "line_spacing_style": int(mt.line_spacing_style),
+                "color": int(mt.color),
+                "alignment": int(mt.alignment),
+                "flow_direction": int(mt.flow_direction),
+                "bg_color": int(mt.bg_color),
+                "bg_scale_factor": float(mt.bg_scale_factor),
+                "bg_transparency": int(mt.bg_transparency),
+                "use_window_bg_color": int(mt.use_window_bg_color),
+                "has_bg_fill": int(mt.has_bg_fill),
+                "column_type": int(mt.column_type),
+                "use_auto_height": int(mt.use_auto_height),
+                "column_width": float(mt.column_width),
+                "column_gutter_width": float(mt.column_gutter_width),
+                "column_flow_reversed": int(mt.column_flow_reversed),
+                "column_sizes": [float(x) for x in mt.column_sizes],
+                "use_word_break": int(mt.use_word_break),
+            }
+        if ctx.block is not None:
+            b = ctx.block
+            c["block"] = {
+                "block_record_handle": (str(b.block_record_handle) if b.block_record_handle is not None else None),
+                "extrusion": vec(b.extrusion),
+                "insert": vec(b.insert),
+                "scale": vec(b.scale),
+                "rotation": (float(b.rotation) if b.rotation is not None else None),
+                "color": int(b.color),
+                "matrix": [float(x) for x in b.matrix44.get_row(0)] + [float(x) for x in b.matrix44.get_row(1)] + [float(x) for x in b.matrix44.get_row(2)] + [float(x) for x in b.matrix44.get_row(3)],
+            }
+        out["context"] = c
+        out["arrow_heads"] = [[int(i), str(h)] for i, h in e.arrow_heads]
     return out
 
 
