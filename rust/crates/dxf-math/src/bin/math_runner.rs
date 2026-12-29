@@ -1911,7 +1911,7 @@ fn run_m7_ucs(a: &[Value]) -> Value {
         };
         Ok(match a[4].as_str().expect("query") {
             "axes" => json!([v3j(u.origin()), v3j(u.ux()), v3j(u.uy()), v3j(u.uz())]),
-            "is_cartesian" => json!(dxf_math::geom_more::is_cartesian(&u.matrix).map_err(|_| GeoError::Value)?),
+            "is_cartesian" => json!(dxf_math::geom_more::is_cartesian(&u.matrix).map_err(|e| match e { dxf_math::construct2d::MathError::ZeroDivision => GeoError::ZeroDivision, dxf_math::construct2d::MathError::Value => GeoError::Value, dxf_math::construct2d::MathError::Assertion => GeoError::Assertion })?),
             "to_ocs_angle_deg" => json!(u.to_ocs_angle_deg(num(&a[5]))?),
             "direction_to_ocs" => v3j(u.direction_to_ocs(vec3(&a[5]))?),
             q => panic!("ucs ctor query {q}"),
