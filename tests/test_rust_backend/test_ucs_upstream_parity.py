@@ -373,8 +373,10 @@ case("passthrough", "axes")
 case("passthrough", "is_cartesian")
 case("passthrough", "origin")
 # mutating methods raise
-for op in ["shift", "moveto", "transform", "origin_set"]:
-    case("passthrough", op, [1,2,3])
+case("passthrough", "shift", [1,2,3])
+case("passthrough", "moveto", [1,2,3])
+case("passthrough", "transform", [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1])
+case("passthrough", "origin_set", [1,2,3])
 
 # extra passthrough non-finite passthrough cases
 for p in [["nan", 0, 0], ["inf", 1, 2], [0, "-inf", 0]]:
@@ -528,7 +530,7 @@ def _run(op, args):
             u.moveto(_v3(args[1]))
             return True
         if q == "transform":
-            u.transform(Matrix44())
+            u.transform(_matrix44(args[1]))
             return True
         if q == "origin_set":
             u.origin = _v3(args[1])
