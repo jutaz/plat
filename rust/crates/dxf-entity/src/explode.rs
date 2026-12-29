@@ -442,7 +442,7 @@ fn tx_insert(e: &mut Value, m: &Matrix44) -> Result<(), String> {
     let spacing_step = |along_x: f64, along_y: f64| -> Vec3 {
         let mut offset = Vec3::from_xyz(along_x, along_y, 0.0);
         if rotation != 0.0 {
-            let r=rotation.to_radians(); offset = Vec3::from_xyz(offset.x*r.cos()-offset.y*r.sin(), offset.x*r.sin()+offset.y*r.cos(), offset.z);
+            let r=rotation.to_radians(); let mag=(offset.x*offset.x+offset.y*offset.y).sqrt(); let a=offset.y.atan2(offset.x)+r; offset = Vec3::from_xyz(a.cos()*mag, a.sin()*mag, offset.z);
         }
         let w = ocs.to_wcs(offset);
         let t = m.transform_direction(w.x, w.y, w.z);
@@ -457,7 +457,7 @@ fn tx_insert(e: &mut Value, m: &Matrix44) -> Result<(), String> {
         let axis_spacing = |step: Vec3, axis: i32, used: bool| -> Result<Option<f64>, String> {
             let mut local = new_ocs.from_wcs(step);
             if new_rotation != 0.0 {
-                let r=(-new_rotation).to_radians(); local = Vec3::from_xyz(local.x*r.cos()-local.y*r.sin(), local.x*r.sin()+local.y*r.cos(), local.z);
+                let r=(-new_rotation).to_radians(); let mag=(local.x*local.x+local.y*local.y).sqrt(); let a=local.y.atan2(local.x)+r; local = Vec3::from_xyz(a.cos()*mag, a.sin()*mag, local.z);
             }
             let (value, projected) = if axis == 0 {
                 (local.x, Vec3::from_xyz(local.x, 0.0, 0.0))
