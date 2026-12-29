@@ -485,77 +485,6 @@ fn close_abs(a: f64, b: f64, abs_tol: f64) -> bool {
 /// Port of `ConstructionEllipse.transform`. `EllipseGeom::transform` in dxf-math
 /// direction-transforms the old start/end points but subtracts the fully
 /// transformed center, which differs from the oracle once `m` has a translation.
-fn ellipse_transform(g: &mut EllipseGeom, m: &Matrix44) -> R<()> {
-    let tp = |v: Vec3| {
-        let r = m.transform(v.x, v.y, v.z);
-        Vec3::from_xyz(r[0], r[1], r[2])
-    };
-    let new_center = tp(g.center);
-    let (old_start, old_end) = (g.start_param, g.end_param);
-    let (mut start, mut end) = (old_start, old_end);
-    let old_minor = ellipse_minor_axis(g.major_axis, g.extrusion, g.ratio).map_err(ge)?;
-    let (mut new_major, mut new_minor) = (tf_dir(m, g.major_axis), tf_dir(m, old_minor));
-    let dot = enorm(new_major, 1.0)?.dot(enorm(new_minor, 1.0)?);
-    let (mut new_ratio, new_ext, adjust);
-    if dot.abs() > 1e-6 {
-        let (maj, min, ratio) = rytz(new_major, new_minor).map_err(ge)?;
-        new_major = maj;
-        new_minor = min;
-        new_ratio = ratio;
-        new_ext = enorm(maj.cross(min), 1.0)?;
-        adjust = true;
-    } else {
-        new_ratio = new_minor.magnitude() / new_major.magnitude();
-        new_ext = enorm(new_major.cross(new_minor), 1.0)?;
-        new_minor = ellipse_minor_axis(new_major, new_ext, new_ratio).map_err(ge)?;
-        adjust = false;
-    }
-    if adjust && !close_abs(start, end, 1e-9) {
-        let x_axis = enorm(new_major, 1.0)?;
-        let y_axis = enorm(new_minor, 1.0)?;
-        let old_span = py_mod(old_end - old_start, TAU);
-        let param = |v: Vec3| py_mod((y_axis.dot(v) / new_ratio).atan2(x_axis.dot(v)), TAU);
-        let sp = tp(ellipse_vertex(start, g.major_axis, old_minor, g.center, g.ratio)?);
-        let ep = tp(ellipse_vertex(end, g.major_axis, old_minor, g.center, g.ratio)?);
-        start = param(sp.sub(new_center));
-        end = param(ep.sub(new_center));
-        if !close_abs(old_span, std::f64::consts::PI, 1e-9) {
-            let new_span = py_mod(end - start, TAU);
-            if !close_abs(old_span, new_span, 1e-9) {
-                std::mem::swap(&mut start, &mut end);
-            }
-        } else {
-            let old_chk = tp(ellipse_vertex(mid_param(old_start, old_end), g.major_axis, old_minor, g.center, g.ratio)?);
-            let new_chk = ellipse_vertex(mid_param(start, end), new_major, new_minor, new_center, new_ratio)?;
-            if !old_chk.isclose(new_chk, 1e-9, 1e-9) {
-                std::mem::swap(&mut start, &mut end);
-            }
-        }
-    }
-    if new_ratio > 1.0 {
-        new_major = ellipse_minor_axis(new_major, new_ext, new_ratio).map_err(ge)?;
-        new_ratio = 1.0 / new_ratio;
-        new_minor = ellipse_minor_axis(new_major, new_ext, new_ratio).map_err(ge)?;
-        if !(py_isclose(start, 0.0, 0.0) && py_isclose(end, TAU, 0.0)) {
-            start -= std::f64::consts::FRAC_PI_2;
-            end -= std::f64::consts::FRAC_PI_2;
-        }
-    }
-    start = py_mod(start, TAU);
-    end = py_mod(end, TAU);
-    if py_isclose(start, end, 0.0) {
-        start = 0.0;
-        end = TAU;
-    }
-    g.center = new_center;
-    g.major_axis = new_major;
-    g.minor_axis = new_minor;
-    g.extrusion = new_ext;
-    g.ratio = new_ratio;
-    g.start_param = start;
-    g.end_param = end;
-    Ok(())
-}
 
 fn ellipse_ent(g: &EllipseGeom) -> Ent {
     Ent::Ellipse {
@@ -609,7 +538,7 @@ fn transform(e: &Ent, m: &Matrix44) -> R<Ent> {
         }
         Ent::Ellipse { .. } => {
             let mut g = ellipse_geom(e)?;
-            ellipse_transform(&mut g, m)?;
+            g.transform(m).map_err(|e| e.name().to_string())?;
             ellipse_ent(&g.dxfattribs().map_err(ge)?)
         }
         Ent::Lw { pts, elevation, ext, flags, const_width } => {

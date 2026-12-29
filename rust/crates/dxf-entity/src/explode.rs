@@ -269,82 +269,6 @@ fn ell_minor(major: Vec3, ext: Vec3, ratio: f64) -> Result<Vec3, String> {
 /// Port of `ConstructionEllipse.transform`. dxf-math's version maps the old
 /// start/end vertices as directions (no translation), which diverges from
 /// the oracle for matrices with a translation.
-fn ellipse_transform(e: &mut EllipseGeom, m: &Matrix44) -> Result<(), String> {
-    let new_center = mt(m, e.center);
-    let (old_start, old_end) = (e.start_param, e.end_param);
-    let old_minor = ell_minor(e.major_axis, e.extrusion, e.ratio)?;
-    let (mut new_major, mut new_minor) = (md(m, e.major_axis), md(m, old_minor));
-    let dot = normalize(new_major, 1.0).map_err(|_| "ArithmeticError".to_string())?.dot(normalize(new_minor, 1.0).map_err(|_| "ArithmeticError".to_string())?);
-    let (mut new_ratio, new_ext, adjust);
-    if dot.abs() > 1e-6 {
-        let (maj, min, r) = ellipse::rytz(new_major, new_minor).map_err(ge)?;
-        new_major = maj;
-        new_minor = min;
-        new_ratio = r;
-        new_ext = normalize(maj.cross(min), 1.0).map_err(|_| "ArithmeticError".to_string())?;
-        adjust = true;
-    } else {
-        new_ratio = new_minor.magnitude() / new_major.magnitude();
-        new_ext = normalize(new_major.cross(new_minor), 1.0).map_err(|_| "ArithmeticError".to_string())?;
-        new_minor = ell_minor(new_major, new_ext, new_ratio)?;
-        adjust = false;
-    }
-    let major_mag = new_major.magnitude();
-    let minor_mag = new_minor.magnitude();
-    if !major_mag.is_finite() || !minor_mag.is_finite() || major_mag == 0.0 || minor_mag <= 1e-12 * major_mag {
-        return Err("ArithmeticError".into());
-    }
-    let (mut sp, mut ep) = (old_start, old_end);
-    if adjust && !py_isclose(sp, ep, 1e-9, 1e-9) {
-        let x_axis = normalize(new_major, 1.0).map_err(|_| "ArithmeticError".to_string())?;
-        let y_axis = normalize(new_minor, 1.0).map_err(|_| "ArithmeticError".to_string())?;
-        let old_span = py_mod(old_end - old_start, TAU);
-        let param = |v: Vec3| py_mod((y_axis.dot(v) / new_ratio).atan2(x_axis.dot(v)), TAU);
-        let spt = mt(m, ell_vertex(sp, e.major_axis, old_minor, e.center, e.ratio)?);
-        let ept = mt(m, ell_vertex(ep, e.major_axis, old_minor, e.center, e.ratio)?);
-        sp = param(spt.sub(new_center));
-        ep = param(ept.sub(new_center));
-        if !py_isclose(old_span, std::f64::consts::PI, 1e-9, 1e-9) {
-            let new_span = py_mod(ep - sp, TAU);
-            if !py_isclose(old_span, new_span, 1e-9, 1e-9) {
-                std::mem::swap(&mut sp, &mut ep);
-            }
-        } else {
-            let old_chk = mt(
-                m,
-                ell_vertex(ellipse::mid_param(old_start, old_end), e.major_axis, old_minor, e.center, e.ratio)?,
-            );
-            let new_chk =
-                ell_vertex(ellipse::mid_param(sp, ep), new_major, new_minor, new_center, new_ratio)?;
-            if !old_chk.isclose(new_chk, 1e-9, 1e-9) {
-                std::mem::swap(&mut sp, &mut ep);
-            }
-        }
-    }
-    if new_ratio > 1.0 {
-        new_major = ell_minor(new_major, new_ext, new_ratio)?;
-        new_ratio = 1.0 / new_ratio;
-        new_minor = ell_minor(new_major, new_ext, new_ratio)?;
-        if !(isclose(sp, 0.0) && isclose(ep, TAU)) {
-            sp -= std::f64::consts::FRAC_PI_2;
-            ep -= std::f64::consts::FRAC_PI_2;
-        }
-    }
-    sp = py_mod(sp, TAU);
-    ep = py_mod(ep, TAU);
-    if isclose(sp, ep) {
-        sp = 0.0;
-        ep = TAU;
-    }
-    e.center = new_center;
-    e.major_axis = new_major;
-    e.minor_axis = new_minor;
-    e.extrusion = new_ext;
-    e.ratio = new_ratio;
-    e.start_param = sp;
-    e.end_param = ep;
-    Ok(())
-}
 
 fn tx_ellipse(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
     let mut e = EllipseGeom::new(
@@ -357,7 +281,7 @@ fn tx_ellipse(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
         true,
     )
     .map_err(ge)?;
-    ellipse_transform(&mut e, m)?;
+    e.transform(m).map_err(|e| e.name().to_string())?;
     let e = e.dxfattribs().map_err(ge)?;
     write_ellipse(a, &e);
     Ok(())
@@ -429,8 +353,8 @@ fn tx_insert(e: &mut Value, m: &Matrix44) -> Result<(), String> {
     // _transformed_grid_spacing
     let row_spacing = gfd(&a, "row_spacing", 0.0)?;
     let col_spacing = gfd(&a, "column_spacing", 0.0)?;
-    let has_row = row_spacing.abs() > 1e-12;
-    let has_col = col_spacing.abs() > 1e-12;
+    let has_row = row_spacing.abs() > 1e-9;
+    let has_col = col_spacing.abs() > 1e-9;
     let row_count = gfd(&a, "row_count", 1.0)? as i64;
     let col_count = gfd(&a, "column_count", 1.0)? as i64;
     let use_rows = row_count > 1 && has_row;
@@ -464,7 +388,7 @@ fn tx_insert(e: &mut Value, m: &Matrix44) -> Result<(), String> {
             } else {
                 (local.y, Vec3::from_xyz(0.0, local.y, 0.0))
             };
-            let tol = 1e-12 * step.magnitude().max(1.0);
+            let tol = 1e-9 * step.magnitude().max(1.0);
             if !local.isclose(projected, 1e-9, tol) {
                 if used {
                     return Err("InsertTransformationError".into());
@@ -748,7 +672,7 @@ fn tx_edge(edge: &mut Value, ocs: &OcsTransform, elevation: f64) -> Result<(), S
             let major = ocs.old_ocs.to_wcs(Vec3::from_xyz(mx, my, 0.0));
             let mut e =
                 EllipseGeom::new(c, major, ocs.old_ocs.uz(), ratio, sp, ep, true).map_err(ge)?;
-            ellipse_transform(&mut e, &ocs.m)?;
+            e.transform(&ocs.m).map_err(|e| e.name().to_string())?;
             let nc = ocs.new_ocs.from_wcs(e.center);
             let nm = ocs.new_ocs.from_wcs(e.major_axis);
             edge["center"] = json!([nc.x, nc.y]);
@@ -797,42 +721,6 @@ fn arc_to_ellipse(e: &mut Value) -> Result<(), String> {
         "ccw": e["ccw"],
     });
     Ok(())
-}
-
-fn scale_pattern(lines: &[Value], factor: f64, angle: f64) -> Result<Vec<Value>, String> {
-    let mut out = Vec::new();
-    for line in lines {
-        let l = line.as_array().ok_or("TypeError")?;
-        if l.len() != 4 {
-            return Err("ValueError".into());
-        }
-        let mut angle0 = num(&l[0])?;
-        let mut bp = v2(&l[1])?;
-        let mut off = v2(&l[2])?;
-        if angle != 0.0 {
-            let rot = |p: (f64, f64)| {
-                let a = p.1.atan2(p.0) + angle * DEG2RAD;
-                let len = p.0.hypot(p.1);
-                (a.cos() * len, a.sin() * len)
-            };
-            bp = rot(bp);
-            off = rot(off);
-            angle0 = py_mod(angle0 + angle, 360.0);
-        }
-        let dashes: Vec<Value> = l[3]
-            .as_array()
-            .ok_or("TypeError")?
-            .iter()
-            .map(|d| num(d).map(|d| json!(round10(d * factor))))
-            .collect::<Result<_, _>>()?;
-        out.push(json!([
-            round10(angle0),
-            [round10(bp.0 * factor), round10(bp.1 * factor)],
-            [round10(off.0 * factor), round10(off.1 * factor)],
-            dashes
-        ]));
-    }
-    Ok(out)
 }
 
 fn tx_hatch(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
@@ -893,11 +781,28 @@ fn tx_hatch(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> 
     if let Some(lines) = e.get("pattern").and_then(|p| p.as_array()).cloned() {
         let factor = ocs.transform_length(X_AXIS, 1.0);
         let rotation = ocs.transform_deg_angle(0.0);
-        let mut scaled = scale_pattern(&lines, factor, rotation)?;
+        let mut scaled = lines.clone();
         for (n, o) in scaled.iter_mut().zip(&lines) {
+            let ang = o.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let dir = ocs.transform_direction(Vec3::from_deg_angle(ang, 1.0));
+            let stretch = (dir.x * dir.x + dir.y * dir.y).sqrt();
+            if stretch > 1e-12 {
+                n[0] = json!(dir.y.atan2(dir.x).to_degrees().rem_euclid(360.0));
+            }
+            let off = o.get(2).cloned().unwrap_or(json!([0.0,0.0]));
+            let (ox, oy) = v2(&off)?;
+            let toff = ocs.transform_direction(Vec3::from_xyz(ox, oy, 0.0));
+            n[2] = json!([toff.x, toff.y]);
             let (bx, by) = v2(&o[1])?;
             let t = ocs.transform_vertex(Vec3::from_xyz(bx, by, elevation));
             n[1] = json!([t.x, t.y]);
+            if let Some(dashes) = n.get_mut(3).and_then(|v| v.as_array_mut()) {
+                for d in dashes.iter_mut() {
+                    if let Some(x) = d.as_f64() {
+                        *d = json!(x * stretch);
+                    }
+                }
+            }
         }
         e["pattern"] = Value::Array(scaled);
         let ps = gfd(a, "pattern_scale", 1.0)?;
@@ -1085,8 +990,18 @@ fn transform_into(
             _ => skipped.push(json!([ty, "unsupported non-uniform scaling"])),
         },
         "InsertTransformationError" => {
-            for p in virtual_block_ref(&ent, blocks, skipped)? {
-                transform_into(p, m, blocks, skipped, out)?;
+            let aa = ent["attribs"].as_object().cloned().unwrap_or_default();
+            let mcount = (if gfd(&aa, "row_spacing", 0.0)?.abs() > 1e-9 { gfd(&aa, "row_count", 1.0)? } else { 1.0 })
+                * (if gfd(&aa, "column_spacing", 0.0)?.abs() > 1e-9 { gfd(&aa, "column_count", 1.0)? } else { 1.0 });
+            let singles = if mcount > 1.0 {
+                multi_insert(&ent)?
+            } else {
+                vec![ent.clone()]
+            };
+            for s in singles {
+                for p in virtual_block_ref(&s, blocks, skipped)? {
+                    transform_into(p, m, blocks, skipped, out)?;
+                }
             }
         }
         _ => return Err(err),
@@ -1140,9 +1055,7 @@ fn multi_insert(ins: &Value) -> Result<Vec<Value>, String> {
             }
             done.push(offset);
             if rotation != 0.0 {
-                let ang = offset.y.atan2(offset.x) + rotation * DEG2RAD;
-                let r = Vec3::from_angle(ang, offset.x.hypot(offset.y));
-                offset = Vec3::from_xyz(r.x, r.y, offset.z);
+                offset = dxf_math::geom_more::v3_rotate(offset, rotation * DEG2RAD);
             }
             let mut copy = ins.clone();
             let mut ca = a.clone();
@@ -1153,10 +1066,15 @@ fn multi_insert(ins: &Value) -> Result<Vec<Value>, String> {
             }
             copy["attribs"] = Value::Object(ca);
             if let Some(list) = copy.get_mut("attrib_entities").and_then(|v| v.as_array_mut()) {
+                let ocs = Ocs::new(gvd(&a, "extrusion", Z_AXIS)?);
                 for at in list.iter_mut() {
                     let mut aa = at.as_object().cloned().unwrap_or_default();
-                    let ai = gvd(&aa, "insert", Vec3::new())?.add(offset);
-                    sv(&mut aa, "insert", ai);
+                    let ae = gvd(&aa, "extrusion", Z_AXIS)?;
+                    let aocs = Ocs::new(ae);
+                    let old_insert = gvd(&aa, "insert", Vec3::new())?;
+                    let delta = ocs.to_wcs(offset);
+                    let new_insert = aocs.from_wcs(delta.add(aocs.to_wcs(old_insert)));
+                    sv(&mut aa, "insert", new_insert);
                     *at = Value::Object(aa);
                 }
             }
@@ -1183,8 +1101,8 @@ fn virtual_case(case: &Value) -> Res {
 fn explode_case(case: &Value) -> Res {
     let ins = &case["insert"];
     let a = ins["attribs"].as_object().cloned().unwrap_or_default();
-    let mcount = (if gfd(&a, "row_spacing", 0.0)? != 0.0 { gfd(&a, "row_count", 1.0)? } else { 1.0 })
-        * (if gfd(&a, "column_spacing", 0.0)? != 0.0 { gfd(&a, "column_count", 1.0)? } else { 1.0 });
+    let mcount = (if gfd(&a, "row_spacing", 0.0)?.abs() > 1e-9 { gfd(&a, "row_count", 1.0)? } else { 1.0 })
+        * (if gfd(&a, "column_spacing", 0.0)?.abs() > 1e-9 { gfd(&a, "column_count", 1.0)? } else { 1.0 });
     let singles = if mcount > 1.0 { multi_insert(ins)? } else { vec![ins.clone()] };
     let mut out = Vec::new();
     for s in &singles {
