@@ -9,6 +9,7 @@
 //! (`control_vertices()`, `command_codes()`, `start`).
 
 use dxf_math::bezier::Bezier;
+use dxf_math::construct2d::MathError;
 use dxf_math::constructions::GeoError;
 use dxf_math::{Matrix44, Vec3};
 
@@ -55,6 +56,17 @@ impl From<GeoError> for ShapeError {
             GeoError::Recursion => ShapeError::Recursion,
             GeoError::Assertion => ShapeError::Assertion,
             _ => ShapeError::Value,
+        }
+    }
+}
+
+impl From<MathError> for ShapeError {
+    fn from(e: MathError) -> Self {
+        match e {
+            MathError::ZeroDivision => ShapeError::ZeroDivision,
+            MathError::Value => ShapeError::Value,
+            MathError::Type => ShapeError::Type,
+            MathError::Assertion => ShapeError::Assertion,
         }
     }
 }

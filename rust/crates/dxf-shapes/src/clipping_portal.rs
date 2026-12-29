@@ -85,23 +85,23 @@ impl Concave {
         if !self.bbox.inside(b3(point)).map_err(|_| ShapeError::Value)? {
             return Ok(false);
         }
-        Ok(is_point_in_polygon_2d(point, &self.poly, TOLERANCE) >= 0)
+        Ok(is_point_in_polygon_2d(point, &self.poly, TOLERANCE)? >= 0)
     }
 
-    fn clip_line(&self, start: P2, end: P2) -> Vec<(P2, P2)> {
+    fn clip_line(&self, start: P2, end: P2) -> Result<Vec<(P2, P2)>, ShapeError> {
         let tol = TOLERANCE;
         if !self.bbox.has_overlap(&bbox_of(&[start, end])) {
-            return vec![];
+            return Ok(vec![]);
         }
         let mut ips = polygon_line_intersections_hypot(&self.poly, (start, end), tol);
-        let start_inside = is_point_in_polygon_2d(start, &self.poly, tol) >= 0;
+        let start_inside = is_point_in_polygon_2d(start, &self.poly, tol)? >= 0;
         if ips.is_empty() {
             if start_inside {
-                return vec![(start, end)];
+                return Ok(vec![(start, end)]);
             }
-            return vec![];
+            return Ok(vec![]);
         }
-        let end_inside = is_point_in_polygon_2d(end, &self.poly, tol) >= 0;
+        let end_inside = is_point_in_polygon_2d(end, &self.poly, tol)? >= 0;
         if end_inside && !v2_isclose_abs(*ips.last().unwrap(), end, tol) {
             ips.push(end);
         }
@@ -122,22 +122,22 @@ impl Concave {
                 if v2_isclose_abs(a, b, tol) {
                     continue;
                 }
-                if is_point_in_polygon_2d(lerp(a, b), &self.poly, tol) >= 0 {
+                if is_point_in_polygon_2d(lerp(a, b), &self.poly, tol)? >= 0 {
                     segments.push((a, b));
                 }
             }
-            return segments;
+            return Ok(segments);
         }
-        ips.chunks(2)
+        Ok(ips.chunks(2)
             .filter(|w| w.len() == 2)
             .map(|w| (w[0], w[1]))
-            .collect()
+            .collect())
     }
 
-    fn clip_polyline(&self, polyline: &[P2]) -> Vec<Vec<P2>> {
+    fn clip_polyline(&self, polyline: &[P2]) -> Result<Vec<Vec<P2>>, ShapeError> {
         let mut segments: Vec<Vec<P2>> = vec![];
         for w in polyline.windows(2) {
-            for (a, b) in self.clip_line(w[0], w[1]) {
+            for (a, b) in self.clip_line(w[0], w[1])? {
                 if let Some(last) = segments.last_mut() {
                     if v2_isclose_abs(*last.last().unwrap(), a, TOLERANCE) {
                         last.push(b);
@@ -147,31 +147,35 @@ impl Concave {
                 segments.push(vec![a, b]);
             }
         }
-        segments
+        Ok(segments)
     }
 
-    fn clip_polygon(&self, polygon: &[P2]) -> Vec<Vec<P2>> {
+    fn clip_polygon(&self, polygon: &[P2]) -> Result<Vec<Vec<P2>>, ShapeError> {
         let mut vertices = polygon.to_vec();
         if vertices.len() > 1 && v2_isclose_abs(vertices[0], vertices[vertices.len() - 1], TOLERANCE) {
             vertices.pop();
         }
         if vertices.len() < 3 {
-            return vec![];
+            return Ok(vec![]);
         }
         if !self.bbox.has_intersection(&bbox_of(&vertices)) {
-            return vec![];
+            return Ok(vec![]);
         }
-        let result = greiner_hormann_intersection(&self.poly, &vertices, TOLERANCE);
+        let result = greiner_hormann_intersection(&self.poly, &vertices, TOLERANCE)?;
         if !result.is_empty() {
-            return result;
+            return Ok(result);
         }
-        let is_outside = vertices
-            .iter()
-            .any(|v| is_point_in_polygon_2d(*v, &self.poly, TOLERANCE) < 0);
+        let mut is_outside = false;
+        for v in &vertices {
+            if is_point_in_polygon_2d(*v, &self.poly, TOLERANCE)? < 0 {
+                is_outside = true;
+                break;
+            }
+        }
         if is_outside {
-            return vec![];
+            return Ok(vec![]);
         }
-        vec![vertices]
+        Ok(vec![vertices])
     }
 }
 
@@ -185,31 +189,31 @@ impl Clipper {
     fn is_inside(&self, p: P2) -> Result<bool, ShapeError> {
         match self {
             Clipper::Rect { bbox, .. } => bbox.inside(b3(p)).map_err(|_| ShapeError::Value),
-            Clipper::Convex(c) => Ok(c.is_inside(p)),
+            Clipper::Convex(c) => Ok(c.is_inside(p)?),
             Clipper::Concave(c) => c.is_inside(p),
         }
     }
 
-    fn clip_line(&self, s: P2, e: P2) -> Vec<(P2, P2)> {
+    fn clip_line(&self, s: P2, e: P2) -> Result<Vec<(P2, P2)>, ShapeError> {
         match self {
-            Clipper::Rect { cs, .. } => cs.clip_line(s, e),
-            Clipper::Convex(c) => c.clip_line(s, e),
+            Clipper::Rect { cs, .. } => Ok(cs.clip_line(s, e)),
+            Clipper::Convex(c) => Ok(c.clip_line(s, e)?),
             Clipper::Concave(c) => c.clip_line(s, e),
         }
     }
 
-    fn clip_polyline(&self, v: &[P2]) -> Vec<Vec<P2>> {
+    fn clip_polyline(&self, v: &[P2]) -> Result<Vec<Vec<P2>>, ShapeError> {
         match self {
-            Clipper::Rect { cs, .. } => clip_polyline_with(v, TOLERANCE, |s, e| cs.clip_line(s, e)),
-            Clipper::Convex(c) => c.clip_polyline(v),
+            Clipper::Rect { cs, .. } => Ok(clip_polyline_with(v, TOLERANCE, |s, e| cs.clip_line(s, e))),
+            Clipper::Convex(c) => Ok(c.clip_polyline(v)?),
             Clipper::Concave(c) => c.clip_polyline(v),
         }
     }
 
-    fn clip_polygon(&self, v: &[P2]) -> Vec<Vec<P2>> {
+    fn clip_polygon(&self, v: &[P2]) -> Result<Vec<Vec<P2>>, ShapeError> {
         match self {
-            Clipper::Rect { poly, .. } => poly.clip_polygon(v),
-            Clipper::Convex(c) => c.clip_polygon(v),
+            Clipper::Rect { poly, .. } => Ok(poly.clip_polygon(v)),
+            Clipper::Convex(c) => Ok(c.clip_polygon(v)),
             Clipper::Concave(c) => c.clip_polygon(v),
         }
     }
@@ -350,9 +354,9 @@ impl ClippingShape {
         Ok(Some(point))
     }
 
-    pub fn clip_line(&self, start: P2, end: P2) -> Vec<(P2, P2)> {
+    pub fn clip_line(&self, start: P2, end: P2) -> Result<Vec<(P2, P2)>, ShapeError> {
         if self.remove_all {
-            return vec![];
+            return Ok(vec![]);
         }
         self.clipper.clip_line(start, end)
     }
@@ -386,7 +390,7 @@ impl ClippingShape {
             return Ok(vec![Rc::clone(points)]);
         }
         let v = points.borrow().v.clone();
-        let parts = if polygon { self.clipper.clip_polygon(&v) } else { self.clipper.clip_polyline(&v) };
+        let parts = if polygon { self.clipper.clip_polygon(&v)? } else { self.clipper.clip_polyline(&v)? };
         Ok(parts.into_iter().filter(|p| !p.is_empty()).map(pts).collect())
     }
 
@@ -409,7 +413,7 @@ impl ClippingShape {
                     continue;
                 }
                 let polyline = sub.flattening(max_sagitta, FLATTEN_SEGMENTS)?;
-                for part in self.clipper.clip_polyline(&polyline) {
+                for part in self.clipper.clip_polyline(&polyline)? {
                     if !part.is_empty() {
                         out.push(Path2d::from_vertices(&part, || false, false));
                     }
@@ -438,7 +442,7 @@ impl ClippingShape {
                     continue;
                 }
                 let polygon = sub.flattening(max_sagitta, FLATTEN_SEGMENTS)?;
-                for part in self.clipper.clip_polygon(&polygon) {
+                for part in self.clipper.clip_polygon(&polygon)? {
                     if part.is_empty() {
                         continue;
                     }
@@ -513,7 +517,7 @@ impl ClippingPortal {
         Ok(Some(result))
     }
 
-    pub fn clip_line(&self, start: P2, end: P2) -> Vec<(P2, P2)> {
+    pub fn clip_line(&self, start: P2, end: P2) -> Result<Vec<(P2, P2)>, ShapeError> {
         let mut result = vec![(start, end)];
         for (shape, tf) in self.stages.iter().rev() {
             let lines = std::mem::take(&mut result);
@@ -524,13 +528,13 @@ impl ClippingPortal {
                     s = f(s);
                     e = f(e);
                 }
-                result.extend(shape.clip_line(s, e));
+                result.extend(shape.clip_line(s, e)?);
             }
             if result.is_empty() {
                 break;
             }
         }
-        result
+        Ok(result)
     }
 
     fn clip_point_lists(&self, points: &Pts, polygon: bool) -> Result<Vec<Pts>, ShapeError> {
