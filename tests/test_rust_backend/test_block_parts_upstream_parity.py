@@ -166,11 +166,30 @@ def _add_rendered_dim(blk, kind, extrusion=None):
     return dim
 
 
-def _add_unrendered_dim(blk, *, with_midpoint=False):
-    d = blk.add_linear_dim(base=(0, 2, 0), p1=(0, 0, 0), p2=(5, 0, 0))
+def _add_unrendered_dim(blk, *, kind="linear", with_midpoint=False):
+    if kind == "linear":
+        d = blk.add_linear_dim(base=(0, 2, 0), p1=(0, 0, 0), p2=(5, 0, 0))
+        midpoint = (2.5, 2.0, 0.0)
+    elif kind == "aligned":
+        d = blk.add_aligned_dim(p1=(0, 0, 0), p2=(3, 4, 0), distance=1)
+        midpoint = (1.5, 2.0, 0.0)
+    elif kind == "radius":
+        d = blk.add_radius_dim(center=(0, 0, 0), radius=5, angle=45)
+        midpoint = (2.0, 2.0, 0.0)
+    elif kind == "diameter":
+        d = blk.add_diameter_dim(center=(0, 0, 0), radius=5, angle=30)
+        midpoint = (1.0, 1.0, 0.0)
+    elif kind == "angular":
+        d = blk.add_angular_dim_cra(center=(0, 0, 0), radius=4, start_angle=10, end_angle=80, distance=1)
+        midpoint = (2.0, 2.0, 0.0)
+    elif kind == "arc":
+        d = blk.add_arc_dim_3p(base=(1, 4, 0), center=(0, 0, 0), p1=(4, 0, 0), p2=(0, 4, 0))
+        midpoint = (2.0, 2.0, 0.0)
+    else:
+        raise ValueError(kind)
     dim = d.dimension
     if with_midpoint:
-        dim.dxf.text_midpoint = (2.5, 2.0, 0.0)
+        dim.dxf.text_midpoint = midpoint
     return dim
 
 
@@ -209,6 +228,16 @@ for sname, scale in scales:
     for op in ["virtual_full", "explode_full"]:
         SPECS.append({"kind": "linear", "insert": {"insert": [10, 20, 0], **scale}, "op": op, "render": False, "nested": False, "extrusion": None, "with_midpoint": True})
 
+# unrendered dimension types without parts (no geometry block)
+for kind in ["linear", "aligned", "radius", "diameter"]:
+    for sname, scale in [("uniform", {"xscale": 1, "yscale": 1, "zscale": 1}), ("nonuniform", {"xscale": 2, "yscale": 1, "zscale": 1})]:
+        for op in ["virtual_full", "explode_full"]:
+            SPECS.append({"kind": kind, "insert": {"insert": [10, 20, 0], **scale}, "op": op, "render": False, "nested": False, "extrusion": None, "with_midpoint": True})
+# nested unrendered
+for op in ["virtual_full", "explode_full"]:
+    SPECS.append({"kind": "linear", "insert": {"insert": [10, 20, 0], "xscale": 1, "yscale": 1, "zscale": 1}, "op": op, "render": False, "nested": True, "extrusion": None, "with_midpoint": True})
+    SPECS.append({"kind": "linear", "insert": {"insert": [10, 20, 0], "xscale": 2, "yscale": 1, "zscale": 1}, "op": op, "render": False, "nested": True, "extrusion": None, "with_midpoint": True})
+
 
 def materialize_case(i, spec):
     doc = make_doc()
@@ -219,7 +248,7 @@ def materialize_case(i, spec):
         geom_name = dim.dxf.geometry
         geom_ents = [dump(e) for e in doc.blocks.get(geom_name)]
     else:
-        dim = _add_unrendered_dim(blk, with_midpoint=spec["with_midpoint"])
+        dim = _add_unrendered_dim(blk, kind=spec["kind"], with_midpoint=spec["with_midpoint"])
         geom_name = None
         geom_ents = []
     dim_dump = dump(dim)
@@ -243,7 +272,7 @@ def _run_expected(spec):
     if spec["render"]:
         _add_rendered_dim(blk, spec["kind"], extrusion=spec["extrusion"])
     else:
-        _add_unrendered_dim(blk, with_midpoint=spec["with_midpoint"])
+        _add_unrendered_dim(blk, kind=spec["kind"], with_midpoint=spec["with_midpoint"])
     if spec["nested"]:
         outer = doc.blocks.new("B")
         outer.add_blockref("INNER", (2, 0, 0))
@@ -448,8 +477,8 @@ def expected(case):
     return {"ok": out}
 
 
-PKG = "dxf-doc"
-BIN = "explode_doc_runner"
+PKG = "dxf-facade"
+BIN = "explode_runner"
 
 
 def test_block_parts_upstream_parity(tmp_path):

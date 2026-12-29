@@ -43,6 +43,64 @@ fn rounded(v: &Value) -> Value {
     }
 }
 
+pub type RenderDimensionFn<'a> = Option<&'a mut dyn FnMut(&mut Drawing, Id) -> Res<()>>;
+pub type MLeaderVirtualEntitiesFn<'a> = Option<&'a mut dyn FnMut(&mut Drawing, Id) -> Res<Vec<Value>>>;
+
+pub struct ExplodeBlockRefResult {
+    pub entity_ids: Vec<Id>,
+    pub skipped: Vec<Value>,
+    pub insert_alive: bool,
+}
+
+/// Explode a block reference (INSERT) into DXF primitives, following
+/// `explode_block_reference` in `explode.py` step by step.
+pub fn explode_block_reference(
+    doc: &mut Drawing,
+    insert: Id,
+    render_dimension: &mut RenderDimensionFn<'_>,
+    mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>,
+) -> Res<ExplodeBlockRefResult> {
+    let layout = layout_core::get_layout(&doc.tables.db, insert)?.ok_or(PyErr::DxfStructureError)?;
+    let (items, skipped) = virtual_entities_full_inner(doc, insert, mleader_ve)?;
+    let mut entity_ids = Vec::new();
+    for (id, parts) in &items {
+        let ty = doc.tables.db.records[*id].entity.dxftype.clone();
+        if ty == "DIMENSION" || ty == "ARC_DIMENSION" {
+            let has_geom = matches!(
+                doc.tables.db.alive(*id)?.entity.ns.attr("geometry").map_err(ns_err)?,
+                Value::String(ref s) if !s.is_empty()
+            );
+            if !has_geom {
+                let has_parts = parts.as_ref().is_some_and(|p| !p.is_empty());
+                if has_parts {
+                    if let Some(parts) = parts {
+                        ensure_dimension_geometry(doc, *id, parts)?;
+                    }
+                    layout_core::add_entity(&mut doc.tables.db, layout, *id)?;
+                } else {
+                    // No virtual_block_content: add to layout, then render.
+                    layout_core::add_entity(&mut doc.tables.db, layout, *id)?;
+                    let Some(render) = render_dimension.as_mut() else {
+                        return Err(py_err("MissingDimensionRenderHook"));
+                    };
+                    render(doc, *id)?;
+                }
+            } else {
+                layout_core::add_entity(&mut doc.tables.db, layout, *id)?;
+            }
+        } else {
+            layout_core::add_entity(&mut doc.tables.db, layout, *id)?;
+        }
+        entity_ids.push(*id);
+    }
+    layout_core::delete_entity(&mut doc.tables.db, layout, insert)?;
+    Ok(ExplodeBlockRefResult {
+        entity_ids,
+        skipped,
+        insert_alive: doc.tables.db.records[insert].entity.alive,
+    })
+}
+
 impl Session {
     fn id(&self, name: &str) -> Res<Id> {
         self.names.iter().find(|(n, _)| n == name).map(|(_, i)| *i).ok_or(PyErr::KeyError)
@@ -75,16 +133,16 @@ impl Session {
         factories::add(&mut self.doc.tables.db, &version, record, s(step, "kind"), &args, &attribs)
     }
 
-    fn virtual_entities(&mut self, insert: Id) -> Res<Vec<Id>> {
-        let ids = virtual_entities(&mut self.doc, insert)?;
+    fn virtual_entities(&mut self, insert: Id, mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>) -> Res<Vec<Id>> {
+        let ids = virtual_entities(&mut self.doc, insert, mleader_ve)?;
         for &id in &ids {
             self.block_ref.entry(id).or_insert(insert);
         }
         Ok(ids)
     }
 
-    fn virtual_entities_full(&mut self, insert: Id) -> Res<(Vec<Id>, Vec<Value>)> {
-        let (ids, skipped) = virtual_entities_full(&mut self.doc, insert)?;
+    fn virtual_entities_full(&mut self, insert: Id, mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>) -> Res<(Vec<Id>, Vec<Value>)> {
+        let (ids, skipped) = virtual_entities_full(&mut self.doc, insert, mleader_ve)?;
         for &id in &ids {
             self.block_ref.entry(id).or_insert(insert);
         }
@@ -118,21 +176,18 @@ impl Session {
     }
 
     /// `Insert.explode()` into the layout of the insert (no MINSERT, no attribs).
-    fn explode(&mut self, insert: Id) -> Res<Value> {
-        let layout = layout_core::get_layout(&self.doc.tables.db, insert)?.ok_or(PyErr::DxfStructureError)?;
-        let entities = self.virtual_entities(insert)?;
+    fn explode(&mut self, insert: Id, render_dimension: &mut RenderDimensionFn<'_>, mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>) -> Res<Value> {
+        let r = explode_block_reference(&mut self.doc, insert, render_dimension, mleader_ve)?;
         let mut types = Vec::new();
-        for id in &entities {
+        for id in &r.entity_ids {
             self.block_ref.remove(id);
-            layout_core::add_entity(&mut self.doc.tables.db, layout, *id)?;
             types.push(self.doc.tables.db.records[*id].entity.dxftype.clone());
         }
-        layout_core::delete_entity(&mut self.doc.tables.db, layout, insert)?;
         self.block_ref.remove(&insert);
-        Ok(json!({"types": types, "insert_alive": self.doc.tables.db.records[insert].entity.alive}))
+        Ok(json!({"types": types, "insert_alive": r.insert_alive}))
     }
 
-    fn step(&mut self, step: &Value) -> Res<Value> {
+    fn step(&mut self, step: &Value, render_dimension: &mut RenderDimensionFn<'_>, mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>) -> Res<Value> {
         match s(step, "op") {
             "block" => {
                 let name = s(step, "name");
@@ -175,7 +230,7 @@ impl Session {
             }
             "virtual" => {
                 let insert = self.id(s(step, "ref"))?;
-                let ids = self.virtual_entities(insert)?;
+                let ids = self.virtual_entities(insert, mleader_ve)?;
                 for (i, id) in ids.iter().enumerate() {
                     self.bind(&format!("{}{i}", s(step, "as")), *id);
                 }
@@ -183,7 +238,7 @@ impl Session {
             }
             "virtual_full" => {
                 let insert = self.id(s(step, "ref"))?;
-                let (ids, skipped) = self.virtual_entities_full(insert)?;
+                let (ids, skipped) = self.virtual_entities_full(insert, mleader_ve)?;
                 if let Some(as_name) = step.get("as").and_then(Value::as_str) {
                     for (i, id) in ids.iter().enumerate() {
                         self.bind(&format!("{as_name}{i}"), *id);
@@ -199,31 +254,17 @@ impl Session {
                 self.bind(s(step, "as"), id);
             }
             "is_xref" => return Ok(json!(self.is_xref(self.id(s(step, "ref"))?)?)),
-            "explode" => return self.explode(self.id(s(step, "ref"))?),
+            "explode" => return self.explode(self.id(s(step, "ref"))?, render_dimension, mleader_ve),
             "explode_full" => {
                 let insert = self.id(s(step, "ref"))?;
-                let layout = layout_core::get_layout(&self.doc.tables.db, insert)?.ok_or(PyErr::DxfStructureError)?;
-                let (items, skipped) = virtual_entities_full_inner(&mut self.doc, insert)?;
+                let r = explode_block_reference(&mut self.doc, insert, render_dimension, mleader_ve)?;
                 let mut dumps = Vec::new();
-                for (id, parts) in &items {
+                for id in &r.entity_ids {
                     self.block_ref.remove(id);
-                    let ty = self.doc.tables.db.records[*id].entity.dxftype.clone();
-                    if (ty == "DIMENSION" || ty == "ARC_DIMENSION") {
-                        let has_geom = matches!(self.doc.tables.db.alive(*id)?.entity.ns.attr("geometry").map_err(ns_err)?, Value::String(ref s) if !s.is_empty());
-                        if !has_geom {
-                            if let Some(parts) = parts {
-                                if !parts.is_empty() {
-                                    ensure_dimension_geometry(&mut self.doc, *id, parts)?;
-                                }
-                            }
-                        }
-                    }
-                    layout_core::add_entity(&mut self.doc.tables.db, layout, *id)?;
                     dumps.push(dump(&self.doc, *id)?);
                 }
-                layout_core::delete_entity(&mut self.doc.tables.db, layout, insert)?;
                 self.block_ref.remove(&insert);
-                return Ok(json!({"entities": dumps, "skipped": skipped}));
+                return Ok(json!({"entities": dumps, "skipped": r.skipped}));
             }
             "msp_len" => return Ok(json!(layout_core::entities(&self.doc.tables.db, self.record(MODEL_SPACE)?).len())),
             _ => return Err(PyErr::Unsupported),
@@ -418,32 +459,41 @@ fn materialize_entity(doc: &mut Drawing, entity: &Value) -> Res<(Id, Option<Vec<
 }
 
 /// `virtual_block_reference_entities` + `Insert.virtual_entities`.
-pub(crate) fn virtual_entities(doc: &mut Drawing, insert: Id) -> Res<Vec<Id>> {
-    Ok(virtual_entities_full(doc, insert)?.0)
+pub(crate) fn virtual_entities(doc: &mut Drawing, insert: Id, mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>) -> Res<Vec<Id>> {
+    Ok(virtual_entities_full(doc, insert, mleader_ve)?.0)
 }
 
-pub(crate) fn virtual_entities_full(doc: &mut Drawing, insert: Id) -> Res<(Vec<Id>, Vec<Value>)> {
-    let (items, skipped) = virtual_entities_full_inner(doc, insert)?;
+pub(crate) fn virtual_entities_full(doc: &mut Drawing, insert: Id, mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>) -> Res<(Vec<Id>, Vec<Value>)> {
+    let (items, skipped) = virtual_entities_full_inner(doc, insert, mleader_ve)?;
     Ok((items.into_iter().map(|(id, _)| id).collect(), skipped))
 }
 
-fn virtual_entities_full_inner(doc: &mut Drawing, insert: Id) -> Res<(Vec<(Id, Option<Vec<Value>>)>, Vec<Value>)> {
-    let db = &doc.tables.db;
-    if db.records[insert].entity.dxftype != "INSERT" {
+fn virtual_entities_full_inner(doc: &mut Drawing, insert: Id, mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>) -> Res<(Vec<(Id, Option<Vec<Value>>)>, Vec<Value>)> {
+    if doc.tables.db.records[insert].entity.dxftype != "INSERT" {
         return Err(PyErr::AttributeError);
     }
     let mut blocks = Map::new();
-    for block_name in doc.blocks.block_names(&doc.tables) {
+    let block_names = doc.blocks.block_names(&doc.tables);
+    for block_name in block_names {
         let Ok(ids) = doc.tables.get(BLOCK_RECORD, &PyVal::Str(block_name.clone())) else { continue };
         let record = ids[0];
-        let Some(block) = db.records[record].extra.block else { continue };
-        let base_point = db.alive(block)?.entity.ns.attr("base_point").map_err(ns_err)?;
+        let Some(block) = doc.tables.db.records[record].extra.block else { continue };
+        let base_point = doc.tables.db.alive(block)?.entity.ns.attr("base_point").map_err(ns_err)?;
         let mut entities = Vec::new();
-        for id in layout_core::entities(db, record) {
+        let content: Vec<Id> = layout_core::entities(&doc.tables.db, record);
+        for id in content {
             let mut item = dump(doc, id)?;
-            let ty = db.records[id].entity.dxftype.as_str();
+            let ty = doc.tables.db.records[id].entity.dxftype.clone();
             if ty == "DIMENSION" || ty == "ARC_DIMENSION" {
                 let parts = dimension_virtual_parts(doc, id)?;
+                if !parts.is_empty() {
+                    item["virtual_entities"] = Value::Array(parts);
+                }
+            } else if ty == "MULTILEADER" {
+                let Some(provider) = mleader_ve.as_mut() else {
+                    return Err(py_err("MissingMLeaderVirtualEntitiesHook"));
+                };
+                let parts = provider(doc, id)?;
                 if !parts.is_empty() {
                     item["virtual_entities"] = Value::Array(parts);
                 }
@@ -451,7 +501,7 @@ fn virtual_entities_full_inner(doc: &mut Drawing, insert: Id) -> Res<(Vec<(Id, O
             item["src"] = json!(id);
             entities.push(item);
         }
-        let real = match db.alive(record)?.entity.ns.attr("name").map_err(ns_err)? {
+        let real = match doc.tables.db.alive(record)?.entity.ns.attr("name").map_err(ns_err)? {
             Value::String(real) => real,
             _ => block_name,
         };
@@ -472,14 +522,135 @@ fn virtual_entities_full_inner(doc: &mut Drawing, insert: Id) -> Res<(Vec<(Id, O
 }
 
 pub fn run_session(case: &Value) -> Value {
-    let doc = match Drawing::new(case.get("version").and_then(Value::as_str).unwrap_or("AC1027")) {
+    let mut render_dimension: RenderDimensionFn<'_> = None;
+    let mut mleader_ve: MLeaderVirtualEntitiesFn<'_> = None;
+    run_session_with_hooks(case, &mut render_dimension, &mut mleader_ve)
+}
+
+fn ensure_setup(doc: &mut Drawing) -> Res<()> {
+    use crate::tabledefs::index_of;
+    let style = index_of("STYLE").ok_or(PyErr::Unsupported)?;
+    let name = PyVal::Str("OpenSansCondensed-Light".to_string());
+    if !doc.tables.has(style, &name)? {
+        doc.tables.new_op(style, &name, vec![("font".to_string(), PyVal::Str("OpenSansCondensed-Light.ttf".to_string()))])?;
+    }
+    let dimstyle = index_of("DIMSTYLE").ok_or(PyErr::Unsupported)?;
+    let ez = PyVal::Str("EZDXF".to_string());
+    if !doc.tables.has(dimstyle, &ez)? {
+        doc.tables.new_op(dimstyle, &ez, vec![
+            ("dimtxsty".to_string(), PyVal::Str("OpenSansCondensed-Light".to_string())),
+            ("dimasz".to_string(), PyVal::Float(0.175)),
+            ("dimtxt".to_string(), PyVal::Float(0.25)),
+            ("dimtad".to_string(), PyVal::Int(1)),
+            ("dimgap".to_string(), PyVal::Float(0.1)),
+            ("dimblk".to_string(), PyVal::Str("ARCHTICK".to_string())),
+            ("dimblk1".to_string(), PyVal::Str("".to_string())),
+            ("dimblk2".to_string(), PyVal::Str("".to_string())),
+            ("dimlfac".to_string(), PyVal::Float(100.0)),
+            ("dimdec".to_string(), PyVal::Int(2)),
+            ("dimtdec".to_string(), PyVal::Int(2)),
+            ("dimadec".to_string(), PyVal::Int(2)),
+            ("dimdsep".to_string(), PyVal::Int(46)),
+            ("dimdle".to_string(), PyVal::Float(0.0)),
+            ("dimexe".to_string(), PyVal::Float(0.375)),
+            ("dimexo".to_string(), PyVal::Float(0.125)),
+            ("dimtfac".to_string(), PyVal::Float(0.5)),
+            ("dimtih".to_string(), PyVal::Int(0)),
+            ("dimtoh".to_string(), PyVal::Int(0)),
+            ("dimtix".to_string(), PyVal::Int(0)),
+            ("dimtmove".to_string(), PyVal::Int(2)),
+            ("dimtsz".to_string(), PyVal::Float(0.0)),
+            ("dimupt".to_string(), PyVal::Int(1)),
+            ("dimsah".to_string(), PyVal::Int(0)),
+            ("dimazin".to_string(), PyVal::Int(3)),
+            ("dimzin".to_string(), PyVal::Int(12)),
+        ])?;
+    }
+    let ezr = PyVal::Str("EZ_RADIUS".to_string());
+    if !doc.tables.has(dimstyle, &ezr)? {
+        doc.tables.new_op(dimstyle, &ezr, vec![
+            ("dimtxsty".to_string(), PyVal::Str("OpenSansCondensed-Light".to_string())),
+            ("dimasz".to_string(), PyVal::Float(0.25)),
+            ("dimtxt".to_string(), PyVal::Float(0.25)),
+            ("dimtad".to_string(), PyVal::Int(1)),
+            ("dimgap".to_string(), PyVal::Float(0.1)),
+            ("dimblk".to_string(), PyVal::Str("CLOSEDBLANK".to_string())),
+            ("dimblk1".to_string(), PyVal::Str("".to_string())),
+            ("dimblk2".to_string(), PyVal::Str("".to_string())),
+            ("dimcen".to_string(), PyVal::Float(0.0)),
+            ("dimlfac".to_string(), PyVal::Float(100.0)),
+            ("dimdec".to_string(), PyVal::Int(2)),
+            ("dimtdec".to_string(), PyVal::Int(2)),
+            ("dimadec".to_string(), PyVal::Int(2)),
+            ("dimdsep".to_string(), PyVal::Int(46)),
+            ("dimdle".to_string(), PyVal::Float(0.0)),
+            ("dimexe".to_string(), PyVal::Float(0.375)),
+            ("dimexo".to_string(), PyVal::Float(0.125)),
+            ("dimtfac".to_string(), PyVal::Float(0.5)),
+            ("dimtih".to_string(), PyVal::Int(0)),
+            ("dimtoh".to_string(), PyVal::Int(0)),
+            ("dimtix".to_string(), PyVal::Int(0)),
+            ("dimtmove".to_string(), PyVal::Int(1)),
+            ("dimtofl".to_string(), PyVal::Int(0)),
+            ("dimtsz".to_string(), PyVal::Float(0.0)),
+            ("dimupt".to_string(), PyVal::Int(1)),
+            ("dimsah".to_string(), PyVal::Int(0)),
+            ("dimazin".to_string(), PyVal::Int(3)),
+            ("dimzin".to_string(), PyVal::Int(12)),
+        ])?;
+    }
+    let ezc = PyVal::Str("EZ_CURVED".to_string());
+    if !doc.tables.has(dimstyle, &ezc)? {
+        doc.tables.new_op(dimstyle, &ezc, vec![
+            ("dimtxsty".to_string(), PyVal::Str("OpenSansCondensed-Light".to_string())),
+            ("dimasz".to_string(), PyVal::Float(0.25)),
+            ("dimtxt".to_string(), PyVal::Float(0.25)),
+            ("dimtad".to_string(), PyVal::Int(1)),
+            ("dimgap".to_string(), PyVal::Float(0.1)),
+            ("dimblk".to_string(), PyVal::Str("".to_string())),
+            ("dimblk1".to_string(), PyVal::Str("".to_string())),
+            ("dimblk2".to_string(), PyVal::Str("".to_string())),
+            ("dimlfac".to_string(), PyVal::Float(100.0)),
+            ("dimdec".to_string(), PyVal::Int(2)),
+            ("dimtdec".to_string(), PyVal::Int(2)),
+            ("dimadec".to_string(), PyVal::Int(2)),
+            ("dimdsep".to_string(), PyVal::Int(46)),
+            ("dimdle".to_string(), PyVal::Float(0.0)),
+            ("dimexe".to_string(), PyVal::Float(0.375)),
+            ("dimexo".to_string(), PyVal::Float(0.125)),
+            ("dimtfac".to_string(), PyVal::Float(0.5)),
+            ("dimtih".to_string(), PyVal::Int(0)),
+            ("dimtoh".to_string(), PyVal::Int(0)),
+            ("dimtix".to_string(), PyVal::Int(0)),
+            ("dimtmove".to_string(), PyVal::Int(2)),
+            ("dimtsz".to_string(), PyVal::Float(0.0)),
+            ("dimupt".to_string(), PyVal::Int(1)),
+            ("dimsah".to_string(), PyVal::Int(0)),
+            ("dimazin".to_string(), PyVal::Int(2)),
+            ("dimzin".to_string(), PyVal::Int(12)),
+            ("dimarcsym".to_string(), PyVal::Int(2)),
+            ("dimaunit".to_string(), PyVal::Int(0)),
+        ])?;
+    }
+    Ok(())
+}
+
+pub fn run_session_with_hooks(
+    case: &Value,
+    render_dimension: &mut RenderDimensionFn<'_>,
+    mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>,
+) -> Value {
+    let mut doc = match Drawing::new(case.get("version").and_then(Value::as_str).unwrap_or("AC1027")) {
         Ok(doc) => doc,
         Err(e) => return json!({"error": e.to_string()}),
     };
+    if let Err(e) = ensure_setup(&mut doc) {
+        return json!({"error": e.to_string()});
+    }
     let mut st = Session { doc, names: Vec::new(), block_ref: HashMap::new() };
     let mut out = Vec::new();
     for step in case["steps"].as_array().expect("steps") {
-        out.push(match st.step(step) {
+        out.push(match st.step(step, render_dimension, mleader_ve) {
             Ok(v) => json!({"ok": v}),
             Err(e) => json!({"error": e.to_string()}),
         });

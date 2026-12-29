@@ -643,6 +643,12 @@ fn translate(doc: &mut Drawing, copy: Id, m: &Matrix44) -> Res<()> {
     dxf_doc::entity_json::write_back_entity(&mut doc.tables.db, copy, &e)
 }
 
+/// Render a DIMENSION/ARC_DIMENSION entity in place (creates its geometry block).
+pub fn render_dimension(doc: &mut Drawing, dim: Id) -> Res<()> {
+    let mut ov = Ov { dim, attribs: vec![] };
+    render(doc, &mut ov, None)
+}
+
 fn virtual_entities(doc: &mut Drawing, dim: Id) -> Res<Vec<Id>> {
     let extrusion = doc.tables.db.alive(dim)?.entity.ns.attr("extrusion").map_err(ns_err)?;
     let ocs = Ocs::new(jv3(&extrusion).ok_or(PyErr::TypeError)?);

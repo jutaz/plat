@@ -1020,14 +1020,13 @@ fn transform_into(
 }
 
 /// Default parts provider for JSON explode: reads embedded `virtual_entities`.
-/// MULTILEADER has no Rust virtual-entities implementation yet.
 pub fn json_parts_of(ent: &Value) -> Result<Vec<Value>, String> {
     let ty = ent["type"].as_str().unwrap_or("");
-    if ty == "MULTILEADER" {
-        return Err("RustNotSupportedMultiLeaderVirtualEntities".into());
-    }
     if let Some(parts) = ent.get("virtual_entities").and_then(|v| v.as_array()) {
         return Ok(parts.clone());
+    }
+    if ty == "MULTILEADER" {
+        return Err("RustNotSupportedMultiLeaderVirtualEntities".into());
     }
     if ty == "DIMENSION" || ty == "ARC_DIMENSION" {
         let a = ent.get("attribs").and_then(|v| v.as_object());
