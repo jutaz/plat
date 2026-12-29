@@ -409,8 +409,13 @@ pub struct SolidState {
 
 /// Mirrors `Solid.transform` / `Face3d.transform`: OCS vertex remap plus
 /// the shared thickness/extrusion handling. Always writes extrusion back.
-pub fn transform_solid(state: SolidState, m: &Matrix44) -> SolidState {
+pub fn transform_solid(state: SolidState, m: &Matrix44) -> Result<SolidState, String> {
     use dxf_math::OcsTransform;
+    if let Some(e) = state.extrusion {
+        if e.x.abs() <= 1e-12 && e.y.abs() <= 1e-12 && e.z.abs() <= 1e-12 {
+            return Err("ValueError".to_string());
+        }
+    }
     let extrusion = state.extrusion.unwrap_or(Vec3::from_xyz(0.0, 0.0, 1.0));
     let ocs = OcsTransform::new(dxf_math::Ocs::new(extrusion), m);
     let mut vtx = state.vtx;
@@ -421,12 +426,12 @@ pub fn transform_solid(state: SolidState, m: &Matrix44) -> SolidState {
     }
     let (thickness, new_extrusion) =
         transform_thickness_and_extrusion(state.thickness, state.extrusion, m);
-    SolidState {
+    Ok(SolidState {
         vtx,
         present: state.present,
         thickness,
         extrusion: Some(new_extrusion),
-    }
+    })
 }
 
 /// Mirrors `Solid.translate` / `Face3d.translate`: plain vertex addition.
