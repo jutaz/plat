@@ -9,27 +9,35 @@ fn vecs_json(v: &[Vec3]) -> Value {
     Value::Array(v.iter().map(|p| vec_to_json(*p)).collect())
 }
 
+fn f64_tok(v: &Value) -> f64 {
+    if let Some(x) = v.as_f64() { return x; }
+    if let Some(s) = v.as_str() {
+        return match s { "nan" => f64::NAN, "inf" => f64::INFINITY, "-inf" => f64::NEG_INFINITY, _ => panic!("bad number token: {s}") };
+    }
+    panic!("bad number")
+}
+
 fn script(start: &Value, ops: &[Value]) -> Result<Value, PyErr> {
-    let mut path = Path::new(vec_from_json(start));
+    let mut path = Path::try_new(vec_from_json(start))?;
     let mut out: Vec<Value> = vec![];
     for op in ops {
         let name = op[0].as_str().expect("op");
         let v = |i: usize| vec_from_json(&op[i]);
-        let f = |i: usize| op[i].as_f64().expect("f64");
+        let f = |i: usize| f64_tok(&op[i]);
         match name {
-            "line_to" => path.line_to(v(1)),
-            "move_to" => path.move_to(v(1)),
-            "curve3_to" => path.curve3_to(v(1), v(2)),
-            "curve4_to" => path.curve4_to(v(1), v(2), v(3)),
+            "line_to" => path.line_to(v(1))?,
+            "move_to" => path.move_to(v(1))?,
+            "curve3_to" => path.curve3_to(v(1), v(2))?,
+            "curve4_to" => path.curve4_to(v(1), v(2), v(3))?,
             "close" => path.close(),
             "close_sub_path" => path.close_sub_path(),
             "start" => path.set_start(v(1))?,
-            "append_path" => path.append_path(&path_from_json(&op[1])),
-            "extend_multi_path" => path.extend_multi_path(&path_from_json(&op[1])),
-            "to_wcs" => path.to_wcs(&Ocs::new(v(1)), f(2)),
+            "append_path" => path.append_path(&path_from_json(&op[1])?)?,
+            "extend_multi_path" => path.extend_multi_path(&path_from_json(&op[1])?)?,
+            "to_wcs" => path.to_wcs(&Ocs::new(v(1)), f(2))?,
             "transform" => {
-                let vals: Vec<f64> = op[1].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
-                path = path.transform(&Matrix44::from_slice(&vals).expect("matrix"));
+                let vals: Vec<f64> = op[1].as_array().unwrap().iter().map(|x| f64_tok(x)).collect();
+                path = path.transform(&Matrix44::from_slice(&vals).expect("matrix"))?;
             }
             "reversed" => path = path.reversed(),
             "clockwise" => path = path.clockwise()?,

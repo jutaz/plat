@@ -115,14 +115,14 @@ pub fn group_paths(paths: &[Path]) -> Result<Vec<Vec<Path>>, GeoError> {
         .collect())
 }
 
-fn node_from_json(v: &Value) -> Node {
+fn node_from_json(v: &Value) -> Result<Node, PyErr> {
     match v {
-        Value::Array(a) => Node::List(a.iter().map(node_from_json).collect()),
-        _ => Node::Path(path_from_json(v)),
+        Value::Array(a) => Ok(Node::List(a.iter().map(node_from_json).collect::<Result<_,_>>()?)),
+        _ => Ok(Node::Path(path_from_json(v)?)),
     }
 }
 
-fn nodes_from_json(v: &Value) -> Vec<Node> {
+fn nodes_from_json(v: &Value) -> Result<Vec<Node>, PyErr> {
     v.as_array().expect("nodes").iter().map(node_from_json).collect()
 }
 
@@ -137,7 +137,7 @@ fn paths_json(p: &[Path]) -> Value {
     Value::Array(p.iter().map(path_to_json).collect())
 }
 
-fn paths_from_json(v: &Value) -> Vec<Path> {
+fn paths_from_json(v: &Value) -> Result<Vec<Path>, PyErr> {
     v.as_array().expect("paths").iter().map(path_from_json).collect()
 }
 
@@ -146,16 +146,16 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
         "make_polygon_structure" | "group_paths" | "flatten_polygons" | "winding_deconstruction" => Some((|| -> Result<Value, PyErr> {
             Ok(match fn_ {
                 "make_polygon_structure" => {
-                    let nodes = make_polygon_structure(&paths_from_json(&a[0])).map_err(geo_err)?;
+                    let nodes = make_polygon_structure(&paths_from_json(&a[0])?).map_err(geo_err)?;
                     Value::Array(nodes.iter().map(node_to_json).collect())
                 }
                 "group_paths" => {
-                    let groups = group_paths(&paths_from_json(&a[0])).map_err(geo_err)?;
+                    let groups = group_paths(&paths_from_json(&a[0])?).map_err(geo_err)?;
                     Value::Array(groups.iter().map(|g| paths_json(g)).collect())
                 }
-                "flatten_polygons" => paths_json(&flatten_polygons(&nodes_from_json(&a[0]))),
+                "flatten_polygons" => paths_json(&flatten_polygons(&nodes_from_json(&a[0])?)),
                 "winding_deconstruction" => {
-                    let (ccw, cw) = winding_deconstruction(&nodes_from_json(&a[0]));
+                    let (ccw, cw) = winding_deconstruction(&nodes_from_json(&a[0])?);
                     Value::Array(vec![paths_json(&ccw), paths_json(&cw)])
                 }
                 _ => unreachable!(),

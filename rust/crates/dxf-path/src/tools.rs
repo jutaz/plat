@@ -52,7 +52,7 @@ pub fn single_paths(paths: &[Path]) -> Vec<Path> {
     out
 }
 
-pub fn transform_paths(paths: &[Path], m: &Matrix44) -> Vec<Path> {
+pub fn transform_paths(paths: &[Path], m: &Matrix44) -> Result<Vec<Path>, PyErr> {
     paths.iter().map(|p| p.transform(m)).collect()
 }
 
@@ -73,47 +73,31 @@ pub fn transform_paths_to_ocs(paths: &[Path], extrusion: Vec3) -> Result<Vec<Pat
             t[j * 4 + i] = m[i * 4 + j];
         }
     }
-    Ok(transform_paths(paths, &Matrix44::from_slice(&t).expect("matrix")))
+    transform_paths(paths, &Matrix44::from_slice(&t).expect("matrix"))
 }
 
 // ---- bounding boxes ----
 
+pub fn cubic_bezier_bbox_checked(cp: [Vec3; 4], abs_tol: f64) -> Result<BBox, PyErr> {
+    dxf_math::bezier_more::cubic_bezier_bbox_points(&cp, abs_tol)
+}
+
+pub fn quadratic_bezier_bbox_checked(cp: [Vec3; 3], abs_tol: f64) -> Result<BBox, PyErr> {
+    dxf_math::bezier_more::quadratic_bezier_bbox_points(&cp, abs_tol)
+}
+
 pub fn cubic_bezier_bbox(cp: [Vec3; 4], abs_tol: f64) -> BBox {
-    let curve = Bezier::new(&cp, 4).expect("4 control points");
-    let mut pts = vec![arr(cp[0]), arr(cp[3])];
-    for axis in 0..3 {
-        let g = |p: Vec3| arr(p)[axis];
-        let (p1, p2, p3, p4) = (g(cp[0]), g(cp[1]), g(cp[2]), g(cp[3]));
-        let a = 3.0 * (-p1 + 3.0 * p2 - 3.0 * p3 + p4);
-        let b = 6.0 * (p1 - 2.0 * p2 + p3);
-        let c = 3.0 * (p2 - p1);
-        let mut add = |t: f64| {
-            if 0.0 < t && t < 1.0 {
-                pts.push(arr(curve.point(t).expect("t in (0, 1)")));
-            }
-        };
-        if a.abs() < abs_tol {
-            let t = if b.abs() < abs_tol { -c } else { -c / b };
-            add(t);
-            continue;
-        }
-        let disc = b * b - 4.0 * a * c;
-        if disc < 0.0 {
-            continue; // math domain error
-        }
-        let s = disc.sqrt();
-        let aa = 2.0 * a;
-        add((-b + s) / aa);
-        add((-b - s) / aa);
+    match cubic_bezier_bbox_checked(cp, abs_tol) {
+        Ok(b) => b,
+        Err(_) => BBox::empty(3),
     }
-    BBox::new(3, &pts)
 }
 
 pub fn quadratic_bezier_bbox(cp: [Vec3; 3], abs_tol: f64) -> BBox {
-    let [start, control, end] = cp;
-    let c1 = start.add(control.sub(start).mul(2.0).div(3.0));
-    let c2 = end.add(control.sub(end).mul(2.0).div(3.0));
-    cubic_bezier_bbox([start, c1, c2, end], abs_tol)
+    match quadratic_bezier_bbox_checked(cp, abs_tol) {
+        Ok(b) => b,
+        Err(_) => BBox::empty(3),
+    }
 }
 
 pub fn precise_bbox(path: &Path) -> BBox {
@@ -213,7 +197,7 @@ pub fn fit_paths_into_box(paths: &[Path], size: Vec3, uniform: bool, source_box:
         return Err("ValueError");
     }
     let s = if uniform { uniform_scaling(current.size(), tgt)? } else { non_uniform_scaling(current.size(), tgt) };
-    Ok(transform_paths(paths, &Matrix44::scale(s[0], Some(s[1]), Some(s[2]))))
+    transform_paths(paths, &Matrix44::scale(s[0], Some(s[1]), Some(s[2])))
 }
 
 // ---- misc ----
@@ -222,11 +206,11 @@ pub fn have_close_control_vertices(a: &Path, b: &Path, rel_tol: f64, abs_tol: f6
     a.control_vertices().iter().zip(b.control_vertices().iter()).all(|(x, y)| x.isclose(*y, rel_tol, abs_tol))
 }
 
-fn all_lines_to_curve(path: &Path, count: i64) -> Path {
+fn all_lines_to_curve(path: &Path, count: i64) -> Result<Path, PyErr> {
     let els = path.elements();
     let size = els.len();
     if size == 0 {
-        return Path::default();
+        return Ok(Path::default());
     }
     let mut start = path.start();
     let mut np = Path::new(path.start());
@@ -234,30 +218,30 @@ fn all_lines_to_curve(path: &Path, count: i64) -> Path {
         if e.cmd == LINE_TO {
             if close(start, e.end()) {
                 if size == 1 {
-                    np.append_element(e).unwrap();
-                    return np;
+                    np.append_element(e)?;
+                    return Ok(np);
                 }
             } else {
                 let v = linear_vertex_spacing(start, e.end(), count);
                 if count == 3 {
-                    np.curve3_to(v[2], v[1]);
+                    np.curve3_to(v[2], v[1])?;
                 } else {
-                    np.curve4_to(v[3], v[1], v[2]);
+                    np.curve4_to(v[3], v[1], v[2])?;
                 }
             }
         } else {
-            np.append_element(e).unwrap();
+            np.append_element(e)?;
         }
         start = e.end();
     }
-    np
+    Ok(np)
 }
 
-pub fn lines_to_curve3(path: &Path) -> Path {
+pub fn lines_to_curve3(path: &Path) -> Result<Path, PyErr> {
     all_lines_to_curve(path, 3)
 }
 
-pub fn lines_to_curve4(path: &Path) -> Path {
+pub fn lines_to_curve4(path: &Path) -> Result<Path, PyErr> {
     all_lines_to_curve(path, 4)
 }
 
@@ -442,44 +426,46 @@ pub fn reverse_bezier_curves(curves: &[Vec<Vec3>]) -> Vec<Vec<Vec3>> {
     out
 }
 
-pub fn add_bezier4p(path: &mut Path, curves: &[Vec<Vec3>]) {
+pub fn add_bezier4p(path: &mut Path, curves: &[Vec<Vec3>]) -> Result<(), PyErr> {
     let (rel, abs) = (1e-15, 0.0);
-    let Some(last) = curves.last() else { return };
+    let Some(last) = curves.last() else { return Ok(()); };
     let curves = if close(path.end(), *last.last().unwrap()) { reverse_bezier_curves(curves) } else { curves.to_vec() };
     for c in &curves {
         let (start, c1, c2, end) = (c[0], c[1], c[2], c[3]);
         if !close(start, path.end()) {
-            path.line_to(start);
+            path.line_to(start)?;
         }
         if start.isclose(c1, rel, abs) && end.isclose(c2, rel, abs) {
-            path.line_to(end);
+            path.line_to(end)?;
         } else {
-            path.curve4_to(end, c1, c2);
+            path.curve4_to(end, c1, c2)?;
         }
     }
+    Ok(())
 }
 
-pub fn add_bezier3p(path: &mut Path, curves: &[Vec<Vec3>]) {
+pub fn add_bezier3p(path: &mut Path, curves: &[Vec<Vec3>]) -> Result<(), PyErr> {
     let (rel, abs) = (1e-15, 0.0);
-    let Some(last) = curves.last() else { return };
+    let Some(last) = curves.last() else { return Ok(()); };
     let curves = if close(path.end(), *last.last().unwrap()) { reverse_bezier_curves(curves) } else { curves.to_vec() };
     for c in &curves {
         let (start, ctrl, end) = (c[0], c[1], c[2]);
         if !start.isclose(path.end(), rel, abs) {
-            path.line_to(start);
+            path.line_to(start)?;
         }
         if start.isclose(ctrl, rel, abs) || end.isclose(ctrl, rel, abs) {
-            path.line_to(end);
+            path.line_to(end)?;
         } else {
-            path.curve3_to(end, ctrl);
+            path.curve3_to(end, ctrl)?;
         }
     }
+    Ok(())
 }
 
 // ---- runner dispatch ----
 
-fn paths_from(v: &Value) -> Vec<Path> {
-    v.as_array().expect("paths").iter().map(path_from_json).collect()
+fn paths_from(v: &Value) -> Result<Vec<Path>, PyErr> {
+    v.as_array().expect("paths").iter().map(|x| path_from_json(x)).collect()
 }
 
 fn paths_to(p: &[Path]) -> Value {
@@ -506,8 +492,14 @@ fn bb_json(b: &BBox) -> Value {
     }
 }
 
+fn f64_tok(v: &Value) -> f64 {
+    if let Some(x) = v.as_f64() { return x; }
+    if let Some(s) = v.as_str() { return match s { "nan" => f64::NAN, "inf" => f64::INFINITY, "-inf" => f64::NEG_INFINITY, _ => panic!("bad number token: {s}") }; }
+    if v.is_null() { return 0.0; }
+    panic!("bad number: {:?}", v)
+}
 fn matrix_from(v: &Value) -> Matrix44 {
-    let vals: Vec<f64> = v.as_array().expect("matrix").iter().map(|x| x.as_f64().unwrap()).collect();
+    let vals: Vec<f64> = v.as_array().expect("matrix").iter().map(|x| f64_tok(x)).collect();
     Matrix44::from_slice(&vals).expect("matrix")
 }
 
@@ -515,63 +507,72 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
     let f = |i: usize| a[i].as_f64().expect("f64");
     let n = |i: usize| a[i].as_i64().expect("i64");
     let flag = |i: usize| a[i].as_bool().expect("bool");
-    Some(match fn_ {
-        "to_multi_path" => Ok(path_to_json(&to_multi_path(&paths_from(&a[0])))),
-        "single_paths" => Ok(paths_to(&single_paths(&paths_from(&a[0])))),
-        "transform_paths" => Ok(paths_to(&transform_paths(&paths_from(&a[0]), &matrix_from(&a[1])))),
-        "transform_paths_to_ocs" => transform_paths_to_ocs(&paths_from(&a[0]), vec_from_json(&a[1])).map(|p| paths_to(&p)),
-        "bbox" => Ok(bb_json(&bbox(&paths_from(&a[0]), flag(1)))),
-        "precise_bbox" => Ok(bb_json(&precise_bbox(&path_from_json(&a[0])))),
-        "fit_paths_into_box" => {
-            let src = a[3].as_array().map(|pts| {
-                let p: Vec<[f64; 3]> = pts.iter().map(|v| arr(vec_from_json(v))).collect();
-                BBox::new(3, &p)
-            });
-            fit_paths_into_box(&paths_from(&a[0]), vec_from_json(&a[1]), flag(2), src).map(|p| paths_to(&p))
-        }
-        "have_close_control_vertices" => {
-            Ok(json!(have_close_control_vertices(&path_from_json(&a[0]), &path_from_json(&a[1]), f(2), f(3))))
-        }
-        "lines_to_curve3" => Ok(path_to_json(&lines_to_curve3(&path_from_json(&a[0])))),
-        "lines_to_curve4" => Ok(path_to_json(&lines_to_curve4(&path_from_json(&a[0])))),
-        "fillet" => fillet(&vecs_from(&a[0]), f(1)).map(|p| path_to_json(&p)),
-        "polygonal_fillet" => polygonal_fillet(&vecs_from(&a[0]), f(1), n(2)).map(|p| path_to_json(&p)),
-        "chamfer" => chamfer(&vecs_from(&a[0]), f(1)).map(|p| path_to_json(&p)),
-        "chamfer2" => chamfer2(&vecs_from(&a[0]), f(1), f(2)).map(|p| path_to_json(&p)),
-        "triangulate" => triangulate(&paths_from(&a[0]), f(1), n(2))
-            .map(|ts| Value::Array(ts.iter().map(|t| json!([[t[0].0, t[0].1], [t[1].0, t[1].1], [t[2].0, t[2].1]])).collect())),
-        "triangulate_set" => triangulate(&paths_from(&a[0]), f(1), n(2)).map(|ts| {
-            let mut tris: Vec<Vec<(f64, f64)>> = ts
-                .iter()
-                .map(|t| {
-                    let mut v = t.to_vec();
-                    v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-                    v
-                })
-                .collect();
-            tris.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            Value::Array(tris.iter().map(|t| Value::Array(t.iter().map(|p| json!([p.0, p.1])).collect())).collect())
-        }),
-        "is_rectangular" => Ok(json!(is_rectangular(&path_from_json(&a[0]), flag(1)))),
-        "add_bezier4p" => {
-            let mut p = path_from_json(&a[0]);
-            add_bezier4p(&mut p, &curves_from(&a[1]));
-            Ok(path_to_json(&p))
-        }
-        "add_bezier3p" => {
-            let mut p = path_from_json(&a[0]);
-            add_bezier3p(&mut p, &curves_from(&a[1]));
-            Ok(path_to_json(&p))
-        }
-        "cubic_bezier_bbox" => {
-            let c = vecs_from(&a[0]);
-            Ok(bb_json(&cubic_bezier_bbox([c[0], c[1], c[2], c[3]], f(1))))
-        }
-        "quadratic_bezier_bbox" => {
-            let c = vecs_from(&a[0]);
-            Ok(bb_json(&quadratic_bezier_bbox([c[0], c[1], c[2]], f(1))))
-        }
-        "reverse_bezier_curves" => Ok(curves_to(&reverse_bezier_curves(&curves_from(&a[0])))),
-        _ => return None,
-    })
+    let inner = || -> Result<Value, PyErr> {
+        Ok(match fn_ {
+            "to_multi_path" => path_to_json(&to_multi_path(&paths_from(&a[0])?)),
+            "single_paths" => paths_to(&single_paths(&paths_from(&a[0])?)),
+            "transform_paths" => paths_to(&transform_paths(&paths_from(&a[0])?, &matrix_from(&a[1]))?),
+            "transform_paths_to_ocs" => paths_to(&transform_paths_to_ocs(&paths_from(&a[0])?, vec_from_json(&a[1]))?),
+            "bbox" => bb_json(&bbox(&paths_from(&a[0])?, flag(1))),
+            "precise_bbox" => bb_json(&precise_bbox(&path_from_json(&a[0])?)),
+            "fit_paths_into_box" => {
+                let src = a[3].as_array().map(|pts| {
+                    let p: Vec<[f64; 3]> = pts.iter().map(|v| arr(vec_from_json(v))).collect();
+                    BBox::new(3, &p)
+                });
+                paths_to(&fit_paths_into_box(&paths_from(&a[0])?, vec_from_json(&a[1]), flag(2), src)?)
+            }
+            "have_close_control_vertices" => {
+                json!(have_close_control_vertices(&path_from_json(&a[0])?, &path_from_json(&a[1])?, f(2), f(3)))
+            }
+            "lines_to_curve3" => path_to_json(&lines_to_curve3(&path_from_json(&a[0])?)?),
+            "lines_to_curve4" => path_to_json(&lines_to_curve4(&path_from_json(&a[0])?)?),
+            "fillet" => path_to_json(&fillet(&vecs_from(&a[0]), f(1))?),
+            "polygonal_fillet" => path_to_json(&polygonal_fillet(&vecs_from(&a[0]), f(1), n(2))?),
+            "chamfer" => path_to_json(&chamfer(&vecs_from(&a[0]), f(1))?),
+            "chamfer2" => path_to_json(&chamfer2(&vecs_from(&a[0]), f(1), f(2))?),
+            "triangulate" => {
+                let ts = triangulate(&paths_from(&a[0])?, f(1), n(2))?;
+                Value::Array(ts.iter().map(|t| json!([[t[0].0, t[0].1], [t[1].0, t[1].1], [t[2].0, t[2].1]])).collect())
+            }
+            "triangulate_set" => {
+                let ts = triangulate(&paths_from(&a[0])?, f(1), n(2))?;
+                let mut tris: Vec<Vec<(f64, f64)>> = ts
+                    .iter()
+                    .map(|t| {
+                        let mut v = t.to_vec();
+                        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                        v
+                    })
+                    .collect();
+                tris.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                Value::Array(tris.iter().map(|t| Value::Array(t.iter().map(|p| json!([p.0, p.1])).collect())).collect())
+            }
+            "is_rectangular" => json!(is_rectangular(&path_from_json(&a[0])?, flag(1))),
+            "add_bezier4p" => {
+                let mut p = path_from_json(&a[0])?;
+                add_bezier4p(&mut p, &curves_from(&a[1]))?;
+                path_to_json(&p)
+            }
+            "add_bezier3p" => {
+                let mut p = path_from_json(&a[0])?;
+                add_bezier3p(&mut p, &curves_from(&a[1]))?;
+                path_to_json(&p)
+            }
+            "cubic_bezier_bbox" => {
+                let c = vecs_from(&a[0]);
+                bb_json(&cubic_bezier_bbox_checked([c[0], c[1], c[2], c[3]], f(1))?)
+            }
+            "quadratic_bezier_bbox" => {
+                let c = vecs_from(&a[0]);
+                bb_json(&quadratic_bezier_bbox_checked([c[0], c[1], c[2]], f(1))?)
+            }
+            "reverse_bezier_curves" => curves_to(&reverse_bezier_curves(&curves_from(&a[0]))),
+            _ => return Err("__NO_MATCH__"),
+        })
+    };
+    match inner() {
+        Err("__NO_MATCH__") => None,
+        other => Some(other),
+    }
 }

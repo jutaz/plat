@@ -112,3 +112,117 @@ pub fn intersection_ray_cubic_bezier_2d(p0: Vec3, p1: Vec3, cp: &[Vec3]) -> Resu
         })
         .collect())
 }
+
+const _MACHINE_EPSILON: f64 = 2.220446049250313e-16;
+
+fn _evaluate_bezier(control_points: &[Vec3], t: f64) -> Vec3 {
+    if t == 0.0 { return control_points[0]; }
+    if t == 1.0 { return *control_points.last().unwrap(); }
+    let origin = control_points[0];
+    let mut work: Vec<Vec3> = control_points.iter().map(|p| *p - origin).collect();
+    let degree = work.len() - 1;
+    for level in 0..degree {
+        for index in 0..(degree - level) {
+            let start = work[index];
+            let end = work[index + 1];
+            work[index] = start + (end - start) * t;
+        }
+    }
+    origin + work[0]
+}
+
+fn _adjacent_differences(values: &[f64]) -> Vec<f64> {
+    (0..values.len()-1).map(|i| values[i+1] - values[i]).collect()
+}
+
+fn _cubic_derivative_coefficients(values: &[f64]) -> (f64,f64,f64) {
+    let d = _adjacent_differences(values);
+    (d[0] - 2.0*d[1] + d[2], 2.0*(d[1]-d[0]), d[0])
+}
+
+fn _quadratic_derivative_coefficients(values: &[f64]) -> (f64,f64) {
+    let d = _adjacent_differences(values);
+    (d[1]-d[0], d[0])
+}
+
+fn _valid_unit_interval_roots(roots: impl IntoIterator<Item=f64>) -> Vec<f64> {
+    roots.into_iter().filter(|r| *r > 0.0 && *r < 1.0).collect()
+}
+
+fn _linear_roots(mut a: f64, mut b: f64, abs_tol: f64) -> Vec<f64> {
+    let scale = a.abs().max(b.abs());
+    if scale == 0.0 { return vec![]; }
+    a /= scale; b /= scale;
+    if a.abs() < abs_tol || a == 0.0 { return vec![]; }
+    _valid_unit_interval_roots([ -b / a ])
+}
+
+fn _quadratic_roots(mut a: f64, mut b: f64, mut c: f64, abs_tol: f64) -> Vec<f64> {
+    let scale = a.abs().max(b.abs()).max(c.abs());
+    if scale == 0.0 { return vec![]; }
+    a /= scale; b /= scale; c /= scale;
+    if a.abs() < abs_tol || a == 0.0 {
+        if b.abs() < abs_tol || b == 0.0 { return vec![]; }
+        return _valid_unit_interval_roots([-c / b]);
+    }
+    let mut discriminant = b*b - 4.0*a*c;
+    if discriminant < 0.0 {
+        let roundoff = 8.0 * _MACHINE_EPSILON * ( (b*b).abs().max((4.0*a*c).abs()) );
+        if discriminant >= -roundoff { discriminant = 0.0; } else { return vec![]; }
+    }
+    let sqrt_discriminant = discriminant.sqrt();
+    if sqrt_discriminant == 0.0 {
+        return _valid_unit_interval_roots([-b / (2.0*a)]);
+    }
+    let q = -0.5 * (b + sqrt_discriminant.copysign(b));
+    _valid_unit_interval_roots([q/a, c/q])
+}
+
+fn as_tolerance(abs_tol: f64) -> Result<f64, &'static str> {
+    if !abs_tol.is_finite() || abs_tol < 0.0 { return Err("ValueError"); }
+    Ok(abs_tol)
+}
+
+fn check_finite_points(control_points: &[Vec3]) -> Result<(), &'static str> {
+    for p in control_points {
+        if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() { return Err("ValueError"); }
+    }
+    Ok(())
+}
+
+pub fn cubic_bezier_bbox_points(control_points: &[Vec3; 4], abs_tol: f64) -> Result<crate::bbox::BBox, &'static str> {
+    let tol = as_tolerance(abs_tol)?;
+    let cp = *control_points;
+    check_finite_points(&cp)?;
+    let mut roots: Vec<f64> = vec![];
+    for axis in 0..3 {
+        let values: Vec<f64> = cp.iter().map(|p| match axis { 0=>p.x, 1=>p.y, _=>p.z }).collect();
+        let (a,b,c) = _cubic_derivative_coefficients(&values);
+        roots.extend(_quadratic_roots(a,b,c,tol));
+    }
+    let mut pts: Vec<[f64;3]> = vec![[cp[0].x,cp[0].y,cp[0].z], [cp[3].x,cp[3].y,cp[3].z]];
+    for t in roots {
+        let p = _evaluate_bezier(&cp, t);
+        pts.push([p.x,p.y,p.z]);
+    }
+    Ok(crate::bbox::BBox::new(3, &pts))
+}
+
+pub fn quadratic_bezier_bbox_points(control_points: &[Vec3; 3], abs_tol: f64) -> Result<crate::bbox::BBox, &'static str> {
+    let tol = as_tolerance(abs_tol)?;
+    let cp = *control_points;
+    check_finite_points(&cp)?;
+    let mut roots: Vec<f64> = vec![];
+    for axis in 0..3 {
+        let values: Vec<f64> = cp.iter().map(|p| match axis { 0=>p.x, 1=>p.y, _=>p.z }).collect();
+        let (a,b) = _quadratic_derivative_coefficients(&values);
+        roots.extend(_linear_roots(a,b,tol));
+    }
+    let mut pts: Vec<[f64;3]> = vec![[cp[0].x,cp[0].y,cp[0].z], [cp[2].x,cp[2].y,cp[2].z]];
+    for t in roots {
+        let p = _evaluate_bezier(&cp, t);
+        pts.push([p.x,p.y,p.z]);
+    }
+    Ok(crate::bbox::BBox::new(3, &pts))
+}
+
