@@ -73,11 +73,12 @@ impl PolygonBuffer {
         self.path.sub_paths()
     }
 
-    fn close_path(&mut self) {
+    fn close_path(&mut self) -> Result<(), PyErr> {
         if self.path.len() != 0 {
-            self.path.close_sub_path();
+            self.path.close_sub_path()?;
             self.start_new_sub_polygon = true;
         }
+        Ok(())
     }
 
     fn reset(&mut self, location: Vec2) -> Result<(), PyErr> {
@@ -206,15 +207,16 @@ impl Plotter {
             let loc = self.page_location();
             self.polygon_buffer.reset(loc)?;
         } else if status == 1 {
-            self.polygon_buffer.close_path();
+            self.polygon_buffer.close_path()?;
         }
         Ok(())
     }
 
-    pub fn exit_polygon_mode(&mut self) {
+    pub fn exit_polygon_mode(&mut self) -> Result<(), PyErr> {
         self.is_polygon_mode = false;
-        self.polygon_buffer.close_path();
+        self.polygon_buffer.close_path()?;
         self.backend_is_polygon = false;
+        Ok(())
     }
 
     pub fn fill_polygon(&mut self, fill_method: i64) -> Result<(), PyErr> {

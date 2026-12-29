@@ -194,7 +194,7 @@ impl<'a> Frontend<'a> {
             let path = from_hatch_boundary_path(boundary, Some(&ocs), elevation, offset).map_err(|e| e.to_string())?;
             for mut sub in path.sub_paths() {
                 if sub.len() > 0 {
-                    sub.close();
+                    sub.close().map_err(|e| e.to_string())?;
                     loops.push(sub);
                 }
             }

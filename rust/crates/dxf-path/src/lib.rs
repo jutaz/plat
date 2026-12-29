@@ -262,21 +262,22 @@ impl Path {
         Ok(())
     }
 
-    pub fn close(&mut self) {
+    pub fn close(&mut self) -> Result<(), PyErr> {
         if !self.is_closed() {
-            let _ = self.line_to(self.start());
+            self.line_to(self.start())?;
         }
+        Ok(())
     }
 
-    pub fn close_sub_path(&mut self) {
+    pub fn close_sub_path(&mut self) -> Result<(), PyErr> {
         if !self.has_sub_paths {
-            self.close();
-            return;
+            return self.close();
         }
         let start_point = self.start_of_last_sub_path().expect("internal error: required MOVE_TO command not found");
         if self.end().distance(start_point) > 1e-12 {
-            let _ = self.line_to(start_point);
+            self.line_to(start_point)?;
         }
+        Ok(())
     }
 
     fn start_of_last_sub_path(&self) -> Option<Vec3> {

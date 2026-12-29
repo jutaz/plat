@@ -427,7 +427,7 @@ impl Interpreter {
             status = to_int(&args[0], status);
         }
         if status == 2 {
-            self.plotter.exit_polygon_mode();
+            self.plotter.exit_polygon_mode()?;
         } else {
             self.plotter.enter_polygon_mode(status)?;
         }

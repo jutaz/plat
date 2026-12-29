@@ -321,11 +321,11 @@ fn polygon_converter(
         }
         let mut boundaries = vec![];
         let mut external = group[0].clone();
-        external.close();
+        external.close()?;
         boundaries.push(make(&external, 1)?);
         for hole in &group[1..] {
             let mut hole = hole.clone();
-            hole.close();
+            hole.close()?;
             boundaries.push(make(&hole, 0)?);
         }
         out.push(json!({"type": dxftype, "attribs": attribs, "paths": boundaries}));

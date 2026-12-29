@@ -241,7 +241,7 @@ fn from_edge_path(edges: &[Edge], ocs: Option<&Ocs>, elevation: f64) -> Res<Path
             cur = cur.reversed();
             cur.append_path(&next);
         } else if cur.is_closed() {
-            path.extend_multi_path(&cur);
+            path.extend_multi_path(&cur).map_err(|e| PyErr::Named(e))?;
             cur = next;
         } else {
             cur.append_path(&next);
@@ -249,8 +249,8 @@ fn from_edge_path(edges: &[Edge], ocs: Option<&Ocs>, elevation: f64) -> Res<Path
         lp = Some(cur);
     }
     if let Some(mut cur) = lp {
-        cur.close();
-        path.extend_multi_path(&cur);
+        cur.close().map_err(|e| PyErr::Named(e))?;
+        path.extend_multi_path(&cur).map_err(|e| PyErr::Named(e))?;
     }
     Ok(path)
 }
@@ -332,7 +332,7 @@ fn hatch_boundary_paths(hatch: &Hatch, hatch_style: i64) -> Res<Vec<HPath>> {
             if sub.len() == 0 {
                 continue;
             }
-            sub.close();
+            sub.close().map_err(|e| PyErr::Named(e))?;
             loops.push(to_hpath(&sub));
         }
     }

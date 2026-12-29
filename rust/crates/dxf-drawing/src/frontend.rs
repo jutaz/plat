@@ -1094,7 +1094,7 @@ impl<'a> Frontend<'a> {
             let path = from_hatch_boundary_path(boundary, None, 0.0, Vec3::new()).map_err(|e| e.to_string())?;
             for mut sub in path.sub_paths() {
                 if sub.len() > 0 {
-                    sub.close();
+                    sub.close().map_err(|e| e.to_string())?;
                     paths.push(to_hpath(&sub));
                 }
             }
@@ -1156,7 +1156,7 @@ impl<'a> Frontend<'a> {
             let textbox = path.user_data().is_some_and(|d| d["textbox"].as_bool() == Some(true));
             for mut sub in path.sub_paths() {
                 if sub.len() > 0 {
-                    sub.close();
+                    sub.close().map_err(|e| e.to_string())?;
                     if !textbox {
                         loops.push(to_path2d(&sub));
                     }

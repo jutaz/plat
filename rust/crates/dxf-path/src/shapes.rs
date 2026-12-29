@@ -22,7 +22,7 @@ pub fn from_vertices(vertices: &[Vec3], close: bool) -> Result<Path, PyErr> {
         }
     }
     if close {
-        path.close();
+        path.close()?;
     }
     Ok(path)
 }
