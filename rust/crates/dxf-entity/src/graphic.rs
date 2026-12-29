@@ -170,7 +170,7 @@ pub fn transform_circle(
     m: &Matrix44,
 ) -> Result<(Vec3, f64, Vec3, Option<f64>), String> {
     use dxf_math::Ocs;
-    let ocs = Ocs::new(extrusion);
+    let ocs = Ocs::new(extrusion).map_err(|e| e.name().to_string())?;
     let x_axis = {
         let w = m.transform_direction(ocs.ux().x, ocs.ux().y, ocs.ux().z);
         Vec3::from_xyz(w[0], w[1], w[2])
@@ -187,7 +187,7 @@ pub fn transform_circle(
     if !new_extrusion.x.is_finite() {
         return Err("NonUniformScalingError".to_string());
     }
-    let new_ocs = Ocs::new(new_extrusion);
+    let new_ocs = Ocs::new(new_extrusion).map_err(|e| e.name().to_string())?;
     let wcs = ocs.to_wcs(center);
     let t = m.transform(wcs.x, wcs.y, wcs.z);
     let new_center = new_ocs.from_wcs(Vec3::from_xyz(t[0], t[1], t[2]));
