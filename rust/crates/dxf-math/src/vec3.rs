@@ -15,13 +15,17 @@ pub struct Vec3 {
 pub enum DecomposeError {
     InvalidArgCount,
     InvalidSequenceLength,
+    IndexError,
+    TypeError,
 }
 
 impl std::fmt::Display for DecomposeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidArgCount => write!(f, "TypeError: invalid argument count"),
-            Self::InvalidSequenceLength => write!(f, "TypeError: invalid sequence length"),
+            Self::InvalidArgCount => write!(f, "TypeError"),
+            Self::InvalidSequenceLength => write!(f, "TypeError"),
+            Self::IndexError => write!(f, "IndexError"),
+            Self::TypeError => write!(f, "TypeError"),
         }
     }
 }
@@ -46,6 +50,61 @@ impl Vec3 {
     }
 
     /// Mirrors `Vec3.decompose((x, y[, z]))`.
+    /// Convert a JSON value to f64, rejecting non-numbers (strings, etc.).
+    fn value_to_f64(v: &serde_json::Value) -> Result<f64, DecomposeError> {
+        match v.as_f64() {
+            Some(n) => Ok(n),
+            None => Err(DecomposeError::TypeError),
+        }
+    }
+
+    /// Mirrors `Vec3(*args)` constructor rules from upstream `_vector.py`.
+    pub fn from_call(args: &[serde_json::Value]) -> Result<Self, DecomposeError> {
+        if args.is_empty() {
+            return Ok(Self::new());
+        }
+        let items: Vec<serde_json::Value> = if args.len() == 1 {
+            match args[0].as_array() {
+                Some(seq) => seq.clone(),
+                None => return Err(DecomposeError::TypeError),
+            }
+        } else {
+            args.to_vec()
+        };
+        if items.len() < 2 || items.len() > 3 {
+            return Err(DecomposeError::TypeError);
+        }
+        let x = Self::value_to_f64(&items[0])?;
+        let y = Self::value_to_f64(&items[1])?;
+        let z = if items.len() == 3 {
+            Self::value_to_f64(&items[2])?
+        } else {
+            0.0
+        };
+        Ok(Self { x, y, z })
+    }
+
+    /// Mirrors `Vec3.__getitem__`.
+    pub fn get(self, index: i64) -> Result<f64, DecomposeError> {
+        match index {
+            0 => Ok(self.x),
+            1 => Ok(self.y),
+            2 => Ok(self.z),
+            _ => Err(DecomposeError::IndexError),
+        }
+    }
+
+    /// Mirrors Cython `__lt__`: x, then y, then z.
+    pub fn lt(self, other: Self) -> bool {
+        if self.x != other.x {
+            self.x < other.x
+        } else if self.y != other.y {
+            self.y < other.y
+        } else {
+            self.z < other.z
+        }
+    }
+
     pub fn from_seq(seq: &[f64]) -> Result<Self, DecomposeError> {
         match seq.len() {
             2 => Ok(Self {

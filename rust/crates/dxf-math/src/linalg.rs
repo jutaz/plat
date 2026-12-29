@@ -569,20 +569,37 @@ pub fn solve_banded_vector(
 
 /// Mirrors `linalg.quadratic_equation`.
 pub fn quadratic_equation(a: f64, b: f64, c: f64, abs_tol: f64) -> Vec<f64> {
-    if a.abs() < abs_tol {
-        if b.abs() < abs_tol {
-            return vec![-c];
-        }
-        return vec![-c / b];
+    let a_value = a;
+    let b_value = b;
+    let c_value = c;
+    let tolerance = abs_tol;
+    let scale = a_value.abs().max(b_value.abs()).max(c_value.abs());
+    if scale == 0.0 {
+        return vec![0.0];
     }
-    // Oracle: `b**2` is C pow; use it directly for bit parity.
-    let disc = crate::euler::c_pow(b, 2) - 4.0 * a * c;
-    if disc < 0.0 {
-        // Oracle: math.sqrt raises ValueError -> empty tuple.
+    let a_norm = a_value / scale;
+    let b_norm = b_value / scale;
+    let c_norm = c_value / scale;
+    if a_norm.abs() < tolerance || a_norm == 0.0 {
+        if b_norm.abs() < tolerance || b_norm == 0.0 {
+            return vec![];
+        }
+        return vec![-c_norm / b_norm];
+    }
+    let discriminant = b_norm * b_norm - 4.0 * a_norm * c_norm;
+    if discriminant < 0.0 {
         return vec![];
     }
-    let d = disc.sqrt();
-    vec![(-b + d) / (2.0 * a), (-b - d) / (2.0 * a)]
+    let sqrt_disc = discriminant.sqrt();
+    if sqrt_disc == 0.0 {
+        let root = -b_norm / (2.0 * a_norm);
+        return vec![root, root];
+    }
+    let q = -0.5 * (b_norm + sqrt_disc.copysign(b_norm));
+    if b_norm.copysign(1.0) > 0.0 {
+        return vec![c_norm / q, q / a_norm];
+    }
+    vec![q / a_norm, c_norm / q]
 }
 
 /// Mirrors `linalg.cubic_equation`.

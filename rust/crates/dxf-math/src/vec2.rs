@@ -41,6 +41,41 @@ impl Vec2 {
     }
 
     /// Mirrors `Vec2(tuple)`: first two components win, extras ignored.
+    fn value_to_f64(v: &serde_json::Value) -> Result<f64, Vec2Error> {
+        match v.as_f64() {
+            Some(n) => Ok(n),
+            None => Err(Vec2Error::TypeError),
+        }
+    }
+
+    pub fn from_call(args: &[serde_json::Value]) -> Result<Self, Vec2Error> {
+        if args.is_empty() {
+            return Ok(Self::new());
+        }
+        let items: Vec<serde_json::Value> = if args.len() == 1 {
+            match args[0].as_array() {
+                Some(seq) => seq.clone(),
+                None => return Err(Vec2Error::TypeError),
+            }
+        } else {
+            args.to_vec()
+        };
+        if items.len() < 2 || items.len() > 3 {
+            return Err(Vec2Error::TypeError);
+        }
+        let x = Self::value_to_f64(&items[0])?;
+        let y = Self::value_to_f64(&items[1])?;
+        Ok(Self { x, y })
+    }
+
+    pub fn lt(self, other: Self) -> bool {
+        if self.x != other.x {
+            self.x < other.x
+        } else {
+            self.y < other.y
+        }
+    }
+
     pub fn from_seq(seq: &[f64]) -> Result<Self, Vec2Error> {
         if seq.len() < 2 {
             return Err(Vec2Error::TypeError);

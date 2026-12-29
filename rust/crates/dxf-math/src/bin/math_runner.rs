@@ -111,7 +111,7 @@ fn run_line(a: &[Value]) -> Value {
             "is_horizontal" => json!(l.is_horizontal()),
             "inside_bounding_box" => json!(l.inside_bounding_box(point(&a[2]))),
             "intersect" => l.intersect(&line_of(&a[2]), cc::DEFAULT_TOL).map_or(Value::Null, pt),
-            "is_point_left_of_line" => json!(l.is_point_left_of_line(point(&a[2]), flag(a.get(3), false))),
+            "is_point_left_of_line" => checked(l.is_point_left_of_line(point(&a[2]), flag(a.get(3), false)).map(|v| json!(v))),
             op => panic!("line op {op}"),
         })
     })())
@@ -539,8 +539,8 @@ fn run(case: &Value) -> Value {
         "ellipse_param_span" => json!(c2::ellipse_param_span(num(&a[0]), num(&a[1]))),
         "enclosing_angles" => json!(c2::enclosing_angles(num(&a[0]), num(&a[1]), num(&a[2]), flag(a.get(3), true), a.get(4).map_or(c2::TOLERANCE, num))),
         "is_point_on_line_2d" => json!(c2::is_point_on_line_2d(point(&a[0]), point(&a[1]), point(&a[2]), flag(a.get(3), true), a.get(4).map_or(c2::TOLERANCE, num))),
-        "point_to_line_relation" => json!(c2::point_to_line_relation(point(&a[0]), point(&a[1]), point(&a[2]), a.get(3).map_or(c2::TOLERANCE, num))),
-        "is_point_left_of_line" => json!(c2::is_point_left_of_line(point(&a[0]), point(&a[1]), point(&a[2]), flag(a.get(3), false))),
+                "point_to_line_relation" => checked(c2::point_to_line_relation(point(&a[0]), point(&a[1]), point(&a[2]), a.get(3).map_or(c2::TOLERANCE, num)).map(|v| json!(v))),
+                "is_point_left_of_line" => checked(c2::is_point_left_of_line(point(&a[0]), point(&a[1]), point(&a[2]), flag(a.get(3), false)).map(|v| json!(v))),
         "distance_point_line_2d" => checked(c2::distance_point_line_2d(point(&a[0]), point(&a[1]), point(&a[2])).map(|v| json!(v))),
         "circle_radius_3p" => checked(c2::circle_radius_3p(vec3(&a[0]), vec3(&a[1]), vec3(&a[2])).map(|v| json!(v))),
         "area" => json!(c2::area(&points(&a[0]))),
@@ -571,8 +571,8 @@ fn run(case: &Value) -> Value {
             )
         }
         "is_point_in_polygon_2d" => json!(c1::is_point_in_polygon_2d(point(&a[0]), &points(&a[1]), a.get(2).map_or(c1::DEFAULT_TOL, num))),
-        "gps_to_world_mercator" => pt(c1::gps_to_world_mercator(num(&a[0]), num(&a[1]))),
-        "world_mercator_to_gps" => pt(c1::world_mercator_to_gps(num(&a[0]), num(&a[1]), a.get(2).map_or(1e-6, num))),
+        "gps_to_world_mercator" => checked(c1::gps_to_world_mercator(num(&a[0]), num(&a[1])).map(|p| json!([p.0, p.1]))),
+        "world_mercator_to_gps" => checked(c1::world_mercator_to_gps(num(&a[0]), num(&a[1]), a.get(2).map_or(1e-6, num)).map(|p| json!([p.0, p.1]))),
         "is_planar_face" => json!(c3::is_planar_face(&vecs(&a[0]), a.get(1).map_or(1e-9, num))),
         "normal_vector_3p" => checked(c3::normal_vector_3p(vec3(&a[0]), vec3(&a[1]), vec3(&a[2])).map(v3j)),
         "safe_normal_vector" => checked(c3::safe_normal_vector(&vecs(&a[0])).map(v3j)),
@@ -917,7 +917,7 @@ fn run(case: &Value) -> Value {
                     // points loosely (Gauss vs LAPACK ~1e-12).
                     // Shape: [count, order, knots, cps] (list, like the
                     // sub-solver queries return [cps, knots]).
-                    let s = dxf_math::interpolate::global(&fit, degree, tan, method)?;
+                    let s = dxf_math::bspline::global_bspline_interpolation(&fit, degree, tan, method)?;
                     json!([
                         s.count(), s.order(), s.knot_list(),
                         Value::Array(s.control_points().into_iter().map(v3j).collect()),
@@ -926,7 +926,7 @@ fn run(case: &Value) -> Value {
                 "unconstrained" => {
                     let t = dxf_math::parametrize::create_t_vector(&fit, method)?;
                     let km = if degree % 2 != 0 { "natural" } else { "average" };
-                    let (cps, knots) = dxf_math::interpolate::unconstrained(&fit, degree, &t, km)?;
+                    let (cps, knots) = dxf_math::bspline::unconstrained_global_bspline_interpolation(&fit, degree, &t, km)?;
                     json!([Value::Array(cps.into_iter().map(v3j).collect()), knots])
                 }
                 "end_tangents" => {
@@ -936,7 +936,7 @@ fn run(case: &Value) -> Value {
                         return Err(GeoError::Value);
                     }
                     let km = if degree % 2 != 0 { "natural" } else { "average" };
-                    let (cps, knots) = dxf_math::interpolate::with_end_tangents(
+                    let (cps, knots) = dxf_math::bspline::global_bspline_interpolation_end_tangents(
                         &fit, tan[0], tan[1], degree, &t, km,
                     )?;
                     json!([Value::Array(cps.into_iter().map(v3j).collect()), knots])
@@ -944,13 +944,13 @@ fn run(case: &Value) -> Value {
                 "first_derivs" => {
                     let t = dxf_math::parametrize::create_t_vector(&fit, method)?;
                     let tan = tan.ok_or(GeoError::Value)?;
-                    let (cps, knots) = dxf_math::interpolate::with_first_derivatives(
+                    let (cps, knots) = dxf_math::bspline::global_bspline_interpolation_first_derivatives(
                         &fit, &tan, degree, &t,
                     )?;
                     json!([Value::Array(cps.into_iter().map(v3j).collect()), knots])
                 }
                 "cad" => {
-                    let (cps, knots) = dxf_math::interpolate::cad_fit_points(&fit)?;
+                    let (cps, knots) = dxf_math::bspline::cad_fit_point_interpolation(&fit)?;
                     json!([Value::Array(cps.into_iter().map(v3j).collect()), knots])
                 }
                 q => panic!("interp query {q}"),
@@ -1786,43 +1786,53 @@ fn run_m7_mat(a: &[Value]) -> Value {
     }
 }
 
-/// Cython `Vec2/Vec3.__cinit__` argument handling; `args` are the call args.
-fn m7_ctor(args: &[Value], is3: bool) -> Value {
-    let err = |n: &str| json!({"error": n});
-    let items: Vec<Value> = match args.len() {
-        0 => return if is3 { json!([0.0, 0.0, 0.0]) } else { json!([0.0, 0.0]) },
-        1 => match args[0].as_array() {
-            Some(seq) => seq.clone(),
-            None => return err("TypeError"),
-        },
-        _ => args.to_vec(),
-    };
-    let count = items.len();
-    if count > 3 || (is3 && count < 2) {
-        return err("TypeError");
-    }
-    if count < 2 {
-        return err("IndexError");
-    }
-    let z = items.get(2).map_or(0.0, num);
-    if is3 { json!([num(&items[0]), num(&items[1]), z]) } else { json!([num(&items[0]), num(&items[1])]) }
-}
-
 /// `[kind, "getitem"|"lt"|"eq"|"ctor", ...]` shared by Vec2 (n=2) and Vec3 (n=3).
 fn m7_vec_common(op: &str, a: &[Value], n: usize) -> Option<Value> {
     let comps = |v: &Value| -> Vec<f64> { nums(v) };
     match op {
-        "ctor" => Some(m7_ctor(a[1].as_array().expect("ctor args"), n == 3)),
+        "ctor" => {
+            let args = a[1].as_array().expect("ctor args");
+            if n == 3 {
+                match dxf_math::Vec3::from_call(args) {
+                    Ok(v) => Some(json!([v.x, v.y, v.z])),
+                    Err(e) => Some(json!({"error": e.to_string()})),
+                }
+            } else {
+                match dxf_math::Vec2::from_call(args) {
+                    Ok(v) => Some(json!([v.x, v.y])),
+                    Err(e) => Some(json!({"error": e.to_string()})),
+                }
+            }
+        }
         "getitem" => {
-            // Cython `__getitem__(int index)`: a slice is a TypeError, no negative indexing.
-            let Some(i) = a[2].as_i64() else { return Some(json!({"error": "TypeError"})) };
-            let c = comps(&a[1]);
-            Some(if (0..n as i64).contains(&i) { json!(c[i as usize]) } else { json!({"error": "IndexError"}) })
+            let vval = &a[1];
+            let Some(i) = a[2].as_i64() else {
+                // construction may still fail; check first
+                let cres_ok = if n == 3 { dxf_math::Vec3::from_call(std::slice::from_ref(vval)).is_ok() } else { dxf_math::Vec2::from_call(std::slice::from_ref(vval)).is_ok() };
+                return Some(if cres_ok { json!({"error": "TypeError"}) } else { json!({"error": "TypeError"}) });
+            };
+            if n == 3 {
+                match dxf_math::Vec3::from_call(std::slice::from_ref(vval)) {
+                    Err(e) => Some(json!({"error": e.to_string()})),
+                    Ok(v) => match v.get(i) { Ok(x)=>Some(json!(x)), Err(e)=>Some(json!({"error": e.to_string()})) },
+                }
+            } else {
+                match dxf_math::Vec2::from_call(std::slice::from_ref(vval)) {
+                    Err(e) => Some(json!({"error": e.to_string()})),
+                    Ok(v) => match v.get(i) { Ok(x)=>Some(json!(x)), Err(e)=>Some(json!({"error": e.to_string()})) },
+                }
+            }
         }
         "lt" => {
-            // Cython `__lt__` compares x, then y only (z is ignored for Vec3).
-            let (p, q) = (comps(&a[1]), comps(&a[2]));
-            Some(json!(if p[0] == q[0] { p[1] < q[1] } else { p[0] < q[0] }))
+            if n == 3 {
+                let v1 = match dxf_math::Vec3::from_call(std::slice::from_ref(&a[1])) { Ok(v)=>v, Err(e)=>return Some(json!({"error": e.to_string()})) };
+                let v2 = match dxf_math::Vec3::from_call(std::slice::from_ref(&a[2])) { Ok(v)=>v, Err(e)=>return Some(json!({"error": e.to_string()})) };
+                Some(json!(v1.lt(v2)))
+            } else {
+                let v1 = match dxf_math::Vec2::from_call(std::slice::from_ref(&a[1])) { Ok(v)=>v, Err(e)=>return Some(json!({"error": e.to_string()})) };
+                let v2 = match dxf_math::Vec2::from_call(std::slice::from_ref(&a[2])) { Ok(v)=>v, Err(e)=>return Some(json!({"error": e.to_string()})) };
+                Some(json!(v1.lt(v2)))
+            }
         }
         "eq" => Some(json!(comps(&a[1])[..n] == comps(&a[2])[..n])),
         _ => None,

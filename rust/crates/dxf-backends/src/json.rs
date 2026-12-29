@@ -358,7 +358,7 @@ impl Transform {
     pub fn apply(self, p: P2) -> P2 {
         match self {
             Transform::None => p,
-            Transform::WorldMercator(tol) => world_mercator_to_gps(p.0, p.1, tol),
+            Transform::WorldMercator(tol) => world_mercator_to_gps(p.0, p.1, tol).unwrap_or(p),
         }
     }
 }

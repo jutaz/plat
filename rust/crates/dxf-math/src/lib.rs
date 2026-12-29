@@ -12,7 +12,6 @@ pub mod bspline;
 pub mod gbezier;
 pub mod linalg;
 pub mod parametrize;
-pub mod interpolate;
 pub mod perlin;
 pub mod clipping;
 pub mod greiner;

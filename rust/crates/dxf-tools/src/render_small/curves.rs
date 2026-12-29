@@ -4,7 +4,7 @@
 use dxf_math::bezier::Bezier as Bezier4P;
 use dxf_math::bspline::{closed_uniform_bspline, open_uniform_bspline, BSpline};
 use dxf_math::constructions::GeoError;
-use dxf_math::interpolate;
+use dxf_math::bspline;
 use dxf_math::Vec3;
 
 #[derive(Default)]
@@ -69,7 +69,7 @@ pub fn render_spline(
     }
     let spline: BSpline = match kind {
         SplineKind::FitPoints => {
-            let s = interpolate::global(&points, degree, None, method)?;
+            let s = bspline::global_bspline_interpolation(&points, degree, None, method)?;
             let v = s.approximate(segments)?;
             let is3d = v.iter().any(|p| p.z != 0.0);
             return Ok((v, is3d));

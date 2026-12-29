@@ -2,7 +2,7 @@
 //! (ConstructionCircle) and `ezdxf.math.offset2d`.
 
 use crate::construct::intersection_line_line_2d;
-use crate::construct2d::{is_point_left_of_line, TOLERANCE};
+use crate::construct2d::{is_point_left_of_line, MathError, TOLERANCE};
 use crate::ocs::{arc_segment_count, py_isclose};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -87,12 +87,24 @@ fn sub(a: V, b: V) -> V {
     (a.0 - b.0, a.1 - b.1)
 }
 
+fn mul(a: V, s: f64) -> V {
+    (a.0 * s, a.1 * s)
+}
+
+fn dot(a: V, b: V) -> f64 {
+    a.0 * b.0 + a.1 * b.1
+}
+
 fn add(a: V, b: V) -> V {
     (a.0 + b.0, a.1 + b.1)
 }
 
 fn mag(a: V) -> f64 {
-    a.0.hypot(a.1)
+    let (ax, ay) = (a.0.abs(), a.1.abs());
+    let m = ax.max(ay);
+    if m == 0.0 { return 0.0; }
+    if m.is_infinite() { return m; }
+    m * ((a.0 / m) * (a.0 / m) + (a.1 / m) * (a.1 / m)).sqrt()
 }
 
 fn angle_of(a: V) -> f64 {
@@ -100,7 +112,13 @@ fn angle_of(a: V) -> f64 {
 }
 
 fn dist(a: V, b: V) -> f64 {
-    (a.0 - b.0).hypot(a.1 - b.1)
+    let dx = a.0 - b.0;
+    let dy = a.1 - b.1;
+    let (ax, ay) = (dx.abs(), dy.abs());
+    let m = ax.max(ay);
+    if m == 0.0 { return 0.0; }
+    if m.is_infinite() { return m; }
+    m * ((dx / m) * (dx / m) + (dy / m) * (dy / m)).sqrt()
 }
 
 fn lerp(a: V, b: V, f: f64) -> V {
@@ -116,8 +134,8 @@ fn normalize(a: V, length: f64) -> Result<V, GeoError> {
     if m == 0.0 {
         return Err(GeoError::ZeroDivision);
     }
-    let f = length / m;
-    Ok((a.0 * f, a.1 * f))
+    let ratio = length / m;
+    Ok((a.0 * ratio, a.1 * ratio))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -134,25 +152,30 @@ pub struct Ray {
 impl Ray {
     pub fn new(p1: V, p2: Option<V>, angle: Option<f64>) -> Result<Ray, GeoError> {
         let (direction, angle) = if let Some(p2) = p2 {
-            let d = if p1.0 < p2.0 { normalize(sub(p2, p1), 1.0)? } else { normalize(sub(p1, p2), 1.0)? };
+            let offset = sub(p2, p1);
+            let m = mag(offset);
+            if m == 0.0 {
+                return Err(GeoError::Value);
+            }
+            let ratio = 1.0 / m;
+            let d = (offset.0 * ratio, offset.1 * ratio);
             (d, angle_of(d))
         } else if let Some(a) = angle {
             (from_angle(a, 1.0), a)
         } else {
             return Err(GeoError::Value);
         };
-        let (slope, yof0) = if direction.0.abs() <= ABS_TOL {
-            (None, 0.0)
+        let slope = if direction.0.abs() <= ABS_TOL {
+            None
         } else {
-            let s = direction.1 / direction.0;
-            (Some(s), p1.1 - s * p1.0)
+            Some(direction.1 / direction.0)
         };
         Ok(Ray {
             location: p1,
             direction,
             angle,
             slope,
-            yof0,
+            yof0: 0.0,
             is_vertical: slope.is_none(),
             is_horizontal: direction.1.abs() <= ABS_TOL,
         })
@@ -163,32 +186,25 @@ impl Ray {
     }
 
     pub fn is_parallel(&self, other: &Ray) -> bool {
-        if self.is_vertical {
-            return other.is_vertical;
-        }
-        if other.is_vertical {
-            return false;
-        }
-        if self.is_horizontal {
-            return other.is_horizontal;
-        }
-        py_isclose(self.slope.unwrap(), other.slope.unwrap(), ABS_TOL)
+        let d1 = self.direction;
+        let d2 = other.direction;
+        (d1.0 * d2.1 - d1.1 * d2.0).abs() <= 2.0 * ABS_TOL
     }
 
     pub fn yof(&self, x: f64) -> Result<f64, GeoError> {
         if self.is_vertical {
             return Err(GeoError::Arithmetic);
         }
-        Ok(self.yof0 + x * self.slope.unwrap())
+        Ok(self.location.1 + (x - self.location.0) * self.slope.unwrap())
     }
 
     pub fn xof(&self, y: f64) -> Result<f64, GeoError> {
         if self.is_vertical {
             Ok(self.location.0)
-        } else if !self.is_horizontal {
-            Ok((y - self.yof0) / self.slope.unwrap())
-        } else {
+        } else if self.is_horizontal {
             Err(GeoError::Arithmetic)
+        } else {
+            Ok(self.location.0 + (y - self.location.1) / self.slope.unwrap())
         }
     }
 
@@ -229,7 +245,8 @@ impl Ray {
 
     pub fn bisectrix(&self, other: &Ray) -> Result<Ray, GeoError> {
         let i = self.intersect(other)?;
-        Ray::new(i, None, Some((self.angle() + other.angle()) / 2.0))
+        let direction = add(self.direction, other.direction);
+        Ray::new(i, None, Some(angle_of(direction)))
     }
 }
 
@@ -269,11 +286,11 @@ impl Line {
     }
 
     pub fn is_vertical(&self) -> bool {
-        py_isclose(self.start.0, self.end.0, 0.0)
+        (self.start.0 - self.end.0).abs() <= crate::construct2d::TOLERANCE
     }
 
     pub fn is_horizontal(&self) -> bool {
-        py_isclose(self.start.1, self.end.1, 0.0)
+        (self.start.1 - self.end.1).abs() <= crate::construct2d::TOLERANCE
     }
 
     pub fn inside_bounding_box(&self, p: V) -> bool {
@@ -286,7 +303,7 @@ impl Line {
         intersection_line_line_2d([self.start, self.end], [other.start, other.end], false, abs_tol)
     }
 
-    pub fn is_point_left_of_line(&self, p: V, colinear: bool) -> bool {
+    pub fn is_point_left_of_line(&self, p: V, colinear: bool) -> Result<bool, MathError> {
         is_point_left_of_line(p, self.start, self.end, colinear)
     }
 }
@@ -297,29 +314,44 @@ pub struct Circle {
     pub radius: f64,
 }
 
-fn point_in_line_range(start: V, end: V, point: V) -> bool {
-    let length = mag(sub(end, start));
-    if mag(sub(point, start)) > length {
-        return false;
+fn point_in_line_range(start: V, end: V, point: V, abs_tol: f64) -> bool {
+    let line_vector = sub(end, start);
+    let length_squared = dot(line_vector, line_vector);
+    let start_offset = sub(point, start);
+    let end_offset = sub(point, end);
+    let start_dist_sq = dot(start_offset, start_offset);
+    let end_dist_sq = dot(end_offset, end_offset);
+    if start_dist_sq <= length_squared && end_dist_sq <= length_squared {
+        return true;
     }
-    mag(sub(point, end)) <= length
+    start_dist_sq.min(end_dist_sq) <= abs_tol * abs_tol
 }
 
 impl Circle {
     pub fn new(center: V, radius: f64) -> Result<Circle, GeoError> {
-        if radius <= 0.0 {
+        if !radius.is_finite() || radius <= 0.0 {
             return Err(GeoError::Value);
         }
         Ok(Circle { center, radius })
     }
 
     pub fn from_3p(p1: V, p2: V, p3: V) -> Result<Circle, GeoError> {
-        let ray1 = Ray::new(p1, Some(p2), None)?;
-        let ray2 = Ray::new(p1, Some(p3), None)?;
-        let c1 = ray1.orthogonal(lerp(p1, p2, 0.5))?;
-        let c2 = ray2.orthogonal(lerp(p1, p3, 0.5))?;
-        let center = c1.intersect(&c2)?;
-        Circle::new(center, dist(center, p1))
+        let a = p1;
+        let b = sub(p2, a);
+        let c = sub(p3, a);
+        if mag(b) == 0.0 || mag(c) == 0.0 {
+            return Err(GeoError::Value);
+        }
+        let cross = b.0 * c.1 - b.1 * c.0;
+        if cross.abs() <= ABS_TOL * mag(b) * mag(c) {
+            return Err(GeoError::Value);
+        }
+        let b_len_sq = b.0 * b.0 + b.1 * b.1;
+        let c_len_sq = c.0 * c.0 + c.1 * c.1;
+        let ux = (b_len_sq * c.1 - b.1 * c_len_sq) / (2.0 * cross);
+        let uy = (b.0 * c_len_sq - b_len_sq * c.0) / (2.0 * cross);
+        let center = add(a, (ux, uy));
+        Circle::new(center, dist(center, a))
     }
 
     pub fn bounding_box(&self) -> (V, V) {
@@ -331,7 +363,7 @@ impl Circle {
     }
 
     pub fn flattening(&self, sagitta: f64) -> Vec<V> {
-        let count = arc_segment_count(self.radius, TAU, sagitta);
+        let count = arc_segment_count(self.radius, TAU, sagitta).max(3);
         linspace(0.0, TAU, count + 1).into_iter().map(|a| self.point_at(a)).collect()
     }
 
@@ -341,25 +373,30 @@ impl Circle {
 
     pub fn tangent(&self, angle: f64) -> Result<Ray, GeoError> {
         let p = self.point_at(angle);
-        Ray::new(self.center, Some(p), None)?.orthogonal(p)
+        Ray::new(p, None, Some(angle + (std::f64::consts::PI / 2.0)))
     }
 
     pub fn intersect_ray(&self, ray: &Ray, abs_tol: f64) -> Result<Vec<V>, GeoError> {
-        let ortho = ray.orthogonal(self.center)?;
-        let ip = ray.intersect(&ortho)?;
-        let d = dist(self.center, ip);
+        let direction = ray.direction;
+        let offset = sub(self.center, ray.location);
+        let normal_offset = sub(offset, mul(direction, dot(offset, direction)));
+        let distance = mag(normal_offset);
+        let closest = sub(self.center, normal_offset);
         let mut out = vec![];
-        if d < self.radius {
-            let (angle, alpha) = if py_isclose(d, 0.0, abs_tol) {
-                (ortho.angle(), FRAC_PI_2)
+        if (distance - self.radius).abs() <= abs_tol {
+            if distance == 0.0 {
+                out.push(self.point_at(ray.angle()));
             } else {
-                (angle_of(sub(ip, self.center)), (dist(ip, self.center) / self.radius).acos())
-            };
-            out.push(self.point_at(angle + alpha));
-            out.push(self.point_at(angle - alpha));
-        } else if py_isclose(d, self.radius, abs_tol) {
-            out.push(ip);
+                out.push(self.point_at(angle_of(sub(closest, self.center))));
+            }
+            return Ok(out);
         }
+        if distance > self.radius {
+            return Ok(out);
+        }
+        let half_chord = ((self.radius - distance) * (self.radius + distance)).sqrt();
+        out.push(sub(closest, mul(direction, half_chord)));
+        out.push(add(closest, mul(direction, half_chord)));
         Ok(out)
     }
 
@@ -367,30 +404,48 @@ impl Circle {
         Ok(self
             .intersect_ray(&line.ray()?, abs_tol)?
             .into_iter()
-            .filter(|p| point_in_line_range(line.start, line.end, *p))
+            .filter(|p| point_in_line_range(line.start, line.end, *p, abs_tol))
             .collect())
     }
 
     pub fn intersect_circle(&self, other: &Circle, abs_tol: f64) -> Vec<V> {
-        let (r1, r2) = (self.radius, other.radius);
-        let d = dist(self.center, other.center);
-        if d < abs_tol {
+        let r1 = self.radius;
+        let r2 = other.radius;
+        let offset = sub(other.center, self.center);
+        let distance = mag(offset);
+        if distance <= abs_tol {
             return vec![];
         }
         let d_max = r1 + r2;
         let d_min = (r1 - r2).abs();
-        if d_min <= d && d <= d_max {
-            let angle = angle_of(sub(other.center, self.center));
-            if py_isclose(d, d_max, abs_tol) {
+        let external_tangent = py_isclose(distance, d_max, abs_tol);
+        let internal_tangent = py_isclose(distance, d_min, abs_tol);
+        if !(d_min <= distance && distance <= d_max || external_tangent || internal_tangent) {
+            return vec![];
+        }
+        let angle = angle_of(offset);
+        if external_tangent {
+            return vec![self.point_at(angle)];
+        }
+        if internal_tangent {
+            if r1 >= r2 {
                 return vec![self.point_at(angle)];
             }
-            if py_isclose(d, d_min, abs_tol) {
-                return vec![if r1 >= r2 { self.point_at(angle) } else { self.point_at(angle + PI) }];
-            }
-            let alpha = ((r2 * r2 - r1 * r1 - d * d) / (-2.0 * r1 * d)).acos();
-            return vec![self.point_at(angle + alpha), self.point_at(angle - alpha)];
+            return vec![self.point_at(angle + PI)];
         }
-        vec![]
+        let base_distance = (distance * distance + (r1 - r2) * (r1 + r2)) / (2.0 * distance);
+        let half_chord_squared = (r1 - base_distance) * (r1 + base_distance);
+        let unit = (offset.0 / distance, offset.1 / distance);
+        let base = add(self.center, mul(unit, base_distance));
+        if half_chord_squared <= 0.0 {
+            return vec![self.point_at(angle_of(sub(base, self.center)))];
+        }
+        let half_chord = half_chord_squared.sqrt();
+        let normal = (-unit.1, unit.0);
+        vec![
+            add(base, mul(normal, half_chord)),
+            sub(base, mul(normal, half_chord)),
+        ]
     }
 }
 
@@ -410,36 +465,71 @@ pub fn offset_vertices_2d(vertices: &[V], offset: f64, closed: bool) -> Result<V
     if vertices.len() < 2 {
         return Err(GeoError::Value);
     }
-    let mut v = vertices.to_vec();
-    let close = |a: V, b: V| py_isclose(a.0, b.0, ABS_TOL) && py_isclose(a.1, b.1, ABS_TOL);
-    if closed && !close(v[0], v[v.len() - 1]) {
-        v.push(v[0]);
-    }
-    let mut segs: Vec<(V, V)> = vec![];
-    for w in v.windows(2) {
-        let d = sub(w[1], w[0]);
-        let ortho = (-d.1, d.0);
-        let off = normalize(ortho, offset)?;
-        segs.push((add(w[0], off), add(w[1], off)));
+    // localize
+    let origin = vertices[0];
+    let mut local: Vec<V> = vertices.iter().map(|p| sub(*p, origin)).collect();
+    // prepare
+    let mut unique: Vec<V> = vec![local[0]];
+    for v in local.iter().skip(1) {
+        if !close(*v, *unique.last().unwrap()) {
+            unique.push(*v);
+        }
     }
     if closed {
-        segs.insert(0, *segs.last().unwrap());
+        if unique.len() > 1 && close(unique[0], *unique.last().unwrap()) {
+            unique.pop();
+        }
+        if unique.len() < 2 {
+            return Err(GeoError::Value);
+        }
+        unique.push(unique[0]);
+    } else {
+        if unique.len() < 2 {
+            return Err(GeoError::Value);
+        }
     }
-    let mut out = vec![];
+    local = unique;
+
+    // offset segments
+    let mut offset_segments: Vec<(V, V)> = vec![];
+    for w in local.windows(2) {
+        let d = sub(w[1], w[0]);
+        if d.0 == 0.0 && d.1 == 0.0 {
+            continue;
+        }
+        let ortho = (-d.1, d.0);
+        let off_vec = normalize(ortho, offset)?;
+        let os = add(w[0], off_vec);
+        let oe = add(w[1], off_vec);
+        if close(os, oe) {
+            return Err(GeoError::Value);
+        }
+        offset_segments.push((os, oe));
+    }
+    if offset_segments.is_empty() {
+        return Err(GeoError::Value);
+    }
+    if closed {
+        offset_segments.insert(0, *offset_segments.last().unwrap());
+    }
+
+    // intersection points
+    let mut points: Vec<V> = vec![];
     if !closed {
-        out.push(segs[0].0);
+        points.push(offset_segments[0].0);
     }
-    if segs.len() > 1 {
-        for pair in segs.windows(2) {
-            let ((s1, e1), (s2, e2)) = (pair[0], pair[1]);
+    if offset_segments.len() > 1 {
+        for pair in offset_segments.windows(2) {
+            let (s1, e1) = pair[0];
+            let (s2, e2) = pair[1];
             let r1 = Ray::new(s1, Some(e1), None)?;
             let r2 = Ray::new(s2, Some(e2), None)?;
             match r1.intersect(&r2) {
-                Ok(p) => out.push(p),
+                Ok(p) => points.push(p),
                 Err(GeoError::ParallelRays) => {
-                    out.push(e1);
+                    points.push(e1);
                     if !close(e1, s2) {
-                        out.push(s2);
+                        points.push(s2);
                     }
                 }
                 Err(e) => return Err(e),
@@ -447,14 +537,53 @@ pub fn offset_vertices_2d(vertices: &[V], offset: f64, closed: bool) -> Result<V
         }
     }
     if !closed {
-        out.push(segs.last().unwrap().1);
+        points.push(offset_segments[offset_segments.len() - 1].1);
     }
+    // translate back
+    let out: Vec<V> = points.into_iter().map(|p| add(p, origin)).collect();
     Ok(out)
+}
+
+fn close(a: V, b: V) -> bool {
+    py_isclose(a.0, b.0, ABS_TOL) && py_isclose(a.1, b.1, ABS_TOL)
 }
 
 pub const DEFAULT_TOL: f64 = TOLERANCE;
 
 const DEG2RAD: f64 = PI / 180.0;
+
+fn math_ulp(x: f64) -> f64 {
+    let a = x.abs();
+    if a.is_infinite() {
+        return f64::INFINITY;
+    }
+    if a == 0.0 {
+        return f64::MIN_POSITIVE;
+    }
+    (a.next_up() - a).abs()
+}
+
+fn ulp_tolerance(value: f64) -> f64 {
+    4.0 * math_ulp(value.abs().max(1.0))
+}
+
+fn axis_tolerance(dimension: f64, axis: V, x_scale: f64, y_scale: f64) -> f64 {
+    let coord_tol = axis.0.abs() * ulp_tolerance(x_scale) + axis.1.abs() * ulp_tolerance(y_scale);
+    ABS_TOL * (1.0f64).max(dimension.abs()) + coord_tol
+}
+
+/// Port of `_clip_interval`: returns 0, 1, or 2 values.
+fn clip_interval(seg_min: f64, seg_max: f64, border_min: f64, border_max: f64, tol: f64) -> Vec<f64> {
+    let lo = seg_min.max(border_min);
+    let hi = seg_max.min(border_max);
+    if lo > hi {
+        if lo - hi > tol {
+            return vec![];
+        }
+        return vec![lo.min(border_max).max(border_min)];
+    }
+    vec![lo, hi]
+}
 
 /// `ezdxf.math.ConstructionBox`; corners are recomputed on demand.
 #[derive(Debug, Clone, Copy)]
@@ -475,8 +604,10 @@ impl BBox {
     }
 
     pub fn corners(&self) -> [V; 4] {
-        let w2 = from_angle(self.angle * DEG2RAD, self.width / 2.0);
-        let h2 = from_angle((self.angle + 90.0) * DEG2RAD, self.height / 2.0);
+        let u = self.axis_u();
+        let v = self.axis_v();
+        let w2 = mul(u, self.width * 0.5);
+        let h2 = mul(v, self.height * 0.5);
         let c = self.center;
         [sub(sub(c, w2), h2), sub(add(c, w2), h2), add(add(c, w2), h2), add(sub(c, w2), h2)]
     }
@@ -500,8 +631,8 @@ impl BBox {
         match op {
             "translate" => self.center = add(self.center, (x, y)),
             "expand" => {
-                self.width = (self.width + x).abs();
-                self.height = (self.height + y).abs();
+                self.width = (self.width + x).max(0.0);
+                self.height = (self.height + y).max(0.0);
             }
             "scale" => {
                 self.width = (self.width * x).abs();
@@ -516,22 +647,28 @@ impl BBox {
         }
     }
 
+    pub fn axis_u(&self) -> V {
+        let a = self.angle.to_radians();
+        (a.cos(), a.sin())
+    }
+
+    pub fn axis_v(&self) -> V {
+        let a = self.angle.to_radians();
+        (-a.sin(), a.cos())
+    }
+
     pub fn is_inside(&self, point: V) -> bool {
-        let delta = sub(self.center, point);
-        if self.angle.abs() < ABS_TOL {
-            return delta.0.abs() <= self.width / 2.0 && delta.1.abs() <= self.height / 2.0;
-        }
-        let distance = mag(delta);
-        if distance > self.circumcircle_radius() {
-            return false;
-        }
-        if distance <= self.incircle_radius() {
-            return true;
-        }
-        let [p1, p2, p3, p4] = self.corners();
-        [(p1, p2), (p2, p3), (p3, p4), (p4, p1)]
-            .iter()
-            .all(|(a, b)| crate::construct2d::point_to_line_relation(point, *a, *b, TOLERANCE) < 1)
+        let u = self.axis_u();
+        let v = self.axis_v();
+        let center = self.center;
+        let offset = sub(point, center);
+        let x_scale = point.0.abs().max(center.0.abs());
+        let y_scale = point.1.abs().max(center.1.abs());
+        let tol_u = axis_tolerance(self.width, u, x_scale, y_scale);
+        let tol_v = axis_tolerance(self.height, v, x_scale, y_scale);
+        let du = dot(offset, u);
+        let dv = dot(offset, v);
+        du.abs() <= self.width * 0.5 + tol_u && dv.abs() <= self.height * 0.5 + tol_v
     }
 
     pub fn is_any_corner_inside(&self, other: &BBox) -> bool {
@@ -539,26 +676,25 @@ impl BBox {
     }
 
     pub fn is_overlapping(&self, other: &BBox) -> bool {
-        let distance = mag(sub(self.center, other.center));
-        if distance > self.circumcircle_radius() + other.circumcircle_radius() {
-            return false;
-        }
-        if distance <= self.incircle_radius() + other.incircle_radius() {
-            return true;
-        }
-        if self.is_any_corner_inside(other) || other.is_any_corner_inside(self) {
-            return true;
-        }
-        let [c1, c2, c3, c4] = self.corners();
-        let diag1 = Line { start: c1, end: c3 };
-        let diag2 = Line { start: c2, end: c4 };
-        let [t1, t2, t3, t4] = other.corners();
-        for test in [Line { start: t1, end: t3 }, Line { start: t2, end: t4 }] {
-            if test.intersect(&diag1, TOLERANCE).is_some() || test.intersect(&diag2, TOLERANCE).is_some() {
-                return true;
+        let u1 = self.axis_u();
+        let v1 = self.axis_v();
+        let u2 = other.axis_u();
+        let v2 = other.axis_v();
+        let delta = sub(other.center, self.center);
+        let x_scale = self.center.0.abs().max(other.center.0.abs());
+        let y_scale = self.center.1.abs().max(other.center.1.abs());
+        let axes = [u1, v1, u2, v2];
+        for axis in axes {
+            let radius = dot(axis, u1).abs() * self.width * 0.5
+                + dot(axis, v1).abs() * self.height * 0.5
+                + dot(axis, u2).abs() * other.width * 0.5
+                + dot(axis, v2).abs() * other.height * 0.5;
+            let tol = axis_tolerance(radius, axis, x_scale, y_scale);
+            if dot(axis, delta).abs() > radius + tol {
+                return false;
             }
         }
-        false
+        true
     }
 
     pub fn border_lines(&self) -> [Line; 4] {
@@ -566,18 +702,96 @@ impl BBox {
         [Line { start: p1, end: p2 }, Line { start: p2, end: p3 }, Line { start: p3, end: p4 }, Line { start: p4, end: p1 }]
     }
 
-    /// Distinct intersection points sorted like `sorted(set(...))`.
     pub fn intersect(&self, line: &Line) -> Vec<V> {
-        let mut out: Vec<V> = vec![];
-        for border in self.border_lines() {
-            if let Some(p) = line.intersect(&border, TOLERANCE) {
-                if !out.iter().any(|q| q.0 == p.0 && q.1 == p.1) {
-                    out.push(p);
+        let u = self.axis_u();
+        let v = self.axis_v();
+        let center = self.center;
+        let start = line.start;
+        let end = line.end;
+        let start_offset = sub(start, center);
+        let end_offset = sub(end, center);
+        let p0 = (dot(start_offset, u), dot(start_offset, v));
+        let p1 = (dot(end_offset, u), dot(end_offset, v));
+        let w2 = self.width * 0.5;
+        let h2 = self.height * 0.5;
+        let x_scale = start.0.abs().max(end.0.abs()).max(center.0.abs());
+        let y_scale = start.1.abs().max(end.1.abs()).max(center.1.abs());
+        let tol_u = axis_tolerance(self.width, u, x_scale, y_scale);
+        let tol_v = axis_tolerance(self.height, v, x_scale, y_scale);
+        let dx = p1.0 - p0.0;
+        let dy = p1.1 - p0.1;
+        let mut local_points: Vec<V> = vec![];
+
+        let is_on_border = |pt: V| -> bool {
+            let on_vertical = (pt.0.abs() - w2).abs() <= tol_u && (-h2 - tol_v <= pt.1 && pt.1 <= h2 + tol_v);
+            let on_horizontal = (pt.1.abs() - h2).abs() <= tol_v && (-w2 - tol_u <= pt.0 && pt.0 <= w2 + tol_u);
+            on_vertical || on_horizontal
+        };
+
+        if dx == 0.0 && dy == 0.0 {
+            if is_on_border(p0) {
+                return vec![start];
+            }
+            return vec![];
+        }
+
+        let seg_xmin = p0.0.min(p1.0) - tol_u;
+        let seg_xmax = p0.0.max(p1.0) + tol_u;
+        let seg_ymin = p0.1.min(p1.1) - tol_v;
+        let seg_ymax = p0.1.max(p1.1) + tol_v;
+
+        // vertical borders
+        if dx.abs() > tol_u {
+            for &x in &[-w2, w2] {
+                if !(seg_xmin <= x && x <= seg_xmax) { continue; }
+                let t = (x - p0.0) / dx;
+                let y = p0.1 + t * dy;
+                if seg_ymin <= y && y <= seg_ymax && -h2 - tol_v <= y && y <= h2 + tol_v {
+                    local_points.push((x, y.max(-h2).min(h2)));
+                }
+            }
+        } else {
+            for &x in &[-w2, w2] {
+                if (p0.0 - x).abs() <= tol_u && (p1.0 - x).abs() <= tol_u {
+                    let ys = clip_interval(p0.1.min(p1.1), p0.1.max(p1.1), -h2, h2, tol_v);
+                    for y in ys {
+                        local_points.push((x, y));
+                    }
                 }
             }
         }
-        out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.partial_cmp(&b.1).unwrap()));
-        out
+
+        // horizontal borders
+        if dy.abs() > tol_v {
+            for &y in &[-h2, h2] {
+                if !(seg_ymin <= y && y <= seg_ymax) { continue; }
+                let t = (y - p0.1) / dy;
+                let x = p0.0 + t * dx;
+                if seg_xmin <= x && x <= seg_xmax && -w2 - tol_u <= x && x <= w2 + tol_u {
+                    local_points.push((x.max(-w2).min(w2), y));
+                }
+            }
+        } else {
+            for &y in &[-h2, h2] {
+                if (p0.1 - y).abs() <= tol_v && (p1.1 - y).abs() <= tol_v {
+                    let xs = clip_interval(p0.0.min(p1.0), p0.0.max(p1.0), -w2, w2, tol_u);
+                    for x in xs {
+                        local_points.push((x, y));
+                    }
+                }
+            }
+        }
+
+        // unique
+        let mut unique: Vec<V> = vec![];
+        for lp in &local_points {
+            if !unique.iter().any(|q| (lp.0 - q.0).abs() <= tol_u && (lp.1 - q.1).abs() <= tol_v) {
+                unique.push(*lp);
+            }
+        }
+        let mut result: Vec<V> = unique.iter().map(|lp| add(add(center, mul(u, lp.0)), mul(v, lp.1))).collect();
+        result.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap().then(a.1.partial_cmp(&b.1).unwrap()));
+        result
     }
 }
 
@@ -611,15 +825,16 @@ impl Arc {
     }
 
     pub fn is_passing_zero(&self) -> bool {
-        self.start_angle > self.end_angle
+        let span = self.angle_span();
+        if span >= 360.0 - 1e-12 {
+            return true;
+        }
+        let start = crate::ocs::py_mod(self.start_angle, 360.0);
+        start + span >= 360.0 - 1e-12
     }
 
     pub fn angle_span(&self) -> f64 {
-        let mut end = self.end_angle;
-        if end < self.start_angle {
-            end += 360.0;
-        }
-        end - self.start_angle
+        crate::ocs::arc_angle_span_deg(self.start_angle, self.end_angle)
     }
 
     pub fn start_angle_rad(&self) -> f64 {
@@ -635,10 +850,10 @@ impl Arc {
     }
 
     pub fn main_axis_points(&self) -> Vec<V> {
-        let (s, e) = (self.start_angle.to_radians(), self.end_angle.to_radians());
+        let span = self.angle_span();
         QUARTER_ANGLES
             .iter()
-            .filter(|a| crate::construct2d::enclosing_angles(**a, s, e, true, TOLERANCE))
+            .filter(|a| self.is_angle_in_arc_range(a.to_degrees(), Some(span)))
             .map(|a| add(self.center, from_angle(*a, self.radius)))
             .collect()
     }
@@ -656,10 +871,8 @@ impl Arc {
             return Err(GeoError::Value);
         }
         let start = crate::ocs::py_mod(self.start_angle, 360.0);
-        let mut stop = crate::ocs::py_mod(self.end_angle, 360.0);
-        if stop <= start {
-            stop += 360.0;
-        }
+        let span = self.angle_span();
+        let stop = start + span;
         Ok(linspace(start, stop, num).into_iter().map(|a| crate::ocs::py_mod(a, 360.0)).collect())
     }
 
@@ -672,17 +885,14 @@ impl Arc {
         if radius <= 0.0 {
             return vec![];
         }
-        let (mut start, mut stop) = (self.start_angle, self.end_angle);
-        if py_isclose(start, stop, 0.0) {
+        let span = self.angle_span();
+        if span == 0.0 {
             return vec![];
         }
-        start = crate::ocs::py_mod(start, 360.0);
-        stop = crate::ocs::py_mod(stop, 360.0);
-        if stop <= start {
-            stop += 360.0;
-        }
-        let span = (stop - start).to_radians();
-        let count = arc_segment_count(radius, span, sagitta);
+        let start = crate::ocs::py_mod(self.start_angle, 360.0);
+        let stop = start + span;
+        let span_rad = span.to_radians();
+        let count = arc_segment_count(radius, span_rad, sagitta);
         self.vertices(&linspace(start, stop, count + 1))
     }
 
@@ -705,10 +915,11 @@ impl Arc {
 
     pub fn from_2p_angle(start: V, end: V, angle: f64, ccw: bool) -> Result<Arc, GeoError> {
         Arc::validate(start, end)?;
-        let angle = angle.to_radians();
-        if angle == 0.0 {
+        let mut angle = crate::ocs::py_mod(angle, 360.0);
+        if angle <= 1e-12 || angle >= 360.0 - 1e-12 {
             return Err(GeoError::Value);
         }
+        angle = angle.to_radians();
         let (s, e) = if ccw { (start, end) } else { (end, start) };
         let alpha2 = angle / 2.0;
         let distance2 = dist(e, s) / 2.0;
@@ -719,7 +930,7 @@ impl Arc {
         }
         let radius = distance2 / sin;
         let height = distance2 / tan;
-        let mid = lerp(e, s, 0.5);
+        let mid = lerp(s, e, 0.5);
         let d = sub(e, s);
         let hv = normalize((-d.1, d.0), height)?;
         let center = add(mid, hv);
@@ -728,16 +939,18 @@ impl Arc {
 
     pub fn from_2p_radius(start: V, end: V, radius: f64, ccw: bool, center_is_left: bool) -> Result<Arc, GeoError> {
         Arc::validate(start, end)?;
+        let radius = radius;
         if radius <= 0.0 {
             return Err(GeoError::Value);
         }
         let (s, e) = if ccw { (start, end) } else { (end, start) };
-        let mid = lerp(e, s, 0.5);
+        let mid = lerp(s, e, 0.5);
         let distance2 = dist(e, s) / 2.0;
-        let inner = radius * radius - distance2 * distance2;
-        if inner < 0.0 {
+        let distance = dist(e, s);
+        if distance > 2.0 * radius && !crate::ocs::py_isclose(distance, 2.0 * radius, 1e-12) {
             return Err(GeoError::Value);
         }
+        let inner = (radius * radius - distance2 * distance2).max(0.0);
         let height = inner.sqrt();
         let d = sub(e, s);
         let ortho = if center_is_left { (-d.1, d.0) } else { (d.1, -d.0) };
@@ -755,13 +968,21 @@ impl Arc {
     }
 
     pub fn in_range(&self, p: V) -> bool {
-        let start = crate::ocs::py_mod(self.start_angle, 360.0);
-        let end = crate::ocs::py_mod(self.end_angle, 360.0);
         let angle = crate::ocs::py_mod(angle_of(sub(p, self.center)) * RAD2DEG, 360.0);
-        if start > end {
-            return angle >= start || angle <= end;
+        self.is_angle_in_arc_range(angle, None)
+    }
+
+    pub fn is_angle_in_arc_range(&self, angle: f64, span: Option<f64>) -> bool {
+        let span = span.unwrap_or_else(|| self.angle_span());
+        if span >= 360.0 - 1e-12 {
+            return true;
         }
-        start <= angle && angle <= end
+        let start = crate::ocs::py_mod(self.start_angle, 360.0);
+        let offset = crate::ocs::py_mod(angle - start, 360.0);
+        if offset <= span + 1e-12 {
+            return true;
+        }
+        offset >= 360.0 - 1e-12
     }
 
     pub fn intersect_ray(&self, ray: &Ray, abs_tol: f64) -> Result<Vec<V>, GeoError> {

@@ -273,7 +273,7 @@ pub fn helix(radius: f64, pitch: f64, turns: f64, resolution: i64, ccw: bool) ->
 // --- mesh forms ---------------------------------------------------------------
 
 use dxf_math::constructions::GeoError;
-use dxf_math::interpolate;
+use dxf_math::bspline;
 
 fn merger() -> MeshBuilder {
     MeshBuilder::new(Kind::Merger, 6)
@@ -565,7 +565,7 @@ pub fn from_profiles_linear(profiles: &[Vec<Vec3>], close: bool, quads: bool, ca
 }
 
 pub fn spline_interpolation(vertices: &[Vec3], degree: i64, method: &str, subdivide: i64) -> Result<Vec<Vec3>, Err> {
-    let spline = interpolate::global(vertices, degree, None, method).map_err(geo)?;
+    let spline = bspline::global_bspline_interpolation(vertices, degree, None, method).map_err(geo)?;
     spline.approximate((vertices.len() as i64 - 1) * subdivide).map_err(geo)
 }
 
