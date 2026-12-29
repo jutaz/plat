@@ -258,7 +258,8 @@ pub fn make_inverted_polygon(
     if inner.is_empty() {
         return Err(GeoError::Value);
     }
-    if close(inner[0], *inner.last().unwrap(), abs_tol) {
+    let closing_tolerance = dedupe_tolerance(&inner);
+    if inner.len() > 1 && close(inner[0], *inner.last().unwrap(), closing_tolerance) {
         inner.pop();
     }
     if inner.len() <= 2 {
