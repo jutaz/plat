@@ -1146,7 +1146,7 @@ impl<'a> Frontend<'a> {
         }
         let mut props = p.clone();
         props.lt_pattern = vec![];
-        self.p_solid_lines(out, &props);
+        self.p_solid_lines(out, &props)?;
         Ok(Some(()))
     }
 

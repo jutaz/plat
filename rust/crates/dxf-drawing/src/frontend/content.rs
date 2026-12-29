@@ -154,7 +154,7 @@ impl<'a> Frontend<'a> {
         }
         let points: Vec<P2> = boundary_path_wcs(spec)?.into_iter().map(xy).collect();
         let lines: Vec<(P2, P2)> = points.iter().copied().zip(points.iter().copied().skip(1)).collect();
-        self.p_solid_lines(lines, p);
+        self.p_solid_lines(lines, p)?;
         Ok(())
     }
 
