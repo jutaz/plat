@@ -220,25 +220,25 @@ impl MLeader {
         self.context.transform(&wcs)?;
         // copy redundant attributes from sub-structures
         if let Some(n) = serde_json::Number::from_f64(self.context.arrow_head_size) {
-            ns.set("arrow_head_size", Value::Number(n));
+            ns.set("arrow_head_size", Value::Number(n)).map_err(ns_err)?;
         }
         if let Some(n) = serde_json::Number::from_f64(self.context.scale) {
-            ns.set("scale", Value::Number(n));
+            ns.set("scale", Value::Number(n)).map_err(ns_err)?;
         }
         if let Some(v) = ns.attr("dogleg_length").ok().and_then(|v| v.as_f64()) {
             if let Some(n) = serde_json::Number::from_f64(v * wcs.uniform_scale) {
-                ns.set("dogleg_length", Value::Number(n));
+                ns.set("dogleg_length", Value::Number(n)).map_err(ns_err)?;
             }
         }
         if let Some(block) = &self.context.block {
             if let Some(rot) = block.rotation {
                 if let Some(n) = serde_json::Number::from_f64(rot) {
-                    ns.set("block_rotation", Value::Number(n));
+                    ns.set("block_rotation", Value::Number(n)).map_err(ns_err)?;
                 }
             }
             ns.set("block_scale_vector", Value::Array(vec![
                 json!(block.scale[0]), json!(block.scale[1]), json!(block.scale[2])
-            ]));
+            ])).map_err(ns_err)?;
         }
         ns.discard("proxy_graphic");
         Ok(())
