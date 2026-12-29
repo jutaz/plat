@@ -91,8 +91,8 @@ fn arrow2(size: f64, angle: f64, beta: f64) -> Vec<P> {
 
 fn placed(points: Vec<P>, insert: P, angle: f64) -> Shape2d {
     let mut s = Shape2d::new(&points);
-    s.rotate(angle, None);
-    s.translate(insert);
+    let _ = s.rotate(angle, None);
+    let _ = s.translate(insert);
     s
 }
 

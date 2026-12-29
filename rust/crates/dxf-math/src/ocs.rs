@@ -352,16 +352,20 @@ pub fn transform_extrusion(extrusion: Vec3, m: &Matrix44) -> (Vec3, bool) {
 }
 
 /// Mirrors `arc_segment_count(radius, angle, sagitta)` in `math/arc.py`.
-pub fn arc_segment_count(radius: f64, angle: f64, sagitta: f64) -> i64 {    let chord = arc_chord_length(radius, sagitta);
-    let ratio = chord / 2.0 / radius;
-    if !ratio.is_finite() || ratio.abs() > 1.0 || radius == 0.0 {
+pub fn arc_segment_count(radius: f64, angle: f64, sagitta: f64) -> i64 {
+    if radius <= 0.0 || sagitta <= 0.0 || angle <= 0.0 {
         return 1;
     }
-    let alpha = ratio.asin() * 2.0;
+    let radicand = sagitta * (2.0 * radius - sagitta);
+    if radicand < 0.0 {
+        return 1;
+    }
+    let half_chord = radicand.sqrt();
+    let alpha = 2.0 * half_chord.atan2(radius - sagitta);
     if alpha == 0.0 {
         return 1;
     }
-    (angle / alpha).ceil() as i64
+    (angle / alpha).ceil().max(1.0) as i64
 }
 
 pub fn arc_chord_length(radius: f64, sagitta: f64) -> f64 {
