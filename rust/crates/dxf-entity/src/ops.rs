@@ -554,6 +554,18 @@ fn flip_deg(angle: f64) -> f64 {
     (if angle >= 0.0 { 180.0 } else { -180.0 }) - angle
 }
 
+fn py_mod(a: f64, b: f64) -> f64 {
+    let mut r = a % b;
+    if r != 0.0 {
+        if (b < 0.0) != (r < 0.0) {
+            r += b;
+        }
+    } else {
+        r = 0.0f64.copysign(b);
+    }
+    r
+}
+
 fn flip3(v: Vec3) -> Vec3 {
     Vec3::from_xyz(-v.x, v.y, -v.z)
 }
@@ -623,8 +635,8 @@ fn flip_edge(edge: &mut Value) -> Result<(), String> {
                 edge["start_angle"] = json!(0.0);
                 edge["end_angle"] = json!(360.0);
             } else {
-                edge["start_angle"] = json!((360.0 - e).rem_euclid(360.0));
-                edge["end_angle"] = json!((360.0 - s).rem_euclid(360.0));
+                edge["start_angle"] = json!(py_mod(360.0 - e, 360.0));
+                edge["end_angle"] = json!(py_mod(360.0 - s, 360.0));
             }
             edge["ccw"] = json!(!get(edge, "ccw").as_bool().unwrap_or(true));
         }
@@ -751,25 +763,24 @@ pub fn upright(case: &Value) -> Res {
             if let Some(pat) = e.get("pattern").and_then(|v| v.as_array()).cloned() {
                 let mut out = Vec::new();
                 for line in pat {
-                    let arr = line.as_array().cloned().unwrap_or_default();
-                    let angle = arr.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0);
-                    let base = arr.get(1).cloned().unwrap_or(json!([0.0, 0.0]));
-                    let offset = arr.get(2).cloned().unwrap_or(json!([0.0, 0.0]));
+                    let arr = line.as_array().ok_or("TypeError")?;
+                    let angle = num(&arr[0])?;
+                    let base = arr.get(1).ok_or("TypeError")?;
+                    let offset = arr.get(2).ok_or("TypeError")?;
                     let dashes = arr.get(3).cloned().unwrap_or(Value::Array(vec![]));
-                    let fb = flip2(&base)?;
-                    let fo = flip2(&offset)?;
-                    out.push(json!([flip_deg(angle).rem_euclid(360.0), fb, fo, dashes]));
+                    let fb = flip2(base)?;
+                    let fo = flip2(offset)?;
+                    out.push(json!([py_mod(flip_deg(angle), 360.0), fb, fo, dashes]));
                 }
                 e["pattern"] = Value::Array(out);
-                if let Some(pa) = a.get("pattern_angle").and_then(|v| v.as_f64()) {
-                    a.insert("pattern_angle".into(), json!((-pa).rem_euclid(360.0)));
-                }
+                let pa = a.get("pattern_angle").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                a.insert("pattern_angle".into(), json!(py_mod(-pa, 360.0)));
             }
             if let Some(g) = e.get("gradient").cloned() {
                 if let Some(obj) = g.as_object() {
                     let mut go = obj.clone();
                     if let Some(rot) = go.get("rotation").and_then(|v| v.as_f64()) {
-                        go.insert("rotation".into(), json!(flip_deg(rot).rem_euclid(360.0)));
+                        go.insert("rotation".into(), json!(py_mod(flip_deg(rot), 360.0)));
                     }
                     e["gradient"] = Value::Object(go);
                 }
@@ -777,9 +788,9 @@ pub fn upright(case: &Value) -> Res {
             if let Some(seeds) = e.get("seeds").and_then(|v| v.as_array()).cloned() {
                 let mut out = Vec::new();
                 for s in seeds {
-                    let a = s.as_array().cloned().unwrap_or_default();
-                    let x = a.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0);
-                    let y = a.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0);
+                    let a = s.as_array().ok_or("TypeError")?;
+                    let x = num(&a[0])?;
+                    let y = num(&a[1])?;
                     out.push(json!([-x, y]));
                 }
                 e["seeds"] = Value::Array(out);
@@ -879,7 +890,7 @@ fn virtual_edge(
             let end_angle = f("end_angle")?;
             let sp = ellipse::angle_to_param(ratio, start_angle.to_radians())
                 .map_err(|_| "ZeroDivisionError".to_string())?;
-            let ep = if end_angle != 0.0 && (end_angle % 360.0).abs() < 1e-12 {
+            let ep = if end_angle != 0.0 && py_mod(end_angle, 360.0).abs() < 1e-12 {
                 std::f64::consts::TAU
             } else {
                 ellipse::angle_to_param(ratio, end_angle.to_radians())
