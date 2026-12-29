@@ -10,6 +10,45 @@ use crate::constructions::GeoError;
 use crate::vec3::Vec3;
 use crate::bspline::{localize_points, LocalMapping};
 
+const MAX_SEGMENTS: i64 = 1_000_000;
+const STRAIGHT_TOLERANCE: f64 = 1e-12;
+
+fn validate_points(points: &[Vec3], _name: &str) -> Result<Vec<Vec3>, GeoError> {
+    let mut out = Vec::with_capacity(points.len());
+    for &p in points {
+        if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() {
+            return Err(GeoError::Value);
+        }
+        out.push(p);
+    }
+    Ok(out)
+}
+
+fn validate_tangent_points(points: &[Vec3], min_count: usize) -> Result<Vec<Vec3>, GeoError> {
+    let points = validate_points(points, "fit_points")?;
+    if points.len() < min_count {
+        return Err(GeoError::Value);
+    }
+    for w in points.windows(2) {
+        if w[0] == w[1] {
+            return Err(GeoError::Value);
+        }
+    }
+    Ok(points)
+}
+
+fn parse_bezier_count(method: &str) -> Result<i64, GeoError> {
+    let suffix = &method[7..];
+    if suffix.is_empty() || !suffix.is_ascii() || !suffix.chars().all(|c| c.is_ascii_digit()) {
+        return Err(GeoError::Value);
+    }
+    let count: i64 = suffix.parse().map_err(|_| GeoError::Value)?;
+    if count < 1 || count > MAX_SEGMENTS {
+        return Err(GeoError::Value);
+    }
+    Ok(count)
+}
+
 pub fn uniform_t_vector(length: i64) -> Result<Vec<f64>, GeoError> {
     if length < 0 {
         return Err(GeoError::Value);
@@ -46,26 +85,38 @@ fn normalize_distances(distances: &[f64]) -> Result<Vec<f64>, GeoError> {
     Ok(params)
 }
 
-pub fn linear_distances(points: &[Vec3]) -> Vec<f64> {
+pub fn linear_distances(points: &[Vec3]) -> Result<Vec<f64>, GeoError> {
+    let points = validate_points(points, "points")?;
+    Ok(points.windows(2).map(|w| w[0].distance(w[1])).collect())
+}
+
+fn linear_distances_unchecked(points: &[Vec3]) -> Vec<f64> {
     points.windows(2).map(|w| w[0].distance(w[1])).collect()
 }
 
 pub fn distance_t_vector(points: &[Vec3]) -> Result<Vec<f64>, GeoError> {
-    let (local, _) = crate::bspline::localize_points(points);
-    normalize_distances(&linear_distances(&local))
+    let points = validate_points(points, "fit_points")?;
+    let (local, _) = crate::bspline::localize_points(&points);
+    normalize_distances(&linear_distances_unchecked(&local))
 }
 
 pub fn centripetal_t_vector(points: &[Vec3]) -> Result<Vec<f64>, GeoError> {
-    // Oracle: `math.sqrt(d)` per gap (C sqrt, correctly rounded).
+    let points = validate_points(points, "fit_points")?;
     let gaps: Vec<f64> = points.windows(2).map(|w| w[0].distance(w[1]).sqrt()).collect();
     normalize_distances(&gaps)
 }
 
 pub fn chord_length(points: &[Vec3]) -> Result<f64, GeoError> {
-    crate::constructions::fsum(&linear_distances(points))
+    let points = validate_points(points, "points")?;
+    crate::constructions::fsum(&linear_distances_unchecked(&points))
 }
 
-pub fn arc_distances(points: &[Vec3]) -> Vec<f64> {
+pub fn arc_distances(points: &[Vec3]) -> Result<Vec<f64>, GeoError> {
+    let points = validate_points(points, "fit_points")?;
+    Ok(arc_distances_unchecked(&points))
+}
+
+fn arc_distances_unchecked(points: &[Vec3]) -> Vec<f64> {
     let n = points.len();
     if n < 2 {
         return vec![];
@@ -114,15 +165,23 @@ fn arc_distance_world(a: Vec3, b: Vec3, opposite: Vec3) -> f64 {
 }
 
 pub fn arc_t_vector(points: &[Vec3]) -> Result<Vec<f64>, GeoError> {
-    normalize_distances(&arc_distances(points))
+    let points = validate_points(points, "fit_points")?;
+    normalize_distances(&arc_distances_unchecked(&points))
 }
 
 pub fn create_t_vector(points: &[Vec3], method: &str) -> Result<Vec<f64>, GeoError> {
+    let points = validate_points(points, "fit_points")?;
     match method {
         "uniform" => uniform_t_vector(points.len() as i64),
-        "distance" | "chord" => distance_t_vector(points),
-        "centripetal" | "sqrt_chord" => centripetal_t_vector(points),
-        "arc" => arc_t_vector(points),
+        "distance" | "chord" => {
+            let (local, _) = crate::bspline::localize_points(&points);
+            normalize_distances(&linear_distances_unchecked(&local))
+        }
+        "centripetal" | "sqrt_chord" => {
+            let gaps: Vec<f64> = points.windows(2).map(|w| w[0].distance(w[1]).sqrt()).collect();
+            normalize_distances(&gaps)
+        }
+        "arc" => normalize_distances(&arc_distances_unchecked(&points)),
         _ => Err(GeoError::Value),
     }
 }
@@ -133,16 +192,8 @@ pub fn tangents_3_point(
     method: &str,
     normalize: bool,
 ) -> Result<Vec<Vec3>, GeoError> {
-    // validate count >=3 and distinct consecutive
-    if points.len() < 3 {
-        return Err(GeoError::Value);
-    }
-    for w in points.windows(2) {
-        if w[0] == w[1] {
-            return Err(GeoError::Value);
-        }
-    }
-    let (local_points, mapping) = localize_points(points);
+    let points = validate_tangent_points(points, 3)?;
+    let (local_points, mapping) = localize_points(&points);
     let t = create_t_vector(&local_points, method)?;
     if t.len() != local_points.len() {
         return Err(GeoError::Value);
@@ -189,15 +240,8 @@ pub fn tangents_3_point(
 
 /// Mirrors `tangents_5_point_interpolation`.
 pub fn tangents_5_point(points: &[Vec3], normalize: bool) -> Result<Vec<Vec3>, GeoError> {
-    if points.len() < 3 {
-        return Err(GeoError::Value);
-    }
-    for w in points.windows(2) {
-        if w[0] == w[1] {
-            return Err(GeoError::Value);
-        }
-    }
-    let (local_points, mapping) = crate::bspline::localize_points(points);
+    let points = validate_tangent_points(points, 3)?;
+    let (local_points, mapping) = crate::bspline::localize_points(&points);
     let q: Vec<Vec3> = local_points.windows(2).map(|w| w[1].sub(w[0])).collect();
     let mut weights: Vec<f64> = q
         .windows(2)
@@ -275,15 +319,8 @@ fn endpoint_tangent(chord: Vec3, neighbor: Vec3, straight: bool) -> Vec3 {
 
 /// Mirrors `finite_difference_interpolation`.
 pub fn finite_differences(points: &[Vec3], normalize: bool) -> Result<Vec<Vec3>, GeoError> {
-    if points.len() < 2 {
-        return Err(GeoError::Value);
-    }
-    for w in points.windows(2) {
-        if w[0] == w[1] {
-            return Err(GeoError::Value);
-        }
-    }
-    let (local_points, mapping) = crate::bspline::localize_points(points);
+    let points = validate_tangent_points(points, 2)?;
+    let (local_points, mapping) = crate::bspline::localize_points(&points);
     let get = |i: usize| local_points.get(i).copied().ok_or(GeoError::Index);
     let first = get(1)?.sub(get(0)?).div(2.0);
     let mut t = vec![first];
@@ -318,6 +355,7 @@ pub fn estimate_tangents(
     method: &str,
     normalize: bool,
 ) -> Result<Vec<Vec3>, GeoError> {
+    let points = validate_points(points, "points")?;
     for w in points.windows(2) {
         if w[0] == w[1] {
             return Err(GeoError::Value);
@@ -325,13 +363,13 @@ pub fn estimate_tangents(
     }
     let m = method.to_lowercase();
     if m.starts_with("bez") {
-        return bezier_tangents(points, normalize);
+        return bezier_tangents(&points, normalize);
     } else if m.starts_with("3-p") {
-        tangents_3_point(points, "chord", normalize)
+        tangents_3_point(&points, "chord", normalize)
     } else if m.starts_with("5-p") {
-        tangents_5_point(points, normalize)
+        tangents_5_point(&points, normalize)
     } else if m.starts_with("dif") {
-        finite_differences(points, normalize)
+        finite_differences(&points, normalize)
     } else {
         Err(GeoError::Value)
     }
@@ -342,26 +380,20 @@ pub fn estimate_end_tangent_magnitude(
     points: &[Vec3],
     method: &str,
 ) -> Result<(f64, f64), GeoError> {
+    let points = validate_points(points, "points")?;
     if method == "chord" {
-        let total: f64 = crate::constructions::fsum(&linear_distances(points))?;
+        let total: f64 = crate::constructions::fsum(&linear_distances_unchecked(&points))?;
         Ok((total, total))
     } else if method == "arc" {
-        let total: f64 = crate::constructions::fsum(&arc_distances(points))?;
+        let total: f64 = crate::constructions::fsum(&arc_distances_unchecked(&points))?;
         Ok((total, total))
     } else if method.starts_with("bezier-") {
-        let suffix = &method[7..];
-        if suffix.is_empty() || !suffix.is_ascii() || !suffix.chars().all(|c| c.is_ascii_digit()) {
-            return Err(GeoError::Value);
-        }
-        let count: i64 = suffix.parse().map_err(|_| GeoError::Value)?;
-        if count < 1 || count > 1_000_000 {
-            return Err(GeoError::Value);
-        }
-        let curves = cubic_bezier_curves(points)?;
+        let count = parse_bezier_count(method)?;
+        let curves = cubic_bezier_curves(&points)?;
         let mut distances: Vec<f64> = Vec::new();
         for c in &curves {
             let pts = c.approximate(count)?;
-            distances.extend(linear_distances(&pts));
+            distances.extend(linear_distances_unchecked(&pts));
         }
         let total_length = crate::constructions::fsum(&distances)?;
         Ok((total_length, total_length))
@@ -401,6 +433,29 @@ fn cubic_cp1(points: &[Vec3]) -> Result<(Vec<Vec3>, crate::bspline::LocalMapping
 /// Mirrors `cubic_bezier_interpolation`: tridiagonal solve for the first
 /// control points, mirrored seconds, trailing midpoint. Yields n-1 cubic
 /// curves; <3 points yields none (generator semantics).
+pub fn cardinal_interpolation(points: &[Vec3], tension: f64) -> Result<Vec<Vec3>, GeoError> {
+    let points = validate_tangent_points(points, 3)?;
+    if !tension.is_finite() {
+        return Err(GeoError::Value);
+    }
+    let (local_points, _) = localize_points(&points);
+    let scale = (1.0 - tension).abs();
+    let tangent = |p_next: Vec3, p_prev: Vec3| -> Result<Vec3, GeoError> {
+        let vector = p_next.sub(p_prev);
+        if vector == Vec3::new() {
+            return Err(GeoError::Value);
+        }
+        Ok(vector.normalize(1.0).mul(scale))
+    };
+    let mut t: Vec<Vec3> = Vec::new();
+    t.push(tangent(local_points[1], local_points[0])?);
+    for k in 1..(local_points.len() - 1) {
+        t.push(tangent(local_points[k + 1], local_points[k - 1])?);
+    }
+    t.push(tangent(local_points[local_points.len() - 1], local_points[local_points.len() - 2])?);
+    Ok(t)
+}
+
 pub fn cubic_bezier_curves(points: &[Vec3]) -> Result<Vec<crate::bezier::Bezier>, GeoError> {
     if points.len() < 3 {
         return Ok(vec![]);

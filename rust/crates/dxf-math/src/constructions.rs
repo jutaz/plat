@@ -136,7 +136,7 @@ pub fn fsum(values: &[f64]) -> Result<f64, GeoError> {
             hi = x;
         }
     }
-    if hi.is_infinite() {
+    if hi.is_nan() || hi.is_infinite() {
         return Err(GeoError::Overflow);
     }
     Ok(hi)

@@ -1026,16 +1026,21 @@ fn run(case: &Value) -> Value {
             ]))
         })()),
         "tvector" => geo((|| {
+            let method = a[0].as_str().expect("method");
+            if method == "uniform_n" {
+                return Ok(json!(dxf_math::parametrize::uniform_t_vector(a[1].as_i64().expect("n"))?));
+            }
             let pts = vecs(&a[1]);
-            Ok(match a[0].as_str().expect("method") {
-                "uniform" => json!(dxf_math::parametrize::uniform_t_vector(pts.len() as i64)?),
-                "distance" => json!(dxf_math::parametrize::distance_t_vector(&pts)?),
-                "centripetal" => json!(dxf_math::parametrize::centripetal_t_vector(&pts)?),
-                "arc" => json!(dxf_math::parametrize::arc_t_vector(&pts)?),
-                "chord_length" => json!(dxf_math::parametrize::chord_length(&pts)?),
-                "arc_distances" => json!(dxf_math::parametrize::arc_distances(&pts)),
-                "linear_distances" => json!(dxf_math::parametrize::linear_distances(&pts)),
-                "create" => json!(dxf_math::parametrize::create_t_vector(&pts, a[2].as_str().expect("kind"))?),
+            Ok(match method {
+                "uniform" => jvec(dxf_math::parametrize::uniform_t_vector(pts.len() as i64)?),
+                "uniform_n" => jvec(dxf_math::parametrize::uniform_t_vector(a[1].as_i64().expect("n"))?),
+                "distance" => jvec(dxf_math::parametrize::distance_t_vector(&pts)?),
+                "centripetal" => jvec(dxf_math::parametrize::centripetal_t_vector(&pts)?),
+                "arc" => jvec(dxf_math::parametrize::arc_t_vector(&pts)?),
+                "chord_length" => jf(dxf_math::parametrize::chord_length(&pts)?),
+                "arc_distances" => jvec(dxf_math::parametrize::arc_distances(&pts)?),
+                "linear_distances" => jvec(dxf_math::parametrize::linear_distances(&pts)?),
+                "create" => jvec(dxf_math::parametrize::create_t_vector(&pts, a[2].as_str().expect("kind"))?),
                 q => panic!("tvector query {q}"),
             })
         })()),
@@ -1058,8 +1063,12 @@ fn run(case: &Value) -> Value {
                 ),
                 "endmag" => {
                     let (s, e) = dxf_math::parametrize::estimate_end_tangent_magnitude(&pts, a[2].as_str().expect("kind"))?;
-                    json!([s, e])
+                    json!([jf(s), jf(e)])
                 }
+                "cardinal" => Value::Array(
+                    dxf_math::parametrize::cardinal_interpolation(&pts, num(&a[2]))?
+                        .into_iter().map(v3j).collect(),
+                ),
                 q => panic!("tangents query {q}"),
             })
         })()),
