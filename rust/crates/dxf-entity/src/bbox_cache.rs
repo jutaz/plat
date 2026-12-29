@@ -143,14 +143,14 @@ fn multi_recursive(ents: Vec<Keyed>, blocks: &Blocks, cache: &mut Option<Cache>,
             Some(c) => match c.get(&k) {
                 Some(b) => b,
                 None => {
-                    let b = prim_bbox(&p, false);
+                    let b = prim_bbox(&p, false)?;
                     if b.has_data() {
                         c.store(&k, b);
                     }
                     b
                 }
             },
-            None => prim_bbox(&p, false),
+            None => prim_bbox(&p, false)?,
         };
         if b.has_data() {
             out.push(b);

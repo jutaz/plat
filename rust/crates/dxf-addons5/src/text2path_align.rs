@@ -101,8 +101,8 @@ fn hatches_bbox(dumps: &[Value]) -> Result<BBox, E> {
 /// The three `get_bbox` fixture variants; `kind` is `path`, `paths` or `hatches`.
 pub fn align_bbox(e: &TextEntity, kind: &str) -> Result<Value, E> {
     let b = match kind {
-        "path" => paths_bbox(&[make_path_from_entity(e)?], true),
-        "paths" => paths_bbox(&make_paths_from_entity(e)?, true),
+        "path" => paths_bbox(&[make_path_from_entity(e)?], true)?,
+        "paths" => paths_bbox(&make_paths_from_entity(e)?, true)?,
         _ => hatches_bbox(&make_hatches_from_entity(e)?)?,
     };
     Ok(bbox_json(&b))

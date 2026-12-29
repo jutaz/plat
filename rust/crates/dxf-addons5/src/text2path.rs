@@ -164,7 +164,7 @@ pub fn make_path_from_str(
         let f = cache.get_mut(font).expect("inserted");
         Ok((to_path(&f.text_path_ex(s, size)?), f.measurements()))
     })?;
-    let bb = bbox(std::slice::from_ref(&p), true);
+    let bb = bbox(std::slice::from_ref(&p), true)?;
     let fm = fm.scale_from_baseline(size)?;
     let mut matrix = alignment_transformation(&fm, &bb, align, length)?;
     if let Some(m) = m {

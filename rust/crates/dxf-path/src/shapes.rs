@@ -7,6 +7,10 @@ use dxf_math::{Matrix44, Vec3};
 use serde_json::Value;
 use std::f64::consts::{PI, TAU};
 
+fn check_finite(v: Vec3) -> Result<Vec3, PyErr> {
+    if v.x.is_finite() && v.y.is_finite() && v.z.is_finite() { Ok(v) } else { Err("ValueError") }
+}
+
 pub fn from_vertices(vertices: &[Vec3], close: bool) -> Path {
     if vertices.len() < 2 {
         return Path::default();
@@ -14,7 +18,7 @@ pub fn from_vertices(vertices: &[Vec3], close: bool) -> Path {
     let mut path = Path::new(vertices[0]);
     for &v in &vertices[1..] {
         if !path.end().isclose(v, 1e-9, 1e-12) {
-            path.line_to(v);
+            let _ = path.line_to(v);
         }
     }
     if close {
@@ -23,10 +27,10 @@ pub fn from_vertices(vertices: &[Vec3], close: bool) -> Path {
     path
 }
 
-fn finish(path: Path, transform: Option<&Matrix44>) -> Path {
+fn finish(path: Path, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
     match transform {
-        None => path,
-        Some(m) => path.transform(m),
+        None => Ok(path),
+        Some(m) => path.transform_checked(m),
     }
 }
 
@@ -38,9 +42,9 @@ pub fn unit_circle(start_angle: f64, end_angle: f64, segments: i64, transform: O
             path.set_start(start)?;
             start_flag = false;
         }
-        path.curve4_to(end, c1, c2);
+        path.curve4_to(end, c1, c2)?;
     }
-    Ok(finish(path, transform))
+    finish(path, transform)
 }
 
 pub fn wedge(start_angle: f64, end_angle: f64, segments: i64, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
@@ -48,13 +52,13 @@ pub fn wedge(start_angle: f64, end_angle: f64, segments: i64, transform: Option<
     let mut start_flag = true;
     for [start, c1, c2, end] in cubic_bezier_arc_parameters(start_angle, end_angle, segments).map_err(geo_err)? {
         if start_flag {
-            path.line_to(start);
+            path.line_to(start)?;
             start_flag = false;
         }
-        path.curve4_to(end, c1, c2);
+        path.curve4_to(end, c1, c2)?;
     }
-    path.line_to(Vec3::new());
-    Ok(finish(path, transform))
+    path.line_to(Vec3::new())?;
+    finish(path, transform)
 }
 
 pub fn basic_transformation(move_: Vec3, scale: Vec3, z_rotation: f64) -> Matrix44 {
@@ -84,7 +88,7 @@ pub fn rect(width: f64, height: f64, transform: Option<&Matrix44>) -> Result<Pat
         &[Vec3::from_xy(w2, h2), Vec3::from_xy(-w2, h2), Vec3::from_xy(-w2, -h2), Vec3::from_xy(w2, -h2)],
         true,
     );
-    Ok(finish(path, transform))
+    finish(path, transform)
 }
 
 fn vadd(a: Vec3, b: Vec3) -> Vec3 {
@@ -131,18 +135,18 @@ pub fn helix(radius: f64, pitch: f64, turns: f64, ccw: bool, segments: i64) -> R
         for _ in 0..full_turns {
             let z = Vec3::from_xyz(0.0, 0.0, path.end().z);
             for [v1, v2, v3] in &params {
-                path.curve4_to(vadd(z, *v3), vadd(z, *v1), vadd(z, *v2));
+                path.curve4_to(vadd(z, *v3), vadd(z, *v1), vadd(z, *v2))?;
             }
         }
     }
 
     let reminder = turns - full_turns as f64;
     if reminder > 1e-6 {
-        let segs = (reminder * 4.0).ceil() as i64;
+        let segs = (reminder * segments as f64).ceil() as i64;
         let b = param_b(reminder * PI / segs as f64)?;
         let z = Vec3::from_xyz(0.0, 0.0, path.end().z);
         for [v1, v2, v3] in ctrl_points(b, TAU * reminder, segs)? {
-            path.curve4_to(vadd(z, v3), vadd(z, v1), vadd(z, v2));
+            path.curve4_to(vadd(z, v3), vadd(z, v1), vadd(z, v2))?;
         }
     }
     Ok(path)
@@ -181,10 +185,16 @@ pub fn gear(count: i64, top: f64, bottom: f64, height: f64, outside: f64, transf
     Ok(from_forms(v, transform))
 }
 
+fn f64_tok(v: &Value) -> f64 {
+    if let Some(x) = v.as_f64() { return x; }
+    if let Some(s) = v.as_str() { return match s { "nan" => f64::NAN, "inf" => f64::INFINITY, "-inf" => f64::NEG_INFINITY, _ => f64::NAN }; }
+    f64::NAN
+}
+
 fn mat_from_json(v: &Value) -> Option<Matrix44> {
     let a = v.as_array()?;
-    let vals: Vec<f64> = a.iter().map(|x| x.as_f64().unwrap()).collect();
-    Some(Matrix44::from_slice(&vals).expect("matrix"))
+    let vals: Vec<f64> = a.iter().map(|x| f64_tok(x)).collect();
+    Matrix44::from_slice(&vals).ok()
 }
 
 fn mat_to_json(m: &Matrix44) -> Value {

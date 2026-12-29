@@ -294,9 +294,9 @@ fn bulge_to(path: &mut Path, p1: Vec3, p2: Vec3, b: f64) -> R<()> {
     let mut curves = bezier_from_ellipse(&g, 1)?;
     let first = curves.first().ok_or("IndexError")?[0];
     if first.isclose(p2, 1e-10, 0.0) {
-        curves = reverse_bezier_curves(&curves);
+        curves = reverse_bezier_curves(&curves)?;
     }
-    add_bezier4p(path, &curves);
+    add_bezier4p(path, &curves)?;
     Ok(())
 }
 
@@ -983,17 +983,17 @@ pub(crate) fn bbox_of(points: &[Vec3]) -> BBox {
     BBox::new(3, &pts)
 }
 
-pub(crate) fn prim_bbox(p: &Prim, fast: bool) -> BBox {
-    match (&p.kind, &p.ent) {
+pub(crate) fn prim_bbox(p: &Prim, fast: bool) -> Result<BBox, String> {
+    Ok(match (&p.kind, &p.ent) {
         (Kind::Line, Ent::Line { start, end }) => bbox_of(&[*start, *end]),
         (Kind::Point, Ent::Point { location }) => bbox_of(&[*location]),
         (Kind::Mesh, _) => bbox_of(&p.mesh),
         _ => match truthy(&p.path) {
             Some(path) if fast => bbox_of(&path.control_vertices()),
-            Some(path) => precise_bbox(path),
+            Some(path) => precise_bbox(path).map_err(|e| e.to_string())?,
             None => BBox::empty(3),
         },
-    }
+    })
 }
 
 pub(crate) fn multi_recursive(ents: Vec<Ent>, fast: bool, blocks: &Blocks) -> R<Vec<BBox>> {
@@ -1004,7 +1004,7 @@ pub(crate) fn multi_recursive(ents: Vec<Ent>, fast: bool, blocks: &Blocks) -> R<
         if prim_is_empty(&p) {
             continue;
         }
-        let b = prim_bbox(&p, fast);
+        let b = prim_bbox(&p, fast)?;
         if b.has_data() {
             out.push(b);
         }
@@ -1122,8 +1122,8 @@ fn run_inner(case: &Value) -> R<Value> {
                 "empty": prim_is_empty(&p),
                 "path": p.path.as_ref().map(path_to_json),
                 "vertices": vecs_json(&vertices(&p)?),
-                "bbox_fast": box_json(&prim_bbox(&p, true)),
-                "bbox": box_json(&prim_bbox(&p, false)),
+                "bbox_fast": box_json(&prim_bbox(&p, true)?),
+                "bbox": box_json(&prim_bbox(&p, false)?),
             }))
         }
         "to_vertices" | "to_control_vertices" | "to_paths" => {
