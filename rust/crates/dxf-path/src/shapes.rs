@@ -138,7 +138,7 @@ pub fn helix(radius: f64, pitch: f64, turns: f64, ccw: bool, segments: i64) -> R
 
     let reminder = turns - full_turns as f64;
     if reminder > 1e-6 {
-        let segs = (reminder * 4.0).ceil() as i64;
+        let segs = (reminder * segments as f64).ceil() as i64;
         let b = param_b(reminder * PI / segs as f64)?;
         let z = Vec3::from_xyz(0.0, 0.0, path.end().z);
         for [v1, v2, v3] in ctrl_points(b, TAU * reminder, segs)? {
