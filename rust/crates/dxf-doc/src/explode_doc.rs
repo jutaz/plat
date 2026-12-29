@@ -203,10 +203,21 @@ impl Session {
             "explode_full" => {
                 let insert = self.id(s(step, "ref"))?;
                 let layout = layout_core::get_layout(&self.doc.tables.db, insert)?.ok_or(PyErr::DxfStructureError)?;
-                let (entities, skipped) = self.virtual_entities_full(insert)?;
+                let (items, skipped) = virtual_entities_full_inner(&mut self.doc, insert)?;
                 let mut dumps = Vec::new();
-                for id in &entities {
+                for (id, parts) in &items {
                     self.block_ref.remove(id);
+                    let ty = self.doc.tables.db.records[*id].entity.dxftype.clone();
+                    if (ty == "DIMENSION" || ty == "ARC_DIMENSION") {
+                        let has_geom = matches!(self.doc.tables.db.alive(*id)?.entity.ns.attr("geometry").map_err(ns_err)?, Value::String(ref s) if !s.is_empty());
+                        if !has_geom {
+                            if let Some(parts) = parts {
+                                if !parts.is_empty() {
+                                    ensure_dimension_geometry(&mut self.doc, *id, parts)?;
+                                }
+                            }
+                        }
+                    }
                     layout_core::add_entity(&mut self.doc.tables.db, layout, *id)?;
                     dumps.push(dump(&self.doc, *id)?);
                 }
@@ -362,7 +373,7 @@ fn materialize_new_entity_from_json(db: &mut crate::entitydb::EntityDb, entity: 
     Ok(id)
 }
 
-fn materialize_entity(doc: &mut Drawing, entity: &Value) -> Res<Id> {
+fn materialize_entity(doc: &mut Drawing, entity: &Value) -> Res<(Id, Option<Vec<Value>>)> {
     let ty = entity["type"].as_str().unwrap_or("");
     let id = if let Some(src) = entity.get("src").and_then(Value::as_u64) {
         let src = src as Id;
@@ -393,18 +404,7 @@ fn materialize_entity(doc: &mut Drawing, entity: &Value) -> Res<Id> {
         materialize_new_entity_from_json(&mut doc.tables.db, entity)?
     };
 
-    // C: dimension kept with virtual parts but no geometry block -> create it
-    if (ty == "DIMENSION" || ty == "ARC_DIMENSION") {
-        let has_geom = matches!(doc.tables.db.alive(id)?.entity.ns.attr("geometry").map_err(ns_err)?, Value::String(ref s) if !s.is_empty());
-        if !has_geom {
-            if let Some(parts) = entity.get("virtual_entities").and_then(|v| v.as_array()) {
-                if !parts.is_empty() {
-                    ensure_dimension_geometry(doc, id, parts)?;
-                }
-            }
-        }
-    }
-    Ok(id)
+    Ok((id, entity.get("virtual_entities").and_then(|v| v.as_array()).cloned()))
 }
 
 /// `virtual_block_reference_entities` + `Insert.virtual_entities`.
@@ -413,6 +413,11 @@ pub(crate) fn virtual_entities(doc: &mut Drawing, insert: Id) -> Res<Vec<Id>> {
 }
 
 pub(crate) fn virtual_entities_full(doc: &mut Drawing, insert: Id) -> Res<(Vec<Id>, Vec<Value>)> {
+    let (items, skipped) = virtual_entities_full_inner(doc, insert)?;
+    Ok((items.into_iter().map(|(id, _)| id).collect(), skipped))
+}
+
+fn virtual_entities_full_inner(doc: &mut Drawing, insert: Id) -> Res<(Vec<(Id, Option<Vec<Value>>)>, Vec<Value>)> {
     let db = &doc.tables.db;
     if db.records[insert].entity.dxftype != "INSERT" {
         return Err(PyErr::AttributeError);
@@ -450,8 +455,8 @@ pub(crate) fn virtual_entities_full(doc: &mut Drawing, insert: Id) -> Res<(Vec<I
     let skipped = result["value"]["ok"]["skipped"].as_array().cloned().unwrap_or_default();
     let mut out = Vec::new();
     for entity in result["value"]["ok"]["entities"].as_array().cloned().unwrap_or_default() {
-        let id = materialize_entity(doc, &entity)?;
-        out.push(id);
+        let item = materialize_entity(doc, &entity)?;
+        out.push(item);
     }
     Ok((out, skipped))
 }

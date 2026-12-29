@@ -76,18 +76,6 @@ pub fn dump_entity(db: &EntityDb, id: Id) -> Res<Value> {
                 verts.push(json!({"attribs": vattribs}));
             }
             out["vertices"] = Value::Array(verts);
-            if let Some(seqend) = record.extra.seqend {
-                if let Ok(sr) = db.alive(seqend) {
-                    let sattribs: Map<String, Value> = sr
-                        .entity
-                        .ns
-                        .ordered_items()
-                        .into_iter()
-                        .filter(|(k, _)| k != "handle" && k != "owner")
-                        .collect();
-                    out["seqend"] = json!({"attribs": sattribs});
-                }
-            }
         }
         "HATCH" => {
             if let Some(h) = &record.extra.hatch {
@@ -121,18 +109,6 @@ pub fn dump_entity(db: &EntityDb, id: Id) -> Res<Value> {
             }
             if !attribs_out.is_empty() {
                 out["attrib_entities"] = Value::Array(attribs_out);
-            }
-            if let Some(seqend) = record.extra.seqend {
-                if let Ok(sr) = db.alive(seqend) {
-                    let sattribs: Map<String, Value> = sr
-                        .entity
-                        .ns
-                        .ordered_items()
-                        .into_iter()
-                        .filter(|(k, _)| k != "handle" && k != "owner")
-                        .collect();
-                    out["seqend"] = json!({"attribs": sattribs});
-                }
             }
         }
         _ => {}
@@ -179,6 +155,16 @@ fn hatch_paths_to_json(paths: &[Path]) -> Value {
 pub fn apply_entity_json(db: &mut EntityDb, id: Id, ent: &Value) -> Res<()> {
     let ty = ent["type"].as_str().unwrap_or("").to_string();
     if let Some(attribs) = ent.get("attribs").and_then(|v| v.as_object()) {
+        // remove stale attribs not present in JSON (except handle/owner)
+        let existing: Vec<String> = db.alive(id)?.entity.ns.ordered_items().into_iter().map(|(k, _)| k).collect();
+        for k in existing {
+            if k == "handle" || k == "owner" {
+                continue;
+            }
+            if !attribs.contains_key(&k) {
+                db.alive_mut(id)?.entity.ns.discard(&k);
+            }
+        }
         for (k, v) in attribs {
             if k == "handle" || k == "owner" {
                 continue;
@@ -249,6 +235,9 @@ pub fn apply_entity_json(db: &mut EntityDb, id: Id, ent: &Value) -> Res<()> {
             }
         }
         "HATCH" => {
+            if db.records[id].extra.hatch.is_none() {
+                db.records[id].extra.hatch = Some(crate::hatch::Hatch::default());
+            }
             if let Some(h) = db.records[id].extra.hatch.as_mut() {
                 if let Some(paths) = ent.get("paths").and_then(|v| v.as_array()) {
                     h.paths = json_to_hatch_paths(paths);
@@ -259,6 +248,9 @@ pub fn apply_entity_json(db: &mut EntityDb, id: Id, ent: &Value) -> Res<()> {
             }
         }
         "MESH" => {
+            if db.records[id].extra.mesh.is_none() {
+                db.records[id].extra.mesh = Some(crate::entitydb::MeshData::default());
+            }
             if let Some(m) = db.records[id].extra.mesh.as_mut() {
                 if let Some(arr) = ent.get("vertices").and_then(|v| v.as_array()) {
                     m.vertices = arr.iter().filter_map(v3).collect();

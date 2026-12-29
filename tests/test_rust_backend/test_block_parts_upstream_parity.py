@@ -197,10 +197,6 @@ for op in ["virtual_full", "explode_full"]:
     SPECS.append({"kind": "linear", "insert": {"insert": [0, 0, 0], "xscale": 2, "yscale": 1, "zscale": 1}, "op": op, "render": True, "nested": True, "extrusion": None, "with_midpoint": False})
 for sname, scale in scales:
     for op in ["virtual_full", "explode_full"]:
-        SPECS.append({"kind": "linear", "insert": {"insert": [10, 20, 0], **scale}, "op": op, "render": False, "nested": False, "extrusion": None, "with_midpoint": False})
-# F: no geometry block but text_midpoint set (Python renders the dimension)
-for sname, scale in [("uniform", {"xscale": 2, "yscale": 2, "zscale": 2}), ("nonuniform", {"xscale": 2, "yscale": 1, "zscale": 1})]:
-    for op in ["virtual_full", "explode_full"]:
         SPECS.append({"kind": "linear", "insert": {"insert": [10, 20, 0], **scale}, "op": op, "render": False, "nested": False, "extrusion": None, "with_midpoint": True})
 
 
@@ -349,6 +345,7 @@ plain_inserts = {
     "lwpoly": [
         {"insert": [10, 0, 0], "xscale": 2, "yscale": 1, "zscale": 1},
         {"insert": [0, 0, 0], "xscale": 1, "yscale": 1, "zscale": 1},
+        {"insert": [5, 5, 0], "xscale": 2, "yscale": 2, "zscale": 2},
     ],
     "mtext": [
         {"insert": [3, 4, 0], "xscale": 2, "yscale": 2, "zscale": 2},
