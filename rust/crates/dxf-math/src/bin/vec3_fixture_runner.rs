@@ -93,16 +93,7 @@ fn run_vec3_case(case: &Value) -> Value {
             let v = to_vec3(case.get("a").expect("a")).cross(to_vec3(case.get("b").expect("b")));
             json!([v.x, v.y, v.z])
         }
-        "normalize" => {
-            let v = to_vec3(case.get("a").expect("a")).normalize(1.0);
-            if v.x.is_finite() && v.y.is_finite() && v.z.is_finite() {
-                json!([v.x, v.y, v.z])
-            } else {
-                // Python raises ZeroDivisionError on 0.0 / 0.0; Rust yields
-                // inf/nan for the zero vector, surfaced under the same name.
-                json!({"error": "ZeroDivisionError"})
-            }
-        }
+        "normalize" => match dxf_math::geom_more::v3_normalize(to_vec3(case.get("a").expect("a")), 1.0) { Ok(v)=>json!([v.x,v.y,v.z]), Err(_)=>json!({"error":"ZeroDivisionError"}) },
         "distance" => json!(to_vec3(case.get("a").expect("a")).distance(to_vec3(case.get("b").expect("b")))),
         "isclose" => json!(to_vec3(case.get("a").expect("a")).isclose(
             to_vec3(case.get("b").expect("b")),
@@ -114,14 +105,7 @@ fn run_vec3_case(case: &Value) -> Value {
             let v = to_vec3(case.get("a").expect("a")).lerp(to_vec3(case.get("b").expect("b")), f);
             json!([v.x, v.y, v.z])
         }
-        "project" => {
-            let v = to_vec3(case.get("a").expect("a")).project(to_vec3(case.get("b").expect("b")));
-            if v.x.is_finite() && v.y.is_finite() && v.z.is_finite() {
-                json!([v.x, v.y, v.z])
-            } else {
-                json!({"error": "ZeroDivisionError"})
-            }
-        }
+        "project" => match dxf_math::geom_more::v3_project(to_vec3(case.get("a").expect("a")), to_vec3(case.get("b").expect("b"))) { Ok(v)=>json!([v.x,v.y,v.z]), Err(_)=>json!({"error":"ZeroDivisionError"}) },
         "orthogonal" => {
             let v = to_vec3(case.get("a").expect("a"));
             let ccw = case.get("ccw").and_then(|x| x.as_bool()).unwrap_or(true);
@@ -147,12 +131,7 @@ fn run_vec3_case(case: &Value) -> Value {
         "magnitude" => json!(to_vec3(case.get("a").expect("a")).magnitude()),
         "truediv" => {
             let s = case.get("b").and_then(|v| v.as_f64()).unwrap_or(1.0);
-            let v = to_vec3(case.get("a").expect("a")) / s;
-            if v.x.is_finite() && v.y.is_finite() && v.z.is_finite() {
-                json!([v.x, v.y, v.z])
-            } else {
-                json!({"error": "ZeroDivisionError"})
-            }
+            match dxf_math::geom_more::v3_truediv(to_vec3(case.get("a").expect("a")), s) { Ok(v)=>json!([v.x,v.y,v.z]), Err(_)=>json!({"error":"ZeroDivisionError"}) }
         }
         "sum" => {
             let vs: Vec<Vec3> = case.get("a").expect("a").as_array().unwrap().iter().map(to_vec3).collect();
@@ -379,6 +358,12 @@ fn run_mat4_case(case: &Value) -> Value {
             match (a, b) {
                 (Ok(a), Ok(b)) => json!(Matrix44::chain(&[a, b]).as_array()),
                 (Err(e), _) | (_, Err(e)) => e,
+            }
+        }
+        "is_finite" => {
+            match to_mat4(case.get("a").expect("a")) {
+                Ok(m) => json!(m.is_finite()),
+                Err(e) => e,
             }
         }
         _ => json!({"error": format!("unknown mat4 op: {op}")}),

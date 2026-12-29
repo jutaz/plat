@@ -159,7 +159,10 @@ pub fn inverse(src: &Matrix44) -> Result<Matrix44, MathError> {
 }
 
 /// Cython `is_cartesian`: normalized axes, ux perpendicular to uy/uz.
-pub fn is_cartesian(m: &Matrix44) -> bool {
+pub fn is_cartesian(m: &Matrix44) -> Result<bool, MathError> {
+    if v3(m.ux()).magnitude() == 0.0 || v3(m.uy()).magnitude() == 0.0 || v3(m.uz()).magnitude() == 0.0 {
+        return Err(MathError::ZeroDivision);
+    }
     let ux = v3(m.ux()).normalize(1.0);
     let uy = v3(m.uy()).normalize(1.0);
     let uz = v3(m.uz()).normalize(1.0);
@@ -167,10 +170,10 @@ pub fn is_cartesian(m: &Matrix44) -> bool {
         || (ux.dot(uz)).abs() >= 1e-9
         || (uy.dot(uz)).abs() >= 1e-9
     {
-        return false;
+        return Ok(false);
     }
     let x_axis = uy.cross(uz).normalize(1.0);
-    x_axis.isclose(ux, 1e-9, 1e-12)
+    Ok(x_axis.isclose(ux, 1e-9, 1e-12))
 }
 
 /// Cython `is_orthogonal`: strict `< 1e-9`, zero rows raise ZeroDivisionError.
@@ -367,4 +370,27 @@ impl ProjectChecked for Vec3 {
         let uv = v3_unit(self)?;
         Ok(uv.mul(uv.dot(other)))
     }
+}
+
+pub fn v3_normalize(a: Vec3, length: f64) -> Result<Vec3, MathError> {
+    if a.magnitude() == 0.0 {
+        return Err(MathError::ZeroDivision);
+    }
+    Ok(a.mul(length / a.magnitude()))
+}
+
+pub fn v3_project(a: Vec3, b: Vec3) -> Result<Vec3, MathError> {
+    let uv = v3_normalize(a, 1.0)?;
+    Ok(uv.mul(uv.dot(b)))
+}
+
+pub fn v3_truediv(a: Vec3, f: f64) -> Result<Vec3, MathError> {
+    if f == 0.0 {
+        return Err(MathError::ZeroDivision);
+    }
+    Ok(Vec3 {
+        x: a.x / f,
+        y: a.y / f,
+        z: a.z / f,
+    })
 }

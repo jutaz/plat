@@ -1772,7 +1772,7 @@ fn run_m7_mat(a: &[Value]) -> Value {
         "transpose" => mat_out(gm::transpose(&mat_in(&a[1]))),
         "determinant" => json!(gm::determinant(&mat_in(&a[1]))),
         "inverse" => checked(gm::inverse(&mat_in(&a[1])).map(mat_out)),
-        "is_cartesian" => json!(gm::is_cartesian(&mat_in(&a[1]))),
+        "is_cartesian" => checked(gm::is_cartesian(&mat_in(&a[1])).map(|b| json!(b))),
         "is_orthogonal" => checked(gm::is_orthogonal(&mat_in(&a[1])).map(|b| json!(b))),
         "has_2d" => json!(gm::has_matrix_2d_stretching(&mat_in(&a[1]))),
         "has_3d" => json!(gm::has_matrix_3d_stretching(&mat_in(&a[1]))),
@@ -1889,7 +1889,7 @@ fn run_m7_vec3(a: &[Value]) -> Value {
         "angle_deg" => json!(v.y.atan2(v.x) * (180.0 / std::f64::consts::PI)),
         "magnitude" => json!(v.magnitude()),
         "lerp" => v3j(v.lerp(vec3(&a[2]), num(&a[3]))),
-        "truediv" => checked(if num(&a[2]) == 0.0 { Err(MathError::ZeroDivision) } else { Ok(v3j(v.div(num(&a[2])))) }),
+        "truediv" => checked(gm::v3_truediv(v, num(&a[2])).map(|r| v3j(r))),
         "sum" => v3j(vecs(&a[1]).into_iter().fold(Vec3::from_xyz(0.0, 0.0, 0.0), |s, p| s.add(p))),
         op => panic!("m7 vec3 op {op}"),
     }
@@ -1911,7 +1911,7 @@ fn run_m7_ucs(a: &[Value]) -> Value {
         };
         Ok(match a[4].as_str().expect("query") {
             "axes" => json!([v3j(u.origin()), v3j(u.ux()), v3j(u.uy()), v3j(u.uz())]),
-            "is_cartesian" => json!(dxf_math::geom_more::is_cartesian(&u.matrix)),
+            "is_cartesian" => json!(dxf_math::geom_more::is_cartesian(&u.matrix).map_err(|_| GeoError::Value)?),
             "to_ocs_angle_deg" => json!(u.to_ocs_angle_deg(num(&a[5]))?),
             "direction_to_ocs" => v3j(u.direction_to_ocs(vec3(&a[5]))?),
             q => panic!("ucs ctor query {q}"),

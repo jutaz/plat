@@ -184,6 +184,10 @@ impl Matrix44 {
         [self.m[8], self.m[9], self.m[10]]
     }
 
+    pub fn is_finite(&self) -> bool {
+        self.as_array().iter().all(|x| x.is_finite())
+    }
+
     /// Mirrors `Matrix44.ucs(ux, uy, uz, origin)`: rows are the axes.
     pub fn ucs(ux: [f64; 3], uy: [f64; 3], uz: [f64; 3], origin: [f64; 3]) -> Self {
         Self {
