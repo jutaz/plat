@@ -128,7 +128,7 @@ pub fn transform_leader_line(line: &mut LeaderLine, wcs: &WcsTransform) {
 
 pub fn transform_mtext(mtext: &mut MTextData, wcs: &WcsTransform) -> Result<(), Fail> {
     let m = &wcs.m;
-    let ocs = OcsTransform::from_extrusion(v(mtext.extrusion), m).map_err(|_| ZERO_DIVISION)?;
+    let ocs = OcsTransform::from_extrusion(v(mtext.extrusion), m).map_err(|e| e.name())?;
     mtext.extrusion = a(ocs.new_extrusion());
     mtext.insert = point(m, mtext.insert);
     mtext.text_direction = direction_normalized(m, mtext.text_direction)?;
@@ -188,10 +188,10 @@ pub fn set_block_matrix44(block: &mut BlockData, m: &Matrix44) {
 
 pub fn transform_block(block: &mut BlockData, wcs: &WcsTransform) -> Result<(), Fail> {
     let m = &wcs.m;
-    let ocs = OcsTransform::from_extrusion(v(block.extrusion), m).map_err(|_| ZERO_DIVISION)?;
+    let ocs = OcsTransform::from_extrusion(v(block.extrusion), m).map_err(|e| e.name())?;
     block.extrusion = a(ocs.new_extrusion());
     block.insert = point(m, block.insert);
-    block.scale = a(ocs.transform_scale_vector(v(block.scale)).map_err(|_| ZERO_DIVISION)?);
+    block.scale = a(ocs.transform_scale_vector(v(block.scale)).map_err(|e| e.name())?);
     block.rotation = Some(ocs.transform_angle(block.rotation.unwrap_or(0.0)));
     let product = block_matrix44(block).mul(*m);
     set_block_matrix44(block, &product);
