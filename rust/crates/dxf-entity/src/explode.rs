@@ -1055,9 +1055,7 @@ fn multi_insert(ins: &Value) -> Result<Vec<Value>, String> {
             }
             done.push(offset);
             if rotation != 0.0 {
-                let ang = offset.y.atan2(offset.x) + rotation * DEG2RAD;
-                let r = Vec3::from_angle(ang, offset.x.hypot(offset.y));
-                offset = Vec3::from_xyz(r.x, r.y, offset.z);
+                offset = dxf_math::geom_more::v3_rotate(offset, rotation * DEG2RAD);
             }
             let mut copy = ins.clone();
             let mut ca = a.clone();
