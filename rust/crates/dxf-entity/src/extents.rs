@@ -274,7 +274,7 @@ fn add_ellipse(path: &mut Path, g: &EllipseGeom) -> R<()> {
     if path.len() == 0 {
         path.set_start(g.start_point().map_err(ge)?).map_err(pe)?;
     }
-    add_bezier4p(path, &bezier_from_ellipse(g, 1)?);
+    add_bezier4p(path, &bezier_from_ellipse(g, 1)?)?;
     Ok(())
 }
 
@@ -315,7 +315,7 @@ fn add_2d_polyline(path: &mut Path, points: &[(f64, f64, f64)], close: bool, ocs
         if prev_bulge != 0.0 {
             bulge_to(path, p, point, prev_bulge)?;
         } else {
-            path.line_to(point);
+            path.line_to(point).map_err(pe)?;
         }
         prev = Some(point);
         prev_bulge = b;
@@ -324,11 +324,11 @@ fn add_2d_polyline(path: &mut Path, points: &[(f64, f64, f64)], close: bool, ocs
         if prev_bulge != 0.0 {
             bulge_to(path, path.end(), path.start(), prev_bulge)?;
         } else {
-            path.line_to(path.start());
+            path.line_to(path.start()).map_err(pe)?;
         }
     }
     if ocs.transform || elevation != 0.0 {
-        path.to_wcs(ocs, elevation);
+        path.to_wcs(ocs, elevation).map_err(pe)?;
     }
     Ok(())
 }
@@ -357,8 +357,8 @@ fn bspline_of(cps: &[Vec3], degree: i64, knots: &[f64], weights: &[f64], tol: f6
 fn make_path(e: &Ent) -> R<Path> {
     match e {
         Ent::Line { start, end } => {
-            let mut p = Path::new(*start);
-            p.line_to(*end);
+            let mut p = Path::new(*start)?;
+            p.line_to(*end)?;
             Ok(p)
         }
         Ent::Circle { center, radius, ext } => {
@@ -387,7 +387,7 @@ fn make_path(e: &Ent) -> R<Path> {
         Ent::Solid { vtx, ext, .. } => {
             let ocs = Ocs::new(*ext);
             let pts: Vec<Vec3> = solid_ocs_vertices(vtx).into_iter().map(|v| ocs.to_wcs(v)).collect();
-            Ok(from_vertices(&pts, true))
+            from_vertices(&pts, true).map_err(|e| e.to_string())
         }
         Ent::Face { vtx } => {
             let g = |i: usize| vtx[i].unwrap_or_default();
@@ -397,7 +397,7 @@ fn make_path(e: &Ent) -> R<Path> {
                     v.push(v3);
                 }
             }
-            Ok(from_vertices(&v, true))
+            from_vertices(&v, true).map_err(|e| e.to_string())
         }
         Ent::Spline { degree, cps, knots, weights, tol } => {
             let s = bspline_of(cps, *degree, knots, weights, *tol)?;
@@ -421,7 +421,7 @@ fn make_path(e: &Ent) -> R<Path> {
             let closed = flags & 1 != 0;
             if flags & POLY_3D != 0 {
                 let pts: Vec<Vec3> = verts.iter().map(|v| v.loc).collect();
-                return Ok(from_vertices(&pts, closed));
+                return from_vertices(&pts, closed).map_err(|e| e.to_string());
             }
             let z = elevation.map(|e| e.z).unwrap_or(verts[0].loc.z);
             let xyb: Vec<(f64, f64, f64)> = verts.iter().map(|v| (v.loc.x, v.loc.y, v.bulge)).collect();
@@ -897,7 +897,7 @@ pub(crate) fn make_primitive(e: &Ent) -> R<Prim> {
     let with = |kind: Kind, path: Path| Prim { ent: e.clone(), kind, path: Some(path), mesh: vec![] };
     Ok(match e {
         Ent::Line { .. } => with(Kind::Line, make_path(e)?),
-        Ent::Point { location } => with(Kind::Point, Path::new(*location)),
+        Ent::Point { location } => with(Kind::Point, Path::new(*location)?),
         Ent::Circle { .. } | Ent::Arc { .. } | Ent::Ellipse { .. } | Ent::Spline { .. } => with(Kind::Curve, make_path(e)?),
         Ent::Solid { .. } | Ent::Face { .. } => with(Kind::Converted, make_path(e)?),
         Ent::Lw { .. } => {
@@ -1012,18 +1012,18 @@ pub(crate) fn multi_recursive(ents: Vec<Ent>, fast: bool, blocks: &Blocks) -> R<
     Ok(out)
 }
 
-pub(crate) fn union(boxes: &[BBox]) -> BBox {
+pub(crate) fn union(boxes: &[BBox]) -> R<BBox> {
     let mut acc = BBox::empty(3);
     for b in boxes {
-        acc.extend(&[b.min, b.max]);
+        acc.extend(&[b.min, b.max]).map_err(ge)?;
     }
-    acc
+    Ok(acc)
 }
 
 fn multi_flat(ents: &[Ent], fast: bool, blocks: &Blocks) -> R<Vec<BBox>> {
     let mut out = Vec::new();
     for e in ents {
-        let b = union(&multi_recursive(vec![e.clone()], fast, blocks)?);
+        let b = union(&multi_recursive(vec![e.clone()], fast, blocks)?)?;
         if b.has_data() {
             out.push(b);
         }
@@ -1111,7 +1111,7 @@ fn run_inner(case: &Value) -> R<Value> {
     let fast = case.get("fast").and_then(|f| f.as_bool()).unwrap_or(false);
     let ty = case.get("ty").and_then(|t| t.as_str()).unwrap_or("");
     match ty {
-        "extents" => Ok(box_json(&union(&multi_flat(&ents, fast, &blocks)?))),
+        "extents" => Ok(box_json(&union(&multi_flat(&ents, fast, &blocks)?)?)),
         "multi_flat" => Ok(boxes_json(&multi_flat(&ents, fast, &blocks)?)),
         "multi_recursive" => Ok(boxes_json(&multi_recursive(ents, fast, &blocks)?)),
         "recursive_decompose" => Ok(Value::Array(recursive_decompose(ents, &blocks)?.iter().map(dump).collect())),

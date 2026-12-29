@@ -412,7 +412,7 @@ impl Drawing {
         };
         let to3 = |v: &[V2]| -> Vec<[f64; 3]> { v.iter().map(|p| [p[0], p[1], 0.0]).collect() };
         let mut bbox = BBox::new(2, &to3(&extents));
-        bbox.extend(&to3(&current.vertices));
+        bbox.extend(&to3(&current.vertices)).map_err(geo_err)?;
         if !bbox.has_data() {
             return Err(PyErr::DxfValueError);
         }

@@ -38,7 +38,7 @@ impl Glyph {
         for polyline in &self.polylines {
             let mut p = Path::default();
             add_2d_polyline(&mut p, &convert_bulge_values(polyline))?;
-            final_path.extend_multi_path(&p);
+            final_path.extend_multi_path(&p)?;
         }
         Ok(to_glyph_path(&final_path))
     }
@@ -101,7 +101,7 @@ fn add_2d_polyline(path: &mut Path, points: &[(f64, f64, f64)]) -> Result<(), E>
         if prev_bulge != 0.0 {
             bulge_to(path, p, point, prev_bulge)?;
         } else {
-            path.line_to(point);
+            path.line_to(point)?;
         }
         prev = Some(point);
         prev_bulge = bulge;
@@ -378,7 +378,7 @@ impl GlyphCache {
         let (lo, hi) = bbox2(&a.v);
         let start = a.start().map_err(|e| e.name())?;
         let end = a.end().map_err(|e| e.name())?;
-        Ok(empty_box_path(start, end, hi.0 - lo.0, hi.1 - lo.1))
+        empty_box_path(start, end, hi.0 - lo.0, hi.1 - lo.1)
     }
 
     fn render_shape(&self, n: i64) -> Result<Path2d, E> {

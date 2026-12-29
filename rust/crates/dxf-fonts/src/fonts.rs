@@ -269,22 +269,22 @@ impl MonospaceFont {
         text.chars().count() as f64 * cap_height * width_factor
     }
 
-    pub fn text_path(&self, text: &str) -> Path2d {
+    pub fn text_path(&self, text: &str) -> Result<Path2d, E> {
         self.text_path_ex(text, self.measurements.cap_height, self.width_factor)
     }
 
-    pub fn text_path_ex(&self, text: &str, cap_height: f64, width_factor: f64) -> Path2d {
+    pub fn text_path_ex(&self, text: &str, cap_height: f64, width_factor: f64) -> Result<Path2d, E> {
         let w = self.text_width_ex(text, cap_height, width_factor);
-        let mut p = Path::new(Vec3::from_xyz(0.0, 0.0, 0.0));
-        p.line_to(Vec3::from_xyz(w, 0.0, 0.0));
-        p.line_to(Vec3::from_xyz(w, cap_height, 0.0));
-        p.line_to(Vec3::from_xyz(0.0, cap_height, 0.0));
-        p.close();
-        to_glyph_path(&p)
+        let mut p = Path::default();
+        p.line_to(Vec3::from_xyz(w, 0.0, 0.0))?;
+        p.line_to(Vec3::from_xyz(w, cap_height, 0.0))?;
+        p.line_to(Vec3::from_xyz(0.0, cap_height, 0.0))?;
+        p.close()?;
+        Ok(to_glyph_path(&p))
     }
 
-    pub fn text_glyph_paths(&self, text: &str, cap_height: f64, width_factor: f64) -> Vec<Path2d> {
-        vec![self.text_path_ex(text, cap_height, width_factor)]
+    pub fn text_glyph_paths(&self, text: &str, cap_height: f64, width_factor: f64) -> Result<Vec<Path2d>, E> {
+        Ok(vec![self.text_path_ex(text, cap_height, width_factor)?])
     }
 }
 

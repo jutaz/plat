@@ -751,7 +751,7 @@ pub(crate) fn ellipse_curves(arc: &EllipseGeom) -> Result<Vec<Vec<Vec3>>, E> {
 
 /// `path.add_ellipse(p, arc, reset=False)` with a single segment.
 fn add_ellipse(p: &mut Path, arc: &EllipseGeom) -> Result<(), E> {
-    add_bezier4p(p, &ellipse_curves(arc)?);
+    add_bezier4p(p, &ellipse_curves(arc)?)?;
     Ok(())
 }
 
@@ -774,15 +774,15 @@ pub fn py_sum(values: &[f64]) -> f64 {
 }
 
 /// `GlyphCache.get_empty_box` tail: closed box at `start`, pen parked at `end`.
-pub(crate) fn empty_box_path(start: P2, end: P2, width: f64, height: f64) -> Path2d {
+pub(crate) fn empty_box_path(start: P2, end: P2, width: f64, height: f64) -> Result<Path2d, E> {
     let v = |x: f64, y: f64| Vec3::from_xyz(x, y, 0.0);
-    let mut p = Path::new(v(start.0, start.1));
-    p.line_to(v(start.0 + width, start.1 + 0.0));
-    p.line_to(v(start.0 + width, start.1 + height));
-    p.line_to(v(start.0 + 0.0, start.1 + height));
-    p.close();
-    p.move_to(v(end.0, end.1));
-    to_glyph_path(&p)
+    let mut p = Path::new(v(start.0, start.1))?;
+    p.line_to(v(start.0 + width, start.1 + 0.0))?;
+    p.line_to(v(start.0 + width, start.1 + height))?;
+    p.line_to(v(start.0 + 0.0, start.1 + height))?;
+    p.close()?;
+    p.move_to(v(end.0, end.1))?;
+    Ok(to_glyph_path(&p))
 }
 
 pub type GetCodes<'a> = &'a dyn Fn(i64) -> Result<&'a [i64], E>;
@@ -854,7 +854,7 @@ impl<'a> ShapeRenderer<'a> {
                 self.stack.push(loc);
             } else if code == 6 && !skip_next {
                 let loc = self.stack.pop().ok_or(STACK_UNDERFLOW)?;
-                self.p.move_to(Vec3::from_xyz(loc.0, loc.1, 0.0));
+                self.p.move_to(Vec3::from_xyz(loc.0, loc.1, 0.0))?;
             } else if code == 7 {
                 let sub = at(codes, index)?;
                 index += 1;
@@ -866,7 +866,7 @@ impl<'a> ShapeRenderer<'a> {
                 let y = at(codes, index + 1)?;
                 index += 2;
                 if !skip_next {
-                    self.draw_displacement(x as f64, y as f64);
+                    self.draw_displacement(x as f64, y as f64)?;
                 }
             } else if code == 9 {
                 loop {
@@ -877,7 +877,7 @@ impl<'a> ShapeRenderer<'a> {
                         break;
                     }
                     if !skip_next {
-                        self.draw_displacement(x as f64, y as f64);
+                        self.draw_displacement(x as f64, y as f64)?;
                     }
                 }
             } else if code == 10 {
@@ -953,7 +953,7 @@ impl<'a> ShapeRenderer<'a> {
         if reset_to_baseline {
             let end = self.p.end();
             if !math_isclose(end.y, self.baseline_y) {
-                self.p.move_to(Vec3::from_xyz(end.x, self.baseline_y, 0.0));
+                self.p.move_to(Vec3::from_xyz(end.x, self.baseline_y, 0.0))?;
             }
         }
         Ok(())
@@ -962,19 +962,19 @@ impl<'a> ShapeRenderer<'a> {
     fn draw_vector(&mut self, code: i64) -> Result<(), E> {
         let angle = (code & 0xF) as usize;
         let length = ((code >> 4) & 0xF) as f64;
-        self.draw_displacement(VEC_X[angle] * length, VEC_Y[angle] * length);
-        Ok(())
+        self.draw_displacement(VEC_X[angle] * length, VEC_Y[angle] * length)
     }
 
-    fn draw_displacement(&mut self, x: f64, y: f64) {
+    fn draw_displacement(&mut self, x: f64, y: f64) -> Result<(), E> {
         let scale = self.vector_length;
         let cur = self.current_location();
         let target = Vec3::from_xyz(cur.0 + x * scale, cur.1 + y * scale, 0.0);
         if self.pen_down {
-            self.p.line_to(target);
+            self.p.line_to(target)?;
         } else {
-            self.p.move_to(target);
+            self.p.move_to(target)?;
         }
+        Ok(())
     }
 
     fn draw_arc_span(&mut self, radius: f64, start: f64, span: f64, ccw: bool) -> Result<(), E> {
@@ -1003,13 +1003,13 @@ impl<'a> ShapeRenderer<'a> {
             return add_ellipse(&mut self.p, arc);
         }
         let target = if ccw { arc.end_point() } else { arc.start_point() }.map_err(geo)?;
-        self.p.move_to(target);
+        self.p.move_to(target)?;
         Ok(())
     }
 
     fn draw_bulge(&mut self, x: f64, y: f64, bulge: i64) -> Result<(), E> {
         if !(self.pen_down && bulge != 0) {
-            self.draw_displacement(x, y);
+            self.draw_displacement(x, y)?;
             return Ok(());
         }
         let start = self.current_location();
@@ -1038,7 +1038,7 @@ pub fn render_shapes(
     start: P2,
     reset_to_baseline: bool,
 ) -> Result<Path2d, E> {
-    let mut ctx = ShapeRenderer::new(Path::new(Vec3::from_xyz(start.0, start.1, 0.0)), get_codes, stacked);
+    let mut ctx = ShapeRenderer::new(Path::new(Vec3::from_xyz(start.0, start.1, 0.0))?, get_codes, stacked);
     for &n in numbers {
         match ctx.render(n, reset_to_baseline) {
             Ok(()) | Err(UNSUPPORTED_SHAPE_NUMBER) => {}
@@ -1127,7 +1127,7 @@ impl GlyphCache {
             start = glyph.start().map_err(|e| e.name())?;
             end = glyph.end().map_err(|e| e.name())?;
         }
-        Ok(empty_box_path(start, end, width, height))
+        empty_box_path(start, end, width, height)
     }
 
     fn render_shape(&self, n: i64) -> Result<Path2d, E> {

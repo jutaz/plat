@@ -49,22 +49,23 @@ fn mat_mul(a: &[f64; 16], b: &[f64; 16]) -> [f64; 16] {
 }
 
 impl Record {
-    pub fn bbox(&self) -> BBox {
+    pub fn bbox(&self) -> Result<BBox, ShapeError> {
         match &self.kind {
-            Kind::Points(p) | Kind::SolidLines(p) => box_of_extents(p.extents()),
-            Kind::Path(p) => box_of_extents(p.extents()),
-            Kind::Image { boundary, .. } => box_of_extents(boundary.extents()),
+            Kind::Points(p) | Kind::SolidLines(p) => Ok(box_of_extents(p.extents())),
+            Kind::Path(p) => Ok(box_of_extents(p.extents())),
+            Kind::Image { boundary, .. } => Ok(box_of_extents(boundary.extents())),
             Kind::FilledPaths(paths) => {
                 let mut bbox = BBox::empty(2);
                 for p in paths.iter() {
                     let p = p.borrow();
                     if p.len() > 0 {
                         if let Ok((lo, hi)) = p.extents() {
-                            bbox.extend(&[[lo.0, lo.1, 0.0], [hi.0, hi.1, 0.0]]);
+                            bbox.extend(&[[lo.0, lo.1, 0.0], [hi.0, hi.1, 0.0]])
+                                .map_err(ShapeError::from)?;
                         }
                     }
                 }
-                bbox
+                Ok(bbox)
             }
         }
     }
@@ -307,22 +308,23 @@ impl Player {
         Ok(())
     }
 
-    pub fn bbox(&mut self) -> BBox {
+    pub fn bbox(&mut self) -> Result<BBox, ShapeError> {
         if !self.bbox.has_data() {
-            self.update_bbox();
+            self.update_bbox()?;
         }
-        self.bbox
+        Ok(self.bbox)
     }
 
-    pub fn update_bbox(&mut self) {
+    pub fn update_bbox(&mut self) -> Result<(), ShapeError> {
         let mut bbox = BBox::empty(2);
         for r in self.records.borrow().iter() {
-            let b = r.borrow().bbox();
+            let b = r.borrow().bbox()?;
             if b.has_data() {
-                bbox.extend(&[b.min, b.max]);
+                bbox.extend(&[b.min, b.max]).map_err(ShapeError::from)?;
             }
         }
         self.bbox = bbox;
+        Ok(())
     }
 
     pub fn crop_rect(&mut self, p1: P2, p2: P2, distance: f64) -> Result<(), ShapeError> {
@@ -352,7 +354,7 @@ pub fn crop_records_rect(records: &[RecordRef], crop: &BBox, distance: f64) -> R
     let clipper = ClippingShape::rect(&rect)?;
 
     for record in records {
-        let rb = record.borrow().bbox();
+        let rb = record.borrow().bbox()?;
         if !crop.has_intersection(&rb) {
             continue;
         }

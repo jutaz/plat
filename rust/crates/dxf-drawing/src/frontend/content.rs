@@ -154,7 +154,7 @@ impl<'a> Frontend<'a> {
         }
         let points: Vec<P2> = boundary_path_wcs(spec)?.into_iter().map(xy).collect();
         let lines: Vec<(P2, P2)> = points.iter().copied().zip(points.iter().copied().skip(1)).collect();
-        self.p_solid_lines(lines, p);
+        self.p_solid_lines(lines, p)?;
         Ok(())
     }
 
@@ -194,7 +194,7 @@ impl<'a> Frontend<'a> {
             let path = from_hatch_boundary_path(boundary, Some(&ocs), elevation, offset).map_err(|e| e.to_string())?;
             for mut sub in path.sub_paths() {
                 if sub.len() > 0 {
-                    sub.close();
+                    sub.close().map_err(|e| e.to_string())?;
                     loops.push(sub);
                 }
             }

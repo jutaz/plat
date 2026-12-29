@@ -68,21 +68,22 @@ fn box_of_extents(r: Result<(P2, P2), ShapeError>) -> BBox {
 }
 
 impl Record {
-    fn bbox(&self) -> BBox {
+    fn bbox(&self) -> Result<BBox, ShapeError> {
         match &self.kind {
-            Kind::Points(p) | Kind::SolidLines(p) | Kind::Image(p) => box_of_extents(p.extents()),
-            Kind::Path(p) => box_of_extents(p.extents()),
+            Kind::Points(p) | Kind::SolidLines(p) | Kind::Image(p) => Ok(box_of_extents(p.extents())),
+            Kind::Path(p) => Ok(box_of_extents(p.extents())),
             Kind::FilledPaths(paths) => {
                 let mut bbox = BBox::empty(2);
                 for p in paths.iter() {
                     let p = p.borrow();
                     if p.len() > 0 {
                         if let Ok((lo, hi)) = p.extents() {
-                            bbox.extend(&[[lo.0, lo.1, 0.0], [hi.0, hi.1, 0.0]]);
+                            bbox.extend(&[[lo.0, lo.1, 0.0], [hi.0, hi.1, 0.0]])
+                                .map_err(|_| ShapeError::Value)?;
                         }
                     }
                 }
-                bbox
+                Ok(bbox)
             }
         }
     }
@@ -148,15 +149,15 @@ impl Recorder {
         self.store(Kind::Image(Points2d { v: boundary.to_vec() }), p);
     }
 
-    pub fn bbox(&self) -> BBox {
+    pub fn bbox(&self) -> Result<BBox, ShapeError> {
         let mut bbox = BBox::empty(2);
         for r in &self.records {
-            let b = r.borrow().bbox();
+            let b = r.borrow().bbox()?;
             if b.has_data() {
-                bbox.extend(&[b.min, b.max]);
+                bbox.extend(&[b.min, b.max]).map_err(|_| ShapeError::Value)?;
             }
         }
-        bbox
+        Ok(bbox)
     }
 
     pub fn transform(&self, m: &[f64]) -> Result<(), PyErr> {
@@ -230,7 +231,7 @@ impl Recorder {
         max_sagitta: f64,
     ) -> Result<Option<Prepared>, PyErr> {
         let mut settings = *settings;
-        let bbox = self.bbox();
+        let bbox = self.bbox().map_err(shape)?;
         let (rb, has_data) = match render_box {
             Some(b) => (b, true),
             None => (box_tuple(&bbox), bbox.has_data()),
@@ -283,7 +284,7 @@ fn crop_records_rect(records: &[RecordRef], crop: &BBox, distance: f64) -> Resul
     let clipper = ClippingShape::rect(&rect)?;
 
     for record in records {
-        let rb = record.borrow().bbox();
+        let rb = record.borrow().bbox()?;
         if !crop.has_intersection(&rb) {
             continue;
         }

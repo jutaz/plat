@@ -159,8 +159,15 @@ impl Vec2 {
 
     pub fn isclose(self, other: Self, rel_tol: f64, abs_tol: f64) -> bool {
         fn close(a: f64, b: f64, rel_tol: f64, abs_tol: f64) -> bool {
-            let diff = (a - b).abs();
-            diff <= (rel_tol * b.abs()).max(rel_tol * a.abs()).max(abs_tol)
+            // Same order as `isclose` in acc/vector.pyx: infinity is only close to itself.
+            if a == b {
+                return true;
+            }
+            if !a.is_finite() || !b.is_finite() {
+                return false;
+            }
+            let diff = (b - a).abs();
+            diff <= (rel_tol * b).abs() || diff <= (rel_tol * a).abs() || diff <= abs_tol
         }
         close(self.x, other.x, rel_tol, abs_tol) && close(self.y, other.y, rel_tol, abs_tol)
     }

@@ -794,7 +794,7 @@ impl<'a> Frontend<'a> {
             let inv = int(a, "invisible_edges", 0);
             let visible: Vec<bool> = (0..4).map(|i| inv & (1 << i) == 0).collect();
             if visible.iter().all(|v| *v) {
-                self.p_path(to_path2d(&path_from_vertices(&points, false)), p)?;
+                self.p_path(to_path2d(&path_from_vertices(&points, false).map_err(|e| e.to_string())?), p)?;
             } else {
                 for i in 0..4 {
                     if visible[i] {
@@ -895,7 +895,7 @@ impl<'a> Frontend<'a> {
                 .iter()
                 .map(|v| ocs.to_wcs(Vec3::from_xyz(v.0, v.1, elevation)))
                 .collect();
-            let path = path_from_vertices(&pts, false);
+            let path = path_from_vertices(&pts, false).map_err(|e| e.to_string())?;
             self.p_path(to_path2d(&path), p)?;
         }
         let polygons: Vec<Vec<P2>> = if ocs.transform {
@@ -917,7 +917,7 @@ impl<'a> Frontend<'a> {
     }
 
     fn draw_face(&mut self, face: &[Vec3], p: &Props) -> R<()> {
-        self.p_path(to_path2d(&path_from_vertices(face, true)), p)
+        self.p_path(to_path2d(&path_from_vertices(face, true).map_err(|e| e.to_string())?), p)
     }
 
     /// `draw_mesh_entity`: `MeshBuilder.from_mesh` (plain builder: vertices kept,
@@ -998,7 +998,11 @@ impl<'a> Frontend<'a> {
             replace_non_printable_characters(line, "?").replace('\t', "?")
         };
         let glyphs = match font {
-            Font::Mono(f) => f.text_glyph_paths(&s, cap, 1.0),
+            Font::Mono(f) => match f.text_glyph_paths(&s, cap, 1.0) {
+                Ok(v) => v,
+                Err("RuntimeError") | Err("ValueError") => return Ok(()),
+                Err(e) => return Err(e.to_string()),
+            },
             Font::Cached(c) | Font::TrueType(c) => match c.text_glyph_paths(&s, cap, 1.0) {
                 Ok(v) => v,
                 Err("RuntimeError") | Err("ValueError") => return Ok(()),
@@ -1098,7 +1102,7 @@ impl<'a> Frontend<'a> {
             let path = from_hatch_boundary_path(boundary, None, 0.0, Vec3::new()).map_err(|e| e.to_string())?;
             for mut sub in path.sub_paths() {
                 if sub.len() > 0 {
-                    sub.close();
+                    sub.close().map_err(|e| e.to_string())?;
                     paths.push(to_hpath(&sub));
                 }
             }
@@ -1142,7 +1146,7 @@ impl<'a> Frontend<'a> {
         }
         let mut props = p.clone();
         props.lt_pattern = vec![];
-        self.p_solid_lines(out, &props);
+        self.p_solid_lines(out, &props)?;
         Ok(Some(()))
     }
 
@@ -1160,7 +1164,7 @@ impl<'a> Frontend<'a> {
             let textbox = path.user_data().is_some_and(|d| d["textbox"].as_bool() == Some(true));
             for mut sub in path.sub_paths() {
                 if sub.len() > 0 {
-                    sub.close();
+                    sub.close().map_err(|e| e.to_string())?;
                     if !textbox {
                         loops.push(to_path2d(&sub));
                     }
@@ -1213,7 +1217,7 @@ impl<'a> Frontend<'a> {
         self.draw_entities(ents, false, false)?;
         if self.xclipframe != 0 {
             let verts: Vec<Vec3> = inner.iter().map(|q| v3_of_p2(*q)).collect();
-            self.p_path(to_path2d(&path_from_vertices(&verts, true)), p)?;
+            self.p_path(to_path2d(&path_from_vertices(&verts, true).map_err(|e| e.to_string())?), p)?;
         }
         self.portal.pop();
         self.clip_counts.1 += 1;
