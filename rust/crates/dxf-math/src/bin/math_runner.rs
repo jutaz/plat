@@ -420,14 +420,14 @@ fn run_plane(a: &[Value]) -> Value {
         Ok(match a[1].as_str().expect("query") {
             "spec" => plane_out(p),
             "vector" => v3j(p.vector()),
-            "eq" => json!(p.eq_plane(plane_of(&a[2])?)),
-            "signed_distance_to" => json!(p.signed_distance_to(vec3(&a[2]))),
-            "distance_to" => json!(p.distance_to(vec3(&a[2]))),
-            "is_coplanar_vertex" => json!(p.is_coplanar_vertex(vec3(&a[2][0]), num(&a[2][1]))),
-            "is_coplanar_plane" => json!(p.is_coplanar_plane(plane_of(&a[2][0])?, num(&a[2][1]))),
-            "vertex_location_state" => json!(p.vertex_location_state(vec3(&a[2][0]), num(&a[2][1]))),
-            "intersect_line" => opt_v3j(p.intersect_line(vec3(&a[2][0]), vec3(&a[2][1]), flag(a[2].get(2), true), num(&a[2][3]))),
-            "intersect_ray" => opt_v3j(p.intersect_ray(vec3(&a[2][0]), vec3(&a[2][1]))),
+            "eq" => json!(p.eq_plane(&plane_of(&a[2])?)),
+            "signed_distance_to" => json!(p.signed_distance_to(vec3(&a[2]))?),
+            "distance_to" => json!(p.distance_to(vec3(&a[2]))?),
+            "is_coplanar_vertex" => json!(p.is_coplanar_vertex(vec3(&a[2][0]), num(&a[2][1]))?),
+            "is_coplanar_plane" => json!(p.is_coplanar_plane(&plane_of(&a[2][0])?, num(&a[2][1]))?),
+            "vertex_location_state" => json!(p.vertex_location_state(vec3(&a[2][0]), num(&a[2][1]))?.as_i64()),
+            "intersect_line" => opt_v3j(p.intersect_line(vec3(&a[2][0]), vec3(&a[2][1]), flag(a[2].get(2), true), num(&a[2][3]))?),
+            "intersect_ray" => opt_v3j(p.intersect_ray(vec3(&a[2][0]), vec3(&a[2][1]))?),
             q => panic!("plane query {q}"),
         })
     })())
@@ -600,7 +600,7 @@ fn run(case: &Value) -> Value {
         "is_point_in_polygon_2d" => json!(c1::is_point_in_polygon_2d(point(&a[0]), &points(&a[1]), a.get(2).map_or(c1::DEFAULT_TOL, num))),
         "gps_to_world_mercator" => checked(c1::gps_to_world_mercator(num(&a[0]), num(&a[1])).map(|p| json!([p.0, p.1]))),
         "world_mercator_to_gps" => checked(c1::world_mercator_to_gps(num(&a[0]), num(&a[1]), a.get(2).map_or(1e-6, num)).map(|p| json!([p.0, p.1]))),
-        "is_planar_face" => json!(c3::is_planar_face(&vecs(&a[0]), a.get(1).map_or(1e-9, num))),
+        "is_planar_face" => checked(c3::is_planar_face(&vecs(&a[0]), a.get(1).map_or(1e-9, num)).map(|v| json!(v))),
         "normal_vector_3p" => checked(c3::normal_vector_3p(vec3(&a[0]), vec3(&a[1]), vec3(&a[2])).map(v3j)),
         "safe_normal_vector" => checked(c3::safe_normal_vector(&vecs(&a[0])).map(v3j)),
         "best_fit_normal" => checked(c3::best_fit_normal(&vecs(&a[0])).map(v3j)),
@@ -613,9 +613,7 @@ fn run(case: &Value) -> Value {
                     .map(|o| o.map_or(Value::Null, v3j)),
             )
         }
-        "linear_vertex_spacing" => Value::Array(
-            c3::linear_vertex_spacing(vec3(&a[0]), vec3(&a[1]), a[2].as_i64().expect("count")).into_iter().map(v3j).collect(),
-        ),
+        "linear_vertex_spacing" => checked(c3::linear_vertex_spacing(vec3(&a[0]), vec3(&a[1]), a[2].as_i64().expect("count")).map(|v| Value::Array(v.into_iter().map(v3j).collect()))),
         "spherical_envelope" => checked(c3::spherical_envelope(&vecs(&a[0])).map(|(c, r)| json!([v3j(c), r]))),
         "inscribe_circle_tangent_length" => {
             checked(c3::inscribe_circle_tangent_length(vec3(&a[0]), vec3(&a[1]), num(&a[2])).map(|v| json!(v)))
@@ -1504,10 +1502,10 @@ fn run(case: &Value) -> Value {
         })()),
         "ocstransform" => run_ocstransform(a),
         "barycentric" => checked((|| {
-            let bc = c3::Barycentric::new(vec3(&a[0]), vec3(&a[1]), vec3(&a[2]))?;
+            let bc = c3::BarycentricCoordinates::new(vec3(&a[0]), vec3(&a[1]), vec3(&a[2]))?;
             Ok(match a[3].as_str().expect("query") {
-                "from_cartesian" => v3j(bc.from_cartesian(vec3(&a[4]))),
-                "to_cartesian" => v3j(bc.to_cartesian(vec3(&a[4]))),
+                "from_cartesian" => v3j(bc.from_cartesian(vec3(&a[4]))?),
+                "to_cartesian" => v3j(bc.to_cartesian(vec3(&a[4]))?),
                 q => panic!("barycentric query {q}"),
             })
         })()),
@@ -1530,7 +1528,7 @@ fn run(case: &Value) -> Value {
         "plane_from_vector" => checked(c3::Plane::from_vector(vec3(&a[0])).map(plane_out)),
         "split_polygon_by_plane" => checked((|| {
             let pl = plane_of(&a[1])?;
-            c3::split_polygon_by_plane(&vecs(&a[0]), pl, flag(a.get(2), true), a.get(3).map_or(c3::PLANE_EPSILON, num)).map(
+            c3::split_polygon_by_plane(&vecs(&a[0]), &pl, flag(a.get(2), true), a.get(3).map_or(c3::PLANE_EPSILON, num)).map(
                 |(f, b)| {
                     json!([
                         Value::Array(f.into_iter().map(v3j).collect()),
@@ -1556,6 +1554,7 @@ fn run(case: &Value) -> Value {
         ),
         "ocs" => run_ocs(a),
         "ucs" => run_ucs(a),
+        "construct3d_upstream" => run_construct3d_upstream(a),
         "ucs_upstream" => run_ucs_upstream(a),
         "bezier3p" => run_bezier(a, 3),
         "bezier4p" => run_bezier(a, 4),
@@ -2001,6 +2000,105 @@ fn run_m7_ucs(a: &[Value]) -> Value {
     })())
 }
 
+
+fn run_construct3d_upstream(a: &[Value]) -> Value {
+    let op = a[0].as_str().expect("op");
+    let err = |e: MathError| json!({"error": match e { MathError::ZeroDivision => "ZeroDivisionError", MathError::Value => "ValueError", MathError::Assertion => "AssertionError" }});
+    match op {
+        "is_planar_face" => c3::is_planar_face(&vecs(&a[1]), num(&a[2])).map(|v| json!(v)).unwrap_or_else(err),
+        "subdivide_face" => c3::subdivide_face(&vecs(&a[1]), flag(a.get(2), true))
+            .map(|faces| json!(faces.into_iter().map(|f| f.into_iter().map(v3j).collect::<Vec<_>>()).collect::<Vec<_>>()))
+            .unwrap_or_else(err),
+        "subdivide_ngons" => {
+            let faces: Vec<Vec<Vec3>> = a[1].as_array().expect("faces").iter().map(|f| vecs(f)).collect();
+            c3::subdivide_ngons(&faces, a[2].as_i64().expect("max"))
+                .map(|out| json!(out.into_iter().map(|f| f.into_iter().map(v3j).collect::<Vec<_>>()).collect::<Vec<_>>()))
+                .unwrap_or_else(err)
+        }
+        "normal_vector_3p" => c3::normal_vector_3p(vec3(&a[1]), vec3(&a[2]), vec3(&a[3])).map(v3j).unwrap_or_else(err),
+        "safe_normal_vector" => c3::safe_normal_vector(&vecs(&a[1])).map(v3j).unwrap_or_else(err),
+        "best_fit_normal" => c3::best_fit_normal(&vecs(&a[1])).map(v3j).unwrap_or_else(err),
+        "distance_point_line_3d" => c3::distance_point_line_3d(vec3(&a[1]), vec3(&a[2]), vec3(&a[3])).map(jf).unwrap_or_else(err),
+        "intersection_line_line_3d" => {
+            let l1 = vecs(&a[1]); let l2 = vecs(&a[2]);
+            if l1.len() != 2 || l2.len() != 2 {
+                json!({"error": "ValueError"})
+            } else {
+                c3::intersection_line_line_3d([l1[0], l1[1]], [l2[0], l2[1]], flag(a.get(3), true), num(&a[4]))
+                    .map(|r| r.map(v3j).unwrap_or(Value::Null)).unwrap_or_else(err)
+            }
+        }
+        "basic_transformation" => c3::basic_transformation(vec3(&a[1]), vec3(&a[2]), num(&a[3]))
+            .map(|m| { let a = m.as_array(); json!(a.iter().map(|x| jf(*x)).collect::<Vec<_>>()) }).unwrap_or_else(err),
+        "plane_new" => c3::Plane::new(vec3(&a[1]), num(&a[2]))
+            .map(|p| json!({"normal": v3j(p.normal()), "distance": jf(p.distance_from_origin())})).unwrap_or_else(err),
+        "plane_from_3p" => c3::Plane::from_3p(vec3(&a[1]), vec3(&a[2]), vec3(&a[3]))
+            .map(|p| json!({"normal": v3j(p.normal()), "distance": jf(p.distance_from_origin())})).unwrap_or_else(err),
+        "plane_from_vector" => c3::Plane::from_vector(vec3(&a[1]))
+            .map(|p| json!({"normal": v3j(p.normal()), "distance": jf(p.distance_from_origin())})).unwrap_or_else(err),
+        "plane_copy" => c3::Plane::new(vec3(&a[1]), num(&a[2])).and_then(|p| p.copy())
+            .map(|p| json!({"normal": v3j(p.normal()), "distance": jf(p.distance_from_origin())})).unwrap_or_else(err),
+        "plane_eq" => (|| {
+            let p1 = c3::Plane::new(vec3(&a[1]), num(&a[2]))?;
+            let p2 = c3::Plane::new(vec3(&a[3]), num(&a[4]))?;
+            Ok(json!(p1.vector() == p2.vector()))
+        })().unwrap_or_else(err),
+        "plane_props" => c3::Plane::new(vec3(&a[1]), num(&a[2]))
+            .map(|p| json!({"normal": v3j(p.normal()), "distance": jf(p.distance_from_origin()), "vector": v3j(p.vector())})).unwrap_or_else(err),
+        "plane_signed_distance_to" => c3::Plane::new(vec3(&a[1]), num(&a[2])).and_then(|p| p.signed_distance_to(vec3(&a[3]))).map(jf).unwrap_or_else(err),
+        "plane_distance_to" => c3::Plane::new(vec3(&a[1]), num(&a[2])).and_then(|p| p.distance_to(vec3(&a[3]))).map(jf).unwrap_or_else(err),
+        "plane_is_coplanar_vertex" => c3::Plane::new(vec3(&a[1]), num(&a[2])).and_then(|p| p.is_coplanar_vertex(vec3(&a[3]), num(&a[4]))).map(|v| json!(v)).unwrap_or_else(err),
+        "plane_is_coplanar_plane" => (|| {
+            let p1 = c3::Plane::new(vec3(&a[1]), num(&a[2]))?;
+            let p2 = c3::Plane::new(vec3(&a[3]), num(&a[4]))?;
+            p1.is_coplanar_plane(&p2, num(&a[5])).map(|v| json!(v))
+        })().unwrap_or_else(err),
+        "plane_intersect_line" => c3::Plane::new(vec3(&a[1]), num(&a[2]))
+            .and_then(|p| p.intersect_line(vec3(&a[3]), vec3(&a[4]), flag(a.get(5), true), num(&a[6])))
+            .map(|r| r.map(v3j).unwrap_or(Value::Null)).unwrap_or_else(err),
+        "plane_intersect_ray" => c3::Plane::new(vec3(&a[1]), num(&a[2]))
+            .and_then(|p| p.intersect_ray(vec3(&a[3]), vec3(&a[4])))
+            .map(|r| r.map(v3j).unwrap_or(Value::Null)).unwrap_or_else(err),
+        "plane_vertex_location_state" => c3::Plane::new(vec3(&a[1]), num(&a[2]))
+            .and_then(|p| p.vertex_location_state(vec3(&a[3]), num(&a[4])))
+            .map(|s| json!(s.as_i64())).unwrap_or_else(err),
+        "split_polygon_by_plane" => (|| {
+            let pl = c3::Plane::new(vec3(&a[2]), num(&a[3]))?;
+            c3::split_polygon_by_plane(&vecs(&a[1]), &pl, flag(a.get(4), true), num(&a[5]))
+                .map(|(front, back)| json!({"front": front.into_iter().map(v3j).collect::<Vec<_>>(), "back": back.into_iter().map(v3j).collect::<Vec<_>>()}))
+        })().unwrap_or_else(err),
+        "intersection_line_polygon_3d" => c3::intersection_line_polygon_3d(vec3(&a[1]), vec3(&a[2]), &vecs(&a[3]), flag(a.get(4), true), flag(a.get(5), true), num(&a[6]))
+            .map(|r| r.map(v3j).unwrap_or(Value::Null)).unwrap_or_else(err),
+        "intersection_ray_polygon_3d" => c3::intersection_ray_polygon_3d(vec3(&a[1]), vec3(&a[2]), &vecs(&a[3]), flag(a.get(4), true), num(&a[5]))
+            .map(|r| r.map(v3j).unwrap_or(Value::Null)).unwrap_or_else(err),
+        "barycentric_from_cartesian" => c3::BarycentricCoordinates::new(vec3(&a[1]), vec3(&a[2]), vec3(&a[3]))
+            .and_then(|b| b.from_cartesian(vec3(&a[4]))).map(v3j).unwrap_or_else(err),
+        "barycentric_to_cartesian" => c3::BarycentricCoordinates::new(vec3(&a[1]), vec3(&a[2]), vec3(&a[3]))
+            .and_then(|b| b.to_cartesian(vec3(&a[4]))).map(v3j).unwrap_or_else(err),
+        "linear_vertex_spacing" => c3::linear_vertex_spacing(vec3(&a[1]), vec3(&a[2]), a[3].as_i64().expect("count"))
+            .map(|v| Value::Array(v.into_iter().map(v3j).collect())).unwrap_or_else(err),
+        "has_matrix_3d_stretching" => {
+            let m = dxf_math::Matrix44::from_slice(&nums(&a[1])).map_err(|_| MathError::Value);
+            m.and_then(|m| c3::has_matrix_3d_stretching(&m)).map(|v| json!(v)).unwrap_or_else(err)
+        }
+        "spherical_envelope" => c3::spherical_envelope(&vecs(&a[1]))
+            .map(|(c, r)| json!({"center": v3j(c), "radius": jf(r)})).unwrap_or_else(err),
+        "inscribe_circle_tangent_length" => c3::inscribe_circle_tangent_length(vec3(&a[1]), vec3(&a[2]), num(&a[3])).map(jf).unwrap_or_else(err),
+        "bending_angle" => c3::bending_angle(vec3(&a[1]), vec3(&a[2]), vec3(&a[3])).map(jf).unwrap_or_else(err),
+        "bending_angle_default" => c3::bending_angle(vec3(&a[1]), vec3(&a[2]), Vec3::from_xyz(0.0, 0.0, 1.0)).map(jf).unwrap_or_else(err),
+        "any_vertex_inside_face" => c3::any_vertex_inside_face(&vecs(&a[1])).map(v3j).unwrap_or_else(err),
+        "front_faces_intersect_face_normal" => {
+            let faces: Vec<Vec<Vec3>> = a[1].as_array().expect("faces").iter().map(|f| vecs(f)).collect();
+            c3::front_faces_intersect_face_normal(&faces, &vecs(&a[2]), num(&a[3])).map(|v| json!(v)).unwrap_or_else(err)
+        }
+        "is_face_normal_pointing_outwards" => {
+            let faces: Vec<Vec<Vec3>> = a[1].as_array().expect("faces").iter().map(|f| vecs(f)).collect();
+            c3::is_face_normal_pointing_outwards(&faces, &vecs(&a[2]), num(&a[3])).map(|v| json!(v)).unwrap_or_else(err)
+        }
+        "is_vertex_order_ccw_3d" => c3::is_vertex_order_ccw_3d(&vecs(&a[1]), vec3(&a[2])).map(|v| json!(v)).unwrap_or_else(err),
+        other => panic!("construct3d_upstream op {other}"),
+    }
+}
 
 fn run_ucs_upstream(a: &[Value]) -> Value {
     let op = a[0].as_str().expect("op");
