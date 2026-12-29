@@ -996,3 +996,36 @@ _add_conv("to_hatches", ["path"], extrusion=["inf",0,1])
 _add_conv("to_lwpolylines", ["path"], extrusion=[0,0,"nan"])
 
 
+
+# top-up counts (re-add)
+for ps in [
+    [P([0,0,0],[1,[1,1,0]],[1,[2,0,0]])],
+    [P([0,0,0],[2,[1,1,0],[0.5,0.5,0]])],
+    [P([0,0,0],[3,[1,0,0],[0.2,0.2,0],[0.8,-0.2,0]])],
+    [P([0,0,0],[1,[1,0,0]]), P([2,0,0],[1,[3,0,0]])],
+    [circle(3,3)],
+    [square(4)],
+    [P([0,0,0],[1,[2,0,0]],[1,[2,2,0]],[1,[0,2,0]],[1,[0,0,0]])],
+    [P([5,5,0])],
+]:
+    case("to_multi_path", ps)
+    case("single_paths", ps)
+
+for n in ("path","path1","multi","curve3","g1","nested","empty"):
+    _add_conv("to_splines_and_polylines", [n], distance=0.2)
+    _add_conv("to_splines_and_polylines", [n], segments=8)
+    _add_conv("to_splines_and_polylines", [n], g1_tol=0.5)
+    _add_conv("to_bsplines_and_vertices", [n])
+    _add_conv("to_bsplines_and_vertices", [n], g1_tol=0.2)
+    _add_conv("to_polylines3d", [n], segments=8)
+    _add_conv("to_polylines3d", [n], distance=0.2)
+    _add_conv("to_lines", [n], segments=8)
+    _add_conv("to_lines", [n], distance=0.2)
+    _add_conv("to_mpolygons", [n], segments=8)
+    _add_conv("to_mpolygons", [n], distance=0.2)
+    _add_conv("to_mpolygons", [n])
+    _add_conv("to_lwpolylines", [n], segments=8)
+    _add_conv("to_lwpolylines", [n], distance=0.2)
+    _add_conv("to_polylines2d", [n], segments=8)
+    _add_conv("to_polylines2d", [n], distance=0.2)
+    _add_conv("to_hatches", [n], distance=0.2)
