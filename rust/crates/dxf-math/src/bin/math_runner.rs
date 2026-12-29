@@ -846,18 +846,32 @@ fn run(case: &Value) -> Value {
                 q => panic!("bspline_approx query {q}"),
             })
         })()),
-        "intersect2d" => {
+        "intersect2d" => geo((|| {
             let p1: Vec<(f64, f64)> = a[0].as_array().expect("p1").iter().map(|v| (num(&v[0]), num(&v[1]))).collect();
             let p2: Vec<(f64, f64)> = a[1].as_array().expect("p2").iter().map(|v| (num(&v[0]), num(&v[1]))).collect();
-            json!(dxf_math::polyline::intersect_polylines_2d(&p1, &p2, a.get(2).map_or(1e-10, num))
-                .into_iter().map(|p| json!([p.0, p.1])).collect::<Vec<_>>())
-        }
-        "intersect3d" => {
+            let (rel_tol, abs_tol) = if a.len() >= 4 {
+                (num(&a[2]), num(&a[3]))
+            } else if a.len() == 3 {
+                (1e-9, num(&a[2]))
+            } else {
+                (1e-9, 1e-12)
+            };
+            let r = dxf_math::polyline::intersect_polylines_2d(&p1, &p2, rel_tol, abs_tol)?;
+            Ok(json!(r.into_iter().map(|p| json!([p.0, p.1])).collect::<Vec<_>>()))
+        })()),
+        "intersect3d" => geo((|| {
             let p1 = vecs(&a[0]);
             let p2 = vecs(&a[1]);
-            json!(dxf_math::polyline::intersect_polylines_3d(&p1, &p2, a.get(2).map_or(1e-10, num))
-                .into_iter().map(v3j).collect::<Vec<_>>())
-        }
+            let (rel_tol, abs_tol) = if a.len() >= 4 {
+                (num(&a[2]), num(&a[3]))
+            } else if a.len() == 3 {
+                (1e-9, num(&a[2]))
+            } else {
+                (1e-9, 1e-12)
+            };
+            let r = dxf_math::polyline::intersect_polylines_3d(&p1, &p2, rel_tol, abs_tol)?;
+            Ok(json!(r.into_iter().map(v3j).collect::<Vec<_>>()))
+        })()),
         "bspline_tools" => geo((|| {
             // Args vary per op; solved geometry is never compared exactly.
             Ok(match a[0].as_str().expect("op") {
