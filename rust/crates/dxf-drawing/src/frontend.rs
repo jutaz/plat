@@ -1123,7 +1123,7 @@ impl<'a> Frontend<'a> {
             };
         let mut out: Vec<(P2, P2)> = vec![];
         for baseline in &baselines {
-            for line in hatching::hatch_paths(baseline, paths) {
+            for line in hatching::hatch_paths(baseline, paths).map_err(|e| e.name().to_string())? {
                 let renderer = baseline.pattern_renderer(line.distance);
                 for (s, e) in renderer.render(line.start, line.end) {
                     if ocs.transform {
