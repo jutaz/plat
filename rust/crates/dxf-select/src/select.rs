@@ -113,7 +113,7 @@ impl Shape {
                     return Ok(false);
                 }
                 for v in rect_vertices(e) {
-                    if is_point_in_polygon_2d(v, vertices, POLYGON_TOL).map_err(|_| "ValueError".to_string())? < 0 {
+                    if is_point_in_polygon_2d(v, vertices, POLYGON_TOL).map_err(|e| e.name().to_string())? < 0 {
                         return Ok(false);
                     }
                 }
@@ -145,7 +145,7 @@ impl Shape {
                     return Ok(false);
                 }
                 for v in rect_vertices(e) {
-                    if is_point_in_polygon_2d(v, vertices, POLYGON_TOL).map_err(|_| "ValueError".to_string())? >= 0 {
+                    if is_point_in_polygon_2d(v, vertices, POLYGON_TOL).map_err(|e| e.name().to_string())? >= 0 {
                         return Ok(true);
                     }
                 }
@@ -251,11 +251,11 @@ fn planar_index(case: &Value, boxes: &[Option<BBox>]) -> R<Value> {
             owner.push(i);
         }
     }
-    let tree = RTree::new(points.clone(), node_size.max(MIN_NODE_SIZE) as usize).map_err(|_| "ValueError".to_string())?;
+    let tree = RTree::new(points.clone(), node_size.max(MIN_NODE_SIZE) as usize).map_err(|e| e.name().to_string())?;
     let hits = match case.get("ty").and_then(|t| t.as_str()) {
         Some("psi_circle") => {
             let c = p2(case.get("center").ok_or("TypeError")?)?;
-            tree.points_in_sphere(Vec3::from_xyz(c.0, c.1, 0.0), num(case.get("radius").ok_or("TypeError")?)?).map_err(|_| "ValueError".to_string())?
+            tree.points_in_sphere(Vec3::from_xyz(c.0, c.1, 0.0), num(case.get("radius").ok_or("TypeError")?)?).map_err(|e| e.name().to_string())?
         }
         Some("psi_rect") => {
             let a = p2(case.get("p1").ok_or("TypeError")?)?;
@@ -314,7 +314,7 @@ pub fn run_inner(case: &Value) -> R<Value> {
                     match e.inside(at(*v)) {
                         Ok(true) => { any_inside = true; break; }
                         Ok(false) => {}
-                        Err(_) => return Err("ValueError".to_string()),
+                        Err(e) => return Err(e.name().to_string()),
                     }
                 }
                 if any_inside {

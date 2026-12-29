@@ -26,6 +26,17 @@ pub enum GeoError {
     NotImplemented,
 }
 
+impl From<MathError> for GeoError {
+    fn from(e: MathError) -> Self {
+        match e {
+            MathError::ZeroDivision => GeoError::ZeroDivision,
+            MathError::Value => GeoError::Value,
+            MathError::Assertion => GeoError::Assertion,
+            MathError::Intersection => GeoError::Value,
+        }
+    }
+}
+
 impl GeoError {
     pub fn name(self) -> &'static str {
         match self {

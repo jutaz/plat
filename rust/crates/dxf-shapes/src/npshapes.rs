@@ -67,7 +67,6 @@ impl From<MathError> for ShapeError {
         match e {
             MathError::ZeroDivision => ShapeError::ZeroDivision,
             MathError::Value => ShapeError::Value,
-            MathError::Type => ShapeError::Type,
             MathError::Assertion => ShapeError::Assertion,
             MathError::Intersection => ShapeError::Intersection,
         }

@@ -352,13 +352,7 @@ pub fn clip_arbitrary_polygons(clipper: &[P2], subject: &[P2]) -> Result<Vec<Vec
     if clipper.is_empty() || subject.is_empty() {
         return Err(GeoError::Assertion);
     }
-    gh_clip(clipper, subject, true, true, TOLERANCE).map_err(|e| match e {
-        MathError::ZeroDivision => GeoError::ZeroDivision,
-        MathError::Value => GeoError::Value,
-        MathError::Type => GeoError::Type,
-        MathError::Assertion => GeoError::Assertion,
-        MathError::Intersection => GeoError::Value,
-    })
+    gh_clip(clipper, subject, true, true, TOLERANCE).map_err(GeoError::from)
 }
 
 impl ConcaveClip {
@@ -385,24 +379,12 @@ impl ConcaveClip {
         let subject = vertices.clone();
         let mut all_inside = true;
         for v in &subject {
-            let inside = is_point_in_polygon_2d(*v, &clip, abs_tol).map_err(|e| match e {
-                MathError::ZeroDivision => GeoError::ZeroDivision,
-                MathError::Value => GeoError::Value,
-                MathError::Type => GeoError::Type,
-                MathError::Assertion => GeoError::Assertion,
-                MathError::Intersection => GeoError::Value,
-            })?;
+            let inside = is_point_in_polygon_2d(*v, &clip, abs_tol).map_err(GeoError::from)?;
             if inside < 0 { all_inside = false; break; }
         }
         let mut all_covering = true;
         for v in &clip {
-            let inside = is_point_in_polygon_2d(*v, &subject, abs_tol).map_err(|e| match e {
-                MathError::ZeroDivision => GeoError::ZeroDivision,
-                MathError::Value => GeoError::Value,
-                MathError::Type => GeoError::Type,
-                MathError::Assertion => GeoError::Assertion,
-                MathError::Intersection => GeoError::Value,
-            })?;
+            let inside = is_point_in_polygon_2d(*v, &subject, abs_tol).map_err(GeoError::from)?;
             if inside < 0 { all_covering = false; break; }
         }
         // areas

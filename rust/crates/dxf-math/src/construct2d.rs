@@ -12,9 +12,19 @@ pub type P2 = (f64, f64);
 pub enum MathError {
     ZeroDivision,
     Value,
-    Type,
     Assertion,
     Intersection,
+}
+
+impl MathError {
+    pub fn name(self) -> &'static str {
+        match self {
+            MathError::ZeroDivision => "ZeroDivisionError",
+            MathError::Value => "ValueError",
+            MathError::Assertion => "AssertionError",
+            MathError::Intersection => "IntersectionError",
+        }
+    }
 }
 
 /// Python `round()` (half to even) for finite values.
