@@ -83,6 +83,14 @@ impl Session {
         Ok(ids)
     }
 
+    fn virtual_entities_full(&mut self, insert: Id) -> Res<(Vec<Id>, Vec<Value>)> {
+        let (ids, skipped) = virtual_entities_full(&mut self.doc, insert)?;
+        for &id in &ids {
+            self.block_ref.entry(id).or_insert(insert);
+        }
+        Ok((ids, skipped))
+    }
+
     fn info(&self, id: Id) -> Res<Value> {
         let record = self.doc.tables.db.alive(id)?;
         let ns = &record.entity.ns;
@@ -135,6 +143,33 @@ impl Session {
                     self.add(record, item)?;
                 }
             }
+            "block_raw" => {
+                let name = s(step, "name");
+                let base = PyVal::List(vec![PyVal::Float(0.0); 3]);
+                let Drawing { tables, blocks, .. } = &mut self.doc;
+                let record = blocks.new_block(tables, &PyVal::Str(name.to_string()), &base, Vec::new())?;
+                for item in step["entities"].as_array().into_iter().flatten() {
+                    let ty = item["type"].as_str().unwrap_or("");
+                    let attribs: Attribs = item["attribs"].as_object().into_iter().flatten().filter(|(k,_)| *k!="handle" && *k!="owner").map(|(k,v)| Ok((k.clone(), PyVal::from_json(v)?))).collect::<Res<_>>()?;
+                    let id = factories::new_virtual(&mut tables.db, ty, &attribs)?;
+                    if ty == "MTEXT" { if let Some(t)=item.get("text").and_then(|v|v.as_str()) { tables.db.records[id].extra.text = Some(t.to_string()); } }
+                    if ty == "LWPOLYLINE" { if let Some(pts)=item.get("points").and_then(|v|v.as_array()) {
+                        let mut out = Vec::new();
+                        for p in pts { if let Some(a)=p.as_array() { if a.len()==5 { out.push([a[0].as_f64().unwrap_or(0.0),a[1].as_f64().unwrap_or(0.0),a[2].as_f64().unwrap_or(0.0),a[3].as_f64().unwrap_or(0.0),a[4].as_f64().unwrap_or(0.0)]); } } }
+                        tables.db.records[id].extra.lw = out;
+                    }}
+                    layout_core::add_entity(&mut tables.db, record, id)?;
+                }
+            }
+            "add_raw" => {
+                let ty = s(step, "kind");
+                let attribs: Attribs = step["attribs"].as_object().into_iter().flatten().filter(|(k,_)| *k!="handle" && *k!="owner").map(|(k,v)| Ok((k.clone(), PyVal::from_json(v)?))).collect::<Res<_>>()?;
+                let id = factories::new_virtual(&mut self.doc.tables.db, ty, &attribs)?;
+                if ty == "MTEXT" { if let Some(t)=step.get("text").and_then(|v|v.as_str()) { self.doc.tables.db.records[id].extra.text = Some(t.to_string()); } }
+                let layout = self.record(MODEL_SPACE)?;
+                layout_core::add_entity(&mut self.doc.tables.db, layout, id)?;
+                self.bind(s(step, "as"), id);
+            }
             "add" => {
                 let layout = self.record(MODEL_SPACE)?;
                 let id = self.add(layout, step)?;
@@ -151,6 +186,17 @@ impl Session {
                 }
                 return Ok(json!(ids.iter().map(|&id| self.info(id)).collect::<Res<Vec<_>>>()?));
             }
+            "virtual_full" => {
+                let insert = self.id(s(step, "ref"))?;
+                let (ids, skipped) = self.virtual_entities_full(insert)?;
+                if let Some(as_name) = step.get("as").and_then(Value::as_str) {
+                    for (i, id) in ids.iter().enumerate() {
+                        self.bind(&format!("{as_name}{i}"), *id);
+                    }
+                }
+                let entities = ids.iter().map(|&id| dump(&self.doc, id)).collect::<Res<Vec<_>>>()?;
+                return Ok(json!({"entities": entities, "skipped": skipped}));
+            }
             "info" => return self.info(self.id(s(step, "ref"))?),
             "copy" => {
                 let source = self.id(s(step, "ref"))?;
@@ -159,6 +205,20 @@ impl Session {
             }
             "is_xref" => return Ok(json!(self.is_xref(self.id(s(step, "ref"))?)?)),
             "explode" => return self.explode(self.id(s(step, "ref"))?),
+            "explode_full" => {
+                let insert = self.id(s(step, "ref"))?;
+                let layout = layout_core::get_layout(&self.doc.tables.db, insert)?.ok_or(PyErr::DxfStructureError)?;
+                let (entities, skipped) = self.virtual_entities_full(insert)?;
+                let mut dumps = Vec::new();
+                for id in &entities {
+                    self.block_ref.remove(id);
+                    layout_core::add_entity(&mut self.doc.tables.db, layout, *id)?;
+                    dumps.push(dump(&self.doc, *id)?);
+                }
+                layout_core::delete_entity(&mut self.doc.tables.db, layout, insert)?;
+                self.block_ref.remove(&insert);
+                return Ok(json!({"entities": dumps, "skipped": skipped}));
+            }
             "msp_len" => return Ok(json!(layout_core::entities(&self.doc.tables.db, self.record(MODEL_SPACE)?).len())),
             _ => return Err(PyErr::Unsupported),
         }
@@ -166,9 +226,42 @@ impl Session {
     }
 }
 
+fn dimension_virtual_parts(doc: &Drawing, dim: Id) -> Res<Vec<Value>> {
+    let db = &doc.tables.db;
+    let geom_name = match db.alive(dim)?.entity.ns.attr("geometry").map_err(ns_err)? {
+        Value::String(s) if !s.is_empty() => s,
+        _ => return Ok(Vec::new()),
+    };
+    let record_ids = doc.tables.get(BLOCK_RECORD, &PyVal::Str(geom_name.clone()))?;
+    let record = record_ids[0];
+    let content: Vec<Id> = layout_core::entities(db, record);
+    if content.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut tmp = crate::entitydb::EntityDb::new("1")?;
+    let copies = crate::xref_more::dimension_virtual_content(&doc.tables.db, &mut tmp, dim, &content)?;
+    let mut out = Vec::new();
+    for id in copies {
+        out.push(dump_db(&tmp, id)?);
+    }
+    Ok(out)
+}
+
+fn dump_db(db: &crate::entitydb::EntityDb, id: Id) -> Res<Value> {
+    let record = db.alive(id)?;
+    let attribs: Map<String, Value> = record.entity.ns.ordered_items().into_iter().filter(|(k,_)| k != "handle" && k != "owner").collect();
+    let mut dump = json!({"type": record.entity.dxftype, "attribs": attribs});
+    match record.entity.dxftype.as_str() {
+        "LWPOLYLINE" => dump["points"] = json!(record.extra.lw),
+        "MTEXT" => dump["text"] = json!(record.extra.text.clone().unwrap_or_default()),
+        _ => {}
+    }
+    Ok(dump)
+}
+
 fn dump(doc: &Drawing, id: Id) -> Res<Value> {
     let record = doc.tables.db.alive(id)?;
-    let attribs: Map<String, Value> = record.entity.ns.ordered_items().into_iter().collect();
+    let attribs: Map<String, Value> = record.entity.ns.ordered_items().into_iter().filter(|(k,_)| k != "handle" && k != "owner").collect();
     let mut dump = json!({"type": record.entity.dxftype, "attribs": attribs});
     match record.entity.dxftype.as_str() {
         "LWPOLYLINE" => dump["points"] = json!(record.extra.lw),
@@ -180,6 +273,10 @@ fn dump(doc: &Drawing, id: Id) -> Res<Value> {
 
 /// `virtual_block_reference_entities` + `Insert.virtual_entities`.
 pub(crate) fn virtual_entities(doc: &mut Drawing, insert: Id) -> Res<Vec<Id>> {
+    Ok(virtual_entities_full(doc, insert)?.0)
+}
+
+pub(crate) fn virtual_entities_full(doc: &mut Drawing, insert: Id) -> Res<(Vec<Id>, Vec<Value>)> {
     let db = &doc.tables.db;
     if db.records[insert].entity.dxftype != "INSERT" {
         return Err(PyErr::AttributeError);
@@ -193,6 +290,13 @@ pub(crate) fn virtual_entities(doc: &mut Drawing, insert: Id) -> Res<Vec<Id>> {
         let mut entities = Vec::new();
         for id in layout_core::entities(db, record) {
             let mut item = dump(doc, id)?;
+            let ty = db.records[id].entity.dxftype.as_str();
+            if ty == "DIMENSION" || ty == "ARC_DIMENSION" {
+                let parts = dimension_virtual_parts(doc, id)?;
+                if !parts.is_empty() {
+                    item["virtual_entities"] = Value::Array(parts);
+                }
+            }
             item["src"] = json!(id);
             entities.push(item);
         }
@@ -207,6 +311,7 @@ pub(crate) fn virtual_entities(doc: &mut Drawing, insert: Id) -> Res<Vec<Id>> {
     if let Some(error) = result["value"]["error"].as_str() {
         return Err(py_err(error));
     }
+    let skipped = result["value"]["ok"]["skipped"].as_array().cloned().unwrap_or_default();
     let mut out = Vec::new();
     for entity in result["value"]["ok"]["entities"].as_array().cloned().unwrap_or_default() {
         let attribs: Attribs = entity["attribs"]
@@ -226,7 +331,7 @@ pub(crate) fn virtual_entities(doc: &mut Drawing, insert: Id) -> Res<Vec<Id>> {
         }
         out.push(id);
     }
-    Ok(out)
+    Ok((out, skipped))
 }
 
 pub fn run_session(case: &Value) -> Value {

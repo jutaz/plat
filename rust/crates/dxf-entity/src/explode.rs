@@ -916,18 +916,25 @@ fn ellipse_from_arc(ent: &Value) -> Result<Value, String> {
     Ok(json!({"type": "ELLIPSE", "attribs": a}))
 }
 
+pub type PartsOf<'a> = &'a dyn Fn(&Value) -> Result<Vec<Value>, String>;
+
 fn transform_into(
     ent: Value,
     m: &Matrix44,
     blocks: &Value,
     skipped: &mut Vec<Value>,
     out: &mut Vec<Value>,
-    parts_of: Option<&dyn Fn(&Value) -> Result<Vec<Value>, String>>,
+    parts_of: PartsOf<'_>,
 ) -> Result<(), String> {
     let ty = type_of(&ent);
     let mut c = ent.clone();
     let err = match transform_entity(&mut c, m) {
         Ok(()) => {
+            if ty == "DIMENSION" || ty == "ARC_DIMENSION" {
+                if let Some(a) = c.get_mut("attribs").and_then(|v| v.as_object_mut()) {
+                    a.remove("geometry");
+                }
+            }
             out.push(c);
             return Ok(());
         }
@@ -959,13 +966,9 @@ fn transform_into(
                 }
             }
             "DIMENSION" | "ARC_DIMENSION" | "MULTILEADER" => {
-                if let Some(f) = parts_of {
-                    let parts = f(&ent)?;
-                    for p in parts {
-                        transform_into(p, m, blocks, skipped, out, parts_of)?;
-                    }
-                } else {
-                    return Err("DXFStructureError".into());
+                let parts = parts_of(&ent)?;
+                for p in parts {
+                    transform_into(p, m, blocks, skipped, out, parts_of)?;
                 }
             }
             _ => skipped.push(json!([ty, "unsupported non-uniform scaling"])),
@@ -980,7 +983,7 @@ fn transform_into(
                 vec![ent.clone()]
             };
             for s in singles {
-                for p in virtual_block_ref(&s, blocks, skipped, None)? {
+                for p in virtual_block_ref(&s, blocks, skipped, parts_of)? {
                     transform_into(p, m, blocks, skipped, out, parts_of)?;
                 }
             }
@@ -990,7 +993,20 @@ fn transform_into(
     Ok(())
 }
 
-fn virtual_block_ref(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>, parts_of: Option<&dyn Fn(&Value) -> Result<Vec<Value>, String>>) -> Result<Vec<Value>, String> {
+/// Default parts provider for JSON explode: reads embedded `virtual_entities`.
+/// MULTILEADER has no Rust virtual-entities implementation yet.
+pub fn json_parts_of(ent: &Value) -> Result<Vec<Value>, String> {
+    let ty = ent["type"].as_str().unwrap_or("");
+    if ty == "MULTILEADER" {
+        return Err("RustNotSupportedMultiLeaderVirtualEntities".into());
+    }
+    match ent.get("virtual_entities").and_then(|v| v.as_array()) {
+        Some(parts) => Ok(parts.clone()),
+        None => Err("DXFStructureError".into()),
+    }
+}
+
+fn virtual_block_ref(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>, parts_of: PartsOf<'_>) -> Result<Vec<Value>, String> {
     let a = ins["attribs"].as_object().cloned().unwrap_or_default();
     let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let block = blocks.get(name);
@@ -1075,7 +1091,7 @@ fn attrib_to_text(at: &Value) -> Value {
 
 fn virtual_case(case: &Value) -> Res {
     let mut skipped = Vec::new();
-    let entities = virtual_block_ref(&case["insert"], &case["blocks"], &mut skipped, None)?;
+    let entities = virtual_block_ref(&case["insert"], &case["blocks"], &mut skipped, &json_parts_of)?;
     Ok(json!({"entities": entities, "skipped": skipped}))
 }
 
@@ -1086,13 +1102,14 @@ fn explode_case(case: &Value) -> Res {
         * (if gfd(&a, "column_spacing", 0.0)?.abs() > 1e-9 { gfd(&a, "column_count", 1.0)? } else { 1.0 });
     let singles = if mcount > 1.0 { multi_insert(ins)? } else { vec![ins.clone()] };
     let mut out = Vec::new();
+    let mut skipped = Vec::new();
     for s in &singles {
-        out.extend(virtual_block_ref(s, &case["blocks"], &mut Vec::new(), None)?);
+        out.extend(virtual_block_ref(s, &case["blocks"], &mut skipped, &json_parts_of)?);
         for at in s.get("attrib_entities").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
             out.push(attrib_to_text(&at));
         }
     }
-    Ok(json!({"entities": out}))
+    Ok(json!({"entities": out, "skipped": skipped}))
 }
 
 fn matrix_of(case: &Value) -> Result<Matrix44, String> {

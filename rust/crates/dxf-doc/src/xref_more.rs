@@ -318,16 +318,23 @@ fn dim_ocs_to_wcs(db: &mut crate::entitydb::EntityDb, copy: Id, ocs: &dxf_math::
 /// `entity.transform(m)` through the shared entity transformation code; the
 /// attributes that changed are written back.
 fn dim_translate(db: &mut crate::entitydb::EntityDb, copy: Id, m: &dxf_math::Matrix44) -> Res<()> {
-    let rec = db.alive(copy)?;
-    let before = rec.entity.ns.values_clone();
-    let mut e = json!({"type": rec.entity.dxftype, "attribs": Value::Object(before.clone())});
-    if rec.entity.dxftype == "MTEXT" {
-        e["text"] = json!(rec.extra.text.clone().unwrap_or_default());
+    let (dxftype, before, old_text) = {
+        let rec = db.alive(copy)?;
+        (rec.entity.dxftype.clone(), rec.entity.ns.values_clone(), rec.extra.text.clone())
+    };
+    let mut e = json!({"type": dxftype, "attribs": Value::Object(before.clone())});
+    if dxftype == "MTEXT" {
+        e["text"] = json!(old_text.unwrap_or_default());
     }
     dxf_entity::explode::transform_entity(&mut e, m).map_err(|name| crate::tables::py_err(&name))?;
     for (key, value) in e["attribs"].as_object().cloned().unwrap_or_default() {
         if before.get(&key) != Some(&value) {
             db.set_ns(copy, &key, value)?;
+        }
+    }
+    if dxftype == "MTEXT" {
+        if let Some(text) = e.get("text").and_then(|v| v.as_str()) {
+            db.records[copy].extra.text = Some(text.to_string());
         }
     }
     Ok(())
