@@ -97,13 +97,26 @@ within two days, otherwise it expires and must be recreated. See npm's
 documentation on trusted publishers:
 https://docs.npmjs.com/trusted-publishers/
 
-### 5. Turn off token access
+### 5. Publish the real release
+
+Do this within two days of step 4, or the trusted publishers expire.
+
+1. Dispatch `node-publish` on `master` with `version` set to `0.1.0` and
+   `dry-run` set to `false`.
+2. Check the result with `npm view @jutaz/plat`: `latest` must be `0.1.0`, and
+   `optionalDependencies` must list the five platform packages at `0.1.0`.
+3. In an empty project run `npm install @jutaz/plat`, then load it once with
+   `require` and once with `import`.
+4. Commit the version to `node/package.json` and
+   `rust/crates/dxf-node/Cargo.toml` if it changed.
+
+### 6. Turn off token access
 
 Once trusted publishing works, restrict the packages to require 2FA and disallow
 tokens in each package's Settings (Publishing access). The trusted publisher
 continues to work because it uses OIDC tokens.
 
-### 6. Lock publishing to `master` (optional but recommended)
+### 7. Lock publishing to `master` (optional but recommended)
 
 Create a GitHub environment (for example `npm`) that only allows deployments
 from `master`, name it in both the trusted publisher configuration and the
