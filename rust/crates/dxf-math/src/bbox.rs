@@ -34,13 +34,24 @@ impl BBox {
         let mut hi = [f64::NEG_INFINITY; 3];
         for v in vertices {
             for i in 0..self.dim {
-                lo[i] = lo[i].min(v[i]);
-                hi[i] = hi[i].max(v[i]);
+                let x = v[i];
+                // Match Python: nan comparisons keep the current inf/-inf bound,
+                // so a non-finite coordinate leaves the box empty.
+                if x < lo[i] || lo[i].is_nan() {
+                    lo[i] = x;
+                }
+                if x > hi[i] || hi[i].is_nan() {
+                    hi[i] = x;
+                }
             }
         }
         if self.dim == 2 {
             lo[2] = 0.0;
             hi[2] = 0.0;
+        }
+        // A non-finite coordinate makes the box invalid/empty, like Python.
+        if (0..self.dim).any(|i| !lo[i].is_finite() || !hi[i].is_finite()) {
+            return;
         }
         self.min = lo;
         self.max = hi;
