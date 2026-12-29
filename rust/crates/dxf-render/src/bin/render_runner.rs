@@ -282,7 +282,7 @@ fn run_inner(fn_: &str, a: &[Value]) -> R {
         "turtle" => {
             let st = a[1].as_array().unwrap();
             forms::turtle(a[0].as_str().unwrap(), (f(&st[0]), f(&st[1])), f(&a[2]))
-                .map(|v| Value::Array(v.iter().map(|p| json!([p.0, p.1])).collect()))
+                .map(|v| Value::Array(v.iter().map(|p| json!([jf(p.0), jf(p.1)])).collect()))
         }
         "translate" => Ok(jvs(&forms::translate(&pvs(&a[0]), pv(&a[1])))),
         "rotate" => Ok(jvs(&forms::rotate(&pvs(&a[0]), f(&a[1]), a[2].as_bool().unwrap()))),
@@ -303,7 +303,7 @@ fn run_inner(fn_: &str, a: &[Value]) -> R {
         "away" => mesh::have_away_pointing_normals(&pvs(&a[0]), &pvs(&a[1])).map(|v| json!(v)),
         "cube" => Ok(jmesh(&forms::cube(b(&a[0])))),
         "extrude" => forms::extrude(&pvs(&a[0]), &pvs(&a[1]), b(&a[2]), b(&a[3])).map(|m| jmesh(&m)),
-        "partial_path_factors" => forms::partial_path_factors(&pvs(&a[0])).map(|v| json!(v)),
+        "partial_path_factors" => forms::partial_path_factors(&pvs(&a[0])).map(|v| Value::Array(v.iter().map(|x| jf(*x)).collect())),
         "divide_path" => forms::divide_path_into_steps(&pvs(&a[0]), f(&a[1])).map(|v| jvs(&v)),
         "extrude_twist_scale" => forms::extrude_twist_scale(
             &pvs(&a[0]), &pvs(&a[1]), f(&a[2]), f(&a[3]), f(&a[4]), b(&a[5]), b(&a[6]), b(&a[7]),
