@@ -160,11 +160,11 @@ impl Shape {
 }
 
 fn vertex_in_circle(center: P2, radius: f64, v: P2) -> bool {
-    (v.0 - center.0).hypot(v.1 - center.1) <= radius
+    dxf_math::Vec2::from_xy(v.0 - center.0, v.1 - center.1).magnitude() <= radius
 }
 
 fn clipper(e: &BBox) -> CohenSutherland {
-    CohenSutherland { x_min: e.min[0], x_max: e.max[0], y_min: e.min[1], y_max: e.max[1] }
+    CohenSutherland::new((e.min[0], e.min[1]), (e.max[0], e.max[1]))
 }
 
 /// `bbox.extents((entity,), fast=True)` reduced to 2D; `None` if no data.

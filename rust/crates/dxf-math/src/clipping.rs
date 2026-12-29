@@ -324,8 +324,8 @@ impl ClippingRect2d {
             let extmax = (max.0 + boundary_tolerance, max.1 + boundary_tolerance);
             clipping_polygon = Some(ConvexClip::new(vec![extmin, (extmax.0, extmin.1), extmax, (extmin.0, extmax.1)], false, 0.0)?);
         }
-        let line_clipper = CohenSutherland { x_min: min.0, x_max: max.0, y_min: min.1, y_max: max.1 };
-        Ok(Self { abs_tol, boundary_tolerance, bbox, clipping_polygon, line_clipper: line_clipper })
+        let line_clipper = CohenSutherland::new(min, max);
+        Ok(Self { abs_tol, boundary_tolerance, bbox, clipping_polygon, line_clipper })
     }
 
     pub fn extmin(&self) -> P2 { (self.bbox.min[0], self.bbox.min[1]) }
@@ -1080,6 +1080,15 @@ const BOTTOM: i64 = 4;
 const TOP: i64 = 8;
 
 impl CohenSutherland {
+    pub fn new(p0: P2, p1: P2) -> Self {
+        Self {
+            x_min: p0.0.min(p1.0),
+            x_max: p0.0.max(p1.0),
+            y_min: p0.1.min(p1.1),
+            y_max: p0.1.max(p1.1),
+        }
+    }
+
     fn encode(&self, x: f64, y: f64) -> i64 {
         let mut code = 0;
         if x < self.x_min {
