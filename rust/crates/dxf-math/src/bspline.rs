@@ -68,6 +68,18 @@ impl LocalMapping {
             vector
         }
     }
+
+    fn scalar_to_world(&self, value: f64) -> f64 {
+        value * self.scale
+    }
+
+    fn scalar_to_local(&self, value: f64) -> f64 {
+        if self.scale != 0.0 {
+            value / self.scale
+        } else {
+            value
+        }
+    }
 }
 
 fn localize_points(points: &[Vec3]) -> (Vec<Vec3>, LocalMapping) {
@@ -1705,6 +1717,20 @@ fn searchsorted_right(a: &[f64], v: f64) -> usize {
     lo
 }
 
+/// `np.searchsorted(a, v, side="left")`: first index with `a[i] >= v`.
+fn searchsorted_left(a: &[f64], v: f64) -> usize {
+    let (mut lo, mut hi) = (0usize, a.len());
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if a[mid] < v {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
 /// Mirrors `to_homogeneous_points` (numpy-free).
 pub fn to_homogeneous(cps: &[Vec3], weights: &[f64]) -> Vec<[f64; 4]> {
     let w = if weights.is_empty() {
@@ -1979,7 +2005,7 @@ pub fn degree_elevation(
     Ok((cpoints, order as i64, uh.into_iter().take(knot_len).collect(), weights))
 }
 
-/// Mirrors `split_bspline` (numpy-free).
+/// Mirrors `split_bspline`.
 pub fn split_bspline(
     cps: &[Vec3],
     order: i64,
@@ -1987,24 +2013,40 @@ pub fn split_bspline(
     weights: &[f64],
     t: f64,
 ) -> Result<(BSpline, BSpline), GeoError> {
-    const TOL: f64 = 1e-12;
-    let max_t = *knots.last().ok_or(GeoError::Index)?;
-    if t < TOL {
-        return Err(GeoError::Value);
-    }
-    if t > max_t - TOL {
-        return Err(GeoError::Value);
-    }
-    // Oracle: `np.full(order, t)` refined in, then `searchsorted(right)`.
-    let mut refined = BSpline::new(
+    let spline = BSpline::new(
         cps.to_vec(),
         order,
         Some(knots.to_vec()),
         if weights.is_empty() { None } else { Some(weights.to_vec()) },
     )?;
-    for _ in 0..order {
-        refined = refined.insert_knot(t)?;
+    let order = spline.order();
+    let source_knots = spline.knot_list();
+    let (start, end) = spline.spline_domain()?;
+    let domain_span = end - start;
+    let mut tol: f64 = 1e-12;
+    if domain_span > 0.0 {
+        tol = tol.min(domain_span * 1e-12);
     }
+    let mut nearest = source_knots[0];
+    let mut best = (nearest - t).abs();
+    for &k in &source_knots[1..] {
+        let d = (k - t).abs();
+        if d < best {
+            best = d;
+            nearest = k;
+        }
+    }
+    let mut t = t;
+    if (nearest - t).abs() <= tol {
+        t = nearest;
+    }
+    if t <= start + tol || t >= end - tol {
+        return Err(GeoError::Value);
+    }
+    let count = source_knots.iter().filter(|k| **k == t).count() as i64;
+    let missing = order - count;
+    let insertions = vec![t; missing.max(0) as usize];
+    let refined = spline.knot_refinement(&insertions)?;
     let knots = refined.knot_list();
     let span = searchsorted_right(&knots, t);
     let knots1 = knots[..span].to_vec();
@@ -2014,22 +2056,32 @@ pub fn split_bspline(
     if split_index < 0 {
         return Err(GeoError::Value);
     }
-    let (cps1, cps2) = (
-        refined.control_points()[..split_index as usize].to_vec(),
-        refined.control_points()[split_index as usize..].to_vec(),
-    );
-    let (w1, w2) = if weights.is_empty() {
+    let split_index = split_index as usize;
+    let points = refined.control_points();
+    let points1 = points[..split_index].to_vec();
+    let points2 = points[split_index..].to_vec();
+    let weights = refined.weight_list();
+    let (weights1, weights2) = if weights.is_empty() {
         (vec![], vec![])
     } else {
-        let w = refined.weight_list();
         (
-            w[..split_index as usize].to_vec(),
-            w[split_index as usize..].to_vec(),
+            weights[..split_index].to_vec(),
+            weights[split_index..].to_vec(),
         )
     };
     Ok((
-        BSpline::new(cps1, order, Some(knots1), if w1.is_empty() { None } else { Some(w1) })?,
-        BSpline::new(cps2, order, Some(knots2), if w2.is_empty() { None } else { Some(w2) })?,
+        BSpline::new(
+            points1,
+            order,
+            Some(knots1),
+            if weights1.is_empty() { None } else { Some(weights1) },
+        )?,
+        BSpline::new(
+            points2,
+            order,
+            Some(knots2),
+            if weights2.is_empty() { None } else { Some(weights2) },
+        )?,
     ))
 }
 
@@ -2041,30 +2093,40 @@ pub fn point_inversion(
     max_iterations: i64,
     init: i64,
 ) -> Result<f64, GeoError> {
-    let max_t = spline.max_t()?;
+    if !(point.x.is_finite() && point.y.is_finite() && point.z.is_finite()) {
+        return Err(GeoError::Value);
+    }
+    if epsilon < 0.0 || !epsilon.is_finite() {
+        return Err(GeoError::Value);
+    }
+    let max_iterations = validate_bounded_count(max_iterations, 1)?;
+    let init = validate_bounded_count(init, 1)?;
+    let (start_t, end_t) = spline.spline_domain()?;
+    let span = end_t - start_t;
+    let (local_points, mapping) = localize_points(&spline.control_points());
+    let evaluator = Evaluator::new(spline.basis.clone(), local_points);
+    let local_target = mapping.point_to_local(point);
+    let local_epsilon = mapping.scalar_to_local(epsilon);
     let mut prev_distance = f64::INFINITY;
-    let mut u = max_t / 2.0;
-    // Oracle: `np.linspace(0, max_t, init, endpoint=True)`.
-    let t = crate::constructions::linspace(0.0, max_t, init);
+    let mut u = start_t + span * 0.5;
+    let t = crate::constructions::linspace(start_t, end_t, init);
     for u1 in &t {
-        let p = spline.point(*u1)?;
-        let distance = point.distance(p);
+        let p = evaluator.point(*u1)?;
+        let distance = local_target.distance(p);
         if distance < prev_distance {
             u = *u1;
             prev_distance = distance;
         }
     }
     let mut no_progress = 0i64;
-    for _ in 0..max_iterations.max(0) {
-        // Oracle: `spline.derivative(u, n=1)` -> [point, 1st derivative].
-        let ders = spline.derivative(u, 1)?;
+    for _ in 0..max_iterations {
+        let ders = evaluator.derivative(u, 1)?;
         let (p, dpdu) = (ders[0], ders[1]);
-        let diff = p.sub(point);
+        let diff = p.sub(local_target);
         let distance = diff.magnitude();
-        if distance < epsilon {
+        if distance < local_epsilon {
             break;
         }
-        // Oracle: `math.isclose(prev, distance)` DEFAULT tolerances.
         if crate::ocs::py_isclose(prev_distance, distance, 0.0) {
             no_progress += 1;
             if no_progress > 2 {
@@ -2074,24 +2136,27 @@ pub fn point_inversion(
             no_progress = 0;
         }
         prev_distance = distance;
-        // Oracle: bare `/` raises on a zero denominator.
-        let denom = dpdu.dot(dpdu);
-        if denom == 0.0 {
-            return Err(GeoError::ZeroDivision);
+        let denominator = dpdu.dot(dpdu);
+        if denominator == 0.0 {
+            break;
         }
-        u -= diff.dot(dpdu) / denom;
-        if u < 0.0 {
-            u = 0.0;
-        } else if u > max_t {
-            u = max_t;
+        let step = diff.dot(dpdu) / denominator;
+        let next_u = u - step;
+        if next_u <= start_t {
+            u = start_t;
+        } else if next_u >= end_t {
+            u = end_t;
+        } else {
+            u = next_u;
         }
     }
-    Ok(u)
+    Ok(u.max(start_t).min(end_t))
 }
 
-/// Mirrors `Measurement` (approximation-based, numpy-free).
+/// Mirrors `Measurement`.
 pub struct Measurement {
-    max_t: f64,
+    start_t: f64,
+    end_t: f64,
     params: Vec<f64>,
     distances: Vec<f64>,
     offsets: Vec<f64>,
@@ -2101,36 +2166,50 @@ pub struct Measurement {
 
 impl Measurement {
     pub fn new(spline: &BSpline, segments: i64) -> Result<Measurement, GeoError> {
-        // Oracle: `int(segments)`, `< 1` raises ValueError.
-        if segments < 1 {
-            return Err(GeoError::Value);
-        }
-        let max_t = spline.max_t()?;
-        // Oracle: `np.linspace(0, max_t, segments+1, endpoint=True)`.
-        let params = crate::constructions::linspace(0.0, max_t, segments + 1);
-        let points: Vec<Vec3> =
-            params.iter().map(|t| spline.point(*t)).collect::<Result<_, _>>()?;
-        // Oracle: BoundingBox over the points.
+        let segments = validate_bounded_count(segments, 1)?;
+        let (start_t, end_t) = spline.spline_domain()?;
+        let params = crate::constructions::linspace(start_t, end_t, segments + 1);
+        let (local_control_points, mapping) = localize_points(&spline.control_points());
+        let evaluator = Evaluator::new(spline.basis.clone(), local_control_points);
+        let local_points: Vec<Vec3> = params
+            .iter()
+            .map(|t| evaluator.point(*t))
+            .collect::<Result<_, _>>()?;
+        let world_points: Vec<Vec3> = local_points
+            .iter()
+            .map(|p| mapping.to_world(*p))
+            .collect();
         let mut lo = Vec3::from_xyz(f64::INFINITY, f64::INFINITY, f64::INFINITY);
         let mut hi = Vec3::from_xyz(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for p in &points {
+        for p in &world_points {
             lo = Vec3::from_xyz(lo.x.min(p.x), lo.y.min(p.y), lo.z.min(p.z));
             hi = Vec3::from_xyz(hi.x.max(p.x), hi.y.max(p.y), hi.z.max(p.z));
         }
-        // Oracle: distances[0] = 0 (prev == points[0]), then cumsum.
-        let mut distances = vec![0.0; points.len()];
-        let mut prev = points[0];
-        for (i, p) in points.iter().enumerate() {
-            distances[i] = prev.distance(*p);
+        let mut local_distances = vec![0.0; local_points.len()];
+        let mut prev = local_points[0];
+        for (i, p) in local_points.iter().enumerate() {
+            local_distances[i] = prev.distance(*p);
             prev = *p;
         }
+        let distances: Vec<f64> = local_distances
+            .iter()
+            .map(|d| mapping.scalar_to_world(*d))
+            .collect();
         let mut offsets = vec![0.0; distances.len()];
         let mut acc = 0.0;
         for (i, d) in distances.iter().enumerate() {
             acc += d;
             offsets[i] = acc;
         }
-        Ok(Measurement { max_t, params, distances, offsets, extmin: lo, extmax: hi })
+        Ok(Measurement {
+            start_t,
+            end_t,
+            params,
+            distances,
+            offsets,
+            extmin: lo,
+            extmax: hi,
+        })
     }
 
     pub fn length(&self) -> f64 {
@@ -2142,33 +2221,49 @@ impl Measurement {
     }
 
     pub fn distance(&self, t: f64) -> f64 {
-        if t <= 0.0 {
+        if t <= self.start_t {
             return 0.0;
         }
-        if t >= self.max_t {
+        if t >= self.end_t {
             return self.length();
         }
-        // Oracle: `searchsorted(params, t, right)`, then params[index],
-        // params[index+1] (IndexError past the end propagates).
         let index = searchsorted_right(&self.params, t);
-        let t1 = self.params[index];
-        let t2 = self.params[index + 1];
-        self.offsets[index] + self.distances[index + 1] * (t - t1) / (t2 - t1)
+        if index >= self.params.len() {
+            return self.length();
+        }
+        let t1 = self.params[index - 1];
+        let t2 = self.params[index];
+        if t2 <= t1 {
+            return self.offsets[index - 1];
+        }
+        let distance = self.distances[index] * ((t - t1) / (t2 - t1));
+        self.offsets[index - 1] + distance
     }
 
     pub fn param_at(&self, distance: f64) -> f64 {
-        // Oracle: `searchsorted(offsets, distance, right)`; `<= 0` -> 0.0;
-        // `>= len(params)` -> max_t.
-        let index = searchsorted_right(&self.offsets, distance);
+        let total_length = self.length();
+        if distance <= 0.0 {
+            return self.start_t;
+        }
+        if total_length <= 0.0 || distance >= total_length {
+            return self.end_t;
+        }
+        let index = searchsorted_left(&self.offsets, distance);
         if index == 0 {
-            return 0.0;
+            return self.start_t;
         }
         if index >= self.params.len() {
-            return self.max_t;
+            return self.end_t;
         }
         let prev = index - 1;
-        self.params[prev]
-            + (self.params[index] - self.params[prev]) * ((distance - self.offsets[prev]) / self.distances[index])
+        let prev_distance = distance - self.offsets[prev];
+        let t1 = self.params[prev];
+        let t2 = self.params[index];
+        let segment_length = self.distances[index];
+        if segment_length <= 0.0 {
+            return t1;
+        }
+        t1 + (t2 - t1) * (prev_distance / segment_length)
     }
 
     pub fn divide(&self, count: i64) -> Result<Vec<f64>, GeoError> {
@@ -2176,18 +2271,18 @@ impl Measurement {
             return Err(GeoError::Value);
         }
         let total = self.length();
-        let seg = total / count as f64;
-        let mut distance = seg;
-        let mut out = vec![];
-        while distance < total {
-            let t = self.param_at(distance);
-            // Oracle: `math.isclose(max_t, t)` DEFAULT tolerances.
-            if !crate::ocs::py_isclose(self.max_t, t, 0.0) {
-                out.push(t);
-            }
-            distance += seg;
+        if total <= 0.0 {
+            return Ok(vec![]);
         }
-        Ok(out)
+        let end_t = self.end_t;
+        let mut result = vec![];
+        for index in 1..count {
+            let t = self.param_at(total * index as f64 / count as f64);
+            if !crate::ocs::py_isclose(end_t, t, 0.0) {
+                result.push(t);
+            }
+        }
+        Ok(result)
     }
 }
 
