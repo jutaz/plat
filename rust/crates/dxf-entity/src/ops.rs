@@ -713,7 +713,6 @@ pub fn upright(case: &Value) -> Res {
         "ELLIPSE" => {
             let sp = a.get("start_param").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let ep = a.get("end_param").and_then(|v| v.as_f64()).unwrap_or(std::f64::consts::TAU);
-            // params are radians? Python upright for ellipse uses start_param/end_param directly as angles? Actually ezdxf Ellipse uses start_param/end_param in radians. Upstream only changed ellipse edge (boundary path), not ELLIPSE entity? Wait diff upright ellipse edge only. ELLIPSE entity handling unchanged (start_param/end_param flip). Keep.
             a.insert("end_param".into(), json!(-sp));
             a.insert("start_param".into(), json!(-ep));
             a.remove("extrusion");
@@ -762,9 +761,9 @@ pub fn upright(case: &Value) -> Res {
                     out.push(json!([flip_deg(angle).rem_euclid(360.0), fb, fo, dashes]));
                 }
                 e["pattern"] = Value::Array(out);
-            }
-            if let Some(pa) = a.get("pattern_angle").and_then(|v| v.as_f64()) {
-                a.insert("pattern_angle".into(), json!((-pa).rem_euclid(360.0)));
+                if let Some(pa) = a.get("pattern_angle").and_then(|v| v.as_f64()) {
+                    a.insert("pattern_angle".into(), json!((-pa).rem_euclid(360.0)));
+                }
             }
             if let Some(g) = e.get("gradient").cloned() {
                 if let Some(obj) = g.as_object() {
@@ -876,10 +875,16 @@ fn virtual_edge(
             let c = p("center")?;
             let m = p("major_axis")?;
             let ratio = f("ratio")?;
-            let sp = ellipse::angle_to_param(ratio, f("start_angle")?.to_radians())
+            let start_angle = f("start_angle")?;
+            let end_angle = f("end_angle")?;
+            let sp = ellipse::angle_to_param(ratio, start_angle.to_radians())
                 .map_err(|_| "ZeroDivisionError".to_string())?;
-            let ep = ellipse::angle_to_param(ratio, f("end_angle")?.to_radians())
-                .map_err(|_| "ZeroDivisionError".to_string())?;
+            let ep = if end_angle != 0.0 && (end_angle % 360.0).abs() < 1e-12 {
+                std::f64::consts::TAU
+            } else {
+                ellipse::angle_to_param(ratio, end_angle.to_radians())
+                    .map_err(|_| "ZeroDivisionError".to_string())?
+            };
             a.insert("center".into(), vj(to_wcs(c.0, c.1)));
             a.insert("major_axis".into(), vj(ocs.to_wcs(Vec3::from_xyz(m.0, m.1, 0.0))));
             a.insert("ratio".into(), json!(ratio));

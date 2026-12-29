@@ -916,6 +916,7 @@ fn transform_into(
     blocks: &Value,
     skipped: &mut Vec<Value>,
     out: &mut Vec<Value>,
+    parts_of: Option<&dyn Fn(&Value) -> Result<Vec<Value>, String>>,
 ) -> Result<(), String> {
     let ty = type_of(&ent);
     let mut c = ent.clone();
@@ -948,11 +949,18 @@ fn transform_into(
                     crate::ops::virtual_polyline(&ent)?
                 };
                 for p in parts.as_array().cloned().unwrap_or_default() {
-                    transform_into(p, m, blocks, skipped, out)?;
+                    transform_into(p, m, blocks, skipped, out, parts_of)?;
                 }
             }
             "DIMENSION" | "ARC_DIMENSION" | "MULTILEADER" => {
-                return Err("DXFStructureError".into());
+                if let Some(f) = parts_of {
+                    let parts = f(&ent)?;
+                    for p in parts {
+                        transform_into(p, m, blocks, skipped, out, parts_of)?;
+                    }
+                } else {
+                    return Err("DXFStructureError".into());
+                }
             }
             _ => skipped.push(json!([ty, "unsupported non-uniform scaling"])),
         },
@@ -966,8 +974,8 @@ fn transform_into(
                 vec![ent.clone()]
             };
             for s in singles {
-                for p in virtual_block_ref(&s, blocks, skipped)? {
-                    transform_into(p, m, blocks, skipped, out)?;
+                for p in virtual_block_ref(&s, blocks, skipped, None)? {
+                    transform_into(p, m, blocks, skipped, out, parts_of)?;
                 }
             }
         }
@@ -976,7 +984,7 @@ fn transform_into(
     Ok(())
 }
 
-fn virtual_block_ref(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>) -> Result<Vec<Value>, String> {
+fn virtual_block_ref(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>, parts_of: Option<&dyn Fn(&Value) -> Result<Vec<Value>, String>>) -> Result<Vec<Value>, String> {
     let a = ins["attribs"].as_object().cloned().unwrap_or_default();
     let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let block = blocks.get(name);
@@ -1000,7 +1008,7 @@ fn virtual_block_ref(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>) -> R
                 copy["attribs"]["associative"] = json!(0);
             }
         }
-        transform_into(copy, &m, blocks, skipped, &mut out)?;
+        transform_into(copy, &m, blocks, skipped, &mut out, parts_of)?;
     }
     Ok(out)
 }
@@ -1061,7 +1069,7 @@ fn attrib_to_text(at: &Value) -> Value {
 
 fn virtual_case(case: &Value) -> Res {
     let mut skipped = Vec::new();
-    let entities = virtual_block_ref(&case["insert"], &case["blocks"], &mut skipped)?;
+    let entities = virtual_block_ref(&case["insert"], &case["blocks"], &mut skipped, None)?;
     Ok(json!({"entities": entities, "skipped": skipped}))
 }
 
@@ -1073,7 +1081,7 @@ fn explode_case(case: &Value) -> Res {
     let singles = if mcount > 1.0 { multi_insert(ins)? } else { vec![ins.clone()] };
     let mut out = Vec::new();
     for s in &singles {
-        out.extend(virtual_block_ref(s, &case["blocks"], &mut Vec::new())?);
+        out.extend(virtual_block_ref(s, &case["blocks"], &mut Vec::new(), None)?);
         for at in s.get("attrib_entities").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
             out.push(attrib_to_text(&at));
         }

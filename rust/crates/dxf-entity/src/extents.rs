@@ -723,7 +723,14 @@ fn transform_all(ents: Vec<Ent>, m: &Matrix44, blocks: &Blocks) -> R<Vec<Ent>> {
             },
             Err(err) if err == INSERT_TRANSFORMATION => {
                 let Ent::Insert(i) = &e else { return Err(err) };
-                out.extend(transform_all(virtual_block_reference_entities(i, blocks)?, m, blocks)?);
+                let mcount = (if i.row_spacing.abs() > 1e-9 { i.rows as f64 } else { 1.0 })
+                    * (if i.col_spacing.abs() > 1e-9 { i.cols as f64 } else { 1.0 });
+                let singles = if mcount > 1.0 { multi_insert(i) } else { vec![e.clone()] };
+                for s in &singles {
+                    if let Ent::Insert(ii) = s {
+                        out.extend(transform_all(virtual_block_reference_entities(ii, blocks)?, m, blocks)?);
+                    }
+                }
             }
             Err(err) => return Err(err),
         }
