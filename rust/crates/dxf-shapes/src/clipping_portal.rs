@@ -73,7 +73,7 @@ impl Clipper {
     fn clip_polygon(&self, v: &[P2]) -> Result<Vec<Vec<P2>>, ShapeError> {
         Ok(match self {
             Clipper::Rect(c) => c.clip_polygon(v)?,
-            Clipper::Convex(c) => c.clip_polygon(v),
+            Clipper::Convex(c) => c.clip_polygon(v)?,
             Clipper::Concave(c) => c.clip_polygon(v)?,
             Clipper::Inverted(c) => c.clip_polygon(v)?,
         })
@@ -218,6 +218,8 @@ impl ClippingShape {
         if points.borrow().len() < min_len {
             return Ok(vec![]);
         }
+        let v = points.borrow().v.clone();
+        for p in &v { if !p.0.is_finite() || !p.1.is_finite() { return Err(ShapeError::Value); } }
         let (lo, hi) = points.borrow().extents()?;
         let pb = bbox_of(&[lo, hi]);
         if self.is_completely_outside(&pb) {
@@ -226,7 +228,6 @@ impl ClippingShape {
         if self.is_completely_inside(&pb) {
             return Ok(vec![Rc::clone(points)]);
         }
-        let v = points.borrow().v.clone();
         let parts = if polygon { self.clipper.clip_polygon(&v)? } else { self.clipper.clip_polyline(&v)? };
         Ok(parts.into_iter().filter(|p| !p.is_empty()).map(pts).collect())
     }

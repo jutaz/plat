@@ -7,7 +7,7 @@ use crate::construct2d::{point_to_line_relation, MathError, TOLERANCE};
 use crate::constructions::GeoError;
 
 fn close(a: P2, b: P2, abs_tol: f64) -> bool {
-    crate::ocs::py_isclose(a.0, b.0, abs_tol) && crate::ocs::py_isclose(a.1, b.1, abs_tol)
+    (a.0 - b.0).abs() <= abs_tol && (a.1 - b.1).abs() <= abs_tol
 }
 
 fn lerp_scalar_clamped(a: f64, b: f64, t: f64) -> f64 {
@@ -43,8 +43,8 @@ pub fn line_intersection_validated(
     let dy1 = ls2.1 - ls1.1;
     let dx2 = lc2.0 - lc1.0;
     let dy2 = lc2.1 - lc1.1;
-    let length1 = (dx1 * dx1 + dy1 * dy1).sqrt();
-    let length2 = (dx2 * dx2 + dy2 * dy2).sqrt();
+    let length1 = crate::constructions::py_hypot(&[dx1, dy1]);
+    let length2 = crate::constructions::py_hypot(&[dx2, dy2]);
     if length1 == 0.0 || length2 == 0.0 {
         return None;
     }
@@ -355,80 +355,25 @@ pub fn clip_arbitrary_polygons(clipper: &[P2], subject: &[P2]) -> Result<Vec<Vec
     gh_clip(clipper, subject, true, true, TOLERANCE).map_err(GeoError::from)
 }
 
-impl ConcaveClip {
-    pub fn clip_polygon(&self, polygon: &[P2]) -> Result<Vec<Vec<P2>>, GeoError> {
-        let mut vertices = polygon.to_vec();
-        let abs_tol = self.abs_tol;
-        if vertices.len() > 1 && close(vertices[0], *vertices.last().unwrap(), abs_tol) {
-            vertices.pop();
-        }
-        if vertices.len() < 3 {
-            return Ok(vec![]);
-        }
-        let pbox = Self::bbox_of(&vertices);
-        let own = self.bb();
-        if !Self::bbox_has_data(&own) || !Self::bbox_intersects(&own, &pbox) {
-            return Ok(vec![]);
-        }
-        let result = clip_arbitrary_polygons(&self.poly, &vertices)?;
-        if !result.is_empty() {
-            return Ok(result);
-        }
-        // fallback like Python
-        let clip = self.poly.clone();
-        let subject = vertices.clone();
-        let mut all_inside = true;
-        for v in &subject {
-            let inside = is_point_in_polygon_2d(*v, &clip, abs_tol).map_err(GeoError::from)?;
-            if inside < 0 { all_inside = false; break; }
-        }
-        let mut all_covering = true;
-        for v in &clip {
-            let inside = is_point_in_polygon_2d(*v, &subject, abs_tol).map_err(GeoError::from)?;
-            if inside < 0 { all_covering = false; break; }
-        }
-        // areas
-        fn area2(pts: &[P2]) -> f64 {
-            let n = pts.len();
-            let mut s = 0.0;
-            for i in 0..n { let a=pts[i]; let b=pts[(i+1)%n]; s += a.0*b.1 - a.1*b.0; }
-            s
-        }
-        let clip_area = area2(&clip);
-        let subject_area = area2(&subject);
-        let mut is_covering = all_covering;
-        if all_inside && all_covering {
-            is_covering = clip_area.abs() < subject_area.abs();
-        }
-        if is_covering {
-            let mut clipped = clip.clone();
-            // remove closing dup
-            if clipped.len() > 1 && close(clipped[0], *clipped.last().unwrap(), abs_tol) {
-                clipped.pop();
-            }
-            if (clip_area > 0.0) != (subject_area > 0.0) {
-                clipped.reverse();
-            }
-            return Ok(vec![clipped]);
-        }
-        if all_inside {
-            return Ok(vec![subject]);
-        }
-        Ok(vec![])
+
+
+
+pub fn gh_intersection_unchecked(clipper: &[P2], subject: &[P2]) -> Result<Vec<Vec<P2>>, MathError> {
+    gh_clip(clipper, subject, true, true, TOLERANCE)
+}
+
+pub fn is_inside_polygon_points(vertex: P2, points: &[P2]) -> i32 {
+    if points.len() < 3 { return -1; }
+    let mut min_x = points[0].0; let mut max_x = points[0].0;
+    let mut min_y = points[0].1; let mut max_y = points[0].1;
+    for p in &points[1..] {
+        if p.0 < min_x { min_x = p.0; } else if p.0 > max_x { max_x = p.0; }
+        if p.1 < min_y { min_y = p.1; } else if p.1 > max_y { max_y = p.1; }
     }
-    pub fn inverted(inner: &[P2], outer: (P2, P2), abs_tol: f64) -> Result<ConcaveClip, GeoError> {
-        let mut clip = inner.to_vec();
-        if clip.len() > 1 && !close(clip[0], *clip.last().unwrap(), abs_tol) {
-            clip.push(clip[0]);
-        }
-        if clip.len() < 4 {
-            return Err(GeoError::Value);
-        }
-        let poly = crate::clipping::make_inverted_polygon(&clip, outer.0, outer.1, abs_tol)?;
-        // build space/local from poly? Use normalize? Simpler: space origin from poly
-        let space = crate::clipping::LocalSpace::from_points(&poly);
-        let local_poly: Vec<P2> = poly.iter().map(|v| space.to_local(*v)).collect();
-        let local_topology_tol = crate::clipping::local_topology_tolerance(&local_poly);
-        let boundary_tolerance = if abs_tol == TOLERANCE { 0.0 } else { abs_tol }; Ok(ConcaveClip { poly, abs_tol, boundary_tolerance, space, local_poly, local_topology_tol, bbox_override: Some(outer) })
+    let span = (max_x - min_x).max(max_y - min_y);
+    let tolerance = if span > 0.0 { TOLERANCE * span } else { TOLERANCE };
+    match crate::construct::is_point_in_polygon_2d(vertex, points, tolerance) {
+        Ok(v) => v as i32,
+        Err(_) => -1,
     }
 }
