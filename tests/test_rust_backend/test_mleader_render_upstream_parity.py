@@ -12,11 +12,13 @@ from __future__ import annotations
 import io
 import math
 import random
+from unittest import mock
 
 import pytest
 
 import ezdxf
 from ezdxf.entities import MPolygon
+from ezdxf.fonts import fonts
 from ezdxf.math import Vec2, Vec3
 from ezdxf.render import mleader as mleader_render
 from ezdxf.render.mleader import (
@@ -30,7 +32,9 @@ from ezdxf.render.mleader import (
     VerticalConnection,
 )
 
-from ._bridge import assert_parity
+from ._bridge import REPO_ROOT, assert_parity
+
+FONT = REPO_ROOT / "rust" / "crates" / "dxf-fonts" / "data" / "DejaVuSans.ttf"
 
 PKG = "dxf-mleader"
 BIN = "mleader_render_runner"
@@ -85,18 +89,35 @@ def dump_arrow_blocks(doc, entities):
 
 def run_python(case):
     try:
+        return _run_python_ttf(case)
+    except Exception as ex:  # noqa: BLE001
+        return {"error": type(ex).__name__}
+
+
+def _run_python_ttf(case):
+    from fontTools.ttLib import TTFont
+
+    real_make_font = fonts.make_font
+
+    def make_font(name, cap_height, width_factor=1.0):
+        if name == fonts.MONOSPACE:
+            return fonts.MonospaceFont(cap_height, width_factor)
+        return real_make_font("DejaVuSans.ttf", cap_height, width_factor)
+
+    with mock.patch.object(fonts, "find_font_file_name", lambda face: "DejaVuSans.ttf"), mock.patch.object(
+        fonts, "make_font", make_font
+    ), mock.patch.object(fonts.font_manager, "get_ttf_font", lambda name: TTFont(str(FONT), fontNumber=0)), mock.patch.dict(
+        fonts.TrueTypeFont._glyph_caches, clear=True
+    ):
         doc = ezdxf.read(io.StringIO(case["dxf"]))
         entity = doc.entitydb.get(case["handle"])
         if entity is None:
             return {"error": "DXFStructureError"}
-        # render without proxy graphic to exercise RenderEngine
         result = list(mleader_render.virtual_entities(entity, proxy_graphic=False))
         return {
             "entities": [dump_entity(e) for e in result],
             "arrow_blocks": dump_arrow_blocks(doc, result),
         }
-    except Exception as ex:  # noqa: BLE001
-        return {"error": type(ex).__name__}
 
 
 def wdoc(doc):
@@ -711,6 +732,90 @@ for i in range(30):
                                   no_vertices=RAND.choice([False,False,True]), two_equal=RAND.choice([False,False,True])))
 
 
+
+# --- part 1: mtext extents (font-based) ---
+# Text with different character widths
+_mtext_extent_texts = [
+    "W" * 10,
+    "i" * 10,
+    "l" * 10,
+    "WWWWiiillll",
+    "spaces   here",
+    "digits 0123456789",
+    "umlauts äöü ÄÖÜ ß",
+    "Chinese 你好世界",
+    "line1\\Pline2\\Pline3",
+    "inline {\\fArial|b1|i0;bold} text",
+    "mixed \\Pline {\\C3;red} end",
+    "",
+    "A",
+    "AB",
+    "ABCDEFGHIJ",
+    "narrow iiiii vs wide WWWWW",
+    "tabs\tand spaces",
+    "paren (x) [y] {z}",
+    "long text " * 5,
+]
+for _i, _txt in enumerate(_mtext_extent_texts):
+    CASES.append(build_mtext_case(f"ext_text_{_i}", content=_txt, attachment_side="left"))
+
+# char heights
+for _ch in (0.1, 0.2, 0.5, 1.0, 2.0, 5.0, 10.0):
+    CASES.append(build_mtext_case(f"ext_charh_{str(_ch).replace('.', '_')}", content="WidthTest W i l", char_height=_ch))
+
+# width 0 / small / large
+for _w, _label in ((0.0, "w0"), (0.0001, "wsmall"), (50.0, "wlarge")):
+    doc = new_doc(); ensure_block(doc, "Box")
+    msp = doc.modelspace()
+    b = msp.add_multileader_mtext("Standard")
+    b.set_content("wrapped text " * 10, alignment=TextAlignment.left)
+    b.context.char_height = 0.2
+    b.set_connection_types(left=HorizontalConnection.middle_of_top_line, right=HorizontalConnection.middle_of_top_line)
+    b.add_leader_line(ConnectionSide.left, [Vec2(0, 0), Vec2(-2, 0)])
+    b.build(insert=Vec2(5, 5))
+    b.context.mtext.width = _w
+    CASES.append(case_from_mleader(doc, b.multileader, f"ext_{_label}"))
+
+# style with width factor
+for _wf, _label in ((0.5, "wf05"), (0.8, "wf08"), (1.5, "wf15"), (2.0, "wf20")):
+    doc = new_doc(); ensure_block(doc, "Box")
+    style_name = f"Wide_{_label}"
+    doc.styles.add(style_name, font="DejaVuSans.ttf", dxfattribs={"width": _wf})
+    msp = doc.modelspace()
+    b = msp.add_multileader_mtext("Standard")
+    b.set_content("WidthFactor W i l 0123", alignment=TextAlignment.left)
+    b.context.char_height = 0.2
+    b.set_connection_types(left=HorizontalConnection.middle_of_top_line, right=HorizontalConnection.middle_of_top_line)
+    b.add_leader_line(ConnectionSide.left, [Vec2(0, 0), Vec2(-2, 0)])
+    b.build(insert=Vec2(5, 5))
+    st = doc.styles.get(style_name)
+    b.multileader.context.mtext.style_handle = st.dxf.handle
+    CASES.append(case_from_mleader(doc, b.multileader, f"ext_{_label}"))
+
+# missing/nonexistent style handle
+doc = new_doc(); ensure_block(doc, "Box")
+msp = doc.modelspace()
+b = msp.add_multileader_mtext("Standard")
+b.set_content("No style", alignment=TextAlignment.left)
+b.context.char_height = 0.2
+b.set_connection_types(left=HorizontalConnection.middle_of_top_line, right=HorizontalConnection.middle_of_top_line)
+b.add_leader_line(ConnectionSide.left, [Vec2(0, 0), Vec2(-2, 0)])
+b.build(insert=Vec2(5, 5))
+b.multileader.context.mtext.style_handle = "DEADBEEF"
+CASES.append(case_from_mleader(doc, b.multileader, "ext_missing_style"))
+
+# style name not found but handle points nowhere
+for _i, _txt in enumerate(["X", "WW", "il", "mixed \\P text", "ümlaut"]):
+    doc = new_doc(); ensure_block(doc, "Box")
+    msp = doc.modelspace()
+    b = msp.add_multileader_mtext("Standard")
+    b.set_content(_txt, alignment=TextAlignment.left)
+    b.context.char_height = 0.3
+    b.set_connection_types(left=HorizontalConnection.middle_of_top_line, right=HorizontalConnection.middle_of_top_line)
+    b.add_leader_line(ConnectionSide.left, [Vec2(0, 0), Vec2(-2, 0)])
+    b.build(insert=Vec2(5, 5))
+    b.multileader.context.mtext.style_handle = "0"
+    CASES.append(case_from_mleader(doc, b.multileader, f"ext_deadstyle_{_i}"))
 
 # ensure unique ids
 _seen = set()

@@ -7,6 +7,11 @@ use dxf_math::Vec3;
 use dxf_tools::render_small::arrows;
 use serde_json::{json, Map, Value};
 
+use crate::mtext_size::{mtext_size, FontSource, SizeSpec};
+use dxf_tools::texthelp::has_inline_formatting_codes;
+
+const BUNDLED_FONT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../dxf-fonts/data/DejaVuSans.ttf");
+
 const Z_AXIS: [f64; 3] = [0.0, 0.0, 1.0];
 const X_AXIS: [f64; 3] = [1.0, 0.0, 0.0];
 const BYBLOCK: i64 = 0;
@@ -314,22 +319,118 @@ fn is_point_left_of_line(p:[f64;2], s:[f64;2], e:[f64;2]) -> Res<bool> {
         .map_err(|_| PyErr::Named("ZeroDivisionError"))
 }
 
-fn estimate_mtext_extents_for_render(_doc: &Drawing, ctx: &dxf_doc::mleader::Context, mt: &dxf_doc::mleader::MTextData) -> (f64, f64) {
-    let content = &mt.default_content;
-    let cap_height = ctx.char_height;
-    let spacing = mt.line_spacing_factor;
-    let column_width = if mt.width * ctx.scale > 0.0 { mt.width * ctx.scale } else { 0.0 };
-    let lines: Vec<&str> = content.split("\\P").collect();
-    let max_chars = lines.iter().map(|s| s.chars().count()).max().map_or(0usize, |v| v) as f64;
-    let line_count = lines.len().max(1) as f64;
-    let width = if column_width > 0.0 {
-        column_width
+fn mtext_extents_for_render(doc: &Drawing, ctx: &dxf_doc::mleader::Context, mt: &dxf_doc::mleader::MTextData) -> Res<(f64, f64)> {
+    let db = &doc.tables.db;
+    // resolve text style (handle -> record); fall back to Standard style record
+    let mut sf: Option<(String, f64, f64)> = None; // (font, height, width_factor)
+    if let Some(id) = db.get(&mt.style_handle) {
+        if let Ok(rec) = db.alive(id) {
+            let font = rec
+                .entity
+                .ns
+                .attr("font")
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| "DejaVuSans.ttf".to_string());
+            let height = rec
+                .entity
+                .ns
+                .attr("height")
+                .ok()
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let width = rec
+                .entity
+                .ns
+                .attr("width")
+                .ok()
+                .and_then(|v| v.as_f64())
+                .unwrap_or(1.0);
+            sf = Some((font, height, width));
+        }
+    }
+    if sf.is_none() {
+        // find Standard style
+        let mut standard_id: Option<Id> = None;
+        for (id, rec) in db.records.iter().enumerate() {
+            if rec.entity.alive && rec.entity.dxftype == "STYLE" {
+                let name = rec.entity.ns.attr("name").ok().and_then(|v| v.as_str().map(str::to_string));
+                if name.as_deref() == Some("Standard") {
+                    standard_id = Some(id);
+                    break;
+                }
+            }
+        }
+        if let Some(id) = standard_id {
+            if let Ok(rec) = db.alive(id) {
+                let font = rec
+                    .entity
+                    .ns
+                    .attr("font")
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_else(|| "DejaVuSans.ttf".to_string());
+                let height = rec
+                    .entity
+                    .ns
+                    .attr("height")
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.0);
+                let width = rec
+                    .entity
+                    .ns
+                    .attr("width")
+                    .ok()
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(1.0);
+                sf = Some((font, height, width));
+            }
+        }
+    }
+    let (font_name_raw, style_height, style_width) =
+        sf.unwrap_or_else(|| ("DejaVuSans.ttf".to_string(), 0.0, 1.0));
+    let font_name = if font_name_raw.is_empty() {
+        "DejaVuSans.ttf".to_string()
     } else {
-        let factor = if max_chars <= 1.0 { 0.852377762893503 } else if max_chars <= 2.0 { 0.64198928332217 } else { 0.6319772270596115 };
-        max_chars * cap_height * factor
+        font_name_raw
     };
-    let height = line_count * cap_height * spacing;
-    (width.max(0.0), height.max(0.0))
+    let mut font_files: Vec<String> = Vec::new();
+    if std::path::Path::new(BUNDLED_FONT).exists() {
+        font_files.push(BUNDLED_FONT.to_string());
+    }
+    let src = FontSource::new(&font_name, &font_files);
+    let mut cap_height = ctx.char_height;
+    if cap_height == 0.0 {
+        cap_height = style_height;
+    }
+    if cap_height == 0.0 {
+        cap_height = 1.0;
+    }
+    let width = mt.width * ctx.scale;
+    let inline = has_inline_formatting_codes(&mt.default_content);
+    if inline {
+        let spec = SizeSpec {
+            content: mt.default_content.clone(),
+            char_height: ctx.char_height,
+            style_width,
+            style_oblique: 0.0,
+            attachment_point: mt.alignment,
+            width,
+            line_spacing: mt.line_spacing_factor,
+            style_height,
+        };
+        let size = mtext_size(&spec, &src).map_err(|_| PyErr::ValueError)?;
+        return Ok((size.total_width, size.total_height));
+    }
+    src.estimate(
+        &mt.default_content,
+        cap_height,
+        style_width,
+        width,
+        mt.line_spacing_factor,
+    )
+    .map_err(|_| PyErr::ValueError)
 }
 
 fn mtext_entity(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Context, style: &StyleOverride) -> Res<Option<Value>> {
@@ -458,7 +559,7 @@ pub fn virtual_mleader_entities(doc: &mut Drawing, id: Id) -> Res<Vec<Value>> {
         if let Some(m) = mtext_entity(doc, id, &ctx, &style)? {
             dxf_mtext = Some(m.clone());
             if let Some(mt) = &ctx.mtext {
-                mtext_extents = estimate_mtext_extents_for_render(doc, &ctx, mt);
+                mtext_extents = mtext_extents_for_render(doc, &ctx, mt)?;
             }
             entities.push(m);
         }
