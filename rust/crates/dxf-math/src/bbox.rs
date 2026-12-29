@@ -27,7 +27,8 @@ impl BBox {
     }
 
     fn set_extents(&mut self, vertices: &[P]) {
-        if vertices.is_empty() {
+        // One coordinate that is not finite leaves the whole box empty.
+        if vertices.is_empty() || vertices.iter().any(|v| v[..self.dim].iter().any(|x| !x.is_finite())) {
             return;
         }
         let mut lo = [f64::INFINITY; 3];

@@ -13,6 +13,7 @@ use crate::construct2d::{point_to_line_relation, TOLERANCE};
 use crate::constructions::GeoError;
 
 pub type P2 = (f64, f64);
+use crate::construct2d::MathError;
 
 /// `Vec2.isclose(other, abs_tol=abs_tol)`: the default `rel_tol` (1e-9) applies too.
 fn close(a: P2, b: P2, abs_tol: f64) -> bool {
@@ -99,15 +100,15 @@ impl ConvexClip {
         Ok(Self { poly: clip, abs_tol, space, local_poly: local, edges, boundary_tol, local_topology_tol })
     }
 
-    pub fn clip_line(&self, start: P2, end: P2) -> Vec<(P2, P2)> {
+    pub fn clip_line(&self, start: P2, end: P2) -> Result<Vec<(P2, P2)>, MathError> {
         let p0 = start;
         let p1 = end;
         let local_start = self.space.to_local(p0);
         let local_end = self.space.to_local(p1);
         let line = LocalLine::from_points(local_start, local_end);
         if line.is_none() {
-            if self.is_inside(p0) { return vec![(p0, p1)]; }
-            return vec![];
+            if self.is_inside(p0)? { return Ok(vec![(p0, p1)]); }
+            return Ok(vec![]);
         }
         let line = line.unwrap();
         let s_start = line.parameter(local_start);
@@ -125,7 +126,7 @@ impl ConvexClip {
             let base_y = line.ny * line.c - ay;
             let alpha = nx * base_x + ny * base_y;
             if beta.abs() <= 1e-10 {
-                if alpha < -tolerance { return vec![]; }
+                if alpha < -tolerance { return Ok(vec![]); }
                 continue;
             }
             let constraint = (-tolerance - alpha) / beta;
@@ -134,7 +135,7 @@ impl ConvexClip {
             } else {
                 if constraint < high { high = constraint; }
             }
-            if low > high { return vec![]; }
+            if low > high { return Ok(vec![]); }
         }
         let point_at = |parameter: f64| -> P2 {
             if parameter == s_start { return p0; }
@@ -143,25 +144,29 @@ impl ConvexClip {
         };
         let start_point = point_at(low);
         let end_point = point_at(high);
-        if forward { vec![(start_point, end_point)] } else { vec![(end_point, start_point)] }
+        if forward { Ok(vec![(start_point, end_point)]) } else { Ok(vec![(end_point, start_point)]) }
     }
 
     /// Mirrors `is_inside` (bbox gate + point-in-polygon).
-    pub fn is_inside(&self, point: P2) -> bool {
-        is_point_in_polygon_2d(point, &self.poly, TOLERANCE) >= 0
+    pub fn is_inside(&self, point: P2) -> Result<bool, MathError> {
+        Ok(is_point_in_polygon_2d(point, &self.poly, TOLERANCE)? >= 0)
     }
-    pub fn clip_polyline(&self, polyline: &[P2]) -> Vec<Vec<P2>> {
+    pub fn clip_polyline(&self, polyline: &[P2]) -> Result<Vec<Vec<P2>>, MathError> {
         let tol = self.abs_tol;
-        let poly = self.poly.clone();
-        let space = self.space;
-        let edges = self.edges.clone();
-        let boundary_tol = self.boundary_tol;
-        // use clip_line via closure
-        clip_polyline_with(polyline, tol, |s, e| {
-            // build a temporary clipper
-            let c = ConvexClip { poly: poly.clone(), abs_tol: tol, space, local_poly: vec![], edges: edges.clone(), boundary_tol, local_topology_tol: 0.0 };
-            c.clip_line(s, e)
-        })
+        let mut segments: Vec<Vec<P2>> = vec![];
+        for w in polyline.windows(2) {
+            let c = ConvexClip { poly: self.poly.clone(), abs_tol: tol, space: self.space, local_poly: self.local_poly.clone(), edges: self.edges.clone(), boundary_tol: self.boundary_tol, local_topology_tol: self.local_topology_tol };
+            for (a, b) in c.clip_line(w[0], w[1])? {
+                if let Some(last) = segments.last_mut() {
+                    if close(*last.last().unwrap(), a, tol) {
+                        last.push(b);
+                        continue;
+                    }
+                }
+                segments.push(vec![a, b]);
+            }
+        }
+        Ok(segments)
     }
 
     pub fn clip_polygon(&self, polygon: &[P2]) -> Vec<Vec<P2>> {
@@ -534,31 +539,31 @@ impl ConcaveClip {
     }
 
     /// Mirrors `is_inside` (bbox gate + point-in-polygon).
-    pub fn is_inside(&self, point: P2) -> bool {
+    pub fn is_inside(&self, point: P2) -> Result<bool, MathError> {
         let bb = self.bb();
         if !Self::bbox_inside(&bb, point) {
-            return false;
+            return Ok(false);
         }
-        is_point_in_polygon_2d(point, &self.poly, self.abs_tol) >= 0
+        Ok(is_point_in_polygon_2d(point, &self.poly, self.abs_tol)? >= 0)
     }
 
     /// Mirrors `clip_line`.
-    pub fn clip_line(&self, start: P2, end: P2) -> Vec<(P2, P2)> {
+    pub fn clip_line(&self, start: P2, end: P2) -> Result<Vec<(P2, P2)>, MathError> {
         let bb = self.bb();
         if !Self::bbox_overlap(&bb, &Self::bbox_of(&[start, end])) {
-            return vec![];
+            return Ok(vec![]);
         }
         let local_intersections = polygon_line_intersections_validated(&self.local_poly, (self.space.to_local(start), self.space.to_local(end)), self.abs_tol);
         let mut intersections: Vec<P2> = local_intersections.into_iter().map(|p| self.space.to_world(p)).collect();
-        let start_inside = is_point_in_polygon_2d(start, &self.poly, TOLERANCE) >= 0;
+        let start_inside = is_point_in_polygon_2d(start, &self.poly, TOLERANCE)? >= 0;
         if intersections.is_empty() {
             if start_inside {
-                return vec![(start, end)];
+                return Ok(vec![(start, end)]);
             }
-            return vec![];
+            return Ok(vec![]);
         }
         let end_inside =
-            is_point_in_polygon_2d(end, &self.poly, self.abs_tol) >= 0;
+            is_point_in_polygon_2d(end, &self.poly, self.abs_tol)? >= 0;
         if end_inside && !close(*intersections.last().unwrap(), end, self.abs_tol) {
             intersections.push(end);
         }
@@ -583,24 +588,23 @@ impl ConcaveClip {
                 if close(a, b, self.abs_tol) {
                     continue;
                 }
-                if is_point_in_polygon_2d(lerp(a, b, 0.5), &self.poly, self.abs_tol) >= 0 {
+                if is_point_in_polygon_2d(lerp(a, b, 0.5), &self.poly, self.abs_tol)? >= 0 {
                     segments.push((a, b));
                 }
             }
-            return segments;
+            return Ok(segments);
         }
         // Oracle: `take2` pairs (0,1) (2,3) ... — drops a trailing odd point.
-        intersections
+        Ok(intersections
             .chunks(2)
             .filter_map(|w| if w.len() == 2 { Some((w[0], w[1])) } else { None })
-            .collect()
+            .collect())
     }
-
     /// Mirrors `clip_polyline` (segment stitching, not `_clip_polyline`).
-    pub fn clip_polyline(&self, polyline: &[P2]) -> Vec<Vec<P2>> {
+    pub fn clip_polyline(&self, polyline: &[P2]) -> Result<Vec<Vec<P2>>, MathError> {
         let mut segments: Vec<Vec<P2>> = vec![];
         for w in polyline.windows(2) {
-            for (a, b) in self.clip_line(w[0], w[1]) {
+            for (a, b) in self.clip_line(w[0], w[1])? {
                 if let Some(last) = segments.last_mut() {
                     if close(*last.last().unwrap(), a, self.abs_tol) {
                         last.push(b);
@@ -610,7 +614,7 @@ impl ConcaveClip {
                 segments.push(vec![a, b]);
             }
         }
-        segments
+        Ok(segments)
     }
 }
 

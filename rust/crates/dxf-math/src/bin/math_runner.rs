@@ -19,7 +19,7 @@ use std::fs;
 
 fn point(v: &Value) -> Point {
     let a = v.as_array().expect("point");
-    (a[0].as_f64().expect("x"), a[1].as_f64().expect("y"))
+    (num(&a[0]), num(&a[1]))
 }
 
 fn num(v: &Value) -> f64 {
@@ -535,7 +535,12 @@ fn points(v: &Value) -> Vec<Point> {
 }
 
 fn checked(r: Result<Value, MathError>) -> Value {
-    r.unwrap_or_else(|e| json!({"error": match e { MathError::ZeroDivision => "ZeroDivisionError", MathError::Value => "ValueError", MathError::Assertion => "AssertionError" }}))
+    r.unwrap_or_else(|e| json!({"error": match e {
+        MathError::ZeroDivision => "ZeroDivisionError",
+        MathError::Value => "ValueError",
+        MathError::Assertion => "AssertionError",
+        MathError::Intersection => "IntersectionError",
+    }}))
 }
 
 fn flag(v: Option<&Value>, default: bool) -> bool {
@@ -564,6 +569,8 @@ fn run(case: &Value) -> Value {
             json!([d, m, s])
         }
         "ellipse_param_span" => json!(c2::ellipse_param_span(num(&a[0]), num(&a[1]))),
+        "arc_angle_span_deg" => jf(dxf_math::ocs::arc_angle_span_deg(num(&a[0]), num(&a[1]))),
+        "arc_angle_span_rad" => jf(dxf_math::ocs::arc_angle_span_rad(num(&a[0]), num(&a[1]))),
         "enclosing_angles" => json!(c2::enclosing_angles(num(&a[0]), num(&a[1]), num(&a[2]), flag(a.get(3), true), a.get(4).map_or(c2::TOLERANCE, num))),
         "is_point_on_line_2d" => json!(c2::is_point_on_line_2d(point(&a[0]), point(&a[1]), point(&a[2]), flag(a.get(3), true), a.get(4).map_or(c2::TOLERANCE, num))),
                 "point_to_line_relation" => checked(c2::point_to_line_relation(point(&a[0]), point(&a[1]), point(&a[2]), a.get(3).map_or(c2::TOLERANCE, num)).map(|v| json!(v))),
@@ -571,7 +578,7 @@ fn run(case: &Value) -> Value {
         "distance_point_line_2d" => checked(c2::distance_point_line_2d(point(&a[0]), point(&a[1]), point(&a[2])).map(|v| json!(v))),
         "circle_radius_3p" => checked(c2::circle_radius_3p(vec3(&a[0]), vec3(&a[1]), vec3(&a[2])).map(|v| json!(v))),
         "area" => json!(c2::area(&points(&a[0]))),
-        "is_convex_polygon_2d" => json!(c2::is_convex_polygon_2d(&points(&a[0]), flag(a.get(1), false), a.get(2).map_or(1e-6, num))),
+        "is_convex_polygon_2d" => checked(c2::is_convex_polygon_2d(&points(&a[0]), flag(a.get(1), false), a.get(2).map_or(1e-6, num)).map(|v| json!(v))),
         "convex_hull_2d" => checked(c2::convex_hull_2d(&points(&a[0])).map(|h| Value::Array(h.into_iter().map(pt).collect()))),
         "closest_point" => {
             let pts: Vec<Vec3> = a[1].as_array().expect("points").iter().map(vec3).collect();
@@ -594,10 +601,10 @@ fn run(case: &Value) -> Value {
             let r2: Vec<Vec3> = a[1].as_array().expect("ray").iter().map(vec3).collect();
             checked(
                 c1::intersection_ray_ray_3d([r1[0], r1[1]], [r2[0], r2[1]], a.get(2).map_or(c1::DEFAULT_TOL, num))
-                    .map(|v| Value::Array(v.into_iter().map(|p| json!([p.x, p.y, p.z])).collect())),
+                    .map(|v| Value::Array(v.into_iter().map(v3j).collect())),
             )
         }
-        "is_point_in_polygon_2d" => json!(c1::is_point_in_polygon_2d(point(&a[0]), &points(&a[1]), a.get(2).map_or(c1::DEFAULT_TOL, num))),
+        "is_point_in_polygon_2d" => checked(c1::is_point_in_polygon_2d(point(&a[0]), &points(&a[1]), a.get(2).map_or(c1::DEFAULT_TOL, num)).map(|v| json!(v))),
         "gps_to_world_mercator" => checked(c1::gps_to_world_mercator(num(&a[0]), num(&a[1])).map(|p| json!([p.0, p.1]))),
         "world_mercator_to_gps" => checked(c1::world_mercator_to_gps(num(&a[0]), num(&a[1]), a.get(2).map_or(1e-6, num)).map(|p| json!([p.0, p.1]))),
         "is_planar_face" => checked(c3::is_planar_face(&vecs(&a[0]), a.get(1).map_or(1e-9, num)).map(|v| json!(v))),
@@ -609,7 +616,7 @@ fn run(case: &Value) -> Value {
             let l1 = vecs(&a[0]);
             let l2 = vecs(&a[1]);
             checked(
-                c3::intersection_line_line_3d([l1[0], l1[1]], [l2[0], l2[1]], flag(a.get(2), true), 1e-10)
+                c3::intersection_line_line_3d(&l1, &l2, flag(a.get(2), true), 1e-10)
                     .map(|o| o.map_or(Value::Null, v3j)),
             )
         }
@@ -630,14 +637,15 @@ fn run(case: &Value) -> Value {
             let c = dxf_math::clipping::ConvexClip::new(
                 points(&a[0]), flag(a.get(1), true), a.get(2).map_or(c2::TOLERANCE, num),
             )?;
+            let mg = GeoError::from;
             Ok(match a[3].as_str().expect("query") {
-                "clip_line" => json!(c.clip_line(point(&a[4][0]), point(&a[4][1]))
+                "clip_line" => json!(c.clip_line(point(&a[4][0]), point(&a[4][1])).map_err(mg)?
                     .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>()),
-                "clip_polyline" => json!(c.clip_polyline(&points(&a[4]))
+                "clip_polyline" => json!(c.clip_polyline(&points(&a[4])).map_err(mg)?
                     .into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
                 "clip_polygon" => json!(c.clip_polygon(&points(&a[4]))
                     .into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
-                "is_inside" => json!(c.is_inside(point(&a[4]))),
+                "is_inside" => json!(c.is_inside(point(&a[4])).map_err(mg)?),
                 q => panic!("clip_convex query {q}"),
             })
         })()),
@@ -652,6 +660,7 @@ fn run(case: &Value) -> Value {
                 vec![(x0, y0), (x1, y0), (x1, y1), (x0, y1)], false, tol,
             )?;
             let cs = dxf_math::clipping::CohenSutherland { x_min: x0, x_max: x1, y_min: y0, y_max: y1 };
+            let mg = GeoError::from;
             Ok(match a[3].as_str().expect("query") {
                 "clip_line" => json!(cs.clip_line(point(&a[4][0]), point(&a[4][1]))
                     .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>()),
@@ -661,7 +670,7 @@ fn run(case: &Value) -> Value {
                 ).into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
                 "clip_polygon" => json!(poly.clip_polygon(&points(&a[4]))
                     .into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
-                "is_inside" => json!(poly.is_inside(point(&a[4]))),
+                "is_inside" => json!(poly.is_inside(point(&a[4])).map_err(mg)?),
                 q => panic!("clip_rect query {q}"),
             })
         })()),
@@ -670,12 +679,13 @@ fn run(case: &Value) -> Value {
             let c = dxf_math::clipping::ConcaveClip::new(
                 points(&a[0]), a.get(1).map_or(c2::TOLERANCE, num),
             )?;
+            let mg = GeoError::from;
             Ok(match a[2].as_str().expect("query") {
-                "clip_line" => json!(c.clip_line(point(&a[3][0]), point(&a[3][1]))
+                "clip_line" => json!(c.clip_line(point(&a[3][0]), point(&a[3][1])).map_err(mg)?
                     .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>()),
-                "clip_polyline" => json!(c.clip_polyline(&points(&a[3]))
+                "clip_polyline" => json!(c.clip_polyline(&points(&a[3])).map_err(mg)?
                     .into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>()),
-                "is_inside" => json!(c.is_inside(point(&a[3]))),
+                "is_inside" => json!(c.is_inside(point(&a[3])).map_err(mg)?),
                 q => panic!("clip_concave query {q}"),
             })
         })()),
@@ -699,7 +709,7 @@ fn run(case: &Value) -> Value {
                 "difference" => dxf_math::clipping::greiner_hormann_difference(&p1, &p2, tol),
                 q => panic!("greiner_hormann op {q}"),
             };
-            json!(out.into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>())
+            checked(out.map(|v| json!(v.into_iter().map(|part| part.into_iter().map(pt).collect::<Vec<_>>()).collect::<Vec<_>>())))
         }
         "gh_line_intersection" => {
             let r = dxf_math::clipping::gh_line_intersection(
@@ -750,12 +760,13 @@ fn run(case: &Value) -> Value {
                 hi = (hi.0.max(p.0), hi.1.max(p.1));
             }
             let c = dxf_math::clipping::ConcaveClip::inverted(&points(&a[0]), (lo, hi), num(&a[2]))?;
+            let mg = GeoError::from;
             Ok(match a[3].as_str().expect("query") {
                 "polygon" => poly_list(c.clip_polygon(&points(&a[4]))?),
-                "clip_line" => json!(c.clip_line(point(&a[4][0]), point(&a[4][1]))
+                "clip_line" => json!(c.clip_line(point(&a[4][0]), point(&a[4][1])).map_err(mg)?
                     .into_iter().map(|(s, e)| json!([pt(s), pt(e)])).collect::<Vec<_>>()),
-                "clip_polyline" => poly_list(c.clip_polyline(&points(&a[4]))),
-                "is_inside" => json!(c.is_inside(point(&a[4]))),
+                "clip_polyline" => poly_list(c.clip_polyline(&points(&a[4])).map_err(mg)?),
+                "is_inside" => json!(c.is_inside(point(&a[4])).map_err(mg)?),
                 q => panic!("clip_inverted query {q}"),
             })
         })()),
@@ -835,18 +846,32 @@ fn run(case: &Value) -> Value {
                 q => panic!("bspline_approx query {q}"),
             })
         })()),
-        "intersect2d" => {
+        "intersect2d" => geo((|| {
             let p1: Vec<(f64, f64)> = a[0].as_array().expect("p1").iter().map(|v| (num(&v[0]), num(&v[1]))).collect();
             let p2: Vec<(f64, f64)> = a[1].as_array().expect("p2").iter().map(|v| (num(&v[0]), num(&v[1]))).collect();
-            json!(dxf_math::polyline::intersect_polylines_2d(&p1, &p2, a.get(2).map_or(1e-10, num))
-                .into_iter().map(|p| json!([p.0, p.1])).collect::<Vec<_>>())
-        }
-        "intersect3d" => {
+            let (rel_tol, abs_tol) = if a.len() >= 4 {
+                (num(&a[2]), num(&a[3]))
+            } else if a.len() == 3 {
+                (1e-9, num(&a[2]))
+            } else {
+                (1e-9, 1e-12)
+            };
+            let r = dxf_math::polyline::intersect_polylines_2d(&p1, &p2, rel_tol, abs_tol)?;
+            Ok(json!(r.into_iter().map(|p| json!([p.0, p.1])).collect::<Vec<_>>()))
+        })()),
+        "intersect3d" => geo((|| {
             let p1 = vecs(&a[0]);
             let p2 = vecs(&a[1]);
-            json!(dxf_math::polyline::intersect_polylines_3d(&p1, &p2, a.get(2).map_or(1e-10, num))
-                .into_iter().map(v3j).collect::<Vec<_>>())
-        }
+            let (rel_tol, abs_tol) = if a.len() >= 4 {
+                (num(&a[2]), num(&a[3]))
+            } else if a.len() == 3 {
+                (1e-9, num(&a[2]))
+            } else {
+                (1e-9, 1e-12)
+            };
+            let r = dxf_math::polyline::intersect_polylines_3d(&p1, &p2, rel_tol, abs_tol)?;
+            Ok(json!(r.into_iter().map(v3j).collect::<Vec<_>>()))
+        })()),
         "bspline_tools" => geo((|| {
             // Args vary per op; solved geometry is never compared exactly.
             Ok(match a[0].as_str().expect("op") {
@@ -901,7 +926,7 @@ fn run(case: &Value) -> Value {
                 "measure" => {
                     let s = spec_bspline(&a[1])?;
                     let m = dxf_math::bspline::Measurement::new(&s, a[2].as_i64().expect("segments"))?;
-                    Ok(match a[3].as_str().expect("query") {
+                    Ok::<Value, GeoError>(match a[3].as_str().expect("query") {
                         "length" => json!(m.length()),
                         "distance" => json!(m.distance(num(&a[4]))),
                         "param_at" => json!(m.param_at(num(&a[4]))),
@@ -1001,16 +1026,20 @@ fn run(case: &Value) -> Value {
             ]))
         })()),
         "tvector" => geo((|| {
+            let method = a[0].as_str().expect("method");
+            if method == "uniform_n" {
+                return Ok(jvec(dxf_math::parametrize::uniform_t_vector(a[1].as_i64().expect("n"))?));
+            }
             let pts = vecs(&a[1]);
-            Ok(match a[0].as_str().expect("method") {
-                "uniform" => json!(dxf_math::parametrize::uniform_t_vector(pts.len() as i64)?),
-                "distance" => json!(dxf_math::parametrize::distance_t_vector(&pts)),
-                "centripetal" => json!(dxf_math::parametrize::centripetal_t_vector(&pts)),
-                "arc" => json!(dxf_math::parametrize::arc_t_vector(&pts)),
-                "chord_length" => json!(dxf_math::parametrize::chord_length(&pts)),
-                "arc_distances" => json!(dxf_math::parametrize::arc_distances(&pts)),
-                "linear_distances" => json!(dxf_math::parametrize::linear_distances(&pts)),
-                "create" => json!(dxf_math::parametrize::create_t_vector(&pts, a[2].as_str().expect("kind"))?),
+            Ok(match method {
+                "uniform" => jvec(dxf_math::parametrize::uniform_t_vector(pts.len() as i64)?),
+                "distance" => jvec(dxf_math::parametrize::distance_t_vector(&pts)?),
+                "centripetal" => jvec(dxf_math::parametrize::centripetal_t_vector(&pts)?),
+                "arc" => jvec(dxf_math::parametrize::arc_t_vector(&pts)?),
+                "chord_length" => jf(dxf_math::parametrize::chord_length(&pts)?),
+                "arc_distances" => jvec(dxf_math::parametrize::arc_distances(&pts)?),
+                "linear_distances" => jvec(dxf_math::parametrize::linear_distances(&pts)?),
+                "create" => jvec(dxf_math::parametrize::create_t_vector(&pts, a[2].as_str().expect("kind"))?),
                 q => panic!("tvector query {q}"),
             })
         })()),
@@ -1033,8 +1062,12 @@ fn run(case: &Value) -> Value {
                 ),
                 "endmag" => {
                     let (s, e) = dxf_math::parametrize::estimate_end_tangent_magnitude(&pts, a[2].as_str().expect("kind"))?;
-                    json!([s, e])
+                    json!([jf(s), jf(e)])
                 }
+                "cardinal" => Value::Array(
+                    dxf_math::parametrize::cardinal_interpolation(&pts, num(&a[2]))?
+                        .into_iter().map(v3j).collect(),
+                ),
                 q => panic!("tangents query {q}"),
             })
         })()),
@@ -1598,7 +1631,7 @@ fn run(case: &Value) -> Value {
                 .collect();
             Ok(match a[2].as_str().expect("op") {
                 "triangles" => Value::Array(
-                    dxf_math::earcut::earcut_2d(&ext2, &holes2)
+                    dxf_math::earcut::earcut_2d(&ext2, &holes2)?
                         .into_iter()
                         .map(|t| json!([[t[0].0, t[0].1], [t[1].0, t[1].1], [t[2].0, t[2].1]]))
                         .collect(),
@@ -1755,22 +1788,16 @@ fn run_m7_curve(a: &[Value]) -> Value {
         },
         "ray_cubic_params" => {
             let p = cp2(&a[3]);
-            if p.len() != 4 { json!({"error":"ValueError"}) } else {
-                let cp = [p[0],p[1],p[2],p[3]];
-                match bm::intersection_params_ray_cubic_bezier(v2(&a[1]), v2(&a[2]), &cp) {
-                    Ok(v) => json!(v.iter().map(|x| jf(*x)).collect::<Vec<_>>()),
-                    Err(e) => curve_err(e),
-                }
+            match bm::intersection_params_ray_cubic_bezier(v2(&a[1]), v2(&a[2]), &p) {
+                Ok(v) => json!(v.iter().map(|x| jf(*x)).collect::<Vec<_>>()),
+                Err(e) => curve_err(e),
             }
         }
         "ray_cubic" => {
             let p = cp2(&a[3]);
-            if p.len() != 4 { json!({"error":"ValueError"}) } else {
-                let cp = [p[0],p[1],p[2],p[3]];
-                match bm::intersection_ray_cubic_bezier_2d(v2(&a[1]), v2(&a[2]), &cp) {
-                    Ok(v) => arr2(&v),
-                    Err(e) => curve_err(e),
-                }
+            match bm::intersection_ray_cubic_bezier_2d(v2(&a[1]), v2(&a[2]), &p) {
+                Ok(v) => arr2(&v),
+                Err(e) => curve_err(e),
             }
         }
         "reverse_bezier_curves" => {
@@ -2003,7 +2030,12 @@ fn run_m7_ucs(a: &[Value]) -> Value {
 
 fn run_construct3d_upstream(a: &[Value]) -> Value {
     let op = a[0].as_str().expect("op");
-    let err = |e: MathError| json!({"error": match e { MathError::ZeroDivision => "ZeroDivisionError", MathError::Value => "ValueError", MathError::Assertion => "AssertionError" }});
+    let err = |e: MathError| json!({"error": match e {
+        MathError::ZeroDivision => "ZeroDivisionError",
+        MathError::Value => "ValueError",
+        MathError::Assertion => "AssertionError",
+        MathError::Intersection => "IntersectionError",
+    }});
     match op {
         "is_planar_face" => c3::is_planar_face(&vecs(&a[1]), num(&a[2])).map(|v| json!(v)).unwrap_or_else(err),
         "subdivide_face" => c3::subdivide_face(&vecs(&a[1]), flag(a.get(2), true))
@@ -2021,12 +2053,8 @@ fn run_construct3d_upstream(a: &[Value]) -> Value {
         "distance_point_line_3d" => c3::distance_point_line_3d(vec3(&a[1]), vec3(&a[2]), vec3(&a[3])).map(jf).unwrap_or_else(err),
         "intersection_line_line_3d" => {
             let l1 = vecs(&a[1]); let l2 = vecs(&a[2]);
-            if l1.len() != 2 || l2.len() != 2 {
-                json!({"error": "ValueError"})
-            } else {
-                c3::intersection_line_line_3d([l1[0], l1[1]], [l2[0], l2[1]], flag(a.get(3), true), num(&a[4]))
-                    .map(|r| r.map(v3j).unwrap_or(Value::Null)).unwrap_or_else(err)
-            }
+            c3::intersection_line_line_3d(&l1, &l2, flag(a.get(3), true), num(&a[4]))
+                .map(|r| r.map(v3j).unwrap_or(Value::Null)).unwrap_or_else(err)
         }
         "basic_transformation" => c3::basic_transformation(vec3(&a[1]), vec3(&a[2]), num(&a[3]))
             .map(|m| { let a = m.as_array(); json!(a.iter().map(|x| jf(*x)).collect::<Vec<_>>()) }).unwrap_or_else(err),

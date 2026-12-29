@@ -165,7 +165,7 @@ fn multi_flat(ents: &[Keyed], blocks: &Blocks, cache: &mut Option<Cache>, ids: &
         let mut b = cache.as_mut().and_then(|c| c.get(k));
         if b.is_none() {
             let single = Keyed { ent: k.ent.clone(), dxftype: k.dxftype.clone(), handle: k.handle.clone(), uuid: k.uuid };
-            let nb = union(&multi_recursive(vec![single], blocks, cache, ids)?);
+            let nb = union(&multi_recursive(vec![single], blocks, cache, ids)?)?;
             if let Some(c) = cache {
                 c.store(k, nb);
             }
@@ -213,7 +213,7 @@ fn run_inner(case: &Value) -> R<Value> {
                 let picked = idx.iter().map(|i| ents.get(*i).ok_or("IndexError".to_string())).collect::<R<Vec<_>>>()?;
                 cache.as_mut().ok_or("AttributeError")?.invalidate(&picked);
             }
-            "extents" => last = box_json(&union(&multi_flat(&ents, &blocks, &mut cache, &mut ids)?)),
+            "extents" => last = box_json(&union(&multi_flat(&ents, &blocks, &mut cache, &mut ids)?)?),
             "multi_flat" => last = boxes_json(&multi_flat(&ents, &blocks, &mut cache, &mut ids)?),
             _ => {
                 let all: Vec<Keyed> = ents

@@ -150,7 +150,7 @@ fn text_prim(ty: &str, a: &Attribs) -> R<Out> {
     let corners = line.corner_vertices(location, h, v, angle, (mirror_x, mirror_y), a.f("oblique", 0.0).to_radians());
     let ocs = Ocs::new(a.v("extrusion", Z_AXIS)?);
     let wcs: Vec<Vec3> = corners.into_iter().map(|c| ocs.to_wcs(c)).collect();
-    from_path(from_vertices(&wcs, true))
+    from_path(from_vertices(&wcs, true).map_err(|e| e.to_string())?)
 }
 
 fn estimate_column_extents(content: &str, count: i64, column_width: f64, char_height: f64) -> (f64, f64) {
@@ -259,7 +259,7 @@ fn mtext_prim(spec: &Value, a: &Attribs) -> R<Out> {
         Vec3::from_xyz(0.0, -rect_height, 0.0),
     ];
     let wcs: Vec<Vec3> = corners.iter().map(|c| ucs.to_wcs(c.add(shift))).collect::<Result<_, _>>().map_err(|e| e.name().to_string())?;
-    from_path(from_vertices(&wcs, true))
+    from_path(from_vertices(&wcs, true).map_err(|e| e.to_string())?)
 }
 
 fn mesh_prim(spec: &Value) -> R<Out> {
@@ -297,7 +297,7 @@ fn hatch_prim(spec: &Value, a: &Attribs) -> R<Out> {
         let closed = p.get("closed").and_then(Value::as_bool).unwrap_or(true);
         paths.push(hatch_polyline_path(&vs, closed, ext, elevation)?);
     }
-    from_path(to_multi_path(&paths))
+    from_path(to_multi_path(&paths).map_err(|e| e.to_string())?)
 }
 
 fn isclose2(a: (f64, f64), b: (f64, f64)) -> bool {
@@ -340,7 +340,7 @@ fn image_prim(spec: &Value, a: &Attribs) -> R<Out> {
 
     let origin = insert.add(u.mul(0.5).sub(v.mul(0.5)));
     let wcs: Vec<Vec3> = path.iter().map(|p| origin.add(u.mul(p.0)).add(v.mul(height - p.1))).collect();
-    from_path(from_vertices(&wcs, true))
+    from_path(from_vertices(&wcs, true).map_err(|e| e.to_string())?)
 }
 
 /// SPLINE without control points but with fit points: `Spline.construction_tool` uses

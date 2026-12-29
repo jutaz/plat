@@ -67,10 +67,10 @@ impl Interpreter {
                 "sc" => self.cmd_sc(a)?,
                 "mc" => self.cmd_mc(a),
                 "ps" => self.cmd_ps(a),
-                "pd" => self.cmd_pd(a),
-                "pu" => self.cmd_pu(a),
-                "pa" => self.cmd_pa(a),
-                "pr" => self.cmd_pr(a),
+                "pd" => self.cmd_pd(a)?,
+                "pu" => self.cmd_pu(a)?,
+                "pa" => self.cmd_pa(a)?,
+                "pr" => self.cmd_pr(a)?,
                 "ci" => self.cmd_ci(a)?,
                 "aa" => self.cmd_arc(a, false)?,
                 "ar" => self.cmd_arc(a, true)?,
@@ -79,7 +79,7 @@ impl Interpreter {
                 "bz" => self.cmd_bezier(a, false)?,
                 "br" => self.cmd_bezier(a, true)?,
                 "pe" => self.cmd_pe(a)?,
-                "pm" => self.cmd_pm(a),
+                "pm" => self.cmd_pm(a)?,
                 "fp" => self.cmd_fp(a)?,
                 "ep" => self.plotter.edge_polygon().map(|_| true)?,
                 _ => false,
@@ -235,36 +235,36 @@ impl Interpreter {
         true
     }
 
-    fn cmd_pd(&mut self, args: &[Vec<u8>]) -> bool {
+    fn cmd_pd(&mut self, args: &[Vec<u8>]) -> Result<bool, PyErr> {
         self.plotter.pen_down();
         if !args.is_empty() {
-            self.plotter.plot_polyline(&to_points(&to_floats(args)));
+            self.plotter.plot_polyline(&to_points(&to_floats(args)))?;
         }
-        true
+        Ok(true)
     }
 
-    fn cmd_pu(&mut self, args: &[Vec<u8>]) -> bool {
+    fn cmd_pu(&mut self, args: &[Vec<u8>]) -> Result<bool, PyErr> {
         self.plotter.pen_up();
         if !args.is_empty() {
-            self.plotter.plot_polyline(&to_points(&to_floats(args)));
+            self.plotter.plot_polyline(&to_points(&to_floats(args)))?;
         }
-        true
+        Ok(true)
     }
 
-    fn cmd_pa(&mut self, args: &[Vec<u8>]) -> bool {
+    fn cmd_pa(&mut self, args: &[Vec<u8>]) -> Result<bool, PyErr> {
         self.plotter.is_absolute_mode = true;
         if !args.is_empty() {
-            self.plotter.plot_polyline(&to_points(&to_floats(args)));
+            self.plotter.plot_polyline(&to_points(&to_floats(args)))?;
         }
-        true
+        Ok(true)
     }
 
-    fn cmd_pr(&mut self, args: &[Vec<u8>]) -> bool {
+    fn cmd_pr(&mut self, args: &[Vec<u8>]) -> Result<bool, PyErr> {
         self.plotter.is_absolute_mode = false;
         if !args.is_empty() {
-            self.plotter.plot_polyline(&to_points(&to_floats(args)));
+            self.plotter.plot_polyline(&to_points(&to_floats(args)))?;
         }
-        true
+        Ok(true)
     }
 
     fn cmd_ci(&mut self, args: &[Vec<u8>]) -> Result<bool, PyErr> {
@@ -411,7 +411,7 @@ impl Interpreter {
                     }
                 }
                 if !queue.is_empty() {
-                    p.plot_rel_polyline(&queue);
+                    p.plot_rel_polyline(&queue)?;
                     queue.clear();
                 }
                 pen_down = true;
@@ -421,17 +421,17 @@ impl Interpreter {
         Ok(true)
     }
 
-    fn cmd_pm(&mut self, args: &[Vec<u8>]) -> bool {
+    fn cmd_pm(&mut self, args: &[Vec<u8>]) -> Result<bool, PyErr> {
         let mut status = 0;
         if !args.is_empty() {
             status = to_int(&args[0], status);
         }
         if status == 2 {
-            self.plotter.exit_polygon_mode();
+            self.plotter.exit_polygon_mode()?;
         } else {
-            self.plotter.enter_polygon_mode(status);
+            self.plotter.enter_polygon_mode(status)?;
         }
-        true
+        Ok(true)
     }
 
     fn cmd_fp(&mut self, args: &[Vec<u8>]) -> Result<bool, PyErr> {

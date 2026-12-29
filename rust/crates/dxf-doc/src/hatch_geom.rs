@@ -11,37 +11,24 @@ use crate::hatch::{Edge, Hatch, Path as BPath, Spline};
 use crate::hatch_doc::hatch_mut;
 use crate::pyval::PyErr;
 use crate::replace::geo_err;
-use dxf_math::bezier::cubic_bezier_arc_parameters;
 use dxf_math::bspline::BSpline;
-use dxf_math::bulge;
-use dxf_math::constructions::{linspace, py_hypot, py_sum};
+use dxf_math::constructions::{py_hypot, py_sum};
 use dxf_math::ellipse::{angle_to_param, EllipseGeom};
 use dxf_math::vec2::Vec2;
 use dxf_math::{Matrix44, Ocs, Vec3};
 use dxf_path::spline::add_spline;
-use dxf_path::tools::{add_bezier4p, reverse_bezier_curves, triangulate as triangulate_paths};
+use dxf_path::tools::triangulate as triangulate_paths;
 use dxf_path::{Path, CURVE3_TO, CURVE4_TO, LINE_TO, MOVE_TO};
 use dxf_render::hatching::{self, HPath, PathCmd};
-use std::f64::consts::TAU;
 
 const Z_AXIS: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 1.0 };
 const ABS_TOL: f64 = 1e-12;
-const IS_CLOSE_TOL: f64 = 1e-10;
 const BOUNDARY_PATH_EXTERNAL: i64 = 1;
 const BOUNDARY_PATH_TEXTBOX: i64 = 8;
 const BOUNDARY_PATH_OUTERMOST: i64 = 16;
 const HATCH_STYLE_NESTED: i64 = 0;
 const HATCH_STYLE_OUTERMOST: i64 = 1;
 const JIGGLE_FACTOR: f64 = 0.0003 + 0.0007 / 2.0;
-
-fn py_mod(a: f64, b: f64) -> f64 {
-    let r = a % b;
-    if r != 0.0 && (r < 0.0) != (b < 0.0) {
-        r + b
-    } else {
-        r
-    }
-}
 
 fn named(e: &'static str) -> PyErr {
     PyErr::Named(e)
@@ -55,83 +42,14 @@ fn close(a: Vec3, b: Vec3) -> bool {
     a.isclose(b, 1e-9, ABS_TOL)
 }
 
-fn bezier_from_ellipse(g: &EllipseGeom) -> Res<Vec<Vec<Vec3>>> {
-    let curves = dxf_math::bezier::cubic_bezier_from_ellipse(
-        g.center, g.major_axis, g.extrusion, g.ratio, g.start_param, g.end_param, 1,
-    )
-    .map_err(geo_err)?;
-    Ok(curves
-        .iter()
-        .map(|c| c.iter().map(|p| *p).collect())
-        .collect())
-}
-
 /// `tools.add_ellipse(path, ellipse, reset=True)`.
 fn add_ellipse(path: &mut Path, g: &EllipseGeom) -> Res<()> {
-    if g.param_span().abs() < 1e-9 {
-        return Ok(());
-    }
-    if path.len() == 0 {
-        path.set_start(g.start_point().map_err(geo_err)?).map_err(named)?;
-    }
-    add_bezier4p(path, &bezier_from_ellipse(g)?);
-    Ok(())
-}
-
-fn bulge_to(path: &mut Path, p1: Vec3, p2: Vec3, b: f64) -> Res<()> {
-    if p1.isclose(p2, IS_CLOSE_TOL, 0.0) {
-        return Ok(());
-    }
-    let (c, sa, ea, r) = bulge::bulge_to_arc((p1.x, p1.y), (p2.x, p2.y), b).map_err(|_| named("ValueError"))?;
-    let sa = py_mod(sa, TAU);
-    let mut ea = py_mod(ea, TAU);
-    if sa > ea {
-        ea += TAU;
-    }
-    let angles = linspace(sa, ea, 2);
-    let g = EllipseGeom::from_arc(Vec3::from_xyz(c.0, c.1, 0.0), r, Z_AXIS, angles[0].to_degrees(), angles[1].to_degrees(), true)
-        .map_err(geo_err)?;
-    let mut curves = bezier_from_ellipse(&g)?;
-    let first = curves.first().ok_or(PyErr::IndexError)?[0];
-    if first.isclose(p2, IS_CLOSE_TOL, 0.0) {
-        curves = reverse_bezier_curves(&curves).map_err(|e| named(e))?;
-    }
-    add_bezier4p(path, &curves).map_err(|e| named(e))?;
-    Ok(())
+    dxf_path::tools::add_ellipse(path, g, 1, true).map_err(named)
 }
 
 /// `tools.add_2d_polyline` for an empty path.
 fn add_2d_polyline(path: &mut Path, points: &[[f64; 3]], close_path: bool, ocs: &Ocs, elevation: f64) -> Res<()> {
-    let mut prev: Option<Vec3> = None;
-    let mut prev_bulge = 0.0;
-    for &[x, y, b] in points {
-        let b = if b.abs() < 1e-6 { 0.0 } else { b };
-        let point = Vec3::from_xyz(x, y, 0.0);
-        let Some(p) = prev else {
-            path.set_start(point).map_err(named)?;
-            prev = Some(point);
-            prev_bulge = b;
-            continue;
-        };
-        if prev_bulge != 0.0 {
-            bulge_to(path, p, point, prev_bulge)?;
-        } else {
-            path.line_to(point);
-        }
-        prev = Some(point);
-        prev_bulge = b;
-    }
-    if close_path && !path.start().isclose(path.end(), IS_CLOSE_TOL, 0.0) {
-        if prev_bulge != 0.0 {
-            bulge_to(path, path.end(), path.start(), prev_bulge)?;
-        } else {
-            path.line_to(path.start());
-        }
-    }
-    if ocs.transform || elevation != 0.0 {
-        path.to_wcs(ocs, elevation);
-    }
-    Ok(())
+    dxf_path::tools::add_2d_polyline(path, points, close_path, ocs, elevation, 1).map_err(named)
 }
 
 fn wcs(ocs: Option<&Ocs>, v: Vec3) -> Vec3 {
@@ -177,8 +95,8 @@ fn edge_segment(edge: &Edge, ocs: Option<&Ocs>, elevation: f64) -> Res<Option<Pa
     let extrusion = ocs.map_or(Z_AXIS, Ocs::uz);
     match edge {
         Edge::Line { start, end } => {
-            let mut p = Path::new(wcs(ocs, Vec3::from_xyz(start[0], start[1], elevation)));
-            p.line_to(wcs(ocs, Vec3::from_xyz(end[0], end[1], elevation)));
+            let mut p = Path::new(wcs(ocs, Vec3::from_xyz(start[0], start[1], elevation))).map_err(|e| PyErr::Named(e))?;
+            p.line_to(wcs(ocs, Vec3::from_xyz(end[0], end[1], elevation))).map_err(|e| PyErr::Named(e))?;
             Ok(Some(p))
         }
         Edge::Arc { center, radius, start_angle, end_angle, .. } => {
@@ -230,27 +148,27 @@ fn from_edge_path(edges: &[Edge], ocs: Option<&Ocs>, elevation: f64) -> Res<Path
             continue;
         };
         if close(cur.end(), next.start()) {
-            cur.append_path(&next);
+            cur.append_path(&next).map_err(named)?;
         } else if close(cur.end(), next.end()) {
-            cur.append_path(&next.reversed());
+            cur.append_path(&next.reversed()).map_err(named)?;
         } else if close(cur.start(), next.end()) {
             let mut next = next;
-            next.append_path(&cur);
+            next.append_path(&cur).map_err(named)?;
             cur = next;
         } else if close(cur.start(), next.start()) {
             cur = cur.reversed();
-            cur.append_path(&next);
+            cur.append_path(&next).map_err(named)?;
         } else if cur.is_closed() {
-            path.extend_multi_path(&cur);
+            path.extend_multi_path(&cur).map_err(|e| PyErr::Named(e))?;
             cur = next;
         } else {
-            cur.append_path(&next);
+            cur.append_path(&next).map_err(named)?;
         }
         lp = Some(cur);
     }
     if let Some(mut cur) = lp {
-        cur.close();
-        path.extend_multi_path(&cur);
+        cur.close().map_err(|e| PyErr::Named(e))?;
+        path.extend_multi_path(&cur).map_err(|e| PyErr::Named(e))?;
     }
     Ok(path)
 }
@@ -268,7 +186,7 @@ pub fn from_hatch_boundary_path(boundary: &BPath, ocs: Option<&Ocs>, elevation: 
     };
     if let (false, Some(ocs)) = (offset.is_null(), ocs) {
         let o = ocs.to_wcs(Vec3::from_xyz(offset.x, offset.y, elevation));
-        p = p.transform(&Matrix44::translate(o.x, o.y, o.z));
+        p = p.transform(&Matrix44::translate(o.x, o.y, o.z)).map_err(|e| PyErr::Named(e))?;
     }
     p.set_user_data(Some(crate::hatch_doc::boundary_state(Some(flags_of(boundary)))));
     Ok(p)
@@ -332,7 +250,7 @@ fn hatch_boundary_paths(hatch: &Hatch, hatch_style: i64) -> Res<Vec<HPath>> {
             if sub.len() == 0 {
                 continue;
             }
-            sub.close();
+            sub.close().map_err(|e| PyErr::Named(e))?;
             loops.push(to_hpath(&sub));
         }
     }
@@ -369,7 +287,7 @@ pub fn render_pattern_lines(doc: &mut Drawing, id: Id) -> Res<Vec<(Vec3, Vec3)>>
     let elevation = ns_vec(doc, id, "elevation")?.z;
     let paths = hatch_boundary_paths(&hatch, ns_int(doc, id, "hatch_style")?)?;
 
-    let offsets: Vec<f64> = lines.iter().map(|l| py_hypot(l.offset[0], l.offset[1])).collect();
+    let offsets: Vec<f64> = lines.iter().map(|l| py_hypot(&[l.offset[0], l.offset[1]])).collect();
     let mean = py_sum(&offsets) / offsets.len() as f64;
     let jiggle = Vec2::from_xy(JIGGLE_FACTOR * mean, JIGGLE_FACTOR * mean);
 

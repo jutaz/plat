@@ -346,10 +346,7 @@ impl<'a> Frontend<'a> {
 
     fn cm_replay(&mut self, op: Op) -> R<()> {
         match op {
-            Op::Line(s, e, p) => {
-                self.p_line(s, e, &p);
-                Ok(())
-            }
+            Op::Line(s, e, p) => self.p_line(s, e, &p),
             Op::Polygon(points, p) => self.p_polygon(points, &p),
             Op::Text { text, m, props, cap, face } => {
                 let font = self.cm_drawing_font(&face)?;

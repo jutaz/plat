@@ -1,22 +1,16 @@
 //! Port of `ezdxf.fonts.lff` (LibreCAD font format parser and GlyphCache).
 
 use crate::shapefile::{
-    bbox2, ellipse_curves, empty_box_path, geo, py_int, py_mod, py_sum, to_glyph_path, FontMeasurements, OrderedMap, E,
+    bbox2, empty_box_path, py_int, py_sum, to_glyph_path, FontMeasurements, OrderedMap, E,
 };
-use dxf_math::bulge::bulge_to_arc;
-use dxf_math::ellipse::EllipseGeom;
 use dxf_math::{Matrix44, Vec3};
-use dxf_path::tools::{add_bezier4p, reverse_bezier_curves};
 use dxf_path::Path;
 use dxf_shapes::npshapes::Path2d;
 use std::collections::HashMap;
-use std::f64::consts::TAU;
 
 const INDEX: E = "IndexError";
 const VALUE: E = "ValueError";
 const ATTRIBUTE: E = "AttributeError";
-const BULGE_TOL: f64 = 1e-6;
-const IS_CLOSE_TOL: f64 = 1e-10;
 
 pub type Polyline = Vec<Vec<f64>>;
 
@@ -38,7 +32,7 @@ impl Glyph {
         for polyline in &self.polylines {
             let mut p = Path::default();
             add_2d_polyline(&mut p, &convert_bulge_values(polyline))?;
-            final_path.extend_multi_path(&p);
+            final_path.extend_multi_path(&p)?;
         }
         Ok(to_glyph_path(&final_path))
     }
@@ -56,57 +50,11 @@ fn convert_bulge_values(polyline: &Polyline) -> Vec<(f64, f64, f64)> {
         .collect()
 }
 
-fn bulge_to(path: &mut Path, p1: Vec3, p2: Vec3, bulge: f64) -> Result<(), E> {
-    if p1.isclose(p2, IS_CLOSE_TOL, 0.0) {
-        return Ok(());
-    }
-    let (center, sa, ea, radius) = bulge_to_arc((p1.x, p1.y), (p2.x, p2.y), bulge).map_err(|_| "ValueError")?;
-    let start = py_mod(sa, TAU);
-    let mut end = py_mod(ea, TAU);
-    if start > end {
-        end += TAU;
-    }
-    // np.linspace(start, end, 2) == [start, end]; the degree round trip is part of the oracle
-    let arc = EllipseGeom::from_arc(
-        Vec3::from_xyz(center.0, center.1, 0.0),
-        radius,
-        Vec3::from_xyz(0.0, 0.0, 1.0),
-        start.to_degrees(),
-        end.to_degrees(),
-        true,
-    )
-    .map_err(geo)?;
-    let mut curves = ellipse_curves(&arc)?;
-    let cp0 = *curves.first().ok_or(INDEX)?.first().ok_or(INDEX)?;
-    if cp0.isclose(p2, IS_CLOSE_TOL, 0.0) {
-        curves = reverse_bezier_curves(&curves)?;
-    }
-    add_bezier4p(path, &curves)?;
-    Ok(())
-}
-
 /// `path.add_2d_polyline(p, points, close=False, elevation=0, ocs=OCS())` on an empty path.
 fn add_2d_polyline(path: &mut Path, points: &[(f64, f64, f64)]) -> Result<(), E> {
-    let mut prev: Option<Vec3> = None;
-    let mut prev_bulge = 0.0;
-    for &(x, y, b) in points {
-        let bulge = if b.abs() < BULGE_TOL { 0.0 } else { b };
-        let point = Vec3::from_xyz(x, y, 0.0);
-        let Some(p) = prev else {
-            path.set_start(point)?;
-            prev = Some(point);
-            prev_bulge = bulge;
-            continue;
-        };
-        if prev_bulge != 0.0 {
-            bulge_to(path, p, point, prev_bulge)?;
-        } else {
-            path.line_to(point);
-        }
-        prev = Some(point);
-        prev_bulge = bulge;
-    }
-    Ok(())
+    let ocs = dxf_math::Ocs::new(Vec3::from_xyz(0.0, 0.0, 1.0));
+    let pts: Vec<[f64; 3]> = points.iter().map(|&(x, y, b)| [x, y, b]).collect();
+    dxf_path::tools::add_2d_polyline(path, &pts, false, &ocs, 0.0, 1)
 }
 
 pub struct LcFont {
@@ -378,7 +326,7 @@ impl GlyphCache {
         let (lo, hi) = bbox2(&a.v);
         let start = a.start().map_err(|e| e.name())?;
         let end = a.end().map_err(|e| e.name())?;
-        Ok(empty_box_path(start, end, hi.0 - lo.0, hi.1 - lo.1))
+        empty_box_path(start, end, hi.0 - lo.0, hi.1 - lo.1)
     }
 
     fn render_shape(&self, n: i64) -> Result<Path2d, E> {

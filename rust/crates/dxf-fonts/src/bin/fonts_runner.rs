@@ -242,9 +242,11 @@ fn mono_op(f: &ft::MonospaceFont, op: &[Value]) -> Result<Value, E> {
         "measure" => Ok(meas_json(&f.measurements)),
         "width" => Ok(lff::fl(f.text_width(s(1)))),
         "width_ex" => Ok(lff::fl(f.text_width_ex(s(1), n(2), n(3)))),
-        "path" => Ok(path_json(&f.text_path(s(1)))),
-        "path_ex" => Ok(path_json(&f.text_path_ex(s(1), n(2), n(3)))),
-        "glyph_paths" => Ok(Value::Array(f.text_glyph_paths(s(1), n(2), n(3)).iter().map(path_json).collect())),
+        "path" => f.text_path(s(1)).map(|p| path_json(&p)),
+        "path_ex" => f.text_path_ex(s(1), n(2), n(3)).map(|p| path_json(&p)),
+        "glyph_paths" => f
+            .text_glyph_paths(s(1), n(2), n(3))
+            .map(|v| Value::Array(v.iter().map(path_json).collect())),
         other => panic!("unknown mono op {other}"),
     }
 }
@@ -307,7 +309,7 @@ fn ttf_op(f: &mut dxf_fonts::ttf::TtfFont, op: &[Value]) -> Result<Value, E> {
         "measure" => Ok(meas_json(&f.measurements())),
         "scale" => f.scaling_factor(n(1)).map(lff::fl),
         "has_kern" => Ok(json!(f.has_kerning_table())),
-        "glyph" => Ok(path_json(&f.glyph_path(ch(1)))),
+        "glyph" => f.glyph_path(ch(1)).map(|p| path_json(&p)),
         "length" => f.text_length(s(1), n(2), n(3)).map(lff::fl),
         "glyph_paths" => f.text_glyph_paths(s(1), n(2), n(3)).map(|v| Value::Array(v.iter().map(path_json).collect())),
         "path" => f.text_path(s(1), n(2), n(3)).map(|p| path_json(&p)),

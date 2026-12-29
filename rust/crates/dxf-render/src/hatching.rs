@@ -135,56 +135,7 @@ fn divmod(vx: f64, wx: f64) -> (f64, f64) {
     (floordiv, m)
 }
 
-/// `math.fsum` (Shewchuk).
-fn fsum(values: &[f64]) -> f64 {
-    let mut partials: Vec<f64> = Vec::new();
-    for &x0 in values {
-        let mut x = x0;
-        let mut i = 0;
-        for k in 0..partials.len() {
-            let mut y = partials[k];
-            if x.abs() < y.abs() {
-                std::mem::swap(&mut x, &mut y);
-            }
-            let hi = x + y;
-            let lo = y - (hi - x);
-            if lo != 0.0 {
-                partials[i] = lo;
-                i += 1;
-            }
-            x = hi;
-        }
-        partials.truncate(i);
-        partials.push(x);
-    }
-    let mut n = partials.len();
-    if n == 0 {
-        return 0.0;
-    }
-    n -= 1;
-    let mut hi = partials[n];
-    let mut lo = 0.0;
-    while n > 0 {
-        let x = hi;
-        n -= 1;
-        let y = partials[n];
-        hi = x + y;
-        let yr = hi - x;
-        lo = y - yr;
-        if lo != 0.0 {
-            break;
-        }
-    }
-    if n > 0 && ((lo < 0.0 && partials[n - 1] < 0.0) || (lo > 0.0 && partials[n - 1] > 0.0)) {
-        let y = lo * 2.0;
-        let x = hi + y;
-        let yr = x - hi;
-        if y == yr {
-            hi = x;
-        }
-    }
-    hi
-}
+
 
 fn side_of_line(distance: f64) -> i32 {
     if distance.abs() < 1e-12 {
@@ -253,14 +204,14 @@ pub struct PatternRenderer {
 }
 
 impl PatternRenderer {
-    pub fn new(hatch_line: &HatchLine, pattern: &[f64]) -> Self {
+    pub fn new(hatch_line: &HatchLine, pattern: &[f64]) -> Result<Self, dxf_math::constructions::GeoError> {
         let abs: Vec<f64> = pattern.iter().map(|e| e.abs()).collect();
-        Self {
+        Ok(Self {
             origin: hatch_line.origin,
             direction: hatch_line.direction,
             pattern: pattern.to_vec(),
-            pattern_length: fsum(&abs),
-        }
+            pattern_length: dxf_math::constructions::fsum(&abs)?,
+        })
     }
 
     fn sequence_origin(&self, index: f64) -> Vec2 {
@@ -406,7 +357,7 @@ impl HatchBaseLine {
         det(self.origin.sub(point), self.end.sub(point))
     }
 
-    pub fn pattern_renderer(&self, distance: f64) -> PatternRenderer {
+    pub fn pattern_renderer(&self, distance: f64) -> Result<PatternRenderer, dxf_math::constructions::GeoError> {
         PatternRenderer::new(&self.hatch_line(distance), &self.line_pattern)
     }
 }
@@ -478,23 +429,20 @@ pub enum PathElement {
     Cubic([Vec3; 4]),
 }
 
-fn v3_scaled_third(v: Vec3) -> Vec3 {
-    v.mul(2.0).div(3.0)
-}
-
 /// `quadratic_to_cubic_bezier`
-fn quadratic_to_cubic(start: Vec3, control: Vec3, end: Vec3) -> [Vec3; 4] {
-    dxf_math::bezier_more::quadratic_to_cubic_bezier(&[start, control, end]).expect("finite quadratic bezier")
+fn quadratic_to_cubic(start: Vec3, control: Vec3, end: Vec3) -> Result<[Vec3; 4], dxf_math::constructions::GeoError> {
+    dxf_math::bezier_more::quadratic_to_cubic_bezier(&[start, control, end])
+        .map_err(|_| dxf_math::constructions::GeoError::Value)
 }
 
 fn v2(p: Vec3) -> Vec2 {
     Vec2::from_xy(p.x, p.y)
 }
 
-pub fn path_elements(path: &HPath) -> Vec<PathElement> {
+pub fn path_elements(path: &HPath) -> Result<Vec<PathElement>, dxf_math::constructions::GeoError> {
     let mut out = Vec::new();
     if path.cmds.is_empty() {
-        return out;
+        return Ok(out);
     }
     let mut start = path.start;
     let mut path_start = start;
@@ -513,19 +461,19 @@ pub fn path_elements(path: &HPath) -> Vec<PathElement> {
                 }
             }
             PathCmd::Curve4 { ctrl1, ctrl2, .. } => out.push(PathElement::Cubic([start, ctrl1, ctrl2, end])),
-            PathCmd::Curve3 { ctrl, .. } => out.push(PathElement::Cubic(quadratic_to_cubic(start, ctrl, end))),
+            PathCmd::Curve3 { ctrl, .. } => out.push(PathElement::Cubic(quadratic_to_cubic(start, ctrl, end)?)),
         }
         start = end;
     }
     if !isclose3(path_start, start) {
         out.push(PathElement::Line(v2(start), v2(path_start)));
     }
-    out
+    Ok(out)
 }
 
 pub fn intersect_path(baseline: &HatchBaseLine, path: &HPath) -> Result<Hits, dxf_math::constructions::GeoError> {
     let mut out = Vec::new();
-    for el in path_elements(path) {
+    for el in path_elements(path)? {
         match el {
             PathElement::Cubic(cp) => {
                 let dists: Vec<f64> = cp.iter().map(|p| baseline.signed_distance(v2(*p))).collect();
@@ -679,7 +627,7 @@ pub fn hatch_entity_lines(
     let mut out = Vec::new();
     for baseline in baselines {
         for line in hatch_paths(baseline, paths)? {
-            let renderer = baseline.pattern_renderer(line.distance);
+            let renderer = baseline.pattern_renderer(line.distance)?;
             for (s, e) in renderer.render(line.start, line.end) {
                 if ocs.transform {
                     out.push((

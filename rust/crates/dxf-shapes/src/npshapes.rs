@@ -9,6 +9,7 @@
 //! (`control_vertices()`, `command_codes()`, `start`).
 
 use dxf_math::bezier::Bezier;
+use dxf_math::construct2d::MathError;
 use dxf_math::constructions::GeoError;
 use dxf_math::{Matrix44, Vec3};
 
@@ -32,6 +33,7 @@ pub enum ShapeError {
     ZeroDivision,
     Recursion,
     Assertion,
+    Intersection,
 }
 
 impl ShapeError {
@@ -44,6 +46,7 @@ impl ShapeError {
             ShapeError::ZeroDivision => "ZeroDivisionError",
             ShapeError::Recursion => "RecursionError",
             ShapeError::Assertion => "AssertionError",
+            ShapeError::Intersection => "IntersectionError",
         }
     }
 }
@@ -54,7 +57,19 @@ impl From<GeoError> for ShapeError {
             GeoError::ZeroDivision => ShapeError::ZeroDivision,
             GeoError::Recursion => ShapeError::Recursion,
             GeoError::Assertion => ShapeError::Assertion,
+            GeoError::Intersection => ShapeError::Intersection,
             _ => ShapeError::Value,
+        }
+    }
+}
+
+impl From<MathError> for ShapeError {
+    fn from(e: MathError) -> Self {
+        match e {
+            MathError::ZeroDivision => ShapeError::ZeroDivision,
+            MathError::Value => ShapeError::Value,
+            MathError::Assertion => ShapeError::Assertion,
+            MathError::Intersection => ShapeError::Intersection,
         }
     }
 }

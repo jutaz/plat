@@ -207,8 +207,8 @@ fn path_list(r: Result<Vec<Path2d>, ShapeError>) -> Value {
     res(r.map(|v| Value::Array(v.iter().map(path_state).collect())))
 }
 
-fn line_list(v: Vec<(P2, P2)>) -> Value {
-    Value::Array(v.into_iter().map(|(a, b)| json!([j2(a), j2(b)])).collect())
+fn line_list(r: Result<Vec<(P2, P2)>, ShapeError>) -> Value {
+    res(r.map(|v| Value::Array(v.into_iter().map(|(a, b)| json!([j2(a), j2(b)])).collect())))
 }
 
 fn pts_list(r: &[Pts]) -> Value {

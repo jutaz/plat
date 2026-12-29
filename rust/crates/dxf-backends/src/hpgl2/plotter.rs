@@ -31,9 +31,9 @@ impl PolygonBuffer {
         PolygonBuffer { path: Path::default(), start_new_sub_polygon: false }
     }
 
-    fn draw_polyline(&mut self, points: &[Vec2]) {
+    fn draw_polyline(&mut self, points: &[Vec2]) -> Result<(), PyErr> {
         if points.is_empty() {
-            return;
+            return Ok(());
         }
         let mut index = 0;
         if self.start_new_sub_polygon {
@@ -42,14 +42,15 @@ impl PolygonBuffer {
             while v3_isclose(self.path.end(), vec3(points[index])) {
                 index += 1;
                 if index == count {
-                    return;
+                    return Ok(());
                 }
             }
-            self.path.move_to(vec3(points[index]));
+            self.path.move_to(vec3(points[index]))?;
         }
         for p in &points[index + 1..] {
-            self.path.line_to(vec3(*p));
+            self.path.line_to(vec3(*p))?;
         }
+        Ok(())
     }
 
     fn draw_paths(&mut self, paths: &[Path], filled: bool) -> Result<(), PyErr> {
@@ -62,9 +63,9 @@ impl PolygonBuffer {
             }
             if self.start_new_sub_polygon {
                 self.start_new_sub_polygon = false;
-                self.path.move_to(p.start());
+                self.path.move_to(p.start())?;
             }
-            self.path.append_path(p);
+            self.path.append_path(p)?;
         }
         Ok(())
     }
@@ -73,16 +74,18 @@ impl PolygonBuffer {
         self.path.sub_paths()
     }
 
-    fn close_path(&mut self) {
+    fn close_path(&mut self) -> Result<(), PyErr> {
         if self.path.len() != 0 {
-            self.path.close_sub_path();
+            self.path.close_sub_path()?;
             self.start_new_sub_polygon = true;
         }
+        Ok(())
     }
 
-    fn reset(&mut self, location: Vec2) {
-        self.path = Path::new(vec3(location));
+    fn reset(&mut self, location: Vec2) -> Result<(), PyErr> {
+        self.path = Path::new(vec3(location))?;
         self.start_new_sub_polygon = false;
+        Ok(())
     }
 }
 
@@ -124,12 +127,13 @@ impl Plotter {
         }
     }
 
-    fn backend_polyline(&mut self, points: Vec<Vec2>) {
+    fn backend_polyline(&mut self, points: Vec<Vec2>) -> Result<(), PyErr> {
         if self.backend_is_polygon {
-            self.polygon_buffer.draw_polyline(&points);
+            self.polygon_buffer.draw_polyline(&points)?;
         } else {
             self.output.push(Record::Polyline(points));
         }
+        Ok(())
     }
 
     fn backend_paths(&mut self, paths: Vec<Path>, filled: bool) -> Result<(), PyErr> {
@@ -198,21 +202,23 @@ impl Plotter {
         self.properties.set_pen_color(index, c);
     }
 
-    pub fn enter_polygon_mode(&mut self, status: i64) {
+    pub fn enter_polygon_mode(&mut self, status: i64) -> Result<(), PyErr> {
         self.is_polygon_mode = true;
         self.backend_is_polygon = true;
         if status == 0 {
             let loc = self.page_location();
-            self.polygon_buffer.reset(loc);
+            self.polygon_buffer.reset(loc)?;
         } else if status == 1 {
-            self.polygon_buffer.close_path();
+            self.polygon_buffer.close_path()?;
         }
+        Ok(())
     }
 
-    pub fn exit_polygon_mode(&mut self) {
+    pub fn exit_polygon_mode(&mut self) -> Result<(), PyErr> {
         self.is_polygon_mode = false;
-        self.polygon_buffer.close_path();
+        self.polygon_buffer.close_path()?;
         self.backend_is_polygon = false;
+        Ok(())
     }
 
     pub fn fill_polygon(&mut self, fill_method: i64) -> Result<(), PyErr> {
@@ -226,33 +232,35 @@ impl Plotter {
         self.backend_paths(paths, false)
     }
 
-    pub fn plot_polyline(&mut self, points: &[Vec2]) {
+    pub fn plot_polyline(&mut self, points: &[Vec2]) -> Result<(), PyErr> {
         if points.is_empty() {
-            return;
+            return Ok(());
         }
         if self.is_absolute_mode {
-            self.plot_abs_polyline(points);
+            self.plot_abs_polyline(points)?;
         } else {
-            self.plot_rel_polyline(points);
+            self.plot_rel_polyline(points)?;
         }
+        Ok(())
     }
 
-    pub fn plot_abs_polyline(&mut self, points: &[Vec2]) {
+    pub fn plot_abs_polyline(&mut self, points: &[Vec2]) -> Result<(), PyErr> {
         if points.is_empty() {
-            return;
+            return Ok(());
         }
         let current = self.page_location();
         self.move_to_abs(points[points.len() - 1]);
         if self.is_pen_down {
             let mut pts = self.page.page_points(points);
             pts.insert(0, current);
-            self.backend_polyline(pts);
+            self.backend_polyline(pts)?;
         }
+        Ok(())
     }
 
-    pub fn plot_rel_polyline(&mut self, points: &[Vec2]) {
+    pub fn plot_rel_polyline(&mut self, points: &[Vec2]) -> Result<(), PyErr> {
         if points.is_empty() {
-            return;
+            return Ok(());
         }
         let mut cur = self.user_location;
         let mut abs = vec![];
@@ -260,7 +268,7 @@ impl Plotter {
             cur = cur.add(*p);
             abs.push(cur);
         }
-        self.plot_abs_polyline(&abs);
+        self.plot_abs_polyline(&abs)
     }
 
     pub fn plot_abs_circle(&mut self, radius: f64, chord_angle: f64) -> Result<(), PyErr> {
@@ -270,7 +278,7 @@ impl Plotter {
             for a in arc_angles(0.0, 360.0, chord_angle)? {
                 vertices.push(center.add(from_deg_angle(a, radius)));
             }
-            self.backend_polyline(vertices);
+            self.backend_polyline(vertices)?;
         }
         Ok(())
     }
@@ -288,7 +296,7 @@ impl Plotter {
             for a in arc_angles(start_angle, sweep_angle, chord_angle)? {
                 vertices.push(center.add(from_deg_angle(a, radius)));
             }
-            self.backend_polyline(vertices);
+            self.backend_polyline(vertices)?;
         }
         Ok(())
     }
@@ -319,8 +327,8 @@ impl Plotter {
         self.move_to_abs(end);
         if self.is_pen_down {
             let pts = self.page.page_points(&[ctrl1, ctrl2, end]);
-            let mut p = Path::new(vec3(current));
-            p.curve4_to(vec3(pts[2]), vec3(pts[0]), vec3(pts[1]));
+            let mut p = Path::new(vec3(current))?;
+            p.curve4_to(vec3(pts[2]), vec3(pts[0]), vec3(pts[1]))?;
             self.backend_paths(vec![p], false)?;
         }
         Ok(())

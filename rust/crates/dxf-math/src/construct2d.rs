@@ -13,6 +13,18 @@ pub enum MathError {
     ZeroDivision,
     Value,
     Assertion,
+    Intersection,
+}
+
+impl MathError {
+    pub fn name(self) -> &'static str {
+        match self {
+            MathError::ZeroDivision => "ZeroDivisionError",
+            MathError::Value => "ValueError",
+            MathError::Assertion => "AssertionError",
+            MathError::Intersection => "IntersectionError",
+        }
+    }
 }
 
 /// Python `round()` (half to even) for finite values.
@@ -210,33 +222,110 @@ fn pairwise_sum(a: &[f64]) -> f64 {
     pairwise_sum(&a[..n2]) + pairwise_sum(&a[n2..])
 }
 
-pub fn is_convex_polygon_2d(polygon: &[P2], strict: bool, epsilon: f64) -> bool {
-    if polygon.len() < 3 {
-        return false;
-    }
-    let mut global_sign = 0i32;
-    let mut prev = polygon[polygon.len() - 1];
-    let mut prev_prev = polygon[polygon.len() - 2];
-    for &vertex in polygon {
-        if vec2_isclose(vertex, prev) {
-            continue;
+fn as_tolerance(value: f64, _name: &str) -> Result<f64, MathError> {
+    if !value.is_finite() {
+        if value.is_nan() {
+            return Err(MathError::Value);
         }
-        let d = det(sub(prev, vertex), sub(prev_prev, prev));
-        if d.abs() >= epsilon {
-            let current = if d < 0.0 { -1 } else { 1 };
-            if global_sign == 0 {
-                global_sign = current;
-            }
-            if global_sign != current {
-                return false;
+        return Err(MathError::Value);
+    }
+    if value < 0.0 {
+        return Err(MathError::Value);
+    }
+    Ok(value)
+}
+
+fn as_vec2_polygon(polygon: &[P2]) -> Result<Vec<P2>, MathError> {
+    let mut out = Vec::with_capacity(polygon.len());
+    for &p in polygon {
+        if !p.0.is_finite() || !p.1.is_finite() {
+            return Err(MathError::Value);
+        }
+        out.push(p);
+    }
+    Ok(out)
+}
+
+pub fn is_convex_polygon_2d(polygon: &[P2], strict: bool, epsilon: f64) -> Result<bool, MathError> {
+    let tolerance = as_tolerance(epsilon, "epsilon")?;
+    let vertices = as_vec2_polygon(polygon)?;
+    let mut filtered: Vec<P2> = Vec::new();
+    if vertices.is_empty() {
+        return Ok(false);
+    }
+    let mut previous = vertices[vertices.len() - 1];
+    for &vertex in &vertices {
+        if (vertex.0 - previous.0).hypot(vertex.1 - previous.1) > TOLERANCE {
+            filtered.push(vertex);
+        }
+        previous = vertex;
+    }
+    let size = filtered.len();
+    if size < 3 {
+        return Ok(false);
+    }
+
+    // Translate to relative coordinates before scaling to preserve precision
+    // for polygons far from the origin:
+    let (ox, oy) = filtered[0];
+    let mut coordinate_scale = 0.0f64;
+    for &(x, y) in &filtered {
+        let dx = (x - ox).abs();
+        let dy = (y - oy).abs();
+        if dx > coordinate_scale {
+            coordinate_scale = dx;
+        }
+        if dy > coordinate_scale {
+            coordinate_scale = dy;
+        }
+    }
+    if coordinate_scale == 0.0 {
+        return Ok(false);
+    }
+
+    let (mut px, mut py) = filtered[size - 1];
+    let (mut cx, mut cy) = filtered[0];
+    px = (px - ox) / coordinate_scale;
+    py = (py - oy) / coordinate_scale;
+    cx = (cx - ox) / coordinate_scale;
+    cy = (cy - oy) / coordinate_scale;
+    let mut global_sign = 0i32;
+    for index in 0..size {
+        let (nx, ny) = if index + 1 < size {
+            let (x, y) = filtered[index + 1];
+            ((x - ox) / coordinate_scale, (y - oy) / coordinate_scale)
+        } else {
+            let (x, y) = filtered[0];
+            ((x - ox) / coordinate_scale, (y - oy) / coordinate_scale)
+        };
+        let e1x = cx - px;
+        let e1y = cy - py;
+        let e2x = nx - cx;
+        let e2y = ny - cy;
+        let lengths = e1x.hypot(e1y) * e2x.hypot(e2y);
+        let normalized = if lengths > 0.0 {
+            (e1x * e2y - e1y * e2x) / lengths
+        } else {
+            0.0
+        };
+        if normalized.abs() >= tolerance {
+            if normalized != 0.0 {
+                let current_sign = if normalized > 0.0 { 1 } else { -1 };
+                if global_sign == 0 {
+                    global_sign = current_sign;
+                } else if global_sign != current_sign {
+                    return Ok(false);
+                }
             }
         } else if strict {
-            return false;
+            return Ok(false);
         }
-        prev_prev = prev;
-        prev = vertex;
+        px = cx;
+        py = cy;
+        cx = nx;
+        cy = ny;
     }
-    true
+    Ok(global_sign != 0)
 }
 
 pub fn convex_hull_2d(points: &[P2]) -> Result<Vec<P2>, MathError> {

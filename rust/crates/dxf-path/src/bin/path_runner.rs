@@ -9,35 +9,36 @@ fn vecs_json(v: &[Vec3]) -> Value {
     Value::Array(v.iter().map(|p| vec_to_json(*p)).collect())
 }
 
-fn f64_tok(v: &Value) -> f64 {
-    if let Some(x) = v.as_f64() { return x; }
+fn f64_tok(v: &Value) -> Result<f64, PyErr> {
+    if let Some(x) = v.as_f64() { return Ok(x); }
     if let Some(s) = v.as_str() {
-        return match s { "nan" => f64::NAN, "inf" => f64::INFINITY, "-inf" => f64::NEG_INFINITY, _ => panic!("bad number token: {s}") };
+        return match s { "nan" => Ok(f64::NAN), "inf" => Ok(f64::INFINITY), "-inf" => Ok(f64::NEG_INFINITY), _ => Err("ValueError") };
     }
-    panic!("bad number")
+    Err("ValueError")
 }
 
 fn script(start: &Value, ops: &[Value]) -> Result<Value, PyErr> {
-    let mut path = Path::try_new(vec_from_json(start))?;
+    let mut path = Path::new(vec_from_json(start)?)?;
     let mut out: Vec<Value> = vec![];
     for op in ops {
         let name = op[0].as_str().expect("op");
-        let v = |i: usize| vec_from_json(&op[i]);
-        let f = |i: usize| f64_tok(&op[i]);
+        let v = |i: usize| -> Result<Vec3, PyErr> { vec_from_json(&op[i]) };
+        let f = |i: usize| -> Result<f64, PyErr> { f64_tok(&op[i]) };
         match name {
-            "line_to" => path.line_to(v(1))?,
-            "move_to" => path.move_to(v(1))?,
-            "curve3_to" => path.curve3_to(v(1), v(2))?,
-            "curve4_to" => path.curve4_to(v(1), v(2), v(3))?,
-            "close" => { path.close(); },
-            "close_sub_path" => { path.close_sub_path(); },
-            "start" => path.set_start(v(1))?,
+            "line_to" => path.line_to(v(1)?)?,
+            "move_to" => path.move_to(v(1)?)?,
+            "curve3_to" => path.curve3_to(v(1)?, v(2)?)?,
+            "curve4_to" => path.curve4_to(v(1)?, v(2)?, v(3)?)?,
+            "close" => { path.close()?; },
+            "close_sub_path" => { path.close_sub_path()?; },
+            "start" => path.set_start(v(1)?)?,
             "append_path" => path.append_path(&path_from_json(&op[1])?)?,
             "extend_multi_path" => path.extend_multi_path(&path_from_json(&op[1])?)?,
-            "to_wcs" => path.to_wcs(&Ocs::new(v(1)), f(2))?,
+            "to_wcs" => path.to_wcs(&Ocs::new(v(1)?), f(2)?)?,
             "transform" => {
-                let vals: Vec<f64> = op[1].as_array().unwrap().iter().map(|x| f64_tok(x)).collect();
-                path = path.transform_checked(&Matrix44::from_slice(&vals).expect("matrix"))?;
+                let vals: Result<Vec<f64>, PyErr> = op[1].as_array().unwrap().iter().map(|x| f64_tok(x)).collect();
+                let vals = vals?;
+                path = path.transform(&Matrix44::from_slice(&vals).map_err(|_| "ValueError")?)?;
             }
             "reversed" => path = path.reversed(),
             "clockwise" => path = path.clockwise()?,
@@ -62,7 +63,7 @@ fn script(start: &Value, ops: &[Value]) -> Result<Value, PyErr> {
                 out.push(if b.has_data() { json!([b.min, b.max]) } else { Value::Null });
             }
             "approximate" => out.push(vecs_json(&path.approximate(op[1].as_i64().unwrap())?)),
-            "flattening" => out.push(vecs_json(&path.flattening(f(1), op[2].as_i64().unwrap())?)),
+            "flattening" => out.push(vecs_json(&path.flattening(f(1)?, op[2].as_i64().unwrap())?)),
             "sub_paths" => out.push(Value::Array(path.sub_paths().iter().map(path_to_json).collect())),
             other => panic!("unknown op {other}"),
         }
@@ -80,7 +81,7 @@ fn run(c: &Value) -> Value {
             .or_else(|| spline::run(other, a))
             .or_else(|| tools::run(other, a))
             .or_else(|| entity_convert::run(other, a))
-            .unwrap_or_else(|| panic!("unknown fn {other}")),
+            .unwrap_or_else(|| panic!("unknown runner fn: {other}")),
     };
     res.unwrap_or_else(|e| json!({"error": e}))
 }

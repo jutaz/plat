@@ -9,6 +9,7 @@ pub enum CurveError {
     ZeroDivision,
     Value,
     Type(&'static str),
+    Overflow,
 }
 
 impl CurveError {
@@ -17,6 +18,7 @@ impl CurveError {
             CurveError::ZeroDivision => "ZeroDivisionError",
             CurveError::Value => "ValueError",
             CurveError::Type(_) => "TypeError",
+            CurveError::Overflow => "OverflowError",
         }
     }
 }
@@ -298,13 +300,32 @@ fn bezier4poly(a: f64, b: f64, c: f64, d: f64) -> [f64; 4] {
 }
 
 fn intersection_roots(coefficients: &[f64; 4]) -> Result<Vec<f64>, CurveError> {
-    let roots = cubic_equation(coefficients[0], coefficients[1], coefficients[2], coefficients[3])
-        .map_err(|e| match e { crate::constructions::GeoError::ZeroDivision => CurveError::ZeroDivision, _ => CurveError::Value })?;
-    let mut coefficient_scale = 0.0;
-    for v in coefficients { coefficient_scale += v.abs(); }
+    let roots = cubic_equation(coefficients[0], coefficients[1], coefficients[2], coefficients[3]).map_err(
+        |e| match e {
+            crate::constructions::GeoError::ZeroDivision => CurveError::ZeroDivision,
+            crate::constructions::GeoError::Overflow => CurveError::Overflow,
+            _ => CurveError::Value,
+        },
+    )?;
+    let coefficient_scale = crate::constructions::fsum(&[
+        coefficients[0].abs(),
+        coefficients[1].abs(),
+        coefficients[2].abs(),
+        coefficients[3].abs(),
+    ])
+    .map_err(|e| match e {
+        crate::constructions::GeoError::Overflow => CurveError::Overflow,
+        _ => CurveError::Value,
+    })?;
     let residual_tol = 64.0 * 2.220446049250313e-16 * coefficient_scale;
     let has_start = coefficients[3].abs() <= residual_tol;
-    let has_end = (coefficients[0] + coefficients[1] + coefficients[2] + coefficients[3]).abs() <= residual_tol;
+    let has_end = crate::constructions::fsum(coefficients)
+        .map_err(|e| match e {
+            crate::constructions::GeoError::Overflow => CurveError::Overflow,
+            _ => CurveError::Value,
+        })?
+        .abs()
+        <= residual_tol;
     let snap_tol = 64.0 * 2.220446049250313e-16;
     let mut result: Vec<f64> = vec![];
     let mut has_start_root = false;
@@ -330,7 +351,7 @@ fn intersection_roots(coefficients: &[f64; 4]) -> Result<Vec<f64>, CurveError> {
     Ok(result)
 }
 
-fn intersection_params_2d(p0x: f64, p0y: f64, p1x: f64, p1y: f64, cp: &[[f64;2];4]) -> Result<Vec<f64>, CurveError> {
+fn intersection_params_2d(p0x: f64, p0y: f64, p1x: f64, p1y: f64, cp: &[[f64;2]]) -> Result<Vec<f64>, CurveError> {
     if p0x == p1x && p0y == p1y { return Err(err_value()); }
     let rayx = p1x - p0x;
     let rayy = p1y - p0y;
@@ -347,19 +368,20 @@ fn intersection_params_2d(p0x: f64, p0y: f64, p1x: f64, p1y: f64, cp: &[[f64;2];
     intersection_roots(&coefficients)
 }
 
-pub fn intersection_params_ray_cubic_bezier(p0: (f64,f64), p1: (f64,f64), cp: &[[f64;2];4]) -> Result<Vec<f64>, CurveError> {
+pub fn intersection_params_ray_cubic_bezier(p0: (f64,f64), p1: (f64,f64), cp: &[[f64;2]]) -> Result<Vec<f64>, CurveError> {
     if !p0.0.is_finite() || !p0.1.is_finite() || !p1.0.is_finite() || !p1.1.is_finite() { return Err(err_value()); }
     for p in cp { if !p[0].is_finite() || !p[1].is_finite() { return Err(err_value()); } }
+    if cp.len() != 4 { return Err(err_value()); }
     intersection_params_2d(p0.0,p0.1,p1.0,p1.1,cp)
 }
 
-pub fn intersection_ray_cubic_bezier_2d(p0: (f64,f64), p1: (f64,f64), cp: &[[f64;2];4]) -> Result<Vec<[f64;2]>, CurveError> {
+pub fn intersection_ray_cubic_bezier_2d(p0: (f64,f64), p1: (f64,f64), cp: &[[f64;2]]) -> Result<Vec<[f64;2]>, CurveError> {
     let params = intersection_params_ray_cubic_bezier(p0,p1,cp)?;
     // evaluate in 2D
     let eval = |t: f64| -> [f64;2] {
         if t == 0.0 { return cp[0]; }
         if t == 1.0 { return cp[3]; }
-        let mut work = *cp;
+        let mut work = [cp[0], cp[1], cp[2], cp[3]];
         let origin = work[0];
         for i in 0..4 { work[i] = [work[i][0]-origin[0], work[i][1]-origin[1]]; }
         for level in 0..3 {

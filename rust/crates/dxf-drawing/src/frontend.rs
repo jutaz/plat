@@ -613,14 +613,15 @@ impl<'a> Frontend<'a> {
         Ok(())
     }
 
-    fn p_line(&mut self, s: P2, e: P2, p: &Props) {
+    fn p_line(&mut self, s: P2, e: P2, p: &Props) -> R<()> {
         if self.portal.is_active() {
-            for (a, b) in self.portal.clip_line(s, e) {
+            for (a, b) in self.portal.clip_line(s, e).map_err(shape_err)? {
                 self.l_line(a, b, p);
             }
-            return;
+            return Ok(());
         }
         self.l_line(s, e, p);
+        Ok(())
     }
 
     fn l_line(&mut self, s: P2, e: P2, p: &Props) {
@@ -702,10 +703,7 @@ impl<'a> Frontend<'a> {
         }
         match text(spec, "type", "") {
             "POINT" => self.draw_point_entity(spec, p),
-            "LINE" | "XLINE" | "RAY" => {
-                self.draw_line_entity(spec, p);
-                Ok(())
-            }
+            "LINE" | "XLINE" | "RAY" => self.draw_line_entity(spec, p),
             "CIRCLE" | "ARC" | "ELLIPSE" | "SPLINE" => {
                 let path = to_path2d(&make_path(spec)?);
                 self.p_path(path, p)
@@ -725,21 +723,22 @@ impl<'a> Frontend<'a> {
         }
     }
 
-    fn draw_line_entity(&mut self, spec: &Value, p: &Props) {
+    fn draw_line_entity(&mut self, spec: &Value, p: &Props) -> R<()> {
         let a = &spec["attribs"];
         let start = vattr(a, "start", Vec3::new());
         match text(spec, "type", "") {
-            "LINE" => self.p_line(xy(start), xy(vattr(a, "end", Vec3::new())), p),
+            "LINE" => self.p_line(xy(start), xy(vattr(a, "end", Vec3::new())), p)?,
             ty => {
                 let delta = vattr(a, "unit_vector", Vec3::new()).mul(INFINITE_LINE_LENGTH);
                 if ty == "XLINE" {
                     let h = delta.mul(0.5);
-                    self.p_line(xy(start.sub(h)), xy(start.add(h)), p);
+                    self.p_line(xy(start.sub(h)), xy(start.add(h)), p)?;
                 } else {
-                    self.p_line(xy(start), xy(start.add(delta)), p);
+                    self.p_line(xy(start), xy(start.add(delta)), p)?;
                 }
             }
         }
+        Ok(())
     }
 
     fn draw_point_entity(&mut self, spec: &Value, p: &Props) -> R<()> {
@@ -765,7 +764,7 @@ impl<'a> Frontend<'a> {
                     if start.isclose(end, 1e-9, 1e-12) {
                         self.p_point(xy(start), p)?;
                     } else {
-                        self.p_line(xy(start), xy(end), p);
+                        self.p_line(xy(start), xy(end), p)?;
                     }
                 }
                 PointPrimitive::Circle { center, radius, extrusion } => {
@@ -795,11 +794,11 @@ impl<'a> Frontend<'a> {
             let inv = int(a, "invisible_edges", 0);
             let visible: Vec<bool> = (0..4).map(|i| inv & (1 << i) == 0).collect();
             if visible.iter().all(|v| *v) {
-                self.p_path(to_path2d(&path_from_vertices(&points, false)), p)?;
+                self.p_path(to_path2d(&path_from_vertices(&points, false).map_err(|e| e.to_string())?), p)?;
             } else {
                 for i in 0..4 {
                     if visible[i] {
-                        self.p_line(xy(points[i]), xy(points[i + 1]), p);
+                        self.p_line(xy(points[i]), xy(points[i + 1]), p)?;
                     }
                 }
             }
@@ -896,7 +895,7 @@ impl<'a> Frontend<'a> {
                 .iter()
                 .map(|v| ocs.to_wcs(Vec3::from_xyz(v.0, v.1, elevation)))
                 .collect();
-            let path = path_from_vertices(&pts, false);
+            let path = path_from_vertices(&pts, false).map_err(|e| e.to_string())?;
             self.p_path(to_path2d(&path), p)?;
         }
         let polygons: Vec<Vec<P2>> = if ocs.transform {
@@ -918,7 +917,7 @@ impl<'a> Frontend<'a> {
     }
 
     fn draw_face(&mut self, face: &[Vec3], p: &Props) -> R<()> {
-        self.p_path(to_path2d(&path_from_vertices(face, true)), p)
+        self.p_path(to_path2d(&path_from_vertices(face, true).map_err(|e| e.to_string())?), p)
     }
 
     /// `draw_mesh_entity`: `MeshBuilder.from_mesh` (plain builder: vertices kept,
@@ -999,7 +998,11 @@ impl<'a> Frontend<'a> {
             replace_non_printable_characters(line, "?").replace('\t', "?")
         };
         let glyphs = match font {
-            Font::Mono(f) => f.text_glyph_paths(&s, cap, 1.0),
+            Font::Mono(f) => match f.text_glyph_paths(&s, cap, 1.0) {
+                Ok(v) => v,
+                Err("RuntimeError") | Err("ValueError") => return Ok(()),
+                Err(e) => return Err(e.to_string()),
+            },
             Font::Cached(c) | Font::TrueType(c) => match c.text_glyph_paths(&s, cap, 1.0) {
                 Ok(v) => v,
                 Err("RuntimeError") | Err("ValueError") => return Ok(()),
@@ -1068,14 +1071,19 @@ impl<'a> Frontend<'a> {
         Ok(())
     }
 
-    fn p_solid_lines(&mut self, lines: Vec<(P2, P2)>, p: &Props) {
+    fn p_solid_lines(&mut self, lines: Vec<(P2, P2)>, p: &Props) -> R<()> {
         let lines = if self.portal.is_active() {
-            lines.into_iter().flat_map(|(s, e)| self.portal.clip_line(s, e)).collect()
+            let mut out = Vec::new();
+            for (s, e) in lines {
+                out.extend(self.portal.clip_line(s, e).map_err(shape_err)?);
+            }
+            out
         } else {
             lines
         };
         let bp = self.bprops(p);
         self.backend.draw_solid_lines(&lines, &bp);
+        Ok(())
     }
 
     /// `Frontend.draw_hatch_pattern`: `None` when the baselines are too dense
@@ -1094,7 +1102,7 @@ impl<'a> Frontend<'a> {
             let path = from_hatch_boundary_path(boundary, None, 0.0, Vec3::new()).map_err(|e| e.to_string())?;
             for mut sub in path.sub_paths() {
                 if sub.len() > 0 {
-                    sub.close();
+                    sub.close().map_err(|e| e.to_string())?;
                     paths.push(to_hpath(&sub));
                 }
             }
@@ -1111,7 +1119,7 @@ impl<'a> Frontend<'a> {
     ) -> R<Option<()>> {
         let ocs = Ocs::new(vattr(a, "extrusion", z_axis()));
         let elevation = vattr(a, "elevation", Vec3::new()).z;
-        let offsets: Vec<f64> = lines.iter().map(|l| py_hypot(l.offset.x, l.offset.y)).collect();
+        let offsets: Vec<f64> = lines.iter().map(|l| py_hypot(&[l.offset.x, l.offset.y])).collect();
         let mean = py_sum(&offsets) / offsets.len() as f64;
         // the oracle draws a random factor, the port the mid value of its range
         let jiggle = Vec2::from_xy(HATCH_JIGGLE_FACTOR * mean, HATCH_JIGGLE_FACTOR * mean);
@@ -1124,7 +1132,7 @@ impl<'a> Frontend<'a> {
         let mut out: Vec<(P2, P2)> = vec![];
         for baseline in &baselines {
             for line in hatching::hatch_paths(baseline, paths).map_err(|e| e.name().to_string())? {
-                let renderer = baseline.pattern_renderer(line.distance);
+                let renderer = baseline.pattern_renderer(line.distance).map_err(|e| e.name().to_string())?;
                 for (s, e) in renderer.render(line.start, line.end) {
                     if ocs.transform {
                         let ws = ocs.to_wcs(Vec3::from_xyz(s.x, s.y, elevation));
@@ -1138,7 +1146,7 @@ impl<'a> Frontend<'a> {
         }
         let mut props = p.clone();
         props.lt_pattern = vec![];
-        self.p_solid_lines(out, &props);
+        self.p_solid_lines(out, &props)?;
         Ok(Some(()))
     }
 
@@ -1156,7 +1164,7 @@ impl<'a> Frontend<'a> {
             let textbox = path.user_data().is_some_and(|d| d["textbox"].as_bool() == Some(true));
             for mut sub in path.sub_paths() {
                 if sub.len() > 0 {
-                    sub.close();
+                    sub.close().map_err(|e| e.to_string())?;
                     if !textbox {
                         loops.push(to_path2d(&sub));
                     }
@@ -1209,7 +1217,7 @@ impl<'a> Frontend<'a> {
         self.draw_entities(ents, false, false)?;
         if self.xclipframe != 0 {
             let verts: Vec<Vec3> = inner.iter().map(|q| v3_of_p2(*q)).collect();
-            self.p_path(to_path2d(&path_from_vertices(&verts, true)), p)?;
+            self.p_path(to_path2d(&path_from_vertices(&verts, true).map_err(|e| e.to_string())?), p)?;
         }
         self.portal.pop();
         self.clip_counts.1 += 1;

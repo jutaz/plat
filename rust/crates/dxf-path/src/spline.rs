@@ -133,7 +133,8 @@ pub fn add_spline(path: &mut Path, spline: &BSpline, level: i64, reset: bool) ->
 }
 
 pub fn spline_from_json(v: &Value) -> Result<BSpline, PyErr> {
-    let cps: Vec<Vec3> = v["cps"].as_array().expect("cps").iter().map(vec_from_json).collect();
+    let cps: Result<Vec<Vec3>, PyErr> = v["cps"].as_array().expect("cps").iter().map(vec_from_json).collect();
+    let cps = cps?;
     let fl = |k: &str| v[k].as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap()).collect::<Vec<f64>>());
     BSpline::new(cps, v["order"].as_i64().expect("order"), fl("knots"), fl("weights")).map_err(geo_err)
 }

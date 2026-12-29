@@ -205,118 +205,9 @@ fn validate_tangent_method(method: &str) -> Result<(), GeoError> {
     }
 }
 
-fn py_fsum(values: &[f64]) -> f64 {
-    crate::constructions::py_sum(values)
-}
-
-fn linear_distances(points: &[Vec3]) -> Vec<f64> {
-    points.windows(2).map(|w| w[0].distance(w[1])).collect()
-}
-
-fn normalize_distances(distances: &[f64]) -> Vec<f64> {
-    if distances.is_empty() {
-        return vec![];
-    }
-    let total_length = py_fsum(distances);
-    if total_length == 0.0 {
-        return vec![];
-    }
-    let mut params = vec![0.0];
-    let mut s = 0.0;
-    for distance in &distances[..distances.len() - 1] {
-        s += *distance;
-        let mut value = s / total_length;
-        let previous = *params.last().unwrap();
-        if value < previous {
-            value = previous;
-        } else if value > 1.0 {
-            value = 1.0;
-        }
-        params.push(value);
-    }
-    params.push(1.0);
-    params
-}
-
-fn uniform_t_vector(length: usize) -> Vec<f64> {
-    if length < 2 {
-        return vec![];
-    }
-    let n = (length - 1) as f64;
-    (0..length).map(|t| t as f64 / n).collect()
-}
-
-fn unit_delta(p0: Vec3, p1: Vec3) -> Option<Vec3> {
-    let delta = p1.sub(p0);
-    if delta.is_exact_zero() {
-        return None;
-    }
-    Some(delta.normalize(1.0))
-}
-
-fn arc_distance_world(a: Vec3, b: Vec3, opposite: Vec3) -> f64 {
-    let chord = a.distance(b);
-    if chord == 0.0 {
-        return 0.0;
-    }
-    let u = unit_delta(opposite, a);
-    let v = unit_delta(opposite, b);
-    let (u, v) = match (u, v) {
-        (Some(u), Some(v)) => (u, v),
-        _ => return chord,
-    };
-    let mut ratio = u.cross(v).magnitude();
-    if ratio < 1e-8 {
-        return chord;
-    }
-    if ratio > 1.0 {
-        ratio = 1.0;
-    }
-    chord * ratio.asin() / ratio
-}
-
-fn arc_distances_world(points: &[Vec3]) -> Vec<f64> {
-    let n = points.len();
-    if n < 2 {
-        return vec![];
-    }
-    if n == 2 {
-        return vec![points[0].distance(points[1])];
-    }
-    let mut out = Vec::with_capacity(n - 1);
-    for k in 0..n - 2 {
-        out.push(arc_distance_world(points[k], points[k + 1], points[k + 2]));
-    }
-    out.push(arc_distance_world(
-        points[n - 2],
-        points[n - 1],
-        points[n - 3],
-    ));
-    out
-}
 
 fn create_t_vector(points: &[Vec3], method: &str) -> Result<Vec<f64>, GeoError> {
-    for p in points {
-        if !(p.x.is_finite() && p.y.is_finite() && p.z.is_finite()) {
-            return Err(GeoError::Value);
-        }
-    }
-    match method {
-        "uniform" => Ok(uniform_t_vector(points.len())),
-        "distance" | "chord" => {
-            let (local_points, _) = localize_points(points);
-            Ok(normalize_distances(&linear_distances(&local_points)))
-        }
-        "centripetal" | "sqrt_chord" => {
-            let distances: Vec<f64> = points
-                .windows(2)
-                .map(|w| w[1].sub(w[0]).magnitude().sqrt())
-                .collect();
-            Ok(normalize_distances(&distances))
-        }
-        "arc" => Ok(normalize_distances(&arc_distances_world(points))),
-        _ => Err(GeoError::Value),
-    }
+    crate::parametrize::create_t_vector(points, method)
 }
 
 fn create_validated_t_vector(points: &[Vec3], method: &str) -> Result<Vec<f64>, GeoError> {
@@ -799,11 +690,6 @@ pub fn bspline_basis_vector(
     Ok(basis)
 }
 
-/// Neumaier-compensated summation replicating the oracle's `sum()` on
-/// the weighting products bit-for-bit (shared as `py_sum`).
-fn fsum(v: &[f64]) -> f64 {
-    crate::constructions::py_sum(v)
-}
 
 /// Mirrors `_bspline.Evaluator` over explicit control points.
 pub struct Evaluator {
@@ -1502,7 +1388,7 @@ pub fn averaged_knots_unconstrained(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64
         let lo = j as usize;
         let hi = (j + p).min(t.len() as i64).max(0) as usize;
         let slice = if lo <= hi && lo <= t.len() { &t[lo..hi] } else { &[][..] };
-        knots.push(py_fsum(slice) / p as f64);
+        knots.push(crate::constructions::py_sum(slice) / p as f64);
     }
     if knots.last().copied().unwrap_or(0.0) > 1.0 {
         return Err(GeoError::Value);
@@ -1520,7 +1406,7 @@ pub fn averaged_knots_constrained(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64>,
         let lo = j.max(0) as usize;
         let hi = (j + p).min(t.len() as i64).max(0) as usize;
         let slice = if lo <= hi && lo <= t.len() { &t[lo..hi] } else { &[][..] };
-        knots.push(py_fsum(slice) / p as f64);
+        knots.push(crate::constructions::py_sum(slice) / p as f64);
     }
     knots.extend(vec![1.0; order]);
     if knots.len() as i64 != n + p + 2 {
@@ -2840,15 +2726,10 @@ pub fn fit_points_to_cad_cv(
     if start_direction.magnitude() == 0.0 || end_direction.magnitude() == 0.0 {
         return Err(GeoError::Value);
     }
-    let (local_points, mapping) = localize_points(&points);
-    let total = py_fsum(&linear_distances(&local_points));
-    let m1 = total;
-    let m2 = total;
+    let (m1, m2) = crate::parametrize::estimate_end_tangent_magnitude(&points, "chord")?;
     if m1 == 0.0 || m2 == 0.0 {
         return Err(GeoError::Value);
     }
-    let m1 = m1 * mapping.scale;
-    let m2 = m2 * mapping.scale;
     let start_tangent = start_direction.normalize(m1);
     let end_tangent = end_direction.normalize(m2);
     global_bspline_interpolation(
