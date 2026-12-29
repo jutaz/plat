@@ -85,14 +85,14 @@ fn hatches_bbox(dumps: &[Value]) -> Result<BBox, E> {
                     .map_err(|e| -> E { Box::leak(e.to_string().into_boxed_str()) })
             })
             .collect::<Result<_, E>>()?;
-        let multi = to_multi_path(&paths);
+        let multi = to_multi_path(&paths)?;
         if multi.len() == 0 {
             continue;
         }
         let cv: Vec<[f64; 3]> = multi.control_vertices().iter().map(|v| [v.x, v.y, v.z]).collect();
         let b = BBox::new(3, &cv);
         if b.has_data() {
-            total.extend(&[b.min, b.max]);
+            total.extend(&[b.min, b.max]).map_err(|e| e.name())?;
         }
     }
     Ok(total)

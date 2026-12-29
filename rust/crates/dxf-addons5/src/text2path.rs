@@ -64,7 +64,7 @@ impl Font {
 
     fn text_path_ex(&mut self, s: &str, cap_height: f64) -> Result<Path2d, E> {
         match self {
-            Font::Mono(f) => Ok(f.text_path_ex(s, cap_height, 1.0)),
+            Font::Mono(f) => f.text_path_ex(s, cap_height, 1.0),
             Font::Lff(c, _) => c.get_text_path(s, cap_height, 1.0),
             Font::Shape(c, _) => c.get_text_path(s, cap_height, 1.0),
             Font::Ttf(f) => f.text_path_ex(s, cap_height, 1.0),
