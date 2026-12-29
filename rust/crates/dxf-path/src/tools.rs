@@ -62,7 +62,7 @@ pub fn transform_paths(paths: &[Path], m: &Matrix44) -> Result<Vec<Path>, PyErr>
 /// either: Python raises AttributeError for transform==False and works for
 /// transform==True is NOT the case; see the parity test for the observed split.
 pub fn transform_paths_to_ocs(paths: &[Path], extrusion: Vec3) -> Result<Vec<Path>, PyErr> {
-    if extrusion.magnitude() == 0.0 {
+    if !extrusion.x.is_finite() || !extrusion.y.is_finite() || !extrusion.z.is_finite() || extrusion.magnitude() == 0.0 {
         return Err("ValueError");
     }
     let ocs = Ocs::new(extrusion);
@@ -233,21 +233,48 @@ pub fn lines_to_curve4(path: &Path) -> Result<Path, PyErr> {
 
 // ---- fillet / chamfer ----
 
-/// `None` stands for the oracle's ZeroDivisionError (callers fall back to a line).
-fn local_fillet_ucs(p0: Vec3, p1: Vec3, p2: Vec3, radius: f64) -> Option<(Vec3, f64, Ucs)> {
-    let dir1 = normalize(p0.sub(p1), 1.0)?;
-    let dir2 = normalize(p2.sub(p1), 1.0)?;
+/// `Ok(None)` means the Python oracle raised ZeroDivisionError and the caller
+/// falls back to a straight line. Other errors propagate (Python does not catch them).
+fn local_fillet_ucs(
+    p0: Vec3,
+    p1: Vec3,
+    p2: Vec3,
+    radius: f64,
+) -> Result<Option<(Vec3, f64, Ucs)>, PyErr> {
+    let dir1 = match normalize(p0.sub(p1), 1.0) {
+        Some(v) => v,
+        None => return Ok(None), // ZeroDivisionError in Python
+    };
+    let dir2 = match normalize(p2.sub(p1), 1.0) {
+        Some(v) => v,
+        None => return Ok(None),
+    };
     if close(dir1, dir2) || close(dir1, dir2.neg()) {
-        return None;
+        return Ok(None);
     }
-    let angle = angle_between(dir1, dir2).ok()?;
-    let tangent_length = inscribe_circle_tangent_length(dir1, dir2, radius).ok()?;
+    let angle = match angle_between(dir1, dir2) {
+        Ok(v) => v,
+        Err(dxf_math::construct2d::MathError::ZeroDivision) => return Ok(None),
+        Err(_) => return Err("ValueError"),
+    };
+    let tangent_length = match inscribe_circle_tangent_length(dir1, dir2, radius) {
+        Ok(v) => v,
+        Err(dxf_math::construct2d::MathError::ZeroDivision) => return Ok(None),
+        Err(_) => return Err("ValueError"),
+    };
     let arc_start = p1.add(dir1.mul(tangent_length));
     let local_z = dir2.cross(dir1);
-    let radius_vec = normalize(local_z.cross(dir1.neg()), radius)?;
+    let radius_vec = match normalize(local_z.cross(dir1.neg()), radius) {
+        Some(v) => v,
+        None => return Ok(None),
+    };
     let center = arc_start.add(radius_vec);
-    let ucs = Ucs::new(center, Some(radius_vec.neg()), None, Some(local_z)).ok()?;
-    Some((arc_start, PI - angle, ucs))
+    let ucs = match Ucs::new(center, Some(radius_vec.neg()), None, Some(local_z)) {
+        Ok(u) => u,
+        Err(e) if e.name() == "ZeroDivisionError" => return Ok(None),
+        Err(e) => return Err(e.name()),
+    };
+    Ok(Some((arc_start, PI - angle, ucs)))
 }
 
 fn check_points(points: &[Vec3]) -> Result<(), PyErr> {
@@ -265,7 +292,7 @@ pub fn fillet(points: &[Vec3], radius: f64) -> Result<Path, PyErr> {
     let mut p = Path::new(points[0])?;
     for i in 0..points.len() - 2 {
         let (p0, p1, p3) = (points[i], points[i + 1], points[i + 2]);
-        let Some((start_point, angle, ucs)) = local_fillet_ucs(p0, p1, p3, radius) else {
+        let Some((start_point, angle, ucs)) = local_fillet_ucs(p0, p1, p3, radius)? else {
             p.line_to(p1)?;
             continue;
         };
@@ -295,7 +322,7 @@ pub fn polygonal_fillet(points: &[Vec3], radius: f64, count: i64) -> Result<Path
     let mut p = Path::new(points[0])?;
     for i in 0..points.len() - 2 {
         let (p0, p1, p3) = (points[i], points[i + 1], points[i + 2]);
-        let Some((_, angle, ucs)) = local_fillet_ucs(p0, p1, p3, radius) else {
+        let Some((_, angle, ucs)) = local_fillet_ucs(p0, p1, p3, radius)? else {
             p.line_to(p1)?;
             continue;
         };
@@ -323,14 +350,21 @@ pub fn chamfer(points: &[Vec3], length: f64) -> Result<Path, PyErr> {
     let mut p = Path::new(points[0])?;
     for i in 0..points.len() - 2 {
         let (p0, p1, p3) = (points[i], points[i + 1], points[i + 2]);
-        let dist = chamfer_dirs(p0, p1, p3).and_then(|(d1, d2)| {
-            let angle = angle_between(d1, d2).ok()? / 2.0;
-            let s = angle.sin();
-            if s == 0.0 {
-                return None; // float division by zero
-            }
-            Some((d1, d2, ((length / 2.0) / s).abs()))
-        });
+        let dist = match chamfer_dirs(p0, p1, p3) {
+            None => None,
+            Some((d1, d2)) => match angle_between(d1, d2) {
+                Ok(a) => {
+                    let s = (a / 2.0).sin();
+                    if s == 0.0 {
+                        None // ZeroDivisionError in Python
+                    } else {
+                        Some((d1, d2, ((length / 2.0) / s).abs()))
+                    }
+                }
+                Err(dxf_math::construct2d::MathError::ZeroDivision) => None,
+                Err(_) => return Err("ValueError"),
+            },
+        };
         let Some((dir1, dir2, a)) = dist else {
             p.line_to(p1)?;
             continue;

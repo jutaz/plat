@@ -61,22 +61,18 @@ pub fn wedge(start_angle: f64, end_angle: f64, segments: i64, transform: Option<
     finish(path, transform)
 }
 
-pub fn basic_transformation(move_: Vec3, scale: Vec3, z_rotation: f64) -> Matrix44 {
-    let mut m = Matrix44::scale(scale.x, Some(scale.y), Some(scale.z));
-    if z_rotation != 0.0 {
-        m = m.mul(Matrix44::z_rotate(z_rotation));
-    }
-    if !move_.is_null() {
-        m = m.mul(Matrix44::translate(move_.x, move_.y, move_.z));
-    }
-    m
+pub fn basic_transformation(move_: Vec3, scale: Vec3, z_rotation: f64) -> Result<Matrix44, PyErr> {
+    dxf_math::construct3d::basic_transformation(move_, scale, z_rotation).map_err(|e| match e {
+        dxf_math::construct2d::MathError::ZeroDivision => "ZeroDivisionError",
+        _ => "ValueError",
+    })
 }
 
 pub fn elliptic_transformation(center: Vec3, radius: f64, ratio: f64, rotation: f64) -> Result<Matrix44, PyErr> {
     if radius < 1e-6 || ratio < 1e-6 {
         return Err("ValueError");
     }
-    Ok(basic_transformation(center, Vec3::from_xyz(radius, radius * ratio, 1.0), rotation))
+    basic_transformation(center, Vec3::from_xyz(radius, radius * ratio, 1.0), rotation)
 }
 
 pub fn rect(width: f64, height: f64, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
@@ -129,7 +125,16 @@ pub fn helix(radius: f64, pitch: f64, turns: f64, ccw: bool, segments: i64) -> R
     let segments = segments.max(4);
     let mut path = Path::new(Vec3::from_xyz(radius, 0.0, 0.0))?;
     let b = param_b(PI / segments as f64)?;
-    let full_turns = turns.floor() as i64;
+    let full_turns_f = turns.floor();
+    if !full_turns_f.is_finite() {
+        // mirrors `int(math.floor(turns))` in Python (src/ezdxf/path/shapes.py)
+        return Err(if full_turns_f.is_nan() {
+            "ValueError"
+        } else {
+            "OverflowError"
+        });
+    }
+    let full_turns = full_turns_f as i64;
     if full_turns > 0 {
         let params = ctrl_points(b, TAU, segments)?;
         for _ in 0..full_turns {
@@ -240,7 +245,7 @@ pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
             "unit_circle" => path_to_json(&unit_circle(f(0)?, f(1)?, n(2)?, mat_from_json(&a[3])?.as_ref())?),
             "wedge" => path_to_json(&wedge(f(0)?, f(1)?, n(2)?, mat_from_json(&a[3])?.as_ref())?),
             "elliptic_transformation" => mat_to_json(&elliptic_transformation(vec_from_json(&a[0])?, f(1)?, f(2)?, f(3)?)?),
-            "basic_transformation" => mat_to_json(&basic_transformation(vec_from_json(&a[0])?, vec_from_json(&a[1])?, f(2)?)),
+            "basic_transformation" => mat_to_json(&basic_transformation(vec_from_json(&a[0])?, vec_from_json(&a[1])?, f(2)?)?),
             "rect" => path_to_json(&rect(f(0)?, f(1)?, mat_from_json(&a[2])?.as_ref())?),
             "ngon" => path_to_json(&ngon(n(0)?, a[1].as_f64(), f(2)?, mat_from_json(&a[3])?.as_ref())?),
             "star" => path_to_json(&star(n(0)?, f(1)?, f(2)?, mat_from_json(&a[3])?.as_ref())?),
