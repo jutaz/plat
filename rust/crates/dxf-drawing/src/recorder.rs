@@ -402,7 +402,7 @@ pub fn crop_records_rect(records: &[RecordRef], crop: &BBox, distance: f64) -> R
                     if count == 1 {
                         keep = true;
                     } else if count == 2 {
-                        for (a, b) in clipper.clip_line(points.v[0], points.v[1]) {
+                        for (a, b) in clipper.clip_line(points.v[0], points.v[1])? {
                             out.push(new_record(Kind::Points(Points2d::new(&[a, b])), &like));
                         }
                     } else {
@@ -418,7 +418,7 @@ pub fn crop_records_rect(records: &[RecordRef], crop: &BBox, distance: f64) -> R
                 Kind::SolidLines(lines) => {
                     let mut points: Vec<P2> = vec![];
                     for c in lines.v.chunks_exact(2) {
-                        for (a, b) in clipper.clip_line(c[0], c[1]) {
+                        for (a, b) in clipper.clip_line(c[0], c[1])? {
                             points.push(a);
                             points.push(b);
                         }
