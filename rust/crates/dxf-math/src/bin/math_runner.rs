@@ -1321,7 +1321,7 @@ fn run(case: &Value) -> Value {
             };
             let b = &a[1];
             Ok(match a[0].as_str().expect("kind") {
-                "from_fit" => out(dxf_math::interpolate::global(&vecs(&b[0]), b[1].as_i64().expect("degree"), None, b[2].as_str().expect("method"))?),
+                "from_fit" => out(dxf_math::bspline::global_bspline_interpolation(&vecs(&b[0]), b[1].as_i64().expect("degree"), None, b[2].as_str().expect("method"))?),
                 "ellipse_approx" => out(BSpline::ellipse_approximation(&ellipse_of(&b[0])?, b[1].as_i64().expect("num"))?),
                 "arc_approx" => {
                     let arc = Arc::new(point(&b[0]), num(&b[1]), num(&b[2]), num(&b[3]), true);
