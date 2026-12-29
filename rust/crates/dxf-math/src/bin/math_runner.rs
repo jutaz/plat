@@ -111,7 +111,7 @@ fn run_line(a: &[Value]) -> Value {
             "is_horizontal" => json!(l.is_horizontal()),
             "inside_bounding_box" => json!(l.inside_bounding_box(point(&a[2]))),
             "intersect" => l.intersect(&line_of(&a[2]), cc::DEFAULT_TOL).map_or(Value::Null, pt),
-            "is_point_left_of_line" => json!(l.is_point_left_of_line(point(&a[2]), flag(a.get(3), false))),
+            "is_point_left_of_line" => checked(l.is_point_left_of_line(point(&a[2]), flag(a.get(3), false)).map(|v| json!(v))),
             op => panic!("line op {op}"),
         })
     })())
@@ -539,8 +539,8 @@ fn run(case: &Value) -> Value {
         "ellipse_param_span" => json!(c2::ellipse_param_span(num(&a[0]), num(&a[1]))),
         "enclosing_angles" => json!(c2::enclosing_angles(num(&a[0]), num(&a[1]), num(&a[2]), flag(a.get(3), true), a.get(4).map_or(c2::TOLERANCE, num))),
         "is_point_on_line_2d" => json!(c2::is_point_on_line_2d(point(&a[0]), point(&a[1]), point(&a[2]), flag(a.get(3), true), a.get(4).map_or(c2::TOLERANCE, num))),
-        "point_to_line_relation" => json!(c2::point_to_line_relation(point(&a[0]), point(&a[1]), point(&a[2]), a.get(3).map_or(c2::TOLERANCE, num))),
-        "is_point_left_of_line" => json!(c2::is_point_left_of_line(point(&a[0]), point(&a[1]), point(&a[2]), flag(a.get(3), false))),
+                "point_to_line_relation" => checked(c2::point_to_line_relation(point(&a[0]), point(&a[1]), point(&a[2]), a.get(3).map_or(c2::TOLERANCE, num)).map(|v| json!(v))),
+                "is_point_left_of_line" => checked(c2::is_point_left_of_line(point(&a[0]), point(&a[1]), point(&a[2]), flag(a.get(3), false)).map(|v| json!(v))),
         "distance_point_line_2d" => checked(c2::distance_point_line_2d(point(&a[0]), point(&a[1]), point(&a[2])).map(|v| json!(v))),
         "circle_radius_3p" => checked(c2::circle_radius_3p(vec3(&a[0]), vec3(&a[1]), vec3(&a[2])).map(|v| json!(v))),
         "area" => json!(c2::area(&points(&a[0]))),
@@ -571,8 +571,8 @@ fn run(case: &Value) -> Value {
             )
         }
         "is_point_in_polygon_2d" => json!(c1::is_point_in_polygon_2d(point(&a[0]), &points(&a[1]), a.get(2).map_or(c1::DEFAULT_TOL, num))),
-        "gps_to_world_mercator" => pt(c1::gps_to_world_mercator(num(&a[0]), num(&a[1]))),
-        "world_mercator_to_gps" => pt(c1::world_mercator_to_gps(num(&a[0]), num(&a[1]), a.get(2).map_or(1e-6, num))),
+        "gps_to_world_mercator" => checked(c1::gps_to_world_mercator(num(&a[0]), num(&a[1])).map(|p| json!([p.0, p.1]))),
+        "world_mercator_to_gps" => checked(c1::world_mercator_to_gps(num(&a[0]), num(&a[1]), a.get(2).map_or(1e-6, num)).map(|p| json!([p.0, p.1]))),
         "is_planar_face" => json!(c3::is_planar_face(&vecs(&a[0]), a.get(1).map_or(1e-9, num))),
         "normal_vector_3p" => checked(c3::normal_vector_3p(vec3(&a[0]), vec3(&a[1]), vec3(&a[2])).map(v3j)),
         "safe_normal_vector" => checked(c3::safe_normal_vector(&vecs(&a[0])).map(v3j)),

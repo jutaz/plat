@@ -623,9 +623,9 @@ pub fn has_collinear_edge(polygon: &[P2], start: P2, end: P2) -> Result<bool, Ge
         return Ok(false);
     }
     let mut a = *polygon.last().unwrap();
-    let mut rel_a = point_to_line_relation(a, start, end, TOLERANCE);
+    let mut rel_a = point_to_line_relation(a, start, end, TOLERANCE).unwrap_or(0);
     for b in polygon.iter().copied() {
-        let rel_b = point_to_line_relation(b, start, end, TOLERANCE);
+        let rel_b = point_to_line_relation(b, start, end, TOLERANCE).unwrap_or(0);
         if rel_a == 0 && rel_b == 0 {
             return Ok(true);
         }

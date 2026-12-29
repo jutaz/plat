@@ -7,6 +7,9 @@ pub fn is_vertex_order_ccw_3d(vertices: &[Vec3], normal: Vec3) -> Result<bool, M
     if vertices.len() < 3 {
         return Err(MathError::Value);
     }
+    if normal.magnitude() == 0.0 {
+        return Err(MathError::Value);
+    }
     let abs_axis = [normal.x.abs(), normal.y.abs(), normal.z.abs()];
     let mut dom = 0;
     for i in 1..3 {
@@ -14,22 +17,24 @@ pub fn is_vertex_order_ccw_3d(vertices: &[Vec3], normal: Vec3) -> Result<bool, M
             dom = i;
         }
     }
-    let proj = |v: &Vec3| match dom {
-        0 => (v.y, v.z),
-        1 => (v.x, v.z),
-        _ => (v.x, v.y),
-    };
-    let pts: Vec<(f64, f64)> = vertices.iter().map(proj).collect();
-    let n = pts.len();
-    let mut a = 0.0;
-    let mut b = 0.0;
-    for i in 0..n {
-        let next = pts[(i + 1) % n];
-        a += pts[i].0 * next.1;
-        b += pts[i].1 * next.0;
+    // project
+    let i0 = match dom { 0 => 1, 1 => 2, _ => 0 };
+    let i1 = match dom { 0 => 2, 1 => 0, _ => 1 };
+    let get = |v: &Vec3, idx: usize| match idx { 0 => v.x, 1 => v.y, _ => v.z };
+    let origin0 = get(&vertices[0], i0);
+    let origin1 = get(&vertices[0], i1);
+    let mut x1 = 0.0;
+    let mut y1 = 0.0;
+    let mut area2 = 0.0;
+    for v in &vertices[1..] {
+        let x2 = get(v, i0) - origin0;
+        let y2 = get(v, i1) - origin1;
+        area2 += x1 * y2 - y1 * x2;
+        x1 = x2;
+        y1 = y2;
     }
-    let ccw = a - b > 0.0;
-    let dom_axis = [normal.x, normal.y, normal.z][dom];
+    let ccw = area2 > 0.0;
+    let dom_axis = get(&normal, dom);
     Ok(if ccw { dom_axis > 0.0 } else { dom_axis < 0.0 })
 }
 

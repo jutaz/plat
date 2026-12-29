@@ -120,29 +120,64 @@ const ECCENTRIC: f64 = 0.08181919092890624;
 const PI_2: f64 = 1.5707963267948966;
 const PI_4: f64 = 0.7853981633974483;
 
-pub fn gps_to_world_mercator(longitude: f64, latitude: f64) -> (f64, f64) {
+pub fn gps_to_world_mercator(longitude: f64, latitude: f64) -> Result<(f64, f64), MathError> {
+    if !longitude.is_finite() || !latitude.is_finite() {
+        return Err(MathError::Value);
+    }
+    if latitude <= -90.0 || latitude >= 90.0 {
+        return Err(MathError::Value);
+    }
     let lon = longitude.to_radians();
     let lat = latitude.to_radians();
-    let e_sin_lat = lat.sin() * ECCENTRIC;
-    let c = ((1.0 - e_sin_lat) / (1.0 + e_sin_lat)).powf(ECCENTRIC / 2.0);
-    let y = SEMI_MAJOR * ((PI_4 + lat / 2.0).tan() * c).ln();
-    (SEMI_MAJOR * lon, y)
+    let a = SEMI_MAJOR;
+    let e = ECCENTRIC;
+    let e_sin_lat = lat.sin() * e;
+    let c = ((1.0 - e_sin_lat) / (1.0 + e_sin_lat)).powf(e / 2.0);
+    let y = a * ((PI_4 + lat / 2.0).tan() * c).ln();
+    let x = a * lon;
+    if !x.is_finite() || !y.is_finite() {
+        return Err(MathError::Value);
+    }
+    Ok((x, y))
 }
 
-pub fn world_mercator_to_gps(x: f64, y: f64, tol: f64) -> (f64, f64) {
-    let e2 = ECCENTRIC / 2.0;
-    let t = std::f64::consts::E.powf(-y / SEMI_MAJOR);
-    let mut lat_ = PI_2 - 2.0 * t.atan();
-    let mut lat;
-    loop {
-        let e_sin_lat = lat_.sin() * ECCENTRIC;
-        lat = PI_2 - 2.0 * (t * ((1.0 - e_sin_lat) / (1.0 + e_sin_lat)).powf(e2)).atan();
-        if (lat - lat_).abs() < tol {
+pub fn world_mercator_to_gps(x: f64, y: f64, tol: f64) -> Result<(f64, f64), MathError> {
+    if !x.is_finite() || !y.is_finite() {
+        return Err(MathError::Value);
+    }
+    if !tol.is_finite() || tol <= 0.0 {
+        return Err(MathError::Value);
+    }
+    let a = SEMI_MAJOR;
+    let e = ECCENTRIC;
+    let e2 = e / 2.0;
+    let pi2 = PI_2;
+    let exponent = -y / a;
+    if exponent > 709.782712893384 {
+        return Err(MathError::Value);
+    }
+    let t = exponent.exp();
+    let mut latitude_prev = pi2 - 2.0 * t.atan();
+    let mut latitude = latitude_prev;
+    let mut converged = false;
+    for _ in 0..100 {
+        let e_sin_lat = latitude_prev.sin() * e;
+        latitude = pi2 - 2.0 * (t * ((1.0 - e_sin_lat) / (1.0 + e_sin_lat)).powf(e2)).atan();
+        if (latitude - latitude_prev).abs() <= tol {
+            converged = true;
             break;
         }
-        lat_ = lat;
+        latitude_prev = latitude;
     }
-    ((x / SEMI_MAJOR).to_degrees(), lat.to_degrees())
+    if !converged {
+        return Err(MathError::Value);
+    }
+    let longitude_deg = (x / a).to_degrees();
+    let latitude_deg = latitude.to_degrees();
+    if !(-90.0 < latitude_deg && latitude_deg < 90.0) {
+        return Err(MathError::Value);
+    }
+    Ok((longitude_deg, latitude_deg))
 }
 
 pub const DEFAULT_TOL: f64 = TOLERANCE;

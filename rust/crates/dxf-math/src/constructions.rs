@@ -2,7 +2,7 @@
 //! (ConstructionCircle) and `ezdxf.math.offset2d`.
 
 use crate::construct::intersection_line_line_2d;
-use crate::construct2d::{is_point_left_of_line, TOLERANCE};
+use crate::construct2d::{is_point_left_of_line, MathError, TOLERANCE};
 use crate::ocs::{arc_segment_count, py_isclose};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -286,7 +286,7 @@ impl Line {
         intersection_line_line_2d([self.start, self.end], [other.start, other.end], false, abs_tol)
     }
 
-    pub fn is_point_left_of_line(&self, p: V, colinear: bool) -> bool {
+    pub fn is_point_left_of_line(&self, p: V, colinear: bool) -> Result<bool, MathError> {
         is_point_left_of_line(p, self.start, self.end, colinear)
     }
 }
@@ -531,7 +531,7 @@ impl BBox {
         let [p1, p2, p3, p4] = self.corners();
         [(p1, p2), (p2, p3), (p3, p4), (p4, p1)]
             .iter()
-            .all(|(a, b)| crate::construct2d::point_to_line_relation(point, *a, *b, TOLERANCE) < 1)
+            .all(|(a, b)| crate::construct2d::point_to_line_relation(point, *a, *b, TOLERANCE).unwrap_or(0) < 1)
     }
 
     pub fn is_any_corner_inside(&self, other: &BBox) -> bool {
