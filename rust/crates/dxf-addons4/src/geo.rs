@@ -567,7 +567,7 @@ fn pe(e: String) -> Err {
 }
 
 fn path_vertices(mut path: Path, distance: f64) -> R<Vec<Vec3>> {
-    path.close();
+    path.close()?;
     path.flattening(distance, FLATTENING_SEGMENTS)
 }
 
