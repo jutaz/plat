@@ -20,6 +20,7 @@ from ezdxf.path import Path
 from ._bridge import assert_parity
 from . import test_path_tools_parity as _tools_mod
 from . import test_path_shapes_parity as _shapes_mod
+from . import test_path_entity_convert_parity as _conv_mod
 
 CASES: list[dict] = []
 
@@ -213,8 +214,112 @@ def _add_2d_polyline_expected(c: dict):
 
 
 def _converter_expected(c: dict):
-    # implemented in part 1c below; placeholder should not be hit before then
-    raise AssertionError(f"converter not wired: {c['fn']}")
+    # converter cases store original names/opts in _conv meta
+    meta = c.get("_conv")
+    if meta is None:
+        # wired form: args = [paths_enc, opts]
+        meta = {"fn": c["fn"], "names": c.get("names"), "opts": c["args"][1] if len(c.get("args",[]))>1 else {}, "paths_enc": c["args"][0] if c.get("args") else []}
+    if meta.get("names") is not None:
+        orig = {"fn": c["fn"], "names": meta["names"], "opts": meta.get("opts", {})}
+        return _conv_mod.expected(orig)
+    # make_path cases handled separately
+    return _make_path_expected(c)
+
+
+def _make_path_expected(c: dict):
+    from ezdxf.path import make_path
+    spec = c["args"][0]
+    kind = spec["kind"]
+    kwargs = spec.get("kwargs", {})
+    try:
+        if kind == "line":
+            from ezdxf.entities import Line
+            e = Line.new(dxfattribs=spec["dxf"])
+            p = make_path(e, **kwargs)
+            return enc(p)
+        if kind == "arc":
+            from ezdxf.entities import Arc
+            e = Arc.new(dxfattribs=spec["dxf"])
+            p = make_path(e, **kwargs)
+            return enc(p)
+        if kind == "circle":
+            from ezdxf.entities import Circle
+            e = Circle.new(dxfattribs=spec["dxf"])
+            p = make_path(e, **kwargs)
+            return enc(p)
+        if kind == "ellipse":
+            from ezdxf.entities import Ellipse
+            e = Ellipse.new(dxfattribs=spec["dxf"])
+            p = make_path(e, **kwargs)
+            return enc(p)
+        if kind == "lwpolyline":
+            from ezdxf.entities import LWPolyline
+            e = LWPolyline.new(dxfattribs=spec.get("dxf", {}))
+            e.closed = spec.get("closed", False)
+            e.set_points(spec["points"], format="xyseb")
+            if "elevation" in spec:
+                e.dxf.elevation = spec["elevation"]
+            p = make_path(e, **kwargs)
+            return enc(p)
+        if kind == "polyline2d":
+            from ezdxf.entities import Polyline
+            e = Polyline.new(dxfattribs=spec.get("dxf", {}))
+            e.dxf.flags = e.dxf.flags | 0
+            for pt in spec.get("points", []):
+                e.append_vertex(pt[:2], dxfattribs={"bulge": pt[2] if len(pt)>2 else 0.0})
+            if spec.get("closed"):
+                e.close(True)
+            if "elevation" in spec:
+                e.dxf.elevation = spec["elevation"]
+            p = make_path(e, **kwargs)
+            return enc(p)
+        if kind == "polyline3d":
+            from ezdxf.entities import Polyline
+            e = Polyline.new(dxfattribs={"flags": spec.get("flags", 8)})
+            for pt in spec.get("points", []):
+                e.append_vertex(pt, dxfattribs={})
+            if spec.get("closed"):
+                e.close(True)
+            p = make_path(e, **kwargs)
+            return enc(p)
+        if kind == "spline":
+            from ezdxf.entities import Spline
+            e = Spline.new(dxfattribs=spec.get("dxf", {}))
+            if "control_points" in spec:
+                e.control_points = spec["control_points"]
+            if "knots" in spec:
+                e.knots = spec["knots"]
+            if "degree" in spec:
+                e.dxf.degree = spec["degree"]
+            if spec.get("closed"):
+                e.closed = True
+            p = make_path(e, **kwargs)
+            return enc(p)
+        if kind == "solid":
+            from ezdxf.entities import Solid
+            e = Solid.new(dxfattribs={"vtx0": spec["vtx"][0], "vtx1": spec["vtx"][1], "vtx2": spec["vtx"][2], "vtx3": spec["vtx"][3]})
+            p = make_path(e, **kwargs)
+            return enc(p)
+        if kind == "trace":
+            from ezdxf.entities import Trace
+            e = Trace.new(dxfattribs={"vtx0": spec["vtx"][0], "vtx1": spec["vtx"][1], "vtx2": spec["vtx"][2], "vtx3": spec["vtx"][3]})
+            p = make_path(e, **kwargs)
+            return enc(p)
+        if kind == "3dface":
+            from ezdxf.entities import Face3d
+            e = Face3d.new(dxfattribs={"vtx0": spec["vtx"][0], "vtx1": spec["vtx"][1], "vtx2": spec["vtx"][2], "vtx3": spec["vtx"][3]})
+            p = make_path(e, **kwargs)
+            return enc(p)
+        if kind == "helix":
+            from ezdxf.entities import Helix
+            e = Helix.new()
+            for k,v in spec.get("dxf",{}).items():
+                e.dxf.__setattr__(k, v)
+            p = make_path(e, **kwargs)
+            return enc(p)
+    except Exception as e:
+        return {"error": type(e).__name__}
+    return {"error": "NotImplemented"}
 
 
 def expected(c: dict):
@@ -786,7 +891,7 @@ case("wedge", 0, math.tau, -1, None)
 for bad in ["nan","inf","-inf"]:
     case("unit_circle", bad, 1.0, 1, None)
     case("unit_circle", 0.0, bad, 1, None)
-    case("unit_circle", 0.0, 1.0, 1, S.M(Matrix44())) # placeholder not bad
+    case("unit_circle", 0.0, 1.0, 1, S.M(Matrix44())) # not bad
     case("wedge", bad, 1.0, 1, None)
     case("wedge", 0.0, bad, 1, None)
 
@@ -850,3 +955,43 @@ for bad in ["nan","inf","-inf"]:
     case("helix", bad, 1.0, 2.0, True, 4)
     case("helix", 1.0, bad, 2.0, True, 4)
     case("helix", 1.0, 1.0, bad, True, 4)
+
+# ---- Part 1c: converter.py functions ----
+# to_* converter functions (reuse conv_mod builders/encoding)
+
+def _add_conv(fn, names, **opts):
+    paths = _conv_mod.build_paths({"names": names, "opts": opts})
+    args = [[enc(p) for p in paths], opts]
+    CASES.append({"id": f"{fn}:{len(CASES)}", "fn": fn, "args": args, "names": names, "opts": opts})
+
+for names in (["path"], ["path1"], ["multi"], ["curve3"], ["empty"], [], ["path","multi"], ["nested"], ["g1"]):
+    for fn in ("to_lwpolylines","to_polylines2d","to_polylines3d","to_lines","to_splines_and_polylines"):
+        _add_conv(fn, names)
+for fn in ("to_lwpolylines","to_polylines2d","to_hatches","to_mpolygons"):
+    _add_conv(fn, ["path1@rot"], extrusion=list(_conv_mod.mk_rot_extrusion()[1]))
+    _add_conv(fn, ["path"], distance=0.5, segments=2)
+    _add_conv(fn, ["empty"], extrusion=[0,1,0])
+    _add_conv(fn, ["path"], extrusion=[0,0,0])
+for edge in (True, False):
+    for n in ("path","path1","multi","curve3","g1","nested","empty"):
+        _add_conv("to_hatches", [n], edge_path=edge)
+    _add_conv("to_hatches", ["nested"], edge_path=edge, extrusion=[0,0,-1])
+    _add_conv("to_hatches", ["nested","path"], edge_path=edge)
+for n in ("path","nested","curve3"):
+    _add_conv("to_mpolygons", [n], dxfattribs={"color":6,"fill_color":1})
+    _add_conv("to_mpolygons", [n])
+for n in ("path","curve3","g1","multi","empty","nested"):
+    _add_conv("to_bsplines_and_vertices", [n])
+    _add_conv("to_bsplines_and_vertices", [n], g1_tol=1.0)
+    _add_conv("to_splines_and_polylines", [n], g1_tol=1.0)
+# more to_lines / to_polylines3d variants
+for n in ("path","path1","curve3","g1","nested"):
+    _add_conv("to_lines", [n], distance=0.1)
+    _add_conv("to_polylines3d", [n], distance=0.1)
+    _add_conv("to_polylines2d", [n], distance=0.1, segments=2)
+    _add_conv("to_lwpolylines", [n], distance=0.1, segments=2)
+# bad/edge inputs
+_add_conv("to_hatches", ["path"], extrusion=["nan",0,1])
+_add_conv("to_hatches", ["path"], extrusion=["inf",0,1])
+_add_conv("to_lwpolylines", ["path"], extrusion=[0,0,"nan"])
+
