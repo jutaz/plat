@@ -137,53 +137,7 @@ fn divmod(vx: f64, wx: f64) -> (f64, f64) {
 
 /// `math.fsum` (Shewchuk).
 fn fsum(values: &[f64]) -> f64 {
-    let mut partials: Vec<f64> = Vec::new();
-    for &x0 in values {
-        let mut x = x0;
-        let mut i = 0;
-        for k in 0..partials.len() {
-            let mut y = partials[k];
-            if x.abs() < y.abs() {
-                std::mem::swap(&mut x, &mut y);
-            }
-            let hi = x + y;
-            let lo = y - (hi - x);
-            if lo != 0.0 {
-                partials[i] = lo;
-                i += 1;
-            }
-            x = hi;
-        }
-        partials.truncate(i);
-        partials.push(x);
-    }
-    let mut n = partials.len();
-    if n == 0 {
-        return 0.0;
-    }
-    n -= 1;
-    let mut hi = partials[n];
-    let mut lo = 0.0;
-    while n > 0 {
-        let x = hi;
-        n -= 1;
-        let y = partials[n];
-        hi = x + y;
-        let yr = hi - x;
-        lo = y - yr;
-        if lo != 0.0 {
-            break;
-        }
-    }
-    if n > 0 && ((lo < 0.0 && partials[n - 1] < 0.0) || (lo > 0.0 && partials[n - 1] > 0.0)) {
-        let y = lo * 2.0;
-        let x = hi + y;
-        let yr = x - hi;
-        if y == yr {
-            hi = x;
-        }
-    }
-    hi
+    dxf_math::constructions::fsum(values)
 }
 
 fn side_of_line(distance: f64) -> i32 {

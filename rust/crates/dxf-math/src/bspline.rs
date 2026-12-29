@@ -205,9 +205,6 @@ fn validate_tangent_method(method: &str) -> Result<(), GeoError> {
     }
 }
 
-fn py_fsum(values: &[f64]) -> f64 {
-    crate::constructions::py_sum(values)
-}
 
 fn linear_distances(points: &[Vec3]) -> Vec<f64> {
     points.windows(2).map(|w| w[0].distance(w[1])).collect()
@@ -217,7 +214,7 @@ fn normalize_distances(distances: &[f64]) -> Vec<f64> {
     if distances.is_empty() {
         return vec![];
     }
-    let total_length = py_fsum(distances);
+    let total_length = crate::constructions::py_sum(distances);
     if total_length == 0.0 {
         return vec![];
     }
@@ -799,11 +796,6 @@ pub fn bspline_basis_vector(
     Ok(basis)
 }
 
-/// Neumaier-compensated summation replicating the oracle's `sum()` on
-/// the weighting products bit-for-bit (shared as `py_sum`).
-fn fsum(v: &[f64]) -> f64 {
-    crate::constructions::py_sum(v)
-}
 
 /// Mirrors `_bspline.Evaluator` over explicit control points.
 pub struct Evaluator {
@@ -1502,7 +1494,7 @@ pub fn averaged_knots_unconstrained(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64
         let lo = j as usize;
         let hi = (j + p).min(t.len() as i64).max(0) as usize;
         let slice = if lo <= hi && lo <= t.len() { &t[lo..hi] } else { &[][..] };
-        knots.push(py_fsum(slice) / p as f64);
+        knots.push(crate::constructions::py_sum(slice) / p as f64);
     }
     if knots.last().copied().unwrap_or(0.0) > 1.0 {
         return Err(GeoError::Value);
@@ -1520,7 +1512,7 @@ pub fn averaged_knots_constrained(n: i64, p: i64, t: &[f64]) -> Result<Vec<f64>,
         let lo = j.max(0) as usize;
         let hi = (j + p).min(t.len() as i64).max(0) as usize;
         let slice = if lo <= hi && lo <= t.len() { &t[lo..hi] } else { &[][..] };
-        knots.push(py_fsum(slice) / p as f64);
+        knots.push(crate::constructions::py_sum(slice) / p as f64);
     }
     knots.extend(vec![1.0; order]);
     if knots.len() as i64 != n + p + 2 {
@@ -2841,7 +2833,7 @@ pub fn fit_points_to_cad_cv(
         return Err(GeoError::Value);
     }
     let (local_points, mapping) = localize_points(&points);
-    let total = py_fsum(&linear_distances(&local_points));
+    let total = crate::constructions::py_sum(&linear_distances(&local_points));
     let m1 = total;
     let m2 = total;
     if m1 == 0.0 || m2 == 0.0 {

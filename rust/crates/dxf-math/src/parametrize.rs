@@ -25,7 +25,7 @@ fn normalize_distances(distances: &[f64]) -> Vec<f64> {
     if distances.is_empty() {
         return vec![];
     }
-    let total: f64 = crate::constructions::py_sum(distances);
+    let total: f64 = crate::constructions::fsum(distances);
     if total == 0.0 {
         return vec![];
     }
@@ -62,7 +62,7 @@ pub fn centripetal_t_vector(points: &[Vec3]) -> Vec<f64> {
 }
 
 pub fn chord_length(points: &[Vec3]) -> f64 {
-    crate::constructions::py_sum(&linear_distances(points))
+    crate::constructions::fsum(&linear_distances(points))
 }
 
 pub fn arc_distances(points: &[Vec3]) -> Vec<f64> {
@@ -343,10 +343,10 @@ pub fn estimate_end_tangent_magnitude(
     method: &str,
 ) -> Result<(f64, f64), GeoError> {
     if method == "chord" {
-        let total: f64 = crate::constructions::py_sum(&linear_distances(points));
+        let total: f64 = crate::constructions::fsum(&linear_distances(points));
         Ok((total, total))
     } else if method == "arc" {
-        let total: f64 = crate::constructions::py_sum(&arc_distances(points));
+        let total: f64 = crate::constructions::fsum(&arc_distances(points));
         Ok((total, total))
     } else if method.starts_with("bezier-") {
         let suffix = &method[7..];
@@ -358,12 +358,13 @@ pub fn estimate_end_tangent_magnitude(
             return Err(GeoError::Value);
         }
         let curves = cubic_bezier_curves(points)?;
-        let mut s = 0.0;
+        let mut distances: Vec<f64> = Vec::new();
         for c in &curves {
             let pts = c.approximate(count)?;
-            s += crate::constructions::py_sum(&linear_distances(&pts));
+            distances.extend(linear_distances(&pts));
         }
-        Ok((s, s))
+        let total_length = crate::constructions::fsum(&distances);
+        Ok((total_length, total_length))
     } else {
         Err(GeoError::Value)
     }
