@@ -314,7 +314,7 @@ fn insert_virtual_entities(doc: &Drawing, block_record: Id, name: &str, insert_a
     let case = json!({
         "id": 0, "ty": "virtual_block_ref",
         "insert": {"type": "INSERT", "attribs": attribs},
-        "blocks": {name: {"attribs": {"base_point": base_point}, "entities": entities}},
+        "blocks": {name: {"base_point": base_point, "entities": entities}},
     });
     let result = dxf_entity::explode::run(&case);
     if let Some(error) = result["value"]["error"].as_str() {

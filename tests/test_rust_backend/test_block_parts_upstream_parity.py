@@ -218,7 +218,7 @@ def dump(e) -> dict:
                 "scale": vec(b.scale),
                 "rotation": (float(b.rotation) if b.rotation is not None else None),
                 "color": int(b.color),
-                "matrix": [float(x) for x in b.matrix44.get_row(0)] + [float(x) for x in b.matrix44.get_row(1)] + [float(x) for x in b.matrix44.get_row(2)] + [float(x) for x in b.matrix44.get_row(3)],
+                "matrix": [float(x) for x in b._matrix],  # as stored, group code 47
             }
         out["context"] = c
         out["arrow_heads"] = [[int(i), str(h)] for i, h in e.arrow_heads]
@@ -1448,8 +1448,79 @@ def _build_extra_cases4(start_id):
         add(_make_case_from_doc(doc, ins, group="large_radial", function="virtual_block_reference_entities"))
     return cases
 
+def _build_random_block_cases(start_id, count=120):
+    """Blocks with a base point, rotated and mirrored inserts, block content."""
+    from ezdxf.math import Vec2, Vec3
+    from ezdxf.render import mleader as render_mleader
+
+    rnd = random.Random(20261229)
+
+    def num(size=10.0):
+        return rnd.choice([rnd.uniform(-size, size), float(rnd.randint(-5, 5)), 0.0])
+
+    def vec3():
+        return num(), num(), num()
+
+    def extrusion():
+        return rnd.choice([(0, 0, 1), (0, 0, -1), (1, 0, 0), tuple(Vec3(rnd.uniform(-1, 1), rnd.uniform(-1, 1), 0.5))])
+
+    def add_mleader(doc, blk):
+        if rnd.random() < 0.6:
+            doc.blocks.new("SYM").add_circle((0, 0), 1)
+            builder = blk.add_multileader_block("Standard")
+            builder.set_content("SYM", scale=rnd.choice([1, 2.5]))
+        else:
+            builder = blk.add_multileader_mtext("Standard")
+            builder.set_content("A")
+        for _ in range(rnd.randint(0, 2)):
+            side = rnd.choice([render_mleader.ConnectionSide.left, render_mleader.ConnectionSide.right])
+            builder.add_leader_line(side, [Vec2(num(), num())])
+        builder.build(insert=Vec2(num(), num()), rotation=num(360))
+        context = builder.multileader.context
+        for leader in context.leaders:
+            leader.dogleg_vector = Vec3(rnd.choice([vec3(), (1, 0, 0), (0, 0, 0)]))
+            leader.dogleg_length = rnd.uniform(0.1, 900)
+        if context.block is not None:
+            context.block.scale = Vec3(vec3())
+            context.block.extrusion = Vec3(extrusion())
+            if rnd.random() < 0.5:
+                context.block._matrix = [num() for _ in range(16)]
+
+    def add_other(blk):
+        attribs = {"extrusion": extrusion()}
+        rnd.choice([
+            lambda: blk.add_circle(vec3(), 2.5, dxfattribs=attribs),
+            lambda: blk.add_arc(vec3(), 1.5, num(360), num(360), dxfattribs=attribs),
+            lambda: blk.add_text("t", dxfattribs={**attribs, "insert": vec3(), "rotation": num(360)}),
+            lambda: blk.add_lwpolyline([(num(), num(), 0, 0, num(1)) for _ in range(3)], dxfattribs=attribs),
+            lambda: blk.add_solid([vec3() for _ in range(4)], dxfattribs=attribs),
+            lambda: blk.add_point(vec3()),
+        ])()
+
+    cases = []
+    for index in range(count):
+        doc = make_doc()
+        blk = doc.blocks.new("B", base_point=vec3())
+        is_mleader = index % 2 == 0
+        if is_mleader:
+            add_mleader(doc, blk)
+        else:
+            add_other(blk)
+        scale = rnd.choice([1, -1, 2.5, rnd.uniform(0.1, 4)])
+        insert = doc.modelspace().add_blockref("B", vec3(), dxfattribs={
+            "xscale": scale, "yscale": scale, "zscale": scale,
+            "rotation": rnd.choice([0, 90, num(360)]), "extrusion": extrusion(),
+        })
+        function = rnd.choice(["virtual_block_reference_entities", "explode_block_reference"])
+        case = _make_case_from_doc(doc, insert, group="mleader" if is_mleader else "random", function=function)
+        case["id"] = start_id + index
+        cases.append(case)
+    return cases
+
+
 EXTRA_CASES4 = _build_extra_cases4(len(DIM_CASES)+len(PLAIN_CASES)+len(GROUP_CASES)+len(MLEADER_CASES)+len(RANDOM_CASES)+len(EXTRA_CASES)+len(EXTRA_CASES2)+len(EXTRA_CASES3)+1)
 CASES = DIM_CASES + PLAIN_CASES + GROUP_CASES + MLEADER_CASES + RANDOM_CASES + EXTRA_CASES + EXTRA_CASES2 + EXTRA_CASES3 + EXTRA_CASES4
+CASES += _build_random_block_cases(max(c["id"] for c in CASES) + 1)
 for _c in CASES:
     if _c["id"] in {856, 858, 860, 862, 864, 866, 868, 870}:
         _c["expect_nonuniform_mleader"] = True

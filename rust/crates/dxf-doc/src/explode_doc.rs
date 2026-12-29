@@ -90,7 +90,7 @@ fn run_block_ref_case(
             Value::String(real) => real,
             _ => block_name,
         };
-        blocks.insert(real, json!({"attribs": {"base_point": base_point}, "entities": entities}));
+        blocks.insert(real, json!({"base_point": base_point, "entities": entities}));
     }
     let case = json!({"id": 0, "ty": case_ty, "insert": dump(doc, insert)?, "blocks": blocks});
     let mut parts = |ent: &Value| -> Result<Vec<Value>, String> {

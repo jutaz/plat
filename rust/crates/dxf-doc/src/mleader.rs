@@ -306,7 +306,7 @@ impl LeaderData {
         let base = if dogleg_vec.magnitude() == 0.0 {
             dxf_math::Vec3::from_xyz(dogleg_len, 0.0, 0.0)
         } else {
-            dogleg_vec.normalize(1.0) * dogleg_len
+            dogleg_vec.normalize(dogleg_len)
         };
         let dog = m.transform_direction(base.x, base.y, base.z);
         let dog = dxf_math::Vec3::from_xyz(dog[0], dog[1], dog[2]);
