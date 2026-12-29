@@ -110,7 +110,7 @@ def dump(e) -> dict:
     if e.dxftype() == "HATCH":
         out["paths"] = [_path_json(p) for p in e.paths]
         pat = e.pattern
-        out["pattern"] = _pattern_json(pat) if pat else []
+        out["pattern"] = None if pat is None else _pattern_json(pat)
     if e.dxftype() == "MESH":
         out["vertices"] = [_json(p) for p in e.vertices]
         out["faces"] = [list(f) for f in e.faces]

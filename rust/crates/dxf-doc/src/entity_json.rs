@@ -95,7 +95,7 @@ pub fn dump_entity(db: &EntityDb, id: Id) -> Res<Value> {
         "HATCH" => {
             if let Some(h) = &record.extra.hatch {
                 out["paths"] = hatch_paths_to_json(&h.paths);
-                out["pattern"] = match &h.pattern { Some(lines) => pattern_to_json(lines), None => json!([]) };
+                out["pattern"] = match &h.pattern { Some(lines) => pattern_to_json(lines), None => Value::Null };
             }
         }
         "MESH" => {
