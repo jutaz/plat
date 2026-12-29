@@ -167,7 +167,7 @@ pub fn area_3d(polygon: &[Vec3]) -> Result<f64, Err> {
         Err(MathError::ZeroDivision) => return Ok(0.0),
         Err(e) => return Err(me(e)),
     };
-    let ocs = Ocs::new(n).map_err(|_| MathError::Value)?;
+    let ocs = Ocs::new(n).map_err(|_| me(MathError::Value))?;
     let pts: Vec<(f64, f64)> = polygon
         .iter()
         .map(|p| {
