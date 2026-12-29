@@ -394,7 +394,7 @@ fn materialize_entity(doc: &mut Drawing, entity: &Value) -> Res<(Id, Option<Vec<
         {
             doc.tables.db.alive_mut(copy)?.entity.ns.discard("geometry");
         }
-        crate::entity_json::apply_entity_json(&mut doc.tables.db, copy, entity)?;
+        crate::entity_json::write_back_entity(&mut doc.tables.db, copy, entity)?;
         // for INSERT attrib_entities may have changed; rebuild simple case
         if ty == "INSERT" {
             if let Some(attribs_arr) = entity.get("attrib_entities").and_then(|v| v.as_array()) {

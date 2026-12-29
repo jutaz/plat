@@ -185,6 +185,31 @@ fn hatch_paths_to_json(paths: &[Path]) -> Value {
     }).collect())
 }
 
+/// Write the transformed JSON form back into the copy it was dumped from.
+///
+/// A transformation can also remove attributes, e.g. `MTEXT.rotation`.
+pub fn write_back_entity(db: &mut EntityDb, id: Id, ent: &Value) -> Res<()> {
+    let attribs = ent
+        .get("attribs")
+        .and_then(|v| v.as_object())
+        .ok_or(crate::pyval::PyErr::TypeError)?;
+    let removed: Vec<String> = db
+        .alive(id)?
+        .entity
+        .ns
+        .ordered_items()
+        .into_iter()
+        .map(|(k, _)| k)
+        .filter(|k| k != "handle" && k != "owner" && !attribs.contains_key(k))
+        .collect();
+
+    for k in removed {
+        db.alive_mut(id)?.entity.ns.discard(&k);
+    }
+
+    apply_entity_json(db, id, ent)
+}
+
 pub fn apply_entity_json(db: &mut EntityDb, id: Id, ent: &Value) -> Res<()> {
     let ty = ent
         .get("type")

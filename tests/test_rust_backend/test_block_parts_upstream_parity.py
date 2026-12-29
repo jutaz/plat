@@ -307,6 +307,9 @@ def _build_plain(doc, kind):
     if kind == "mtext":
         e = blk.add_mtext("Hello\\PWorld", dxfattribs={"char_height": 0.5, "width": 4.0, "insert": (1, 1, 0)})
         return [dump(e)]
+    if kind == "mtext_rotated":
+        e = blk.add_mtext("Hello", dxfattribs={"char_height": 0.5, "insert": (1, 1, 0), "rotation": 30.0})
+        return [dump(e)]
     if kind == "spline":
         fit = [(0, 0, 0), (1, 2, 0), (3, 2, 0), (4, 0, 0)]
         e = blk.add_spline(fit_points=fit)
@@ -361,6 +364,10 @@ plain_inserts = {
         {"insert": [3, 4, 0], "xscale": 2, "yscale": 2, "zscale": 2},
         {"insert": [1, 1, 0], "xscale": 1, "yscale": 2, "zscale": 1},
     ],
+    "mtext_rotated": [
+        {"insert": [3, 4, 0], "xscale": 2, "yscale": 2, "zscale": 2},
+        {"insert": [1, 1, 0], "xscale": 1, "yscale": 2, "zscale": 1},
+    ],
     "spline": [
         {"insert": [1, 2, 0], "xscale": 2, "yscale": 1, "zscale": 1},
         {"insert": [0, 0, 0], "xscale": 1, "yscale": 1, "zscale": 1},
@@ -386,7 +393,7 @@ plain_inserts = {
         {"insert": [0, 0, 0], "xscale": 2, "yscale": 2, "zscale": 2},
     ],
 }
-for kind in ["lwpoly", "mtext", "spline", "polyline", "hatch", "mesh", "leader", "insert_attrib"]:
+for kind in ["lwpoly", "mtext", "spline", "polyline", "hatch", "mesh", "leader", "insert_attrib", "mtext_rotated"]:
     for ins in plain_inserts[kind]:
         for op in ["virtual_full", "explode_full"]:
             PLAIN_SPECS.append({"plain": kind, "insert": ins, "op": op})
