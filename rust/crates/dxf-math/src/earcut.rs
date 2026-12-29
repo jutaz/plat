@@ -810,7 +810,7 @@ pub fn earcut_3d(exterior: &[Vec3], holes: &[Vec<Vec3>]) -> Result<Vec<[Vec3; 3]
     if polygon.len() == 3 {
         return Ok(vec![[polygon[0], polygon[1], polygon[2]]]);
     }
-    let ocs = Ocs::new(construct3d::safe_normal_vector(&polygon)?).map_err(|_| MathError::Value)?;
+    let ocs = Ocs::new(construct3d::safe_normal_vector(&polygon)?);
     let elevation = ocs.from_wcs(polygon[0]).z;
     let mut flat: Vec<(f64, f64)> = Vec::with_capacity(polygon.len());
     for p in &polygon {

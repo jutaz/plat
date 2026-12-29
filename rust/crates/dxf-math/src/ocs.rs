@@ -164,9 +164,9 @@ impl OcsTransform {
     /// is used throughout (no double normalization), and degenerate input
     /// raises like the oracle instead of producing NaN.
     pub fn from_extrusion(extrusion: Vec3, m: &Matrix44) -> Result<Self, GeoError> {
-        let old_ocs = Ocs::new(extrusion)?;
+        let old_ocs = Ocs::try_new(extrusion)?;
         let (new_extrusion, scale_uniform) = transform_extrusion(extrusion, m)?;
-        let new_ocs = Ocs::new(new_extrusion)?;
+        let new_ocs = Ocs::try_new(new_extrusion)?;
         // Combined matrices as in Python _reset_ocs.
         let world_transform = old_ocs.matrix.mul(*m);
         let new_inverse = new_ocs.matrix.transpose();
@@ -345,7 +345,7 @@ pub fn transform_extrusion(extrusion: Vec3, m: &Matrix44) -> Result<(Vec3, bool)
     if !m.is_finite() {
         return Err(GeoError::Value);
     }
-    let ocs = Ocs::new(extrusion)?;
+    let ocs = Ocs::try_new(extrusion)?;
     let xa = ocs.ux();
     let ya = ocs.uy();
     let xt = m.transform_direction(xa.x, xa.y, xa.z);
@@ -407,7 +407,7 @@ mod tests {
 
     #[test]
     fn z_extrusion_is_identity() {
-        let ocs = Ocs::new(Vec3::from_xyz(0.0, 0.0, 1.0)).expect("ocs");
+        let ocs = Ocs::new(Vec3::from_xyz(0.0, 0.0, 1.0));
         assert!(!ocs.transform);
         let p = Vec3::from_xyz(1.0, 2.0, 3.0);
         assert_eq!(ocs.to_wcs(p).as_tuple(), (1.0, 2.0, 3.0));
@@ -416,7 +416,7 @@ mod tests {
 
     #[test]
     fn y_extrusion_roundtrip() {
-        let ocs = Ocs::new(Vec3::from_xyz(0.0, 1.0, 0.0)).expect("ocs");
+        let ocs = Ocs::new(Vec3::from_xyz(0.0, 1.0, 0.0));
         assert!(ocs.transform);
         let p = Vec3::from_xyz(1.0, 2.0, 3.0);
         let back = ocs.from_wcs(ocs.to_wcs(p));
