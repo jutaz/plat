@@ -336,7 +336,7 @@ fn crop_records_rect(records: &[RecordRef], crop: &BBox, distance: f64) -> Resul
                         }
                     }
                     _ => {
-                        for polygon in clipper.clip_polygon(&pts(points.v.clone()))? {
+                        for polygon in clipper.clip_polygon(&pts(points.v.clone())?)? {
                             let v = polygon.borrow().clone();
                             if v.is_empty() {
                                 continue;
