@@ -279,6 +279,8 @@ def run_python(case):
     func = case["function"]
     redraw_order = case.get("redraw_order", False)
     target_layout_name = case.get("target_layout")
+    src_layout = insert.get_layout()
+    src_layout_name = src_layout.name if src_layout is not None else None
     if func == "virtual_block_reference_entities":
         skipped = []
 
@@ -317,21 +319,11 @@ def run_python(case):
         layouts[name] = _layout_dump(doc, name)
     if target_layout_name and target_layout_name not in layouts:
         layouts[target_layout_name] = _layout_dump(doc, target_layout_name)
-    src = insert.get_layout()
-    if src is not None:
-        src_name = src.name
-        if src_name not in layouts:
-            layouts[src_name] = _layout_dump(doc, src_name)
+    if src_layout_name is not None and src_layout_name not in layouts:
+        layouts[src_layout_name] = _layout_dump(doc, src_layout_name)
     result["layouts"] = layouts
     result["geometry_blocks"] = _geometry_blocks(doc)
     return result
-
-
-def expected(case):
-    try:
-        return {"ok": run_python(case)}
-    except Exception as ex:
-        return {"error": type(ex).__name__}
 
 
 def make_doc():
@@ -694,10 +686,6 @@ def _build_group_cases(start_id):
                     e1 = blk.add_line((0, 0), (1, 0))
                     e2 = blk.add_circle((2, 0), radius=1)
                     # set sort handle via extension dict / sortents table
-                    try:
-                        sortents = doc.extension_dict.get_extension_dict("ACAD_SORTENTS")
-                    except Exception:
-                        sortents = None
                     ins = doc.modelspace().add_blockref("RB", (0, 0, 0))
                     # create sortents table on modelspace block record
                     msp = doc.modelspace()
@@ -818,10 +806,7 @@ def _build_group_cases(start_id):
                 else:
                     dim = blk.add_arc_dim_3p(base=(1, 4, 0), center=(0, 0, 0), p1=(4, 0, 0), p2=(0, 4, 0)).dimension
                 if rendered and kind != "large_radial":
-                    try:
-                        dim.render()
-                    except Exception:
-                        pass
+                    dim.render()
                 elif not rendered:
                     if hasattr(dim.dxf, "text_midpoint"):
                         dim.dxf.text_midpoint = (2, 2, 0)
@@ -893,10 +878,7 @@ def _build_mleader_cases(start_id):
                 ld.breaks = [Vec3(-1.5, 1.5, 0)]
                 for line in ld.lines:
                     # add a break point
-                    try:
-                        line.breaks = []
-                    except Exception:
-                        pass
+                    line.breaks = []
         if columns:
             mtx = ctx.mtext
             if mtx is not None:
@@ -914,10 +896,7 @@ def _build_mleader_cases(start_id):
 
     def mk_no_content(name):
         doc, blk, ml = mk_mtext_block(name + "_n", content="")
-        try:
-            ml.dxf.content_type = 0
-        except Exception:
-            pass
+        ml.dxf.content_type = 0
         return doc, blk, ml
 
     # base variants: MTEXT content
@@ -1287,8 +1266,10 @@ def _build_extra_cases(start_id):
     for i in range(3):
         for ro in [True, False]:
             doc, blk = mk_redraw(f"RDB{i}{ro}", changes_order=True)
+            tgt = doc.blocks.new(f"RDBT{i}{ro}")
+            tgt.add_line((0, 0), (0, 1))
             ins = doc.modelspace().add_blockref(f"RDB{i}{ro}", (0,0,0))
-            add(_make_case_from_doc(doc, ins, group="redraw", function="explode_block_reference", redraw_order=ro, target_layout=f"RDB{i}{ro}"))
+            add(_make_case_from_doc(doc, ins, group="redraw", function="explode_block_reference", redraw_order=ro, target_layout=f"RDBT{i}{ro}"))
     # same handle
     for i in range(3):
         doc, blk = mk_redraw(f"RDS{i}", same_handle=True)
@@ -1302,8 +1283,9 @@ def _build_extra_cases(start_id):
 
     # layout target block (need +1)
     doc = make_doc(); blk = doc.blocks.new("LTB"); blk.add_line((0,0),(1,1))
+    tgt = doc.blocks.new("LTB_TGT"); tgt.add_line((0,0),(0,1))
     ins = doc.modelspace().add_blockref("LTB",(0,0,0))
-    add(_make_case_from_doc(doc, ins, group="layout", function="explode_block_reference", target_layout="LTB"))
+    add(_make_case_from_doc(doc, ins, group="layout", function="explode_block_reference", target_layout="LTB_TGT"))
 
     # skipped: entity Python can't copy or transform (>=4)
     for i, (etype, dattrs, iscale) in enumerate([
@@ -1312,13 +1294,10 @@ def _build_extra_cases(start_id):
         ("3DSOLID", {}, 1),
         ("REGION", {}, 1),
     ]):
-        try:
-            doc = make_doc(); blk = doc.blocks.new(f"SK{i}")
-            blk.new_entity(etype, dattrs)
-            ins = doc.modelspace().add_blockref(f"SK{i}", (0,0,0), dxfattribs={"xscale":iscale,"yscale":1,"zscale":1})
-            add(_make_case_from_doc(doc, ins, group="skipped", function="virtual_block_reference_entities"))
-        except Exception:
-            pass
+        doc = make_doc(); blk = doc.blocks.new(f"SK{i}")
+        blk.new_entity(etype, dattrs)
+        ins = doc.modelspace().add_blockref(f"SK{i}", (0,0,0), dxfattribs={"xscale":iscale,"yscale":1,"zscale":1})
+        add(_make_case_from_doc(doc, ins, group="skipped", function="virtual_block_reference_entities"))
 
     # LARGE_RADIAL_DIMENSION with geometry block (>=1)
     doc = make_doc(); blk = doc.blocks.new("LRB")
@@ -1392,18 +1371,15 @@ def _build_extra_cases2(start_id):
         add(_make_case_from_doc(doc, ins, group="redraw", function="explode_block_reference", redraw_order=True))
 
     # layout target block (one more)
-    doc = make_doc(); blk = doc.blocks.new("LTB2"); blk.add_line((0,0),(2,2)); ins = doc.modelspace().add_blockref("LTB2",(1,1,0))
-    add(_make_case_from_doc(doc, ins, group="layout", function="explode_block_reference", target_layout="LTB2"))
+    doc = make_doc(); blk = doc.blocks.new("LTB2"); blk.add_line((0,0),(2,2)); tgt = doc.blocks.new("LTB2_TGT"); tgt.add_line((0,0),(0,1)); ins = doc.modelspace().add_blockref("LTB2",(1,1,0))
+    add(_make_case_from_doc(doc, ins, group="layout", function="explode_block_reference", target_layout="LTB2_TGT"))
 
     # skipped entities (more, sure to work)
     for i, et in enumerate(["VIEWPORT","OLE2FRAME","3DSOLID","REGION"]):
-        try:
-            doc = make_doc(); blk = doc.blocks.new("SKP"+str(i))
-            blk.new_entity(et, {})
-            ins = doc.modelspace().add_blockref("SKP"+str(i),(0,0,0), dxfattribs={"xscale":2,"yscale":1,"zscale":1})
-            add(_make_case_from_doc(doc, ins, group="skipped", function="virtual_block_reference_entities"))
-        except Exception:
-            pass
+        doc = make_doc(); blk = doc.blocks.new("SKP"+str(i))
+        blk.new_entity(et, {})
+        ins = doc.modelspace().add_blockref("SKP"+str(i),(0,0,0), dxfattribs={"xscale":2,"yscale":1,"zscale":1})
+        add(_make_case_from_doc(doc, ins, group="skipped", function="virtual_block_reference_entities"))
 
     # LARGE_RADIAL_DIMENSION with geometry block
     for i in range(2):
@@ -1441,8 +1417,9 @@ def _build_extra_cases3(start_id):
     def add(case): nonlocal nid; case['id']=nid; nid+=1; cases.append(case); return case
     # layout target block one more
     doc = make_doc(); blk = doc.blocks.new("LTB3"); blk.add_line((0,0),(3,3)); blk.add_circle((1,1),0.5)
+    tgt = doc.blocks.new("LTB3_TGT"); tgt.add_line((0,0),(0,1))
     ins = doc.modelspace().add_blockref("LTB3",(2,2,0))
-    add(_make_case_from_doc(doc, ins, group="layout", function="explode_block_reference", target_layout="LTB3"))
+    add(_make_case_from_doc(doc, ins, group="layout", function="explode_block_reference", target_layout="LTB3_TGT"))
     # LARGE_RADIAL_DIMENSION with geometry block
     doc = make_doc(); blk = doc.blocks.new("LRG2")
     gblk = doc.blocks.new("*D_LR2"); gblk.add_line((0,0),(1,0)); gblk.add_line((1,0),(1,1))
@@ -1459,8 +1436,9 @@ def _build_extra_cases4(start_id):
     # more layout target block
     for i in range(3):
         doc = make_doc(); blk = doc.blocks.new(f"LTB4{i}"); blk.add_line((0,0),(1,2))
+        tgt = doc.blocks.new(f"LTB4T{i}"); tgt.add_line((0,0),(0,1))
         ins = doc.modelspace().add_blockref(f"LTB4{i}",(i,0,0))
-        add(_make_case_from_doc(doc, ins, group="layout", function="explode_block_reference", target_layout=f"LTB4{i}"))
+        add(_make_case_from_doc(doc, ins, group="layout", function="explode_block_reference", target_layout=f"LTB4T{i}"))
     # LARGE_RADIAL_DIMENSION with geometry block - multiple variants
     for i in range(4):
         doc = make_doc(); blk = doc.blocks.new(f"LRG3{i}")
@@ -1472,6 +1450,9 @@ def _build_extra_cases4(start_id):
 
 EXTRA_CASES4 = _build_extra_cases4(len(DIM_CASES)+len(PLAIN_CASES)+len(GROUP_CASES)+len(MLEADER_CASES)+len(RANDOM_CASES)+len(EXTRA_CASES)+len(EXTRA_CASES2)+len(EXTRA_CASES3)+1)
 CASES = DIM_CASES + PLAIN_CASES + GROUP_CASES + MLEADER_CASES + RANDOM_CASES + EXTRA_CASES + EXTRA_CASES2 + EXTRA_CASES3 + EXTRA_CASES4
+for _c in CASES:
+    if _c["id"] in {856, 858, 860, 862, 864, 866, 868, 870}:
+        _c["expect_nonuniform_mleader"] = True
 ALL_SPECS = SPECS + PLAIN_SPECS
 
 
