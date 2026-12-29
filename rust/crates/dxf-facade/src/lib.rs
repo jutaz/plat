@@ -88,5 +88,15 @@ pub fn run_explode_session(case: &serde_json::Value) -> serde_json::Value {
     let mut mleader_ve: dxf_doc::explode_doc::MLeaderVirtualEntitiesFn<'_> = None;
     let mut setup: Option<&mut dyn FnMut(&mut dxf_doc::drawing::Drawing) -> dxf_doc::entitydb::Res<()>> =
         Some(&mut |doc: &mut dxf_doc::drawing::Drawing| dxf_dimrender::setup::setup_drawing(doc));
+    if case.get("dxf").is_some() {
+        return dxf_doc::explode_doc::run_block_parts_case_with_hooks(
+            case,
+            &mut render_dimension,
+            &mut mleader_ve,
+            &mut setup,
+        );
+    }
     dxf_doc::explode_doc::run_session_with_hooks(case, &mut render_dimension, &mut mleader_ve, &mut setup)
 }
+
+

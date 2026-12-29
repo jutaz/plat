@@ -109,13 +109,13 @@ fn run_block_ref_case(
         }
         dxf_entity::explode::json_parts_of(ent)
     };
-    let result = dxf_entity::explode::run_with_parts(&case, &mut parts);
-    if let Some(error) = result["value"]["error"].as_str() {
-        return Err(py_err(error));
-    }
-    let skipped = result["value"]["ok"]["skipped"].as_array().cloned().unwrap_or_default();
+    let (entities, skipped) = if case_ty == "explode_block_ref" {
+        dxf_entity::explode::explode_block_ref_values(&case, &mut parts).map_err(|e| py_err(&e))?
+    } else {
+        dxf_entity::explode::virtual_block_ref_values(&case, &mut parts).map_err(|e| py_err(&e))?
+    };
     let mut out = Vec::new();
-    for entity in result["value"]["ok"]["entities"].as_array().cloned().unwrap_or_default() {
+    for entity in entities {
         let item = materialize_entity(doc, &entity)?;
         out.push(item);
     }
@@ -634,4 +634,148 @@ pub fn run_session_with_hooks(
         });
     }
     json!({"ok": out})
+}
+
+fn find_by_handle(doc: &Drawing, handle: &str) -> Res<Id> {
+    let want = handle.trim().to_ascii_uppercase();
+    for (id, rec) in doc.tables.db.records.iter().enumerate() {
+        if !rec.entity.alive { continue; }
+        let h = rec.entity.ns.attr("handle").unwrap_or(Value::Null);
+        let hs = match h {
+            Value::String(s) => s,
+            Value::Number(n) => n.to_string(),
+            _ => continue,
+        };
+        if hs.trim().to_ascii_uppercase() == want {
+            return Ok(id);
+        }
+    }
+    Err(PyErr::KeyError)
+}
+
+fn layout_dump_json(doc: &Drawing, name: &str) -> Res<Value> {
+    // try layout by name (modelspace/paperspace/layout name)
+    if let Some((_, layout)) = doc.layouts.iter().find(|(n, _)| n.eq_ignore_ascii_case(name) || n == name) {
+        let ids = layout_core::entities(&doc.tables.db, layout.block_record);
+        let mut out = Vec::new();
+        for id in ids { out.push(dump(doc, id)?); }
+        return Ok(Value::Array(out));
+    }
+    // try block record
+    let ids = doc.tables.get(BLOCK_RECORD, &PyVal::Str(name.to_string()))?;
+    let record = ids[0];
+    let content = layout_core::entities(&doc.tables.db, record);
+    let mut out = Vec::new();
+    for id in content { out.push(dump(doc, id)?); }
+    Ok(Value::Array(out))
+}
+
+fn geometry_blocks_dump(doc: &Drawing) -> Res<Value> {
+    let mut map = Map::new();
+    let mut names = doc.blocks.block_names(&doc.tables);
+    names.sort();
+    for name in names {
+        if !(name.starts_with("*D") || name.starts_with("*U")) { continue; }
+        let ids = doc.tables.get(BLOCK_RECORD, &PyVal::Str(name.clone()))?;
+        let record = ids[0];
+        let content = layout_core::entities(&doc.tables.db, record);
+        let mut out = Vec::new();
+        for id in content { out.push(dump(doc, id)?); }
+        map.insert(name, Value::Array(out));
+    }
+    Ok(Value::Object(map))
+}
+
+pub fn run_block_parts_case_with_hooks(
+    case: &Value,
+    render_dimension: &mut RenderDimensionFn<'_>,
+    mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>,
+    setup: &mut Option<&mut dyn FnMut(&mut Drawing) -> Res<()>>,
+) -> Value {
+    let dxf = case.get("dxf").and_then(Value::as_str).unwrap_or_else(|| panic!("case needs dxf"));
+    let mut doc = match Drawing::load(dxf.as_bytes()) {
+        Ok(doc) => doc,
+        Err(e) => return json!({"error": e.to_string()}),
+    };
+    if case.get("setup").and_then(Value::as_bool).unwrap_or(false) {
+        if let Some(setup_fn) = setup.as_mut() {
+            if let Err(e) = setup_fn(&mut doc) {
+                return json!({"error": e.to_string()});
+            }
+        }
+    }
+    let handle = case.get("insert_handle").and_then(Value::as_str).unwrap_or_else(|| panic!("case needs insert_handle"));
+    let insert = match find_by_handle(&doc, handle) {
+        Ok(id) => id,
+        Err(_) => panic!("missing insert handle {handle}"),
+    };
+    let function = case.get("function").and_then(Value::as_str).unwrap_or_else(|| panic!("case needs function"));
+    let redraw_order = case.get("redraw_order").and_then(Value::as_bool).unwrap_or(false);
+    let target_layout_name = case.get("target_layout").and_then(Value::as_str);
+
+    let mut result = Map::new();
+    match function {
+        "virtual_block_reference_entities" => {
+            let (items, skipped) = match run_block_ref_case(&mut doc, insert, "virtual_block_ref", redraw_order, mleader_ve) {
+                Ok(v) => v,
+                Err(e) => return json!({"error": e.to_string()}),
+            };
+            let mut entities = Vec::new();
+            for (id, _parts) in &items {
+                match dump(&doc, *id) {
+                    Ok(v) => entities.push(v),
+                    Err(e) => return json!({"error": e.to_string()}),
+                }
+            }
+            result.insert("entities".to_string(), Value::Array(entities));
+            result.insert("skipped".to_string(), Value::Array(skipped));
+        }
+        "explode_block_reference" => {
+            let target = if let Some(name) = target_layout_name {
+                if let Some((_, layout)) = doc.layouts.iter().find(|(n, _)| n == name || n.eq_ignore_ascii_case(name)) {
+                    Some(layout.block_record)
+                } else {
+                    match doc.tables.get(BLOCK_RECORD, &PyVal::Str(name.to_string())) {
+                        Ok(ids) => Some(ids[0]),
+                        Err(_) => panic!("unknown target layout {name}"),
+                    }
+                }
+            } else {
+                None
+            };
+            let r = match explode_block_reference(&mut doc, insert, target, redraw_order, render_dimension, mleader_ve) {
+                Ok(v) => v,
+                Err(e) => return json!({"error": e.to_string()}),
+            };
+            let mut entities = Vec::new();
+            for id in &r.entity_ids {
+                match dump(&doc, *id) {
+                    Ok(v) => entities.push(v),
+                    Err(e) => return json!({"error": e.to_string()}),
+                }
+            }
+            result.insert("entities".to_string(), Value::Array(entities));
+        }
+        _ => panic!("unknown function {function}"),
+    }
+
+    let mut layouts = Map::new();
+    let mut layout_names: Vec<String> = Vec::new();
+    for (name, _) in doc.layouts.iter() {
+        layout_names.push(name.clone());
+    }
+    if let Some(t) = target_layout_name {
+        if !layout_names.iter().any(|n| n == t) { layout_names.push(t.to_string()); }
+    }
+    for name in layout_names {
+        if let Ok(v) = layout_dump_json(&doc, &name) {
+            layouts.insert(name, v);
+        }
+    }
+    result.insert("layouts".to_string(), Value::Object(layouts));
+    match geometry_blocks_dump(&doc) {
+        Ok(v) => { result.insert("geometry_blocks".to_string(), v); }
+        Err(e) => return json!({"error": e.to_string()}),
+    }
+    json!({"ok": Value::Object(result)})
 }

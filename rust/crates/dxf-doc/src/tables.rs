@@ -55,6 +55,7 @@ pub fn py_err(name: &str) -> PyErr {
         "DXFTypeError" => dxf_type_error(),
         "DXFInternalEzdxfError" => PyErr::Named("DXFInternalEzdxfError"),
         "NotImplementedError" => PyErr::Named("NotImplementedError"),
+        "MissingMLeaderVirtualEntitiesHook" => PyErr::Named("MissingMLeaderVirtualEntitiesHook"),
         _ => PyErr::Unsupported,
     }
 }

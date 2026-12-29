@@ -1261,13 +1261,13 @@ fn attrib_to_text(at: &Value) -> Result<Value, String> {
     Ok(json!({"type": "TEXT", "attribs": a}))
 }
 
-fn virtual_case(case: &Value, parts_of: PartsOf<'_>) -> Res {
+pub fn virtual_block_ref_values(case: &Value, parts_of: PartsOf<'_>) -> Result<(Vec<Value>, Vec<Value>), String> {
     let mut skipped = Vec::new();
     let entities = virtual_block_ref(&case["insert"], &case["blocks"], &mut skipped, &mut *parts_of)?;
-    Ok(json!({"entities": entities, "skipped": skipped}))
+    Ok((entities, skipped))
 }
 
-fn explode_case(case: &Value, parts_of: PartsOf<'_>) -> Res {
+pub fn explode_block_ref_values(case: &Value, parts_of: PartsOf<'_>) -> Result<(Vec<Value>, Vec<Value>), String> {
     let ins = &case["insert"];
     let a = ins["attribs"].as_object().cloned().unwrap_or_default();
     let mcount = (if gfd(&a, "row_spacing", 0.0)?.abs() > 1e-9 { gfd(&a, "row_count", 1.0)? } else { 1.0 })
@@ -1281,7 +1281,17 @@ fn explode_case(case: &Value, parts_of: PartsOf<'_>) -> Res {
             out.push(attrib_to_text(&at)?);
         }
     }
-    Ok(json!({"entities": out, "skipped": skipped}))
+    Ok((out, skipped))
+}
+
+fn virtual_case(case: &Value, parts_of: PartsOf<'_>) -> Res {
+    let (entities, skipped) = virtual_block_ref_values(case, parts_of)?;
+    Ok(json!({"entities": entities, "skipped": skipped}))
+}
+
+fn explode_case(case: &Value, parts_of: PartsOf<'_>) -> Res {
+    let (out, _skipped) = explode_block_ref_values(case, parts_of)?;
+    Ok(json!({"entities": out}))
 }
 
 pub fn run_with_parts(case: &Value, parts_of: PartsOf<'_>) -> Value {
