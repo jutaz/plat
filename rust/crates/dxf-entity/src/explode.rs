@@ -658,30 +658,17 @@ fn tx_multileader(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), St
         // mtext
         if let Some(mtext) = ctx.get_mut("mtext").and_then(|v| v.as_object_mut()) {
             let ext = mtext.get("extrusion").and_then(parse_vec).unwrap_or(Z_AXIS);
-            let ocs = Ocs::new(ext);
-            // new extrusion
-            let new_ext = md(m, ext);
-            let new_ocs = Ocs::new(new_ext);
-            // transform point in wcs
+            let ocs = OcsTransform::from_extrusion(ext, m).map_err(|e| e.name().to_string())?;
+            mtext.insert("extrusion".into(), vec_json(ocs.new_extrusion()));
             if let Some(p) = mtext.get("insert").and_then(parse_vec) { mtext.insert("insert".into(), vec_json(mt(m, p))); }
-            // text_direction
             if let Some(td) = mtext.get("text_direction").and_then(parse_vec) {
                 let t = md(m, td);
                 let mag = t.magnitude();
                 if mag > 1e-12 { mtext.insert("text_direction".into(), vec_json(t * (1.0/mag))); }
                 else { return Err("ValueError".into()); }
             }
-            // rotation via OCS angle
             let rot = gf(mtext, "rotation")?.unwrap_or(0.0);
-            // map angle through old OCS -> world -> new OCS
-            let dir = ocs_to_wcs(&ocs, Vec3::from_xyz(rot.cos(), rot.sin(), 0.0)) - ocs_to_wcs(&ocs, Vec3::from_xyz(0.0,0.0,0.0));
-            let tdir = md(m, dir);
-            let n = new_ocs;
-            let new_dir = wcs_to_ocs(&n, tdir);
-            let new_rot = new_dir.y.atan2(new_dir.x);
-            sf(mtext, "rotation", new_rot);
-            mtext.insert("extrusion".into(), vec_json(new_ext.normalize(1.0)));
-            // scaling
+            sf(mtext, "rotation", ocs.transform_angle(rot));
             if !(isclose(scale, 1.0) || scale.abs() <= 1e-12) {
                 if let Some(v) = gf(mtext, "width")? { sf(mtext, "width", v * scale); }
                 if let Some(v) = gf(mtext, "defined_height")? { sf(mtext, "defined_height", v * scale); }
@@ -701,25 +688,14 @@ fn tx_multileader(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), St
         // block
         if let Some(block) = ctx.get_mut("block").and_then(|v| v.as_object_mut()) {
             let ext = block.get("extrusion").and_then(parse_vec).unwrap_or(Z_AXIS);
-            let ocs = Ocs::new(ext);
-            let new_ext = md(m, ext);
-            let new_ocs = Ocs::new(new_ext);
-            block.insert("extrusion".into(), vec_json(new_ext.normalize(1.0)));
+            let ocs = OcsTransform::from_extrusion(ext, m).map_err(|e| e.name().to_string())?;
+            block.insert("extrusion".into(), vec_json(ocs.new_extrusion()));
             if let Some(p) = block.get("insert").and_then(parse_vec) { block.insert("insert".into(), vec_json(mt(m, p))); }
-            // scale vector
             let sv = block.get("scale").and_then(parse_vec).unwrap_or(Vec3::from_xyz(1.0,1.0,1.0));
-            let sz = {
-                // transform thickness
-                let t = md(m, Vec3::from_xyz(0.0,0.0,sv.z));
-                t.magnitude() * if t.dot(new_ext) < 0.0 { -1.0 } else { 1.0 }
-            };
+            let sz = ocs.transform_thickness(sv.z);
             block.insert("scale".into(), json!([sv.x * scale, sv.y * scale, sz]));
-            // rotation
             let rot = gf(block, "rotation")?.unwrap_or(0.0);
-            let dir = ocs_to_wcs(&ocs, Vec3::from_xyz(rot.cos(), rot.sin(), 0.0)) - ocs_to_wcs(&ocs, Vec3::from_xyz(0.0,0.0,0.0));
-            let tdir = md(m, dir);
-            let new_dir = wcs_to_ocs(&new_ocs, tdir);
-            sf(block, "rotation", new_dir.y.atan2(new_dir.x));
+            sf(block, "rotation", ocs.transform_angle(rot));
         }
     }
 

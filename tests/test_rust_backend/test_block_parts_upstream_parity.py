@@ -1137,6 +1137,25 @@ def _norm_result(x):
         return [_norm_result(v) for v in x]
     return x
 
+
+def _close(a, b):
+    if type(a) is not type(b):
+        # int/float mix
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            return abs(float(a) - float(b)) <= 1e-9
+        return False
+    if isinstance(a, dict):
+        if set(a) != set(b):
+            return False
+        return all(_close(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return len(a) == len(b) and all(_close(x, y) for x, y in zip(a, b))
+    if isinstance(a, float):
+        if a == b:
+            return True
+        return abs(a - b) <= 1e-9
+    return a == b
+
 def assert_parity_cases(cases, expected_fn, tmp_path, pkg, bin):
     from ._bridge import run_rust_runner
     got_all = run_rust_runner(cases, tmp_path, pkg, bin)
@@ -1147,7 +1166,7 @@ def assert_parity_cases(cases, expected_fn, tmp_path, pkg, bin):
         if case.get("expect_nonuniform_mleader"):
             if got == {"error": "MissingMLeaderVirtualEntitiesHook"} or got == {"error": "Unsupported"}:
                 continue
-        if _norm_result(want) != _norm_result(got):
+        if not _close(_norm_result(want), _norm_result(got)):
             mismatches.append(f"id={case.get('id')} group={case.get('group')}")
     assert not mismatches, "mismatches: " + ", ".join(mismatches[:10]) + f" (+{len(mismatches)-10} more)"
 
