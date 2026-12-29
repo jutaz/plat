@@ -232,7 +232,7 @@ impl TNode {
                     }
                     let mut grown = *c.bbox();
                     grown.grow(*nn_dist).expect("grow");
-                    if grown.inside(arr(target)) {
+                    if grown.inside(arr(target)).unwrap_or(false) {
                         c.nearest(target, nn, nn_dist);
                     }
                 }
@@ -241,18 +241,15 @@ impl TNode {
     }
 
     fn sphere_hit(center: Vec3, radius: f64, b: &BBox) -> bool {
-        let c = b.center();
-        let s = b.size();
-        let dx = center.x - c[0];
-        let dy = center.y - c[1];
-        let dz = center.z - c[2];
-        if dx.abs() > s[0] * 0.5 + radius {
+        let extmin = b.min;
+        let extmax = b.max;
+        if center.x < extmin[0] - radius || center.x > extmax[0] + radius {
             return false;
         }
-        if dy.abs() > s[1] * 0.5 + radius {
+        if center.y < extmin[1] - radius || center.y > extmax[1] + radius {
             return false;
         }
-        if dz.abs() > s[2] * 0.5 + radius {
+        if center.z < extmin[2] - radius || center.z > extmax[2] + radius {
             return false;
         }
         true
@@ -298,10 +295,13 @@ impl Tree {
         out
     }
 
-    fn in_sphere(&self, center: Vec3, radius: f64) -> Vec<Pt> {
+    fn in_sphere(&self, center: Vec3, radius: f64) -> Result<Vec<Pt>, EmError> {
+        if !radius.is_finite() || radius < 0.0 {
+            return Err(EmError::Value);
+        }
         let mut out = vec![];
         self.root.in_sphere(center, radius, &mut out);
-        out
+        Ok(out)
     }
 
     fn nearest(&self, target: Vec3) -> Pt {
@@ -329,7 +329,7 @@ fn filter_tree(tree: &Tree, gap_tol: f64) -> Vec<Vec3> {
     let first = todo.pop().expect("non-empty");
     let mut merged: Vec<Vec3> = vec![first];
     for vertex in &todo {
-        for (cand, _) in tree.in_sphere(*vertex, gap_tol) {
+        for (cand, _) in tree.in_sphere(*vertex, gap_tol).unwrap_or_default() {
             if merged.contains(&cand) {
                 continue;
             }
@@ -354,6 +354,9 @@ pub struct Deposit {
 
 impl Deposit {
     pub fn new(edges: Vec<Edge>, gap_tol: f64) -> Result<Deposit, EmError> {
+        if !gap_tol.is_finite() || gap_tol < 0.0 {
+            return Err(EmError::Value);
+        }
         let mut pts: Vec<Pt> = Vec::with_capacity(edges.len() * 2);
         for (i, e) in edges.iter().enumerate() {
             pts.push((e.start, i));
@@ -367,7 +370,7 @@ impl Deposit {
         &self.edges
     }
 
-    fn vertices_in_sphere(&self, center: Vec3, radius: f64) -> Vec<Pt> {
+    fn vertices_in_sphere(&self, center: Vec3, radius: f64) -> Result<Vec<Pt>, EmError> {
         self.tree.in_sphere(center, radius)
     }
 
@@ -377,7 +380,7 @@ impl Deposit {
         let mut counter: BTreeMap<usize, usize> = BTreeMap::new();
         for e in &self.edges {
             for v in [e.start, e.end] {
-                *counter.entry(self.vertices_in_sphere(v, self.gap_tol).len()).or_insert(0) += 1;
+                *counter.entry(self.vertices_in_sphere(v, self.gap_tol)?.len()).or_insert(0) += 1;
             }
         }
         let mut out = BTreeMap::new();
@@ -395,8 +398,8 @@ impl Deposit {
         c.keys().max().copied().ok_or(EmError::Value)
     }
 
-    pub fn degree(&self, vertex: Vec3) -> usize {
-        self.vertices_in_sphere(vertex, self.gap_tol).len()
+    pub fn degree(&self, vertex: Vec3) -> Result<usize, EmError> {
+        Ok(self.vertices_in_sphere(vertex, self.gap_tol)?.len())
     }
 
     pub fn unique_vertices(&self) -> Vec<Vec3> {
@@ -406,7 +409,7 @@ impl Deposit {
     /// Edges in rtree result order; `radius < 0` selects `gap_tol`.
     pub fn edges_linked_to(&self, vertex: Vec3, radius: f64) -> Vec<&Edge> {
         let radius = if radius < 0.0 { self.gap_tol } else { radius };
-        self.vertices_in_sphere(vertex, radius)
+        self.vertices_in_sphere(vertex, radius).unwrap_or_default()
             .into_iter()
             .map(|(_, i)| &self.edges[i])
             .collect()

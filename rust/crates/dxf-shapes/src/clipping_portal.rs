@@ -82,7 +82,7 @@ struct Concave {
 
 impl Concave {
     fn is_inside(&self, point: P2) -> bool {
-        if !self.bbox.inside(b3(point)) {
+        if !self.bbox.inside(b3(point)).expect("point is finite by construction") {
             return false;
         }
         is_point_in_polygon_2d(point, &self.poly, TOLERANCE) >= 0
@@ -184,7 +184,7 @@ enum Clipper {
 impl Clipper {
     fn is_inside(&self, p: P2) -> bool {
         match self {
-            Clipper::Rect { bbox, .. } => bbox.inside(b3(p)),
+            Clipper::Rect { bbox, .. } => bbox.inside(b3(p)).expect("point is finite by construction"),
             Clipper::Convex(c) => c.is_inside(p),
             Clipper::Concave(c) => c.is_inside(p),
         }

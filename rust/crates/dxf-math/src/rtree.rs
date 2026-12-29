@@ -324,7 +324,7 @@ impl InnerNode {
         let mut bbox = BBox::empty(3);
         for c in &children {
             let b = c.bbox();
-            bbox.extend(&[b.min, b.max]);
+            let _ = bbox.extend(&[b.min, b.max]);
         }
         Node::Inner(InnerNode { children, bbox })
     }

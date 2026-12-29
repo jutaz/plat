@@ -344,7 +344,7 @@ fn run_bbox(a: &[Value]) -> Value {
         for op in a[1].as_array().expect("ops") {
             let o = op.as_array().expect("op");
             match o[0].as_str().expect("name") {
-                "extend" => b.extend(&p3s(&o[1])),
+                "extend" => b.extend(&p3s(&o[1]))?,
                 "grow" => b.grow(num(&o[1]))?,
                 n => panic!("bbox op {n}"),
             }
@@ -355,9 +355,9 @@ fn run_bbox(a: &[Value]) -> Value {
                 if b.has_data() { p3j(b.size(), dim) } else { Value::Null },
                 if b.has_data() { p3j(b.center(), dim) } else { Value::Null }
             ]),
-            "inside" => json!(b.inside(p3(&a[3]))),
-            "any_inside" => json!(b.any_inside(&p3s(&a[3]))),
-            "all_inside" => json!(b.all_inside(&p3s(&a[3]))),
+            "inside" => json!(b.inside(p3(&a[3]))?),
+            "any_inside" => json!(b.any_inside(&p3s(&a[3]))?),
+            "all_inside" => json!(b.all_inside(&p3s(&a[3]))?),
             "has_intersection" => json!(b.has_intersection(&box_from(&a[3]))),
             "has_overlap" => json!(b.has_overlap(&box_from(&a[3]))),
             "contains" => json!(b.contains(&box_from(&a[3]))),
