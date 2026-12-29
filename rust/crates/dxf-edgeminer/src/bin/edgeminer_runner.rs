@@ -31,17 +31,29 @@ fn xyz(v: Vec3) -> [f64; 3] {
     [v.x, v.y, v.z]
 }
 
+fn parse_f64(v: &Value) -> Result<f64, &'static str> {
+    if let Some(n) = v.as_f64() { return Ok(n); }
+    if let Some(s) = v.as_str() {
+        match s {
+            "nan" => return Ok(f64::NAN),
+            "inf" => return Ok(f64::INFINITY),
+            "-inf" => return Ok(f64::NEG_INFINITY),
+            _ => {}
+        }
+    }
+    Err("TypeError")
+}
 fn vec3(v: &Value) -> Result<Vec3, &'static str> {
     let Some(arr) = v.as_array() else { return Err("TypeError") };
     let mut f = Vec::with_capacity(arr.len());
     for x in arr {
-        f.push(x.as_f64().ok_or("TypeError")?);
+        f.push(parse_f64(x)?);
     }
     em::vec3_from_seq(&f).map_err(err)
 }
 
 fn tol(v: &Value) -> f64 {
-    v.as_f64().unwrap_or(em::GAP_TOL)
+    parse_f64(v).unwrap_or(em::GAP_TOL)
 }
 
 fn timeout(v: &Value) -> f64 {
@@ -280,38 +292,38 @@ impl Session {
                 Ok(json!(c.iter().map(|(k, v)| json!([k, v])).collect::<Vec<_>>()))
             }
             "d_max_degree" => Ok(json!(self.dep(&a[0]).max_degree().map_err(err)?)),
-            "d_unique_vertices_count" => Ok(json!(self.dep(&a[0]).unique_vertices().len())),
+            "d_unique_vertices_count" => Ok(json!(self.dep(&a[0]).unique_vertices().map_err(err)?.len())),
             "d_unique_vertices" => {
-                let mut v: Vec<[f64; 3]> = self.dep(&a[0]).unique_vertices().into_iter().map(xyz).collect();
+                let mut v: Vec<[f64; 3]> = self.dep(&a[0]).unique_vertices().map_err(err)?.into_iter().map(xyz).collect();
                 v.sort_by(cmp_v);
                 Ok(json!(v))
             }
             "d_linked" => {
                 let d = self.dep(&a[0]);
                 let radius = a[2].as_f64().unwrap_or(-1.0);
-                let es: Vec<Edge> = d.edges_linked_to(vec3(&a[1])?, radius).into_iter().cloned().collect();
+                let es: Vec<Edge> = d.edges_linked_to(vec3(&a[1])?, radius).map_err(err)?.into_iter().cloned().collect();
                 Ok(self.encs_json(&es))
             }
             "d_nearest" => {
                 let d = self.dep(&a[0]);
-                Ok(match d.find_nearest_edge(vec3(&a[1])?) {
+                Ok(match d.find_nearest_edge(vec3(&a[1])?).map_err(err)? {
                     Some(e) => json!([self.pos(e), e.is_reverse]),
                     None => Value::Null,
                 })
             }
             "d_network" => {
-                let net = self.dep(&a[0]).find_network(&self.edge(&a[1])?);
-                let mut v: Vec<usize> = net.iter().map(|i| self.idx[i]).collect();
+                let net = self.dep(&a[0]).find_network(&self.edge(&a[1])?).map_err(err)?;
+                let mut v: Vec<usize> = net.iter().map(|i| *self.idx.get(i).unwrap()).collect();
                 v.sort_unstable();
                 Ok(json!(v))
             }
             "d_all_networks" => {
                 let mut nets: Vec<Vec<usize>> = self
                     .dep(&a[0])
-                    .find_all_networks()
+                    .find_all_networks().map_err(err)?
                     .iter()
                     .map(|n| {
-                        let mut v: Vec<usize> = n.iter().map(|i| self.idx[i]).collect();
+                        let mut v: Vec<usize> = n.iter().map(|i| *self.idx.get(i).unwrap()).collect();
                         v.sort_unstable();
                         v
                     })
@@ -320,17 +332,17 @@ impl Session {
                 Ok(json!(nets))
             }
             "d_leafs" => {
-                let es: Vec<Edge> = self.dep(&a[0]).find_leafs().into_iter().cloned().collect();
+                let es: Vec<Edge> = self.dep(&a[0]).find_leafs().map_err(err)?.into_iter().cloned().collect();
                 Ok(self.encs_json(&es))
             }
             "find_simple_chain" => {
-                let c = em::find_simple_chain(self.dep(&a[0]), &self.edge(&a[1])?);
+                let c = em::find_simple_chain(self.dep(&a[0]), &self.edge(&a[1])?).map_err(err)?;
                 Ok(self.encs_json(&c))
             }
             "find_all_simple_chains" => {
                 let d = self.dep(&a[0]);
                 let gap = d.gap_tol;
-                let mut out: Vec<Enc> = em::find_all_simple_chains(d)
+                let mut out: Vec<Enc> = em::find_all_simple_chains(d).map_err(err)?
                     .iter()
                     .map(|c| {
                         let closed = c.len() > 1 && em::isclose(c[c.len() - 1].end, c[0].start, gap);
@@ -374,7 +386,7 @@ impl Session {
             "fce_count" | "fce_geom" => {
                 let abs_tol = a[1].as_f64().unwrap_or(em::ABS_TOL);
                 let eq = em::line_checker(abs_tol);
-                let r = em::filter_coincident_edges(self.dep(&a[0]), &eq);
+                let r = em::filter_coincident_edges(self.dep(&a[0]), &eq).map_err(err)?;
                 if name == "fce_count" {
                     return Ok(json!(r.len()));
                 }

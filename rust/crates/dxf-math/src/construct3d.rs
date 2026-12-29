@@ -70,9 +70,6 @@ pub fn safe_normal_vector(vertices: &[Vec3]) -> Result<Vec3, MathError> {
 }
 
 pub fn distance_point_line_3d(point: Vec3, start: Vec3, end: Vec3) -> Result<f64, MathError> {
-    if close3(start, end, 1e-12) {
-        return Err(MathError::ZeroDivision);
-    }
     let line = end.sub(start);
     let length = line.magnitude();
     if length == 0.0 {

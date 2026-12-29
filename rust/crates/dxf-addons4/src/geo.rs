@@ -629,7 +629,7 @@ fn hatch_mapping(spec: &Value, distance: f64, force_line_string: bool) -> R<Valu
         return join_multi_single_type_mappings(&geometries);
     }
     let mut polygons = vec![];
-    for node in make_polygon_structure(&boundaries) {
+    for node in make_polygon_structure(&boundaries).map_err(|_| "ValueError")? {
         let Node::List(l) = node else { return Err("TypeError") };
         let Some(Node::Path(ext)) = l.first() else { return Err("TypeError") };
         let mut holes = vec![];

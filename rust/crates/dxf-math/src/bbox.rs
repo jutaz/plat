@@ -139,7 +139,8 @@ impl BBox {
             lo[i] = self.min[i].max(o.min[i]);
             hi[i] = self.max[i].min(o.max[i]);
         }
-        let _ = b.extend(&[lo, hi]);
+        b.min = lo;
+        b.max = hi;
         b
     }
 

@@ -114,7 +114,7 @@ fn isclose(a: f64, b: f64) -> bool {
     py_isclose(a, b, 1e-9, 0.0)
 }
 
-fn py_mod(a: f64, b: f64) -> f64 {
+pub(crate) fn py_mod(a: f64, b: f64) -> f64 {
     let mut r = a % b;
     if r != 0.0 {
         if (b < 0.0) != (r < 0.0) {
@@ -308,7 +308,10 @@ fn tx_insert(e: &mut Value, m: &Matrix44) -> Result<(), String> {
     let spacing_step = |along_x: f64, along_y: f64| -> Vec3 {
         let mut offset = Vec3::from_xyz(along_x, along_y, 0.0);
         if rotation != 0.0 {
-            let r=rotation.to_radians(); let mag=(offset.x*offset.x+offset.y*offset.y).sqrt(); let a=offset.y.atan2(offset.x)+r; offset = Vec3::from_xyz(a.cos()*mag, a.sin()*mag, offset.z);
+            let r = rotation.to_radians();
+            let mag = Vec3::from_xyz(offset.x, offset.y, 0.0).magnitude();
+            let a = offset.y.atan2(offset.x) + r;
+            offset = Vec3::from_xyz(a.cos() * mag, a.sin() * mag, offset.z);
         }
         let w = ocs.to_wcs(offset);
         let t = m.transform_direction(w.x, w.y, w.z);
@@ -323,7 +326,10 @@ fn tx_insert(e: &mut Value, m: &Matrix44) -> Result<(), String> {
         let axis_spacing = |step: Vec3, axis: i32, used: bool| -> Result<Option<f64>, String> {
             let mut local = new_ocs.from_wcs(step);
             if new_rotation != 0.0 {
-                let r=(-new_rotation).to_radians(); let mag=(local.x*local.x+local.y*local.y).sqrt(); let a=local.y.atan2(local.x)+r; local = Vec3::from_xyz(a.cos()*mag, a.sin()*mag, local.z);
+                let r = (-new_rotation).to_radians();
+                let mag = Vec3::from_xyz(local.x, local.y, 0.0).magnitude();
+                let a = local.y.atan2(local.x) + r;
+                local = Vec3::from_xyz(a.cos() * mag, a.sin() * mag, local.z);
             }
             let (value, projected) = if axis == 0 {
                 (local.x, Vec3::from_xyz(local.x, 0.0, 0.0))
@@ -916,6 +922,7 @@ fn transform_into(
     blocks: &Value,
     skipped: &mut Vec<Value>,
     out: &mut Vec<Value>,
+    parts_of: Option<&dyn Fn(&Value) -> Result<Vec<Value>, String>>,
 ) -> Result<(), String> {
     let ty = type_of(&ent);
     let mut c = ent.clone();
@@ -948,7 +955,17 @@ fn transform_into(
                     crate::ops::virtual_polyline(&ent)?
                 };
                 for p in parts.as_array().cloned().unwrap_or_default() {
-                    transform_into(p, m, blocks, skipped, out)?;
+                    transform_into(p, m, blocks, skipped, out, parts_of)?;
+                }
+            }
+            "DIMENSION" | "ARC_DIMENSION" | "MULTILEADER" => {
+                if let Some(f) = parts_of {
+                    let parts = f(&ent)?;
+                    for p in parts {
+                        transform_into(p, m, blocks, skipped, out, parts_of)?;
+                    }
+                } else {
+                    return Err("DXFStructureError".into());
                 }
             }
             _ => skipped.push(json!([ty, "unsupported non-uniform scaling"])),
@@ -963,8 +980,8 @@ fn transform_into(
                 vec![ent.clone()]
             };
             for s in singles {
-                for p in virtual_block_ref(&s, blocks, skipped)? {
-                    transform_into(p, m, blocks, skipped, out)?;
+                for p in virtual_block_ref(&s, blocks, skipped, None)? {
+                    transform_into(p, m, blocks, skipped, out, parts_of)?;
                 }
             }
         }
@@ -973,7 +990,7 @@ fn transform_into(
     Ok(())
 }
 
-fn virtual_block_ref(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>) -> Result<Vec<Value>, String> {
+fn virtual_block_ref(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>, parts_of: Option<&dyn Fn(&Value) -> Result<Vec<Value>, String>>) -> Result<Vec<Value>, String> {
     let a = ins["attribs"].as_object().cloned().unwrap_or_default();
     let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let block = blocks.get(name);
@@ -997,7 +1014,7 @@ fn virtual_block_ref(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>) -> R
                 copy["attribs"]["associative"] = json!(0);
             }
         }
-        transform_into(copy, &m, blocks, skipped, &mut out)?;
+        transform_into(copy, &m, blocks, skipped, &mut out, parts_of)?;
     }
     Ok(out)
 }
@@ -1058,7 +1075,7 @@ fn attrib_to_text(at: &Value) -> Value {
 
 fn virtual_case(case: &Value) -> Res {
     let mut skipped = Vec::new();
-    let entities = virtual_block_ref(&case["insert"], &case["blocks"], &mut skipped)?;
+    let entities = virtual_block_ref(&case["insert"], &case["blocks"], &mut skipped, None)?;
     Ok(json!({"entities": entities, "skipped": skipped}))
 }
 
@@ -1070,7 +1087,7 @@ fn explode_case(case: &Value) -> Res {
     let singles = if mcount > 1.0 { multi_insert(ins)? } else { vec![ins.clone()] };
     let mut out = Vec::new();
     for s in &singles {
-        out.extend(virtual_block_ref(s, &case["blocks"], &mut Vec::new())?);
+        out.extend(virtual_block_ref(s, &case["blocks"], &mut Vec::new(), None)?);
         for at in s.get("attrib_entities").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
             out.push(attrib_to_text(&at));
         }

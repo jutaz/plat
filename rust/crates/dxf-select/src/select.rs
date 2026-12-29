@@ -251,7 +251,7 @@ fn planar_index(case: &Value, boxes: &[Option<BBox>]) -> R<Value> {
     let hits = match case.get("ty").and_then(|t| t.as_str()) {
         Some("psi_circle") => {
             let c = p2(case.get("center").ok_or("TypeError")?)?;
-            tree.points_in_sphere(Vec3::from_xyz(c.0, c.1, 0.0), num(case.get("radius").ok_or("TypeError")?)?)
+            tree.points_in_sphere(Vec3::from_xyz(c.0, c.1, 0.0), num(case.get("radius").ok_or("TypeError")?)?).map_err(|_| "ValueError".to_string())?
         }
         Some("psi_rect") => {
             let a = p2(case.get("p1").ok_or("TypeError")?)?;
@@ -290,24 +290,51 @@ pub fn run_inner(case: &Value) -> R<Value> {
             }
             let fb = box2d(&vertices);
             let b = boxes(case)?;
-            Ok(select_by(&b, |e| {
+            let mut ids = Vec::new();
+            for (i, eb) in b.iter().enumerate() {
+                let e = match eb {
+                    Some(e) => e,
+                    None => continue,
+                };
                 if !fb.has_overlap(e) {
-                    return false;
+                    continue;
                 }
-                if vertices.iter().any(|v| e.inside(at(*v)).expect("vertex is finite by construction")) {
-                    return true;
+                let mut any_inside = false;
+                for v in &vertices {
+                    match e.inside(at(*v)) {
+                        Ok(true) => { any_inside = true; break; }
+                        Ok(false) => {}
+                        Err(_) => return Err("ValueError".to_string()),
+                    }
                 }
-                if e.min[0] == e.max[0] && e.min[1] == e.max[1] || isclose2((e.min[0], e.min[1]), (e.max[0], e.max[1])) {
-                    return false;
+                if any_inside {
+                    ids.push(i);
+                    continue;
+                }
+                if e.min[0] == e.max[0] && e.min[1] == e.max[1]
+                    || isclose2((e.min[0], e.min[1]), (e.max[0], e.max[1]))
+                {
+                    continue;
                 }
                 let cs = clipper(e);
-                vertices.windows(2).any(|w| !cs.clip_line(w[0], w[1]).is_empty())
-            }))
+                if vertices.windows(2).any(|w| !cs.clip_line(w[0], w[1]).is_empty()) {
+                    ids.push(i);
+                }
+            }
+            Ok(json!(ids))
         }
         "point" => {
             let p = p2(case.get("location").ok_or("TypeError")?)?;
             let b = boxes(case)?;
-            Ok(select_by(&b, |e| e.inside(at(p)).expect("point is finite by construction")))
+            let mut ids = Vec::new();
+            for (i, eb) in b.iter().enumerate() {
+                if let Some(e) = eb {
+                    if e.inside(at(p)).map_err(|_| "ValueError".to_string())? {
+                        ids.push(i);
+                    }
+                }
+            }
+            Ok(json!(ids))
         }
         "chained" => {
             let start = case.get("start").and_then(|s| s.as_u64()).ok_or("TypeError")? as usize;
