@@ -290,8 +290,10 @@ fn run_ocs(a: &[Value]) -> Value {
         let o = ucs::checked_ocs(vec3(&a[0]))?;
         Ok(match a[1].as_str().expect("op") {
             "axes" => json!([v3j(o.ux()), v3j(o.uy()), v3j(o.uz()), o.transform]),
-            "from_wcs" => v3j(o.from_wcs(vec3(&a[2]))),
-            "to_wcs" => v3j(o.to_wcs(vec3(&a[2]))),
+            "from_wcs" => v3j(o.from_wcs_checked(vec3(&a[2]))?),
+            "to_wcs" => v3j(o.to_wcs_checked(vec3(&a[2]))?),
+            "points_from_wcs" => Value::Array(o.points_from_wcs(&vecs(&a[2]))?.into_iter().map(v3j).collect()),
+            "points_to_wcs" => Value::Array(o.points_to_wcs(&vecs(&a[2]))?.into_iter().map(v3j).collect()),
             op => panic!("ocs op {op}"),
         })
     })())
@@ -304,29 +306,29 @@ fn run_ucs(a: &[Value]) -> Value {
         let mut u = Ucs::new(vec3(&s[0]), opt_v3(&s[1]), opt_v3(&s[2]), opt_v3(&s[3]))?;
         for op in a[1].as_array().expect("ops") {
             let o = op.as_array().expect("op");
-            u = match o[0].as_str().expect("name") {
-                "rotate" => u.rotate(vec3(&o[1]), num(&o[2]))?,
-                "rotate_local_x" => u.rotate_local_x(num(&o[1]))?,
-                "rotate_local_y" => u.rotate_local_y(num(&o[1]))?,
-                "rotate_local_z" => u.rotate_local_z(num(&o[1]))?,
-                "shift" => u.shift(vec3(&o[1])),
-                "moveto" => misc_more::ucs_moveto(&u, vec3(&o[1])),
+            match o[0].as_str().expect("name") {
+                "rotate" => u = u.rotate(vec3(&o[1]), num(&o[2]))?,
+                "rotate_local_x" => u = u.rotate_local_x(num(&o[1]))?,
+                "rotate_local_y" => u = u.rotate_local_y(num(&o[1]))?,
+                "rotate_local_z" => u = u.rotate_local_z(num(&o[1]))?,
+                "shift" => u.shift(vec3(&o[1]))?,
+                "moveto" => u.moveto(vec3(&o[1]))?,
                 n => panic!("ucs op {n}"),
             };
         }
         Ok(match a[2].as_str().expect("query") {
             "axes" => json!([v3j(u.origin()), v3j(u.ux()), v3j(u.uy()), v3j(u.uz())]),
-            "to_wcs" => v3j(u.to_wcs(vec3(&a[3]))),
-            "from_wcs" => v3j(u.from_wcs(vec3(&a[3]))),
-            "direction_to_wcs" => v3j(u.direction_to_wcs(vec3(&a[3]))),
-            "direction_from_wcs" => v3j(u.direction_from_wcs(vec3(&a[3]))),
+            "to_wcs" => v3j(u.to_wcs(vec3(&a[3]))?),
+            "from_wcs" => v3j(u.from_wcs(vec3(&a[3]))?),
+            "direction_to_wcs" => v3j(u.direction_to_wcs(vec3(&a[3]))?),
+            "direction_from_wcs" => v3j(u.direction_from_wcs(vec3(&a[3]))?),
             "to_ocs" => v3j(u.to_ocs(vec3(&a[3]))?),
             "direction_to_ocs" => v3j(u.direction_to_ocs(vec3(&a[3]))?),
             "to_ocs_angle_deg" => json!(u.to_ocs_angle_deg(num(&a[3]))?),
             "to_ocs_angle_rad" => json!(u.to_ocs_angle_rad(num(&a[3]))?),
-            "points_to_wcs" => Value::Array(misc_more::ucs_points_to_wcs(&u, &vecs(&a[3])).into_iter().map(v3j).collect()),
-            "points_from_wcs" => Value::Array(misc_more::ucs_points_from_wcs(&u, &vecs(&a[3])).into_iter().map(v3j).collect()),
-            "points_to_ocs" => Value::Array(misc_more::ucs_points_to_ocs(&u, &vecs(&a[3]))?.into_iter().map(v3j).collect()),
+            "points_to_wcs" => Value::Array(ucs::ucs_points_to_wcs(&u, &vecs(&a[3]))?.into_iter().map(v3j).collect()),
+            "points_from_wcs" => Value::Array(ucs::ucs_points_from_wcs(&u, &vecs(&a[3]))?.into_iter().map(v3j).collect()),
+            "points_to_ocs" => Value::Array(ucs::ucs_points_to_ocs(&u, &vecs(&a[3]))?.into_iter().map(v3j).collect()),
             q => panic!("ucs query {q}"),
         })
     })())
@@ -1554,6 +1556,7 @@ fn run(case: &Value) -> Value {
         ),
         "ocs" => run_ocs(a),
         "ucs" => run_ucs(a),
+        "ucs_upstream" => run_ucs_upstream(a),
         "bezier3p" => run_bezier(a, 3),
         "bezier4p" => run_bezier(a, 4),
         "cubic_bezier_arc_parameters" => geo(
@@ -1896,7 +1899,7 @@ fn run_m7_vec2(a: &[Value]) -> Value {
         "project" => checked(gm::v2_project(p, point(&a[2])).map(pt)),
         "normalize" => checked(gm::v2_normalize(p, num(&a[2])).map(pt)),
         "truediv" => checked(gm::v2_truediv(p, num(&a[2])).map(pt)),
-        "magnitude" => json!(p.0.hypot(p.1)),
+        "magnitude" => json!(dxf_math::Vec2::from_xy(p.0, p.1).magnitude()),
         "is_close" => {
             let o = point(&a[2]);
             let close = |x: f64, y: f64| {
@@ -1937,19 +1940,18 @@ fn run_m7_ucs(a: &[Value]) -> Value {
     // [ctor, origin, axis, point, query, arg]
     geo((|| {
         let (o, ax, p) = (vec3(&a[1]), vec3(&a[2]), vec3(&a[3]));
-        let d = p.sub(o);
         let u = match a[0].as_str().expect("ctor") {
-            "x_xy" => Ucs::new(o, Some(ax), None, Some(ax.cross(d)))?,
-            "x_xz" => Ucs::new(o, Some(ax), Some(d.cross(ax)), None)?,
-            "y_xy" => Ucs::new(o, None, Some(ax), Some(d.cross(ax)))?,
-            "y_yz" => Ucs::new(o, Some(d.cross(ax)), Some(ax), None)?,
-            "z_xz" => Ucs::new(o, None, Some(ax.cross(d)), Some(ax))?,
-            "z_yz" => Ucs::new(o, Some(d.cross(ax)), None, Some(ax))?,
+            "x_xy" => Ucs::from_x_axis_and_point_in_xy(o, ax, p)?,
+            "x_xz" => Ucs::from_x_axis_and_point_in_xz(o, ax, p)?,
+            "y_xy" => Ucs::from_y_axis_and_point_in_xy(o, ax, p)?,
+            "y_yz" => Ucs::from_y_axis_and_point_in_yz(o, ax, p)?,
+            "z_xz" => Ucs::from_z_axis_and_point_in_xz(o, ax, p)?,
+            "z_yz" => Ucs::from_z_axis_and_point_in_yz(o, ax, p)?,
             c => panic!("ucs ctor {c}"),
         };
         Ok(match a[4].as_str().expect("query") {
             "axes" => json!([v3j(u.origin()), v3j(u.ux()), v3j(u.uy()), v3j(u.uz())]),
-            "is_cartesian" => json!(dxf_math::geom_more::is_cartesian(&u.matrix).map_err(|e| match e { dxf_math::construct2d::MathError::ZeroDivision => GeoError::ZeroDivision, dxf_math::construct2d::MathError::Value => GeoError::Value, dxf_math::construct2d::MathError::Assertion => GeoError::Assertion })?),
+            "is_cartesian" => json!(u.is_cartesian()?),
             "to_ocs_angle_deg" => json!(u.to_ocs_angle_deg(num(&a[5]))?),
             "direction_to_ocs" => v3j(u.direction_to_ocs(vec3(&a[5]))?),
             q => panic!("ucs ctor query {q}"),
@@ -1957,6 +1959,114 @@ fn run_m7_ucs(a: &[Value]) -> Value {
     })())
 }
 
+
+fn run_ucs_upstream(a: &[Value]) -> Value {
+    let op = a[0].as_str().expect("op");
+    geo((|| {
+        Ok(match op {
+            "ocs_axes" => {
+                let o = ucs::checked_ocs(vec3(&a[1]))?;
+                json!([v3j(o.ux()), v3j(o.uy()), v3j(o.uz()), o.transform])
+            }
+            "ocs_from_wcs" => v3j(ucs::checked_ocs(vec3(&a[1]))?.from_wcs_checked(vec3(&a[2]))?),
+            "ocs_to_wcs" => v3j(ucs::checked_ocs(vec3(&a[1]))?.to_wcs_checked(vec3(&a[2]))?),
+            "ocs_points_from_wcs" => Value::Array(ucs::checked_ocs(vec3(&a[1]))?.points_from_wcs(&vecs(&a[2]))?.into_iter().map(v3j).collect()),
+            "ocs_points_to_wcs" => Value::Array(ucs::checked_ocs(vec3(&a[1]))?.points_to_wcs(&vecs(&a[2]))?.into_iter().map(v3j).collect()),
+            "ucs" => {
+                let spec = &a[1];
+                let mut u = Ucs::new(vec3(&spec[0]), opt_v3(&spec[1]), opt_v3(&spec[2]), opt_v3(&spec[3]))?;
+                for opv in a[2].as_array().expect("ops") {
+                    let o = opv.as_array().expect("op");
+                    match o[0].as_str().expect("name") {
+                        "rotate" => u = u.rotate(vec3(&o[1]), num(&o[2]))?,
+                        "rotate_local_x" => u = u.rotate_local_x(num(&o[1]))?,
+                        "rotate_local_y" => u = u.rotate_local_y(num(&o[1]))?,
+                        "rotate_local_z" => u = u.rotate_local_z(num(&o[1]))?,
+                        "shift" => u.shift(vec3(&o[1]))?,
+                        "moveto" => u.moveto(vec3(&o[1]))?,
+                        n => panic!("ucs op {n}"),
+                    };
+                }
+                let query = a[3].as_str().expect("query");
+                let arg = a.get(4);
+                match query {
+                    "axes" => json!([v3j(u.origin()), v3j(u.ux()), v3j(u.uy()), v3j(u.uz())]),
+                    "copy_axes" => {
+                        let c = u.copy();
+                        json!([v3j(c.origin()), v3j(c.ux()), v3j(c.uy()), v3j(c.uz()), true, true])
+                    }
+                    "is_cartesian" => json!(u.is_cartesian()?),
+                    "to_wcs" => v3j(u.to_wcs(vec3(arg.expect("arg")))?),
+                    "from_wcs" => v3j(u.from_wcs(vec3(arg.expect("arg")))?),
+                    "direction_to_wcs" => v3j(u.direction_to_wcs(vec3(arg.expect("arg")))?),
+                    "direction_from_wcs" => v3j(u.direction_from_wcs(vec3(arg.expect("arg")))?),
+                    "to_ocs" => v3j(u.to_ocs(vec3(arg.expect("arg")))?),
+                    "direction_to_ocs" => v3j(u.direction_to_ocs(vec3(arg.expect("arg")))?),
+                    "to_ocs_angle_deg" => json!(u.to_ocs_angle_deg(num(arg.expect("arg")))?),
+                    "to_ocs_angle_rad" => json!(u.to_ocs_angle_rad(num(arg.expect("arg")))?),
+                    "points_to_wcs" => Value::Array(u.points_to_wcs(&vecs(arg.expect("arg")))?.into_iter().map(v3j).collect()),
+                    "points_from_wcs" => Value::Array(u.points_from_wcs(&vecs(arg.expect("arg")))?.into_iter().map(v3j).collect()),
+                    "points_to_ocs" => Value::Array(u.points_to_ocs(&vecs(arg.expect("arg")))?.into_iter().map(v3j).collect()),
+                    q => panic!("ucs query {q}"),
+                }
+            }
+            "ucs_transform" => {
+                let spec = &a[1];
+                let mut u = Ucs::new(vec3(&spec[0]), opt_v3(&spec[1]), opt_v3(&spec[2]), opt_v3(&spec[3]))?;
+                let m = mat_in(&a[2]);
+                u.transform(&m)?;
+                json!([v3j(u.origin()), v3j(u.ux()), v3j(u.uy()), v3j(u.uz())])
+            }
+            "ucs_from" => {
+                let ctor = a[1].as_str().expect("ctor");
+                let (o, ax, p) = (vec3(&a[2]), vec3(&a[3]), vec3(&a[4]));
+                let u = match ctor {
+                    "from_x_axis_and_point_in_xy" => Ucs::from_x_axis_and_point_in_xy(o, ax, p)?,
+                    "from_x_axis_and_point_in_xz" => Ucs::from_x_axis_and_point_in_xz(o, ax, p)?,
+                    "from_y_axis_and_point_in_xy" => Ucs::from_y_axis_and_point_in_xy(o, ax, p)?,
+                    "from_y_axis_and_point_in_yz" => Ucs::from_y_axis_and_point_in_yz(o, ax, p)?,
+                    "from_z_axis_and_point_in_xz" => Ucs::from_z_axis_and_point_in_xz(o, ax, p)?,
+                    "from_z_axis_and_point_in_yz" => Ucs::from_z_axis_and_point_in_yz(o, ax, p)?,
+                    c => panic!("ucs from ctor {c}"),
+                };
+                let query = a[5].as_str().expect("query");
+                match query {
+                    "axes" => json!([v3j(u.origin()), v3j(u.ux()), v3j(u.uy()), v3j(u.uz())]),
+                    "is_cartesian" => json!(u.is_cartesian()?),
+                    "to_wcs" => v3j(u.to_wcs(vec3(a.get(6).expect("arg")))?),
+                    "to_ocs" => v3j(u.to_ocs(vec3(a.get(6).expect("arg")))?),
+                    q => panic!("ucs from query {q}"),
+                }
+            }
+            "passthrough" => {
+                let q = a[1].as_str().expect("query");
+                let mut u = ucs::PassThroughUcs::new();
+                match q {
+                    "axes" => json!([v3j(u.origin()), v3j(u.ux()), v3j(u.uy()), v3j(u.uz())]),
+                    "origin" => v3j(u.origin()),
+                    "is_cartesian" => json!(u.is_cartesian()),
+                    "to_wcs" => v3j(u.to_wcs(vec3(&a[2]))),
+                    "from_wcs" => v3j(u.from_wcs(vec3(&a[2]))),
+                    "to_ocs" => v3j(u.to_ocs(vec3(&a[2]))),
+                    "direction_to_wcs" => v3j(u.direction_to_wcs(vec3(&a[2]))),
+                    "direction_from_wcs" => v3j(u.direction_from_wcs(vec3(&a[2]))),
+                    "ucs_direction_to_ocs_direction" => v3j(u.ucs_direction_to_ocs_direction(vec3(&a[2]))),
+                    "points_to_wcs" => Value::Array(u.points_to_wcs(&vecs(&a[2])).into_iter().map(v3j).collect()),
+                    "points_from_wcs" => Value::Array(u.points_from_wcs(&vecs(&a[2])).into_iter().map(v3j).collect()),
+                    "points_to_ocs" => Value::Array(u.points_to_ocs(&vecs(&a[2])).into_iter().map(v3j).collect()),
+                    "to_ocs_angle_deg" => json!(u.to_ocs_angle_deg(num(&a[2]))),
+                    "to_ocs_angle_rad" => json!(u.to_ocs_angle_rad(num(&a[2]))),
+                    "shift" => { u.shift(vec3(&a[2]))?; json!(true) }
+                    "moveto" => { u.moveto(vec3(&a[2]))?; json!(true) }
+                    "transform" => { u.transform(&mat_in(&a[2]))?; json!(true) }
+                    "origin_set" => { u.set_origin(vec3(&a[2]))?; json!(true) }
+                    q => panic!("passthrough query {q}"),
+                }
+            }
+            other => panic!("ucs_upstream op {other}"),
+        })
+    })())
+}
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() != 3 {

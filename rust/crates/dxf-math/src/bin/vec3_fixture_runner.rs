@@ -585,9 +585,11 @@ fn align_flags(name: &str) -> Option<(i64, i64)> {
     }
 }
 
+fn ocs_new(v: Vec3) -> Ocs { Ocs::new(v).expect("ocs") }
+
 fn run_ocs_case(case: &Value) -> Value {
     let op = case.get("op").and_then(|v| v.as_str()).unwrap_or("?");
-    let ocs = Ocs::new(to_vec3(case.get("extrusion").expect("extrusion")));
+    let ocs = ocs_new(to_vec3(case.get("extrusion").expect("extrusion")));
     match op {
         "describe" => json!({
             "transform": ocs.transform,
@@ -734,7 +736,7 @@ fn run_xline_case(case: &Value) -> Value {
 /// shared circle path, then ccw angle remap (or span-preserving skip for
 /// full circles).
 fn run_arc_angle_transform(case: &Value) -> Value {
-    let ocs = Ocs::new(to_vec3(case.get("extrusion").expect("extrusion")));
+    let ocs = ocs_new(to_vec3(case.get("extrusion").expect("extrusion")));
     let center = match case.get("center") {
         Some(v) => to_vec3(v),
         None => Vec3::new(),
@@ -763,7 +765,7 @@ fn run_arc_angle_transform(case: &Value) -> Value {
     if !new_extrusion.x.is_finite() {
         return json!({"error": "NonUniformScalingError"});
     }
-    let new_ocs = Ocs::new(new_extrusion);
+    let new_ocs = ocs_new(new_extrusion);
     let wcs = ocs.to_wcs(center);
     let t = m.transform(wcs.x, wcs.y, wcs.z);
     let new_center = new_ocs.from_wcs(Vec3::from_xyz(t[0], t[1], t[2]));
@@ -828,7 +830,7 @@ fn transform_ccw_arc_angles_deg(ocs: &Ocs, new_ocs: &Ocs, m: &Matrix44, start: f
 
 fn run_circle_case(case: &Value) -> Value {
     let op = case.get("op").and_then(|v| v.as_str()).unwrap_or("?");
-    let ocs = Ocs::new(to_vec3(case.get("extrusion").expect("extrusion")));
+    let ocs = ocs_new(to_vec3(case.get("extrusion").expect("extrusion")));
     let center = to_vec3(case.get("center").expect("center"));
     let radius: f64 = case.get("radius").and_then(|v| Some(parse_f64(v))).expect("radius");
     match op {
@@ -876,7 +878,7 @@ fn run_circle_transform(case: &Value, ocs: &Ocs, center: Vec3, radius: f64) -> V
     if !new_extrusion.x.is_finite() {
         return json!({"error": "NonUniformScalingError"});
     }
-    let new_ocs = Ocs::new(new_extrusion);
+    let new_ocs = ocs_new(new_extrusion);
     // center: new_ocs.from_wcs(m.transform(old_ocs.to_wcs(center)))
     let wcs = ocs.to_wcs(center);
     let t = m.transform(wcs.x, wcs.y, wcs.z);

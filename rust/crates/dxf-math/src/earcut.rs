@@ -810,36 +810,34 @@ pub fn earcut_3d(exterior: &[Vec3], holes: &[Vec<Vec3>]) -> Result<Vec<[Vec3; 3]
     if polygon.len() == 3 {
         return Ok(vec![[polygon[0], polygon[1], polygon[2]]]);
     }
-    let ocs = Ocs::new(construct3d::safe_normal_vector(&polygon)?);
+    let ocs = Ocs::new(construct3d::safe_normal_vector(&polygon)?).map_err(|_| MathError::Value)?;
     let elevation = ocs.from_wcs(polygon[0]).z;
-    let flat: Vec<(f64, f64)> = polygon
-        .iter()
-        .map(|p| {
+    let mut flat: Vec<(f64, f64)> = Vec::with_capacity(polygon.len());
+    for p in &polygon {
+        let q = ocs.from_wcs(*p);
+        flat.push((q.x, q.y));
+    }
+    let mut flat_holes: Vec<Vec<(f64, f64)>> = Vec::with_capacity(holes.len());
+    for h in holes {
+        let mut fh: Vec<(f64, f64)> = Vec::with_capacity(h.len());
+        for p in h {
             let q = ocs.from_wcs(*p);
-            (q.x, q.y)
-        })
-        .collect();
-    let flat_holes: Vec<Vec<(f64, f64)>> = holes
-        .iter()
-        .map(|h| {
-            h.iter()
-                .map(|p| {
-                    let q = ocs.from_wcs(*p);
-                    (q.x, q.y)
-                })
-                .collect()
-        })
-        .collect();
-    Ok(earcut(&flat, &flat_holes)
-        .into_iter()
-        .map(|t| {
-            [
-                ocs.to_wcs(Vec3::from_xyz(flat_index(&flat, &flat_holes, t[0]).0, flat_index(&flat, &flat_holes, t[0]).1, elevation)),
-                ocs.to_wcs(Vec3::from_xyz(flat_index(&flat, &flat_holes, t[1]).0, flat_index(&flat, &flat_holes, t[1]).1, elevation)),
-                ocs.to_wcs(Vec3::from_xyz(flat_index(&flat, &flat_holes, t[2]).0, flat_index(&flat, &flat_holes, t[2]).1, elevation)),
-            ]
-        })
-        .collect())
+            fh.push((q.x, q.y));
+        }
+        flat_holes.push(fh);
+    }
+    let mut out: Vec<[Vec3; 3]> = Vec::new();
+    for t in earcut(&flat, &flat_holes) {
+        let a = flat_index(&flat, &flat_holes, t[0]);
+        let b = flat_index(&flat, &flat_holes, t[1]);
+        let c = flat_index(&flat, &flat_holes, t[2]);
+        out.push([
+            ocs.to_wcs(Vec3::from_xyz(a.0, a.1, elevation)),
+            ocs.to_wcs(Vec3::from_xyz(b.0, b.1, elevation)),
+            ocs.to_wcs(Vec3::from_xyz(c.0, c.1, elevation)),
+        ]);
+    }
+    Ok(out)
 }
 
 fn flat_index(flat: &[(f64, f64)], holes: &[Vec<(f64, f64)>], idx: usize) -> (f64, f64) {
