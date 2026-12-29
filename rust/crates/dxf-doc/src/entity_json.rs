@@ -475,9 +475,6 @@ fn jvec3(v: &Value) -> Option<[f64;3]> {
     Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(0.0)])
 }
 
-fn req_v3(_v: &Value, _key: &str) -> Res<[f64;3]> {
-    unreachable!()
-}
 fn req_v3v(v: &Value) -> Res<[f64;3]> {
     jvec3(v).ok_or(crate::pyval::PyErr::TypeError)
 }
@@ -615,9 +612,8 @@ pub fn transform_mleader_entity_json(e: &mut Value, m: &dxf_math::Matrix44) -> R
     let attribs = e.get_mut("attribs").and_then(|v| v.as_object_mut()).ok_or(crate::pyval::PyErr::DxfStructureError)?;
     attribs.insert("arrow_head_size".into(), json!(ctx.arrow_head_size));
     attribs.insert("scale".into(), json!(ctx.scale));
-    if let Some(v) = attribs.get("dogleg_length").and_then(|v| v.as_f64()) {
-        attribs.insert("dogleg_length".into(), json!(v * scale));
-    }
+    let dogleg = attribs.get("dogleg_length").and_then(|v| v.as_f64()).unwrap_or(8.0);
+    attribs.insert("dogleg_length".into(), json!(dogleg * scale));
     if let Some(block) = &ctx.block {
         if let Some(rot) = block.rotation {
             attribs.insert("block_rotation".into(), json!(rot));

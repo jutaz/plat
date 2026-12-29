@@ -204,47 +204,6 @@ impl Default for BlockData {
     }
 }
 
-impl MLeader {
-    pub fn transform(&mut self, m: &dxf_math::Matrix44, ns: &mut dxf_entity::ns::Namespace) -> Result<(), PyErr> {
-        let wcs = dxf_math::ocs::WcsTransform::new(m).map_err(|e| geo_err(e))?;
-        if !wcs.has_uniform_xy_scaling {
-            return Err(PyErr::Named("NonUniformScalingError"));
-        }
-        let px = self.context.plane_x_axis;
-        let py = self.context.plane_y_axis;
-        if px[2].abs() > 1e-12 || py[2].abs() > 1e-12 {
-            if !wcs.has_uniform_xyz_scaling {
-                return Err(PyErr::Named("NonUniformScalingError"));
-            }
-        }
-        let scale = wcs.uniform_scale;
-        self.context.transform(&wcs)?;
-        // copy redundant attributes from sub-structures
-        if let Some(n) = serde_json::Number::from_f64(self.context.arrow_head_size) {
-            ns.set("arrow_head_size", Value::Number(n)).map_err(ns_err)?;
-        }
-        if let Some(n) = serde_json::Number::from_f64(self.context.scale) {
-            ns.set("scale", Value::Number(n)).map_err(ns_err)?;
-        }
-        if let Some(v) = ns.attr("dogleg_length").ok().and_then(|v| v.as_f64()) {
-            if let Some(n) = serde_json::Number::from_f64(v * scale) {
-                ns.set("dogleg_length", Value::Number(n)).map_err(ns_err)?;
-            }
-        }
-        if let Some(block) = &self.context.block {
-            if let Some(rot) = block.rotation {
-                if let Some(n) = serde_json::Number::from_f64(rot) {
-                    ns.set("block_rotation", Value::Number(n)).map_err(ns_err)?;
-                }
-            }
-            ns.set("block_scale_vector", Value::Array(vec![
-                json!(block.scale[0]), json!(block.scale[1]), json!(block.scale[2])
-            ])).map_err(ns_err)?;
-        }
-        ns.discard("proxy_graphic");
-        Ok(())
-    }
-}
 
 impl Context {
     pub fn transform(&mut self, wcs: &dxf_math::ocs::WcsTransform) -> Result<(), PyErr> {
