@@ -193,11 +193,14 @@ pub fn gear(
         return Err(VALUE_ERROR);
     }
     let base_radius = outside_radius - height;
-    let alpha_top = (top_width / 2.0 / outside_radius).asin();
-    let alpha_bottom = (bottom_width / 2.0 / base_radius).asin();
-    if (alpha_top.is_nan() || alpha_bottom.is_nan())
-        && !(top_width.is_nan() || bottom_width.is_nan() || outside_radius.is_nan() || base_radius.is_nan())
-    {
+    let top_arg = top_width / 2.0 / outside_radius;
+    let alpha_top = top_arg.asin();
+    if alpha_top.is_nan() && !top_arg.is_nan() {
+        return Err(VALUE_ERROR);
+    }
+    let bottom_arg = bottom_width / 2.0 / base_radius;
+    let alpha_bottom = bottom_arg.asin();
+    if alpha_bottom.is_nan() && !bottom_arg.is_nan() {
         return Err(VALUE_ERROR);
     }
     let alpha_difference = (alpha_bottom - alpha_top) / 2.0;

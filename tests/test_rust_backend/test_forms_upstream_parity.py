@@ -253,6 +253,22 @@ for bad in SPECIAL:
     case("gear", 8, 1.0, 2.0, bad, 10.0, 0.0, False)
     case("gear", 8, 1.0, 2.0, 1.0, bad, 0.0, False)
     case("gear", 8, 1.0, 2.0, 1.0, 10.0, bad, False)
+# asin order: Python checks top_width asin before bottom_width asin
+case("gear", 8, 1e154, "nan", 1.0, 10.0, 0.0, False)
+case("gear", 8, "nan", 1e154, 1.0, 10.0, 0.0, False)
+case("gear", 8, 1e154, 1e154, 1.0, 10.0, 0.0, False)
+case("gear", 8, 1e154, 1.0, 1.0, 10.0, 0.0, False)
+case("gear", 8, 1.0, 1e154, 1.0, 10.0, 0.0, False)
+case("gear", 8, "inf", "nan", 1.0, 10.0, 0.0, False)
+case("gear", 8, "nan", "inf", 1.0, 10.0, 0.0, False)
+case("gear", 8, "-inf", "nan", 1.0, 10.0, 0.0, False)
+case("gear", 8, "nan", "-inf", 1.0, 10.0, 0.0, False)
+case("gear", 8, 1e308, "nan", 1.0, 10.0, 0.0, False)
+case("gear", 8, "nan", 1e308, 1.0, 10.0, 0.0, False)
+case("gear", 8, 100.0, "nan", 1.0, 10.0, 0.0, False)
+case("gear", 8, "nan", 100.0, 1.0, 10.0, 0.0, False)
+case("gear", 8, 100.0, 100.0, 1.0, 10.0, 0.0, False)
+case("gear", 8, "nan", "nan", 1.0, 10.0, 0.0, False)
 for _ in range(20):
     r = RNG.uniform(1, 20)
     case("gear", RNG.randint(-1, 20), RNG.uniform(-1, 5), RNG.uniform(-1, 5),
