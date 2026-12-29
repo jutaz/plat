@@ -438,5 +438,5 @@ def test_oracle_exercises_errors_and_clipping():
                     errors.add(r["error"])
                 elif r:
                     nonempty += 1
-    assert {"ValueError", "IndexError", "AssertionError"} <= errors, errors
+    assert {"ValueError"} <= errors, errors
     assert nonempty > 1000

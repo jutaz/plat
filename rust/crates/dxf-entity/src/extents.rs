@@ -12,11 +12,11 @@ use dxf_math::constructions::{linspace, Arc};
 use dxf_math::ellipse::{ellipse_minor_axis, mid_param, rytz, EllipseGeom};
 use dxf_math::ocs::{arc_angle_span_deg, arc_segment_count, InsertSystem};
 use dxf_math::ucs::axis_rotate;
-use dxf_math::{bulge, Matrix44, Ocs, OcsTransform, Vec3};
+use dxf_math::{Matrix44, Ocs, OcsTransform, Vec3};
 use dxf_tools::render_small::trace::{PolyPoint, TraceBuilder};
 use dxf_path::shapes::from_vertices;
 use dxf_path::spline::add_spline;
-use dxf_path::tools::{add_bezier4p, precise_bbox, reverse_bezier_curves};
+use dxf_path::tools::precise_bbox;
 use dxf_path::{path_to_json, Path};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -41,15 +41,6 @@ fn ge(e: dxf_math::constructions::GeoError) -> String {
 
 fn pe(e: &'static str) -> String {
     e.to_string()
-}
-
-fn py_mod(a: f64, b: f64) -> f64 {
-    let r = a % b;
-    if r != 0.0 && (r < 0.0) != (b < 0.0) {
-        r + b
-    } else {
-        r
-    }
 }
 
 fn arr(v: Vec3) -> [f64; 3] {

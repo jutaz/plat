@@ -2,15 +2,12 @@
 //!
 //! Errors are Python exception type names, as compared across the bridge.
 
-use dxf_math::bezier::cubic_bezier_arc_parameters;
 use dxf_math::bulge::bulge_to_arc;
 use dxf_math::ellipse::EllipseGeom;
 use dxf_math::{Matrix44, Vec3};
-use dxf_path::tools::add_bezier4p;
 use dxf_path::Path;
 use dxf_shapes::npshapes::{Path2d, P2};
 use std::collections::HashMap;
-use std::f64::consts::TAU;
 use std::hash::Hash;
 
 pub type E = &'static str;
@@ -706,15 +703,6 @@ fn at(codes: &[i64], i: usize) -> Result<i64, E> {
     codes.get(i).copied().ok_or(INDEX)
 }
 
-pub(crate) fn py_mod(a: f64, b: f64) -> f64 {
-    let r = a % b;
-    if r != 0.0 && (r < 0.0) != (b < 0.0) {
-        r + b
-    } else {
-        r
-    }
-}
-
 /// `math.isclose(a, b)` with the default rel_tol=1e-9, abs_tol=0.
 fn math_isclose(a: f64, b: f64) -> bool {
     if a == b {
@@ -729,24 +717,6 @@ fn math_isclose(a: f64, b: f64) -> bool {
 
 pub(crate) fn geo(e: dxf_math::constructions::GeoError) -> E {
     e.name()
-}
-
-/// `cubic_bezier_from_ellipse(arc)` with a single segment, empty for a null span.
-pub(crate) fn ellipse_curves(arc: &EllipseGeom) -> Result<Vec<Vec<Vec3>>, E> {
-    let span = arc.param_span();
-    if span.abs() < 1e-9 {
-        return Ok(vec![]);
-    }
-    let start = py_mod(arc.start_param, TAU);
-    let mut end = start + span;
-    while start > end {
-        end += TAU;
-    }
-    let curves = cubic_bezier_arc_parameters(start, end, 1).map_err(geo)?;
-    Ok(curves
-        .into_iter()
-        .map(|c| c.iter().map(|q| arc.center.add(arc.major_axis.mul(q.x)).add(arc.minor_axis.mul(q.y))).collect())
-        .collect())
 }
 
 /// `path.add_ellipse(p, arc, reset=False)` with a single segment.

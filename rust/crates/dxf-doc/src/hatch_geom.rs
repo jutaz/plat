@@ -11,37 +11,24 @@ use crate::hatch::{Edge, Hatch, Path as BPath, Spline};
 use crate::hatch_doc::hatch_mut;
 use crate::pyval::PyErr;
 use crate::replace::geo_err;
-use dxf_math::bezier::cubic_bezier_arc_parameters;
 use dxf_math::bspline::BSpline;
-use dxf_math::bulge;
-use dxf_math::constructions::{linspace, py_hypot, py_sum};
+use dxf_math::constructions::{py_hypot, py_sum};
 use dxf_math::ellipse::{angle_to_param, EllipseGeom};
 use dxf_math::vec2::Vec2;
 use dxf_math::{Matrix44, Ocs, Vec3};
 use dxf_path::spline::add_spline;
-use dxf_path::tools::{add_bezier4p, reverse_bezier_curves, triangulate as triangulate_paths};
+use dxf_path::tools::triangulate as triangulate_paths;
 use dxf_path::{Path, CURVE3_TO, CURVE4_TO, LINE_TO, MOVE_TO};
 use dxf_render::hatching::{self, HPath, PathCmd};
-use std::f64::consts::TAU;
 
 const Z_AXIS: Vec3 = Vec3 { x: 0.0, y: 0.0, z: 1.0 };
 const ABS_TOL: f64 = 1e-12;
-const IS_CLOSE_TOL: f64 = 1e-10;
 const BOUNDARY_PATH_EXTERNAL: i64 = 1;
 const BOUNDARY_PATH_TEXTBOX: i64 = 8;
 const BOUNDARY_PATH_OUTERMOST: i64 = 16;
 const HATCH_STYLE_NESTED: i64 = 0;
 const HATCH_STYLE_OUTERMOST: i64 = 1;
 const JIGGLE_FACTOR: f64 = 0.0003 + 0.0007 / 2.0;
-
-fn py_mod(a: f64, b: f64) -> f64 {
-    let r = a % b;
-    if r != 0.0 && (r < 0.0) != (b < 0.0) {
-        r + b
-    } else {
-        r
-    }
-}
 
 fn named(e: &'static str) -> PyErr {
     PyErr::Named(e)

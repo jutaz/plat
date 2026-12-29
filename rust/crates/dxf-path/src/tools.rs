@@ -4,8 +4,10 @@ use crate::nesting::group_paths;
 use crate::*;
 use dxf_math::bbox::BBox;
 use dxf_math::bezier::cubic_bezier_arc_parameters;
+use dxf_math::constructions::linspace;
 use dxf_math::construct3d::{angle_between, inscribe_circle_tangent_length, linear_vertex_spacing};
 use dxf_math::earcut::earcut_2d;
+use dxf_math::ocs::py_mod;
 use dxf_math::ucs::Ucs;
 use dxf_math::{Matrix44, Ocs, Vec3};
 use serde_json::{json, Value};
@@ -490,21 +492,6 @@ pub fn add_bezier3p(path: &mut Path, curves: &[Vec<Vec3>]) -> Result<(), PyErr> 
 
 const IS_CLOSE_TOL: f64 = 1e-10;
 
-fn py_mod(a: f64, m: f64) -> f64 {
-    ((a % m) + m) % m
-}
-
-fn linspace(start: f64, end: f64, n: i64) -> Result<Vec<f64>, PyErr> {
-    if n <= 0 {
-        return Err("ValueError");
-    }
-    if n == 1 {
-        return Ok(vec![start]);
-    }
-    let step = (end - start) / ((n - 1) as f64);
-    Ok((0..n).map(|i| start + step * (i as f64)).collect())
-}
-
 pub fn add_ellipse(
     path: &mut Path,
     ellipse: &dxf_math::ellipse::EllipseGeom,
@@ -607,7 +594,10 @@ fn bulge_to(path: &mut Path, p1: Vec3, p2: Vec3, bulge: f64, segments: i64) -> R
     if start_angle > end_angle {
         end_angle += TAU;
     }
-    let angles = linspace(start_angle, end_angle, num_bez + 1)?;
+    if num_bez < -1 {
+        return Err("ValueError"); // np.linspace: number of samples must be non-negative
+    }
+    let angles = linspace(start_angle, end_angle, num_bez + 1);
     let mut curves: Vec<Vec<Vec3>> = Vec::new();
     for i in 0..num_bez {
         let ellipse = dxf_math::ellipse::EllipseGeom::from_arc(

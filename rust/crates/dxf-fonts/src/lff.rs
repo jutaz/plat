@@ -1,22 +1,16 @@
 //! Port of `ezdxf.fonts.lff` (LibreCAD font format parser and GlyphCache).
 
 use crate::shapefile::{
-    bbox2, ellipse_curves, empty_box_path, geo, py_int, py_mod, py_sum, to_glyph_path, FontMeasurements, OrderedMap, E,
+    bbox2, empty_box_path, py_int, py_sum, to_glyph_path, FontMeasurements, OrderedMap, E,
 };
-use dxf_math::bulge::bulge_to_arc;
-use dxf_math::ellipse::EllipseGeom;
 use dxf_math::{Matrix44, Vec3};
-use dxf_path::tools::{add_bezier4p, reverse_bezier_curves};
 use dxf_path::Path;
 use dxf_shapes::npshapes::Path2d;
 use std::collections::HashMap;
-use std::f64::consts::TAU;
 
 const INDEX: E = "IndexError";
 const VALUE: E = "ValueError";
 const ATTRIBUTE: E = "AttributeError";
-const BULGE_TOL: f64 = 1e-6;
-const IS_CLOSE_TOL: f64 = 1e-10;
 
 pub type Polyline = Vec<Vec<f64>>;
 

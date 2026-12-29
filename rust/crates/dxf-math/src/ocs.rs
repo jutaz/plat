@@ -470,7 +470,7 @@ pub(crate) fn py_isclose(a: f64, b: f64, abs_tol: f64) -> bool {
 }
 
 /// Python float `%`: the result takes the sign of the divisor.
-pub(crate) fn py_mod(a: f64, b: f64) -> f64 {
+pub fn py_mod(a: f64, b: f64) -> f64 {
     let r = a % b;
     if r != 0.0 && (r < 0.0) != (b < 0.0) {
         r + b
