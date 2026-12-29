@@ -133,23 +133,10 @@ pub fn to_lines(paths: &[Path], distance: f64, segments: i64) -> Res<Vec<Value>>
     Ok(out)
 }
 
-fn have_bezier_curves_g1_continuity(b1: &Bezier, b2: &Bezier, g1_tol: f64) -> bool {
+fn have_bezier_curves_g1_continuity(b1: &Bezier, b2: &Bezier, g1_tol: f64) -> Result<bool, PyErr> {
     let p1 = b1.control_points();
     let p2 = b2.control_points();
-    if !p1[p1.len() - 1].isclose(p2[0], 1e-9, 1e-12) {
-        return false;
-    }
-    let te = p1[p1.len() - 1].sub(p1[p1.len() - 2]);
-    if te.magnitude() == 0.0 {
-        return false;
-    }
-    let ts = p2[1].sub(p2[0]);
-    if ts.magnitude() == 0.0 {
-        return false;
-    }
-    let dot = te.normalize(1.0).dot(ts.normalize(1.0));
-    let diff = (dot - 1.0).abs();
-    diff <= (1e-9 * dot.abs()).max(1e-9).max(g1_tol)
+    dxf_math::bezier_more::have_bezier_curves_g1_continuity(&p1, &p2, g1_tol).map_err(|e| e.name())
 }
 
 enum Curve {
@@ -177,7 +164,7 @@ pub fn to_bsplines_and_vertices(path: &Path, g1_tol: f64) -> Res<Vec<PathParts>>
         let mut group = vec![bezier[0].clone()];
         let mut b1 = bezier[0].clone();
         for b2 in &bezier[1..] {
-            if have_bezier_curves_g1_continuity(&b1, b2, g1_tol) {
+            if have_bezier_curves_g1_continuity(&b1, b2, g1_tol)? {
                 group.push(b2.clone());
             } else {
                 out.push(PathParts::Spline(bezier_to_bspline(&group).map_err(geo_err)?));
@@ -357,7 +344,7 @@ pub fn to_mpolygons(paths: &[Path], distance: f64, segments: i64, extrusion: Vec
 }
 
 fn paths_from(v: &Value) -> Res<Vec<Path>> {
-    v.as_array().expect("paths").iter().map(|x| try_path_from_json(x).map_err(|e| e)).collect()
+    v.as_array().expect("paths").iter().map(|x| path_from_json(x).map_err(|e| e)).collect()
 }
 
 fn vec_opt(v: &Value, default: Vec3) -> Vec3 {

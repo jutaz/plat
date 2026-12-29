@@ -160,7 +160,7 @@ impl<'a> Frontend<'a> {
         self.vp.scale = vp_scale(a);
         let m = vp_matrix(a);
         let path = match vp.get("clip_path").filter(|c| !c.is_null()) {
-            Some(j) => path_from_json(j),
+            Some(j) => path_from_json(j).map_err(|e| e.to_string())?,
             None => clipping_rect_path(a),
         };
         if path.len() == 0 {

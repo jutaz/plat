@@ -77,7 +77,7 @@ pub struct Path {
 
 impl Default for Path {
     fn default() -> Self {
-        Path::new(Vec3::new())
+        Path::new_unchecked(Vec3::new())
     }
 }
 
@@ -86,12 +86,16 @@ fn check_finite(v: Vec3) -> Result<Vec3, PyErr> {
 }
 
 impl Path {
-    pub fn new(start: Vec3) -> Path {
+    fn new_unchecked(start: Vec3) -> Path {
         Path { vertices: vec![start], start_index: vec![], commands: vec![], has_sub_paths: false, user_data: None }
     }
 
+    pub fn new(start: Vec3) -> Path {
+        Path::new_unchecked(start)
+    }
+
     pub fn try_new(start: Vec3) -> Result<Path, PyErr> {
-        Ok(Path::new(check_finite(start)?))
+        Ok(Path::new_unchecked(check_finite(start)?))
     }
 
     pub fn from_vertices_and_commands(vertices: Vec<Vec3>, commands: Vec<u8>) -> Path {
@@ -387,15 +391,17 @@ impl Path {
 
     pub fn sub_paths(&self) -> Vec<Path> {
         let mut out = vec![];
-        let mut path = Path::new(self.start());
+        let mut path = Path::new_unchecked(self.start());
         path.user_data = self.user_data.clone();
         for e in self.elements() {
             if e.cmd == MOVE_TO {
                 out.push(path);
-                path = Path::new(e.end());
+                path = Path::new_unchecked(e.end());
                 path.user_data = self.user_data.clone();
             } else {
-                path.append_element(&e).unwrap();
+                path.commands.push(e.cmd);
+                path.start_index.push(path.vertices.len());
+                path.vertices.extend_from_slice(&e.pts);
             }
         }
         out.push(path);
@@ -446,19 +452,22 @@ fn f64_from_json(v: &Value) -> f64 {
             "nan" => f64::NAN,
             "inf" => f64::INFINITY,
             "-inf" => f64::NEG_INFINITY,
-            _ => panic!("bad number token: {s}"),
+            _ => f64::NAN,
         };
     }
-    if v.is_null() {
-        return 0.0;
-    }
-    panic!("bad number: {:?}", v)
+    // explicit null is not a number; missing z is handled by vec_from_json
+    f64::NAN
 }
 
 pub fn vec_from_json(v: &Value) -> Vec3 {
     let a = v.as_array().expect("vec");
-    let g = |i: usize| f64_from_json(a.get(i).unwrap_or(&Value::Null));
-    Vec3::from_xyz(g(0), g(1), g(2))
+    let x = f64_from_json(a.get(0).unwrap_or(&Value::Null));
+    let y = f64_from_json(a.get(1).unwrap_or(&Value::Null));
+    let z = match a.get(2) {
+        None => 0.0,
+        Some(v) => f64_from_json(v),
+    };
+    Vec3::from_xyz(x, y, z)
 }
 
 pub fn path_to_json(p: &Path) -> Value {
@@ -485,22 +494,18 @@ pub fn path_to_json(p: &Path) -> Value {
     out
 }
 
-pub fn path_from_json(d: &Value) -> Path {
-    match try_path_from_json(d) {
-        Ok(p) => p,
-        Err(_) => Path::default(),
-    }
-}
-
-pub fn try_path_from_json(d: &Value) -> Result<Path, PyErr> {
+pub fn path_from_json(d: &Value) -> Result<Path, PyErr> {
     let mut p = Path::try_new(vec_from_json(&d["start"]))?;
-    for c in d["commands"].as_array().expect("commands") {
-        let v = |i: usize| vec_from_json(&c[i]);
-        match c[0].as_u64().expect("type") as u8 {
-            LINE_TO => p.line_to(v(1))?,
-            MOVE_TO => p.move_to(v(1))?,
-            CURVE3_TO => p.curve3_to(v(1), v(2))?,
-            _ => p.curve4_to(v(1), v(2), v(3))?,
+    for c in d.get("commands").and_then(|v| v.as_array()).ok_or("TypeError")? {
+        let ca = c.as_array().ok_or("TypeError")?;
+        let cmd = ca.get(0).and_then(|v| v.as_u64()).ok_or("TypeError")? as u8;
+        let v = |i: usize| -> Result<Vec3, PyErr> { Ok(vec_from_json(ca.get(i).ok_or("ValueError")?)) };
+        match cmd {
+            LINE_TO => p.line_to(v(1)?)?,
+            MOVE_TO => p.move_to(v(1)?)?,
+            CURVE3_TO => p.curve3_to(v(1)?, v(2)?)?,
+            CURVE4_TO => p.curve4_to(v(1)?, v(2)?, v(3)?)?,
+            _ => return Err("ValueError"),
         }
     }
     if let Some(data) = d.get("user_data") {

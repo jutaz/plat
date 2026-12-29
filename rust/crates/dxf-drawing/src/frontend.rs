@@ -296,7 +296,7 @@ fn make_path(spec: &Value) -> R<Path> {
     if let Some(e) = v.get("error") {
         return Err(e.as_str().unwrap_or("Error").to_string());
     }
-    Ok(path_from_json(&v["ok"]))
+    Ok(path_from_json(&v["ok"]).map_err(|e| e.to_string())?)
 }
 
 fn explode_entities(ty: &str, insert: &Value, blocks: &Value) -> R<Vec<Value>> {

@@ -29,11 +29,11 @@ fn script(start: &Value, ops: &[Value]) -> Result<Value, PyErr> {
             "move_to" => path.move_to(v(1))?,
             "curve3_to" => path.curve3_to(v(1), v(2))?,
             "curve4_to" => path.curve4_to(v(1), v(2), v(3))?,
-            "close" => path.close(),
-            "close_sub_path" => path.close_sub_path(),
+            "close" => { path.close(); },
+            "close_sub_path" => { path.close_sub_path(); },
             "start" => path.set_start(v(1))?,
-            "append_path" => path.append_path(&try_path_from_json(&op[1])?)?,
-            "extend_multi_path" => path.extend_multi_path(&try_path_from_json(&op[1])?)?,
+            "append_path" => path.append_path(&path_from_json(&op[1])?)?,
+            "extend_multi_path" => path.extend_multi_path(&path_from_json(&op[1])?)?,
             "to_wcs" => path.to_wcs(&Ocs::new(v(1)), f(2))?,
             "transform" => {
                 let vals: Vec<f64> = op[1].as_array().unwrap().iter().map(|x| f64_tok(x)).collect();

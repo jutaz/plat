@@ -7,6 +7,10 @@ use dxf_math::{Matrix44, Vec3};
 use serde_json::Value;
 use std::f64::consts::{PI, TAU};
 
+fn check_finite(v: Vec3) -> Result<Vec3, PyErr> {
+    if v.x.is_finite() && v.y.is_finite() && v.z.is_finite() { Ok(v) } else { Err("ValueError") }
+}
+
 pub fn from_vertices(vertices: &[Vec3], close: bool) -> Path {
     if vertices.len() < 2 {
         return Path::default();
@@ -183,15 +187,14 @@ pub fn gear(count: i64, top: f64, bottom: f64, height: f64, outside: f64, transf
 
 fn f64_tok(v: &Value) -> f64 {
     if let Some(x) = v.as_f64() { return x; }
-    if let Some(s) = v.as_str() { return match s { "nan" => f64::NAN, "inf" => f64::INFINITY, "-inf" => f64::NEG_INFINITY, _ => panic!("bad number token: {s}") }; }
-    if v.is_null() { return 0.0; }
-    panic!("bad number: {:?}", v)
+    if let Some(s) = v.as_str() { return match s { "nan" => f64::NAN, "inf" => f64::INFINITY, "-inf" => f64::NEG_INFINITY, _ => f64::NAN }; }
+    f64::NAN
 }
 
 fn mat_from_json(v: &Value) -> Option<Matrix44> {
     let a = v.as_array()?;
     let vals: Vec<f64> = a.iter().map(|x| f64_tok(x)).collect();
-    Some(Matrix44::from_slice(&vals).expect("matrix"))
+    Matrix44::from_slice(&vals).ok()
 }
 
 fn mat_to_json(m: &Matrix44) -> Value {
