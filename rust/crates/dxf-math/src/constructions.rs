@@ -21,6 +21,7 @@ pub enum GeoError {
     Index,
     DxfValue,
     Assertion,
+    Intersection,
     Unsupported,
     Overflow,
     NotImplemented,
@@ -32,7 +33,7 @@ impl From<MathError> for GeoError {
             MathError::ZeroDivision => GeoError::ZeroDivision,
             MathError::Value => GeoError::Value,
             MathError::Assertion => GeoError::Assertion,
-            MathError::Intersection => GeoError::Value,
+            MathError::Intersection => GeoError::Intersection,
         }
     }
 }
@@ -50,6 +51,7 @@ impl GeoError {
             GeoError::Index => "IndexError",
             GeoError::DxfValue => "DXFValueError",
             GeoError::Assertion => "AssertionError",
+            GeoError::Intersection => "IntersectionError",
             GeoError::Unsupported => "Unsupported",
             GeoError::Overflow => "OverflowError",
             GeoError::NotImplemented => "NotImplementedError",

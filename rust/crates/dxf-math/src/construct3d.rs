@@ -243,13 +243,15 @@ pub fn distance_point_line_3d(point: Vec3, start: Vec3, end: Vec3) -> Result<f64
 }
 
 pub fn intersection_line_line_3d(
-    line1: [Vec3; 2],
-    line2: [Vec3; 2],
+    line1: &[Vec3],
+    line2: &[Vec3],
     virtual_: bool,
     abs_tol: f64,
 ) -> Result<Option<Vec3>, MathError> {
     let tolerance = as_tolerance(abs_tol)?;
-    // Python validates line lengths == 2 (we get arrays) and validates points.
+    if line1.len() != 2 || line2.len() != 2 {
+        return Err(MathError::Value);
+    }
     let p0 = as_vec3(line1[0], "point")?;
     let p1 = as_vec3(line1[1], "point")?;
     let q0 = as_vec3(line2[0], "point")?;

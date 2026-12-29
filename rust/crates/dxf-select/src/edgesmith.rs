@@ -287,7 +287,7 @@ pub fn run_inner(case: &Value) -> R<Value> {
                 return Ok(json!(area(&poly)));
             }
             let point = p2(case.get("point").ok_or("TypeError")?)?;
-            Ok(json!(is_point_in_polygon_2d(point, &poly, GEOM_TOL).map_err(|e| match e { dxf_math::construct2d::MathError::ZeroDivision=>"ZeroDivisionError".to_string(), dxf_math::construct2d::MathError::Value=>"ValueError".to_string(), dxf_math::construct2d::MathError::Assertion=>"AssertionError".to_string(), dxf_math::construct2d::MathError::Intersection=>"IntersectionError".to_string() })? >= 0))
+            Ok(json!(is_point_in_polygon_2d(point, &poly, GEOM_TOL).map_err(|e| e.name().to_string())? >= 0))
         }
         "intersect" => {
             if edges.is_empty() {

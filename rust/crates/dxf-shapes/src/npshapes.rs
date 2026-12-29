@@ -57,6 +57,7 @@ impl From<GeoError> for ShapeError {
             GeoError::ZeroDivision => ShapeError::ZeroDivision,
             GeoError::Recursion => ShapeError::Recursion,
             GeoError::Assertion => ShapeError::Assertion,
+            GeoError::Intersection => ShapeError::Intersection,
             _ => ShapeError::Value,
         }
     }

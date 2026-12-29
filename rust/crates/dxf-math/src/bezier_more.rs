@@ -330,7 +330,7 @@ fn intersection_roots(coefficients: &[f64; 4]) -> Result<Vec<f64>, CurveError> {
     Ok(result)
 }
 
-fn intersection_params_2d(p0x: f64, p0y: f64, p1x: f64, p1y: f64, cp: &[[f64;2];4]) -> Result<Vec<f64>, CurveError> {
+fn intersection_params_2d(p0x: f64, p0y: f64, p1x: f64, p1y: f64, cp: &[[f64;2]]) -> Result<Vec<f64>, CurveError> {
     if p0x == p1x && p0y == p1y { return Err(err_value()); }
     let rayx = p1x - p0x;
     let rayy = p1y - p0y;
@@ -347,19 +347,20 @@ fn intersection_params_2d(p0x: f64, p0y: f64, p1x: f64, p1y: f64, cp: &[[f64;2];
     intersection_roots(&coefficients)
 }
 
-pub fn intersection_params_ray_cubic_bezier(p0: (f64,f64), p1: (f64,f64), cp: &[[f64;2];4]) -> Result<Vec<f64>, CurveError> {
+pub fn intersection_params_ray_cubic_bezier(p0: (f64,f64), p1: (f64,f64), cp: &[[f64;2]]) -> Result<Vec<f64>, CurveError> {
     if !p0.0.is_finite() || !p0.1.is_finite() || !p1.0.is_finite() || !p1.1.is_finite() { return Err(err_value()); }
     for p in cp { if !p[0].is_finite() || !p[1].is_finite() { return Err(err_value()); } }
+    if cp.len() != 4 { return Err(err_value()); }
     intersection_params_2d(p0.0,p0.1,p1.0,p1.1,cp)
 }
 
-pub fn intersection_ray_cubic_bezier_2d(p0: (f64,f64), p1: (f64,f64), cp: &[[f64;2];4]) -> Result<Vec<[f64;2]>, CurveError> {
+pub fn intersection_ray_cubic_bezier_2d(p0: (f64,f64), p1: (f64,f64), cp: &[[f64;2]]) -> Result<Vec<[f64;2]>, CurveError> {
     let params = intersection_params_ray_cubic_bezier(p0,p1,cp)?;
     // evaluate in 2D
     let eval = |t: f64| -> [f64;2] {
         if t == 0.0 { return cp[0]; }
         if t == 1.0 { return cp[3]; }
-        let mut work = *cp;
+        let mut work = [cp[0], cp[1], cp[2], cp[3]];
         let origin = work[0];
         for i in 0..4 { work[i] = [work[i][0]-origin[0], work[i][1]-origin[1]]; }
         for level in 0..3 {

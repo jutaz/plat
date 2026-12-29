@@ -656,7 +656,7 @@ pub fn intersect_polylines_3d(p1: &[Vec3], p2: &[Vec3], abs_tol: f64) -> Vec<Vec
         let origin = a1;
         let local1 = (a1.sub(origin), b1.sub(origin));
         let local2 = (a2.sub(origin), b2.sub(origin));
-        let r = crate::construct3d::intersection_line_line_3d([local1.0, local1.1], [local2.0, local2.1], true, ctx.abs_tol);
+        let r = crate::construct3d::intersection_line_line_3d(&[local1.0, local1.1], &[local2.0, local2.1], true, ctx.abs_tol);
         if let Ok(Some(p)) = r {
             let tol = pair_tol((a1,b1),(a2,b2), ctx.abs_tol, ctx.rel_tol);
             // point within segment checks
