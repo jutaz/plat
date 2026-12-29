@@ -266,8 +266,14 @@ fn shape_op(s: &ClippingShape, op: &[Value]) -> Value {
             Err(e) => json!({"error": e.name()}),
         }
         "clip_line" => line_list(s.clip_line(pt2(&op[1]), pt2(&op[2]))),
-        "clip_polyline" => res(s.clip_polyline(&pts(pts_of(&op[1]))).map(|r| pts_list(&r))),
-        "clip_polygon" => res(s.clip_polygon(&pts(pts_of(&op[1]))).map(|r| pts_list(&r))),
+        "clip_polyline" => match pts(pts_of(&op[1])) {
+            Ok(input) => res(s.clip_polyline(&input).map(|r| pts_list(&r))),
+            Err(e) => err(e),
+        },
+        "clip_polygon" => match pts(pts_of(&op[1])) {
+            Ok(input) => res(s.clip_polygon(&input).map(|r| pts_list(&r))),
+            Err(e) => err(e),
+        },
         "clip_paths" => path_list(s.clip_paths(&paths_of(&op[1]), num(&op[2]))),
         "clip_filled_paths" => path_list(s.clip_filled_paths(&paths_of(&op[1]), num(&op[2]))),
         other => panic!("shape op {other}"),
@@ -324,11 +330,13 @@ fn portal_op(p: &mut ClippingPortal, op: &[Value]) -> Value {
             Err(e) => json!({"error": e.name()}),
         },
         "clip_line" => line_list(p.clip_line(pt2(&op[1]), pt2(&op[2]))),
-        name @ ("clip_polyline" | "clip_polygon") => {
-            let input = pts(pts_of(&op[1]));
-            let r = if name == "clip_polyline" { p.clip_polyline(&input) } else { p.clip_polygon(&input) };
-            res(r.map(|r| json!([pts_list(&r), j2s(&input.borrow().v)])))
-        }
+        name @ ("clip_polyline" | "clip_polygon") => match pts(pts_of(&op[1])) {
+            Ok(input) => {
+                let r = if name == "clip_polyline" { p.clip_polyline(&input) } else { p.clip_polygon(&input) };
+                res(r.map(|r| json!([pts_list(&r), j2s(&input.borrow().v)])))
+            }
+            Err(e) => err(e),
+        },
         "clip_paths" => path_list(p.clip_paths(paths_of(&op[1]), num(&op[2]))),
         "clip_filled_paths" => path_list(p.clip_filled_paths(paths_of(&op[1]), num(&op[2]))),
         "foreach_stage" => foreach_stage_op(p, &op[1]),
@@ -354,13 +362,13 @@ fn run_cp_upstream(shape: &str, op: &str, c: &Value) -> Value {
                     Ok(Some(pt)) => j2(pt), Ok(None) => Value::Null, Err(e) => err(e),
                 },
                 "clip_line" => line_list(s.clip_line(pt2(&c["a"]), pt2(&c["b"]))),
-                "clip_polyline" => {
-                    let input = pts(jpts(&c["points"]));
-                    res(s.clip_polyline(&input).map(|r| json!([pts_list(&r), j2s(&input.borrow().v)])))
-                }
-                "clip_polygon" => {
-                    let input = pts(jpts(&c["points"]));
-                    res(s.clip_polygon(&input).map(|r| json!([pts_list(&r), j2s(&input.borrow().v)])))
+                "clip_polyline" => match pts(jpts(&c["points"])) {
+                    Ok(input) => res(s.clip_polyline(&input).map(|r| json!([pts_list(&r), j2s(&input.borrow().v)]))),
+                    Err(e) => err(e),
+                },
+                "clip_polygon" => match pts(jpts(&c["points"])) {
+                    Ok(input) => res(s.clip_polygon(&input).map(|r| json!([pts_list(&r), j2s(&input.borrow().v)]))),
+                    Err(e) => err(e),
                 }
                 "clip_paths" => path_list(s.clip_paths(&jpaths(&c["paths"]), num(&c["max_sagitta"]))),
                 "clip_filled_paths" => path_list(s.clip_filled_paths(&jpaths(&c["paths"]), num(&c["max_sagitta"]))),
@@ -388,13 +396,13 @@ fn run_cp_upstream(shape: &str, op: &str, c: &Value) -> Value {
                     Ok(Some(pt)) => j2(pt), Ok(None) => Value::Null, Err(e) => err(e),
                 },
                 "clip_line" => line_list(p.clip_line(pt2(&c["a"]), pt2(&c["b"]))),
-                "clip_polyline" => {
-                    let input = pts(jpts(&c["points"]));
-                    res(p.clip_polyline(&input).map(|r| json!([pts_list(&r), j2s(&input.borrow().v)])))
-                }
-                "clip_polygon" => {
-                    let input = pts(jpts(&c["points"]));
-                    res(p.clip_polygon(&input).map(|r| json!([pts_list(&r), j2s(&input.borrow().v)])))
+                "clip_polyline" => match pts(jpts(&c["points"])) {
+                    Ok(input) => res(p.clip_polyline(&input).map(|r| json!([pts_list(&r), j2s(&input.borrow().v)]))),
+                    Err(e) => err(e),
+                },
+                "clip_polygon" => match pts(jpts(&c["points"])) {
+                    Ok(input) => res(p.clip_polygon(&input).map(|r| json!([pts_list(&r), j2s(&input.borrow().v)]))),
+                    Err(e) => err(e),
                 }
                 "clip_paths" => path_list(p.clip_paths(jpaths(&c["paths"]), num(&c["max_sagitta"]))),
                 "clip_filled_paths" => path_list(p.clip_filled_paths(jpaths(&c["paths"]), num(&c["max_sagitta"]))),

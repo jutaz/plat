@@ -21,8 +21,8 @@ const FLATTEN_SEGMENTS: i64 = 4;
 
 pub type Pts = Rc<RefCell<Points2d>>;
 
-pub fn pts(v: Vec<P2>) -> Pts {
-    Rc::new(RefCell::new(Points2d { v }))
+pub fn pts(v: Vec<P2>) -> Result<Pts, ShapeError> {
+    Ok(Rc::new(RefCell::new(Points2d::from_vec(v)?)))
 }
 
 fn b3(p: P2) -> [f64; 3] {
@@ -201,14 +201,14 @@ impl ClippingShape {
     /// Returns the very input object when it is completely inside.
     pub fn clip_polyline(&self, points: &Pts) -> Result<Vec<Pts>, ShapeError> {
         if self.remove_all {
-            return Ok(vec![pts(vec![])]);
+            return Ok(vec![pts(vec![])?]);
         }
         self.clip_points(points, false)
     }
 
     pub fn clip_polygon(&self, points: &Pts) -> Result<Vec<Pts>, ShapeError> {
         if self.remove_all {
-            return Ok(vec![pts(vec![])]);
+            return Ok(vec![pts(vec![])?]);
         }
         self.clip_points(points, true)
     }
@@ -219,7 +219,6 @@ impl ClippingShape {
             return Ok(vec![]);
         }
         let v = points.borrow().v.clone();
-        for p in &v { if !p.0.is_finite() || !p.1.is_finite() { return Err(ShapeError::Value); } }
         let (lo, hi) = points.borrow().extents()?;
         let pb = bbox_of(&[lo, hi]);
         if self.is_completely_outside(&pb) {
@@ -229,7 +228,11 @@ impl ClippingShape {
             return Ok(vec![Rc::clone(points)]);
         }
         let parts = if polygon { self.clipper.clip_polygon(&v)? } else { self.clipper.clip_polyline(&v)? };
-        Ok(parts.into_iter().filter(|p| !p.is_empty()).map(pts).collect())
+        let mut out = Vec::new();
+        for p in parts.into_iter().filter(|p| !p.is_empty()) {
+            out.push(pts(p)?);
+        }
+        Ok(out)
     }
 
     pub fn clip_paths(&self, paths: &[Path2d], max_sagitta: f64) -> Result<Vec<Path2d>, ShapeError> {
