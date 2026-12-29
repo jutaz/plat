@@ -9103,18 +9103,48 @@ fn run_shape_step(
                 // rotation/size/xscale remap, thickness/extrusion update.
                 let insert = json_vec(&entity.ns.attr("insert").map_err(|e| e.to_string())?);
                 let extrusion = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
+                if extrusion.x.abs() <= 1e-12 && extrusion.y.abs() <= 1e-12 && extrusion.z.abs() <= 1e-12 {
+                    return Err("ZeroDivisionError".to_string());
+                }
                 let ocs = dxf_math::OcsTransform::new(dxf_math::Ocs::new(extrusion), &m);
-                let new_insert = ocs.transform_vertex(insert);
+                // insert through the matrix (WCS), not OCS.
+                let new_insert = m.transform(insert.x, insert.y, insert.z);
+                let new_insert = dxf_math::Vec3::from_xyz(new_insert[0], new_insert[1], new_insert[2]);
                 let rotation: f64 = entity.ns.attr("rotation").ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let new_rotation = ocs.transform_deg_angle(rotation);
                 let size: f64 = entity.ns.attr("size").map_err(|e| e.to_string())?.as_f64().expect("size");
-                let new_size = ocs.transform_length(Vec3::from_xyz(0.0, size, 0.0), 1.0);
                 let xscale: f64 = entity.ns.attr("xscale").ok().and_then(|v| v.as_f64()).unwrap_or(1.0);
-                let new_xscale = ocs.transform_length(Vec3::from_xyz(xscale, 0.0, 0.0), xscale);
+                let oblique: f64 = entity.ns.attr("oblique").ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
+                // x_axis from rotation, y_axis from rotation+90
+                let vrot = dxf_math::Vec3::from_deg_angle(rotation, 1.0);
+                let vrot90 = dxf_math::Vec3::from_deg_angle(rotation + 90.0, 1.0);
+                let xt = ocs.transform_direction(vrot);
+                let yt = ocs.transform_direction(vrot90);
+                let x_axis = (xt.x, xt.y);
+                let y_axis = (yt.x, yt.y);
+                let width_factor = (x_axis.0*x_axis.0 + x_axis.1*x_axis.1).sqrt();
+                // height_factor = det(x,y)/width_factor
+                let det = x_axis.0 * y_axis.1 - x_axis.1 * y_axis.0;
+                let height_factor = if width_factor == 0.0 { 0.0 } else { det / width_factor };
+                let mut new_oblique = oblique;
+                if !ocs.scale_uniform {
+                    let slant = ocs.transform_deg_angle(rotation + 90.0 - oblique);
+                    let x_angle = x_axis.1.atan2(x_axis.0).to_degrees();
+                    new_oblique = x_angle + 90.0 - slant;
+                    // math.remainder(..., 360)
+                    let q = (new_oblique / 360.0).round();
+                    new_oblique -= q * 360.0;
+                }
+                let new_rotation = x_axis.1.atan2(x_axis.0).to_degrees();
+                let new_size = size * height_factor;
+                // xscale keeps sign
+                let new_xscale = if height_factor == 0.0 { xscale } else { xscale * (width_factor / height_factor) };
                 entity.ns.unprotected_set("insert", json!([new_insert.x, new_insert.y, new_insert.z]));
                 entity.ns.unprotected_set("rotation", json!(new_rotation));
                 entity.ns.unprotected_set("size", json!(new_size));
                 entity.ns.unprotected_set("xscale", json!(new_xscale));
+                if !ocs.scale_uniform {
+                    entity.ns.unprotected_set("oblique", json!(new_oblique));
+                }
                 if entity.ns.hasattr("thickness") {
                     let th: f64 = entity.ns.attr("thickness").ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
                     entity.ns.unprotected_set("thickness", json!(ocs.transform_thickness(th)));

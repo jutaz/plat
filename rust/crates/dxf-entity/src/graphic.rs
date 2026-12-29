@@ -33,29 +33,37 @@ pub fn transform_thickness_and_extrusion(
     extrusion: Option<Vec3>,
     m: &Matrix44,
 ) -> (Option<f64>, Vec3) {
-    // Z_AXIS default reads, but `is_null` (abs <= 1e-12 per axis) resets.
+    // Z_AXIS default reads; null extrusion resets to Z_AXIS.
     let mut extrusion = extrusion.unwrap_or(Vec3::from_xyz(0.0, 0.0, 1.0));
     if extrusion.x.abs() <= 1e-12 && extrusion.y.abs() <= 1e-12 && extrusion.z.abs() <= 1e-12 {
         extrusion = Vec3::from_xyz(0.0, 0.0, 1.0);
+    } else {
+        // normalize (unit vector) before multiplying with thickness.
+        extrusion = extrusion.normalize(1.0);
     }
     let new_thickness = match thickness {
         Some(t) if t != 0.0 => {
             let dir = m.transform_direction(extrusion.x * t, extrusion.y * t, extrusion.z * t);
             let mag = Vec3::from_xyz(dir[0], dir[1], dir[2]).magnitude();
-            Some(mag * sign(t))
+            let reflection = if t > 0.0 { 1.0 } else { -1.0 };
+            Some(mag * reflection)
         }
-        // Thickness 0 (or missing) is never written back by the oracle.
         _ => thickness,
     };
     let dir = m.transform_direction(extrusion.x, extrusion.y, extrusion.z);
-    let new_extrusion = Vec3::from_xyz(dir[0], dir[1], dir[2]).normalize(1.0);
+    let v = Vec3::from_xyz(dir[0], dir[1], dir[2]);
+    let mag = v.magnitude();
+    let new_extrusion = if mag == 0.0 {
+        Vec3::from_xyz(0.0, 0.0, 1.0)
+    } else {
+        Vec3::from_xyz(dir[0] / mag, dir[1] / mag, dir[2] / mag)
+    };
     let new_extrusion = if new_extrusion.x.is_finite()
         && new_extrusion.y.is_finite()
         && new_extrusion.z.is_finite()
     {
         new_extrusion
     } else {
-        // ZeroDivisionError path mirrors to Z_AXIS.
         Vec3::from_xyz(0.0, 0.0, 1.0)
     };
     (new_thickness, new_extrusion)
@@ -336,18 +344,20 @@ pub fn transform_text(state: TextState, m: &Matrix44) -> TextState {
     let old_rotation = state.rotation;
     let new_rotation = ocs.transform_deg_angle(old_rotation);
     let x_scale = ocs.transform_length(Vec3::from_deg_angle(old_rotation, 1.0), 1.0);
-    let y_scale = ocs.transform_length(Vec3::from_deg_angle(old_rotation + 90.0, 1.0), 1.0);
+    let mut y_scale = ocs.transform_length(Vec3::from_deg_angle(old_rotation + 90.0, 1.0), 1.0);
     let (mut oblique, mut width, mut height) = (state.oblique, state.width, state.height);
     if !ocs.scale_uniform {
         let oblique_vec = Vec3::from_deg_angle(old_rotation + 90.0 - state.oblique, 1.0);
-        let new_oblique = new_rotation + 90.0 - ocs.transform_direction(oblique_vec).angle_deg();
-        oblique = new_oblique;
-        height *= y_scale * new_oblique.to_radians().cos();
-        width *= x_scale / y_scale;
-    } else {
-        width *= x_scale / y_scale;
-        height *= y_scale;
+        let new_oblique_deg = new_rotation + 90.0 - ocs.transform_direction(oblique_vec).angle_deg();
+        // The text height is the distance between the baseline and the top of
+        // the text, the oblique side is longer: height / cos(oblique).
+        y_scale = ocs.transform_length(oblique_vec, 1.0)
+            * new_oblique_deg.to_radians().cos()
+            / state.oblique.to_radians().cos();
+        oblique = new_oblique_deg;
     }
+    width *= x_scale / y_scale;
+    height *= y_scale;
     let thickness = state.thickness.map(|t| ocs.transform_thickness(t));
     TextState {
         insert,

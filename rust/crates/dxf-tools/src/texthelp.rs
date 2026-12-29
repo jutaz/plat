@@ -9,7 +9,7 @@ use crate::mtext::{caret_decode, Parser, TokData};
 /// Python `f"{v:.{prec}g}"`: prec significant digits, fixed for
 /// -4 <= exp < prec else scientific. Verified against oracle probes
 /// at precisions 3 and 6.
-pub(crate) fn fmt_g_prec(v: f64, prec: usize) -> String {
+pub fn fmt_g_prec(v: f64, prec: usize) -> String {
     if v.is_nan() {
         return "nan".to_string();
     }
@@ -320,6 +320,9 @@ pub fn scale_mtext_inline_commands(content: &str, factor: f64) -> String {
         return content.to_string();
     }
     let factor = factor.abs();
+    if factor == 1.0 {
+        return content.to_string();
+    }
     let parts: Vec<&str> = content.split("\\H").collect();
     let mut out = vec![parts[0].to_string()];
     for part in &parts[1..] {
@@ -339,7 +342,13 @@ fn scale_leading_number(substr: &str, prefix: &str, factor: f64) -> String {
     }
     let num: String = chars[..index].iter().collect();
     let value = match num.parse::<f64>() {
-        Ok(v) => fmt_g_prec(v * factor, 3),
+        Ok(v) => {
+            let height = v * factor;
+            if !height.is_finite() {
+                return format!("{prefix}{substr}");
+            }
+            fmt_g_prec(height, 12)
+        }
         Err(_) => String::new(),
     };
     let rest: String = chars[index..].iter().collect();
