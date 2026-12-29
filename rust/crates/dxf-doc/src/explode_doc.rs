@@ -315,7 +315,11 @@ fn ensure_dimension_geometry(doc: &mut Drawing, dim: Id, virtual_parts: &[Value]
     for part in virtual_parts {
         let mut p = part.clone();
         if let Some(m) = &to_ocs {
-            dxf_entity::explode::transform_entity(&mut p, m).map_err(|name| crate::tables::py_err(&name))?;
+            match dxf_entity::explode::transform_entity(&mut p, m) {
+                Ok(()) => {}
+                Err(e) if e == "NotImplementedError" || e == "NonUniformScalingError" => {}
+                Err(e) => return Err(crate::tables::py_err(&e)),
+            }
         }
         let pid = materialize_new_entity_from_json(&mut tables.db, &p)?;
         layout_core::add_entity(&mut tables.db, record, pid)?;
@@ -347,6 +351,12 @@ fn materialize_new_entity_from_json(db: &mut crate::entitydb::EntityDb, entity: 
                 db.records[id].extra.subs = subs;
             }
         }
+        if let Some(seq) = entity.get("seqend").and_then(|v| v.get("attribs")).and_then(|v| v.as_object()) {
+            let sattribs: Attribs = seq.iter().filter(|(k,_)| k.as_str()!="handle" && k.as_str()!="owner")
+                .map(|(k,val)| Ok((k.clone(), PyVal::from_json(val)?))).collect::<Res<_>>()?;
+            let sid = factories::new_virtual(db, "SEQEND", &sattribs)?;
+            db.records[id].extra.seqend = Some(sid);
+        }
     }
     // handle POLYLINE vertices
     if ty == "POLYLINE" {
@@ -361,13 +371,13 @@ fn materialize_new_entity_from_json(db: &mut crate::entitydb::EntityDb, entity: 
             }
             if !subs.is_empty() {
                 db.records[id].extra.subs = subs;
-                if let Some(seq) = entity.get("seqend").and_then(|v| v.get("attribs")).and_then(|v| v.as_object()) {
-                    let sattribs: Attribs = seq.iter().filter(|(k,_)| k.as_str()!="handle" && k.as_str()!="owner")
-                        .map(|(k,val)| Ok((k.clone(), PyVal::from_json(val)?))).collect::<Res<_>>()?;
-                    let sid = factories::new_virtual(db, "SEQEND", &sattribs)?;
-                    db.records[id].extra.seqend = Some(sid);
-                }
             }
+        }
+        if let Some(seq) = entity.get("seqend").and_then(|v| v.get("attribs")).and_then(|v| v.as_object()) {
+            let sattribs: Attribs = seq.iter().filter(|(k,_)| k.as_str()!="handle" && k.as_str()!="owner")
+                .map(|(k,val)| Ok((k.clone(), PyVal::from_json(val)?))).collect::<Res<_>>()?;
+            let sid = factories::new_virtual(db, "SEQEND", &sattribs)?;
+            db.records[id].extra.seqend = Some(sid);
         }
     }
     Ok(id)

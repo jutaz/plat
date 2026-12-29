@@ -370,9 +370,20 @@ fn tx_insert(e: &mut Value, m: &Matrix44) -> Result<(), String> {
     e["attribs"] = Value::Object(a);
     if let Some(list) = e.get_mut("attrib_entities").and_then(|v| v.as_array_mut()) {
         for at in list.iter_mut() {
-            let mut aa = at.as_object().cloned().unwrap_or_default();
+            let nested = at.get("attribs").and_then(|v| v.as_object()).is_some();
+            let mut aa = if nested {
+                at.get("attribs").and_then(|v| v.as_object()).cloned().ok_or("TypeError")?
+            } else {
+                at.as_object().cloned().ok_or("TypeError")?
+            };
             tx_text(&mut aa, m)?;
-            *at = Value::Object(aa);
+            if nested {
+                if let Some(obj) = at.as_object_mut() {
+                    obj.insert("attribs".into(), Value::Object(aa));
+                }
+            } else {
+                *at = Value::Object(aa);
+            }
         }
     }
     Ok(())
@@ -753,13 +764,13 @@ fn tx_hatch(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> 
         let rotation = ocs.transform_deg_angle(0.0);
         let mut scaled = lines.clone();
         for (n, o) in scaled.iter_mut().zip(&lines) {
-            let ang = o.get(0).and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let ang = o.get(0).and_then(|v| v.as_f64()).ok_or("TypeError")?;
             let dir = ocs.transform_direction(Vec3::from_deg_angle(ang, 1.0));
             let stretch = dxf_math::Vec2 { x: dir.x, y: dir.y }.magnitude();
             if stretch > 1e-12 {
                 n[0] = json!(dir.y.atan2(dir.x).to_degrees().rem_euclid(360.0));
             }
-            let off = o.get(2).cloned().unwrap_or(json!([0.0,0.0]));
+            let off = o.get(2).cloned().ok_or("TypeError")?;
             let (ox, oy) = v2(&off)?;
             let toff = ocs.transform_direction(Vec3::from_xyz(ox, oy, 0.0));
             n[2] = json!([toff.x, toff.y]);
@@ -918,6 +929,18 @@ fn ellipse_from_arc(ent: &Value) -> Result<Value, String> {
 
 pub type PartsOf<'a> = &'a dyn Fn(&Value) -> Result<Vec<Value>, String>;
 
+fn transform_virtual_parts(parts: &mut [Value], m: &Matrix44) -> Result<(), String> {
+    for p in parts.iter_mut() {
+        let mut c = p.clone();
+        match transform_entity(&mut c, m) {
+            Ok(()) => *p = c,
+            Err(e) if e == "NotImplementedError" || e == NON_UNIFORM => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 fn transform_into(
     ent: Value,
     m: &Matrix44,
@@ -931,6 +954,9 @@ fn transform_into(
     let err = match transform_entity(&mut c, m) {
         Ok(()) => {
             if ty == "DIMENSION" || ty == "ARC_DIMENSION" {
+                if let Some(parts) = c.get_mut("virtual_entities").and_then(|v| v.as_array_mut()) {
+                    transform_virtual_parts(parts, m)?;
+                }
                 if let Some(a) = c.get_mut("attribs").and_then(|v| v.as_object_mut()) {
                     a.remove("geometry");
                 }
@@ -1000,16 +1026,39 @@ pub fn json_parts_of(ent: &Value) -> Result<Vec<Value>, String> {
     if ty == "MULTILEADER" {
         return Err("RustNotSupportedMultiLeaderVirtualEntities".into());
     }
-    match ent.get("virtual_entities").and_then(|v| v.as_array()) {
-        Some(parts) => Ok(parts.clone()),
-        None => Err("DXFStructureError".into()),
+    if let Some(parts) = ent.get("virtual_entities").and_then(|v| v.as_array()) {
+        return Ok(parts.clone());
     }
+    if ty == "DIMENSION" || ty == "ARC_DIMENSION" {
+        let a = ent.get("attribs").and_then(|v| v.as_object());
+        let has_insert = a.and_then(|m| m.get("insert")).is_some_and(|v| !v.is_null());
+        let has_text_midpoint = a
+            .and_then(|m| m.get("text_midpoint"))
+            .is_some_and(|v| !v.is_null());
+        if !has_insert && !has_text_midpoint {
+            return Err("DXFStructureError".into());
+        }
+        return Ok(Vec::new());
+    }
+    Err("DXFStructureError".into())
+}
+
+fn get_block<'a>(blocks: &'a Value, name: &str) -> Option<&'a Value> {
+    if let Some(v) = blocks.get(name) {
+        return Some(v);
+    }
+    let name_lc = name.to_ascii_lowercase();
+    blocks.as_object().and_then(|m| {
+        m.iter()
+            .find(|(k, _)| k.to_ascii_lowercase() == name_lc)
+            .map(|(_, v)| v)
+    })
 }
 
 fn virtual_block_ref(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>, parts_of: PartsOf<'_>) -> Result<Vec<Value>, String> {
     let a = ins["attribs"].as_object().cloned().unwrap_or_default();
     let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
-    let block = blocks.get(name);
+    let block = get_block(blocks, name);
     let base = match block {
         Some(b) => Some(gvd(&b.as_object().cloned().unwrap_or_default(), "base_point", Vec3::new())?),
         None => None,
@@ -1065,14 +1114,25 @@ fn multi_insert(ins: &Value) -> Result<Vec<Value>, String> {
             if let Some(list) = copy.get_mut("attrib_entities").and_then(|v| v.as_array_mut()) {
                 let ocs = Ocs::new(gvd(&a, "extrusion", Z_AXIS)?);
                 for at in list.iter_mut() {
-                    let mut aa = at.as_object().cloned().unwrap_or_default();
+                    let nested = at.get("attribs").and_then(|v| v.as_object()).is_some();
+                    let mut aa = if nested {
+                        at.get("attribs").and_then(|v| v.as_object()).cloned().ok_or("TypeError")?
+                    } else {
+                        at.as_object().cloned().ok_or("TypeError")?
+                    };
                     let ae = gvd(&aa, "extrusion", Z_AXIS)?;
                     let aocs = Ocs::new(ae);
                     let old_insert = gvd(&aa, "insert", Vec3::new())?;
                     let delta = ocs.to_wcs(offset);
                     let new_insert = aocs.from_wcs(delta.add(aocs.to_wcs(old_insert)));
                     sv(&mut aa, "insert", new_insert);
-                    *at = Value::Object(aa);
+                    if nested {
+                        if let Some(obj) = at.as_object_mut() {
+                            obj.insert("attribs".into(), Value::Object(aa));
+                        }
+                    } else {
+                        *at = Value::Object(aa);
+                    }
                 }
             }
             out.push(copy);
@@ -1081,12 +1141,19 @@ fn multi_insert(ins: &Value) -> Result<Vec<Value>, String> {
     Ok(out)
 }
 
-fn attrib_to_text(at: &Value) -> Value {
-    let mut a = at.as_object().cloned().unwrap_or_default();
+fn attrib_to_text(at: &Value) -> Result<Value, String> {
+    let mut a = if let Some(a) = at.get("attribs").and_then(|v| v.as_object()) {
+        a.clone()
+    } else {
+        at.as_object().cloned().ok_or("TypeError")?
+    };
+    if let Some(text) = at.get("text").and_then(|v| v.as_str()) {
+        a.insert("text".into(), Value::String(text.to_string()));
+    }
     for k in IGNORE_FROM_ATTRIB.iter().chain(["handle", "owner"].iter()) {
         a.remove(*k);
     }
-    json!({"type": "TEXT", "attribs": a})
+    Ok(json!({"type": "TEXT", "attribs": a}))
 }
 
 fn virtual_case(case: &Value) -> Res {
@@ -1106,7 +1173,7 @@ fn explode_case(case: &Value) -> Res {
     for s in &singles {
         out.extend(virtual_block_ref(s, &case["blocks"], &mut skipped, &json_parts_of)?);
         for at in s.get("attrib_entities").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
-            out.push(attrib_to_text(&at));
+            out.push(attrib_to_text(&at)?);
         }
     }
     Ok(json!({"entities": out}))

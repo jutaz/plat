@@ -9,11 +9,11 @@ use serde_json::{json, Map, Value};
 
 fn v3(v: &Value) -> Option<[f64; 3]> {
     let a = v.as_array()?;
-    Some([
-        a.first()?.as_f64()?,
-        a.get(1)?.as_f64()?,
-        a.get(2).and_then(Value::as_f64).unwrap_or(0.0),
-    ])
+    let z = match a.get(2).and_then(Value::as_f64) {
+        Some(z) => z,
+        None => 0.0,
+    };
+    Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, z])
 }
 
 fn v2(v: &Value) -> Option<[f64; 2]> {
@@ -44,7 +44,11 @@ pub fn dump_entity(db: &EntityDb, id: Id) -> Res<Value> {
             out["points"] = json!(record.extra.lw);
         }
         "MTEXT" => {
-            out["text"] = json!(record.extra.text.clone().unwrap_or_default());
+            let text = match record.extra.text.clone() {
+                Some(t) => t,
+                None => String::new(),
+            };
+            out["text"] = json!(text);
         }
         "SPLINE" => {
             if let Some(s) = &record.extra.spline {
@@ -62,7 +66,7 @@ pub fn dump_entity(db: &EntityDb, id: Id) -> Res<Value> {
         "POLYLINE" => {
             let mut verts = Vec::new();
             for &v in &record.extra.subs {
-                let Ok(vr) = db.alive(v) else { continue };
+                let vr = db.alive(v)?;
                 if vr.entity.dxftype != "VERTEX" {
                     continue;
                 }
@@ -76,6 +80,17 @@ pub fn dump_entity(db: &EntityDb, id: Id) -> Res<Value> {
                 verts.push(json!({"attribs": vattribs}));
             }
             out["vertices"] = Value::Array(verts);
+            if let Some(seqend) = record.extra.seqend {
+                let sr = db.alive(seqend)?;
+                let sattribs: Map<String, Value> = sr
+                    .entity
+                    .ns
+                    .ordered_items()
+                    .into_iter()
+                    .filter(|(k, _)| k != "handle" && k != "owner")
+                    .collect();
+                out["seqend"] = json!({"attribs": sattribs});
+            }
         }
         "HATCH" => {
             if let Some(h) = &record.extra.hatch {
@@ -97,18 +112,36 @@ pub fn dump_entity(db: &EntityDb, id: Id) -> Res<Value> {
         "INSERT" => {
             let mut attribs_out = Vec::new();
             for &sid in &record.extra.subs {
-                let Ok(sr) = db.alive(sid) else { continue };
+                let sr = db.alive(sid)?;
                 if sr.entity.dxftype != "ATTRIB" {
                     continue;
                 }
                 let mut a = dump_entity(db, sid)?;
-                if let Some(text) = sr.extra.text.clone() {
+                let text = match sr.extra.text.clone() {
+                    Some(text) => Some(text),
+                    None => {
+                        let v = sr.entity.ns.get("text", Value::Null).map_err(crate::entitydb::ns_err)?;
+                        v.as_str().map(|s| s.to_string())
+                    }
+                };
+                if let Some(text) = text {
                     a["text"] = json!(text);
                 }
                 attribs_out.push(a);
             }
             if !attribs_out.is_empty() {
                 out["attrib_entities"] = Value::Array(attribs_out);
+            }
+            if let Some(seqend) = record.extra.seqend {
+                let sr = db.alive(seqend)?;
+                let sattribs: Map<String, Value> = sr
+                    .entity
+                    .ns
+                    .ordered_items()
+                    .into_iter()
+                    .filter(|(k, _)| k != "handle" && k != "owner")
+                    .collect();
+                out["seqend"] = json!({"attribs": sattribs});
             }
         }
         _ => {}
@@ -153,18 +186,12 @@ fn hatch_paths_to_json(paths: &[Path]) -> Value {
 }
 
 pub fn apply_entity_json(db: &mut EntityDb, id: Id, ent: &Value) -> Res<()> {
-    let ty = ent["type"].as_str().unwrap_or("").to_string();
+    let ty = ent
+        .get("type")
+        .and_then(|v| v.as_str())
+        .ok_or(crate::pyval::PyErr::TypeError)?
+        .to_string();
     if let Some(attribs) = ent.get("attribs").and_then(|v| v.as_object()) {
-        // remove stale attribs not present in JSON (except handle/owner)
-        let existing: Vec<String> = db.alive(id)?.entity.ns.ordered_items().into_iter().map(|(k, _)| k).collect();
-        for k in existing {
-            if k == "handle" || k == "owner" {
-                continue;
-            }
-            if !attribs.contains_key(&k) {
-                db.alive_mut(id)?.entity.ns.discard(&k);
-            }
-        }
         for (k, v) in attribs {
             if k == "handle" || k == "owner" {
                 continue;
@@ -177,17 +204,17 @@ pub fn apply_entity_json(db: &mut EntityDb, id: Id, ent: &Value) -> Res<()> {
             if let Some(pts) = ent.get("points").and_then(|v| v.as_array()) {
                 let mut out = Vec::new();
                 for p in pts {
-                    if let Some(a) = p.as_array() {
-                        if a.len() == 5 {
-                            out.push([
-                                a[0].as_f64().unwrap_or(0.0),
-                                a[1].as_f64().unwrap_or(0.0),
-                                a[2].as_f64().unwrap_or(0.0),
-                                a[3].as_f64().unwrap_or(0.0),
-                                a[4].as_f64().unwrap_or(0.0),
-                            ]);
-                        }
+                    let a = p.as_array().ok_or(crate::pyval::PyErr::TypeError)?;
+                    if a.len() != 5 {
+                        return Err(crate::pyval::PyErr::TypeError);
                     }
+                    out.push([
+                        req_f64(a.first())?,
+                        req_f64(a.get(1))?,
+                        req_f64(a.get(2))?,
+                        req_f64(a.get(3))?,
+                        req_f64(a.get(4))?,
+                    ]);
                 }
                 db.records[id].extra.lw = out;
             }
@@ -198,18 +225,29 @@ pub fn apply_entity_json(db: &mut EntityDb, id: Id, ent: &Value) -> Res<()> {
             }
         }
         "SPLINE" => {
-            let mut s = db.records[id].extra.spline.clone().unwrap_or_default();
+            let mut s = match db.records[id].extra.spline.clone() {
+                Some(s) => s,
+                None => Default::default(),
+            };
             if let Some(arr) = ent.get("control_points").and_then(|v| v.as_array()) {
-                s.control_points = arr.iter().filter_map(v3).collect();
+                let mut pts = Vec::new();
+                for v in arr {
+                    pts.push(v3(v).ok_or(crate::pyval::PyErr::TypeError)?);
+                }
+                s.control_points = pts;
             }
             if let Some(arr) = ent.get("fit_points").and_then(|v| v.as_array()) {
-                s.fit_points = arr.iter().filter_map(v3).collect();
+                let mut pts = Vec::new();
+                for v in arr {
+                    pts.push(v3(v).ok_or(crate::pyval::PyErr::TypeError)?);
+                }
+                s.fit_points = pts;
             }
             if let Some(arr) = ent.get("knots").and_then(|v| v.as_array()) {
-                s.knots = arr.iter().filter_map(|v| v.as_f64()).collect();
+                s.knots = f64_array(arr)?;
             }
             if let Some(arr) = ent.get("weights").and_then(|v| v.as_array()) {
-                s.weights = arr.iter().filter_map(|v| v.as_f64()).collect();
+                s.weights = f64_array(arr)?;
             }
             db.records[id].extra.spline = Some(s);
         }
@@ -219,7 +257,7 @@ pub fn apply_entity_json(db: &mut EntityDb, id: Id, ent: &Value) -> Res<()> {
                 let mut vi = 0usize;
                 let subs: Vec<Id> = db.records[id].extra.subs.clone();
                 for sid in subs {
-                    let Ok(sr) = db.alive(sid) else { continue };
+                    let sr = db.alive(sid)?;
                     if sr.entity.dxftype != "VERTEX" {
                         continue;
                     }
@@ -240,35 +278,67 @@ pub fn apply_entity_json(db: &mut EntityDb, id: Id, ent: &Value) -> Res<()> {
             }
             if let Some(h) = db.records[id].extra.hatch.as_mut() {
                 if let Some(paths) = ent.get("paths").and_then(|v| v.as_array()) {
-                    h.paths = json_to_hatch_paths(paths);
+                    h.paths = json_to_hatch_paths(paths)?;
                 }
                 if let Some(lines) = ent.get("pattern").and_then(|v| v.as_array()) {
-                    h.pattern = Some(json_to_pattern(lines));
+                    h.pattern = Some(json_to_pattern(lines)?);
                 }
             }
         }
         "MESH" => {
             if db.records[id].extra.mesh.is_none() {
-                db.records[id].extra.mesh = Some(crate::entitydb::MeshData::default());
+                db.records[id].extra.mesh = Some(Default::default());
             }
-            if let Some(m) = db.records[id].extra.mesh.as_mut() {
-                if let Some(arr) = ent.get("vertices").and_then(|v| v.as_array()) {
-                    m.vertices = arr.iter().filter_map(v3).collect();
+            let m = db.records[id].extra.mesh.as_mut().ok_or(crate::pyval::PyErr::Unsupported)?;
+            if let Some(arr) = ent.get("vertices").and_then(|v| v.as_array()) {
+                let mut pts = Vec::new();
+                for v in arr {
+                    pts.push(v3(v).ok_or(crate::pyval::PyErr::TypeError)?);
                 }
-                if let Some(arr) = ent.get("faces").and_then(|v| v.as_array()) {
-                    m.faces = arr.iter().filter_map(|f| f.as_array().map(|a| a.iter().filter_map(|n| n.as_i64()).collect())).collect();
+                m.vertices = pts;
+            }
+            if let Some(arr) = ent.get("faces").and_then(|v| v.as_array()) {
+                let mut faces = Vec::new();
+                for f in arr {
+                    let a = f.as_array().ok_or(crate::pyval::PyErr::TypeError)?;
+                    let mut face = Vec::new();
+                    for n in a {
+                        face.push(n.as_i64().ok_or(crate::pyval::PyErr::TypeError)?);
+                    }
+                    faces.push(face);
                 }
-                if let Some(arr) = ent.get("edges").and_then(|v| v.as_array()) {
-                    m.edges = arr.iter().filter_map(|e| e.as_array().map(|a| a.iter().filter_map(|n| n.as_i64()).collect::<Vec<_>>())).flatten().collect();
+                m.faces = faces;
+            }
+            if let Some(arr) = ent.get("edges").and_then(|v| v.as_array()) {
+                let mut edges = Vec::new();
+                for e in arr {
+                    let a = e.as_array().ok_or(crate::pyval::PyErr::TypeError)?;
+                    for n in a {
+                        edges.push(n.as_i64().ok_or(crate::pyval::PyErr::TypeError)?);
+                    }
                 }
-                if let Some(arr) = ent.get("creases").and_then(|v| v.as_array()) {
-                    m.creases = arr.iter().filter_map(|n| n.as_f64().map(|x| x as f32)).collect();
+                m.edges = edges;
+            }
+            if let Some(arr) = ent.get("creases").and_then(|v| v.as_array()) {
+                let mut creases = Vec::new();
+                for n in arr {
+                    creases.push(n.as_f64().ok_or(crate::pyval::PyErr::TypeError)? as f32);
                 }
+                m.creases = creases;
             }
         }
         "LEADER" => {
             if let Some(arr) = ent.get("vertices").and_then(|v| v.as_array()) {
-                db.records[id].extra.vertices = arr.iter().filter_map(|p| p.as_array().map(|a| a.iter().filter_map(|n| n.as_f64()).collect())).collect();
+                let mut verts = Vec::new();
+                for p in arr {
+                    let a = p.as_array().ok_or(crate::pyval::PyErr::TypeError)?;
+                    let mut pt = Vec::new();
+                    for n in a {
+                        pt.push(n.as_f64().ok_or(crate::pyval::PyErr::TypeError)?);
+                    }
+                    verts.push(pt);
+                }
+                db.records[id].extra.vertices = verts;
             }
         }
         _ => {}
@@ -276,80 +346,150 @@ pub fn apply_entity_json(db: &mut EntityDb, id: Id, ent: &Value) -> Res<()> {
     Ok(())
 }
 
-fn json_to_pattern(lines: &[Value]) -> Vec<PatternLine> {
+fn req_f64(v: Option<&Value>) -> Res<f64> {
+    v.and_then(Value::as_f64).ok_or(crate::pyval::PyErr::TypeError)
+}
+fn req_i64(v: Option<&Value>) -> Res<i64> {
+    v.and_then(Value::as_i64).ok_or(crate::pyval::PyErr::TypeError)
+}
+fn req_bool(v: Option<&Value>) -> Res<bool> {
+    v.and_then(Value::as_bool).ok_or(crate::pyval::PyErr::TypeError)
+}
+fn req_v2(v: Option<&Value>) -> Res<[f64; 2]> {
+    v2(v.ok_or(crate::pyval::PyErr::TypeError)?).ok_or(crate::pyval::PyErr::TypeError)
+}
+fn req_arr(v: Option<&Value>) -> Res<&Vec<Value>> {
+    v.and_then(Value::as_array).ok_or(crate::pyval::PyErr::TypeError)
+}
+fn f64_array(arr: &[Value]) -> Res<Vec<f64>> {
     let mut out = Vec::new();
-    for l in lines {
-        let Some(a) = l.as_array() else { continue };
-        let angle = a.first().and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let base_point = a.get(1).and_then(v2).unwrap_or([0.0, 0.0]);
-        let offset = a.get(2).and_then(v2).unwrap_or([0.0, 0.0]);
-        let dashes = a.get(3).and_then(|v| v.as_array()).map(|d| d.iter().filter_map(|n| n.as_f64()).collect()).unwrap_or_default();
-        out.push(PatternLine { angle, base_point, offset, dashes });
+    for n in arr {
+        out.push(n.as_f64().ok_or(crate::pyval::PyErr::TypeError)?);
     }
-    out
+    Ok(out)
+}
+fn v2_array(arr: &[Value]) -> Res<Vec<[f64; 2]>> {
+    let mut out = Vec::new();
+    for n in arr {
+        out.push(v2(n).ok_or(crate::pyval::PyErr::TypeError)?);
+    }
+    Ok(out)
+}
+fn source_array(v: Option<&Value>) -> Res<Vec<String>> {
+    let Some(arr) = v.and_then(Value::as_array) else { return Ok(Vec::new()); };
+    let mut out = Vec::new();
+    for n in arr {
+        out.push(n.as_str().ok_or(crate::pyval::PyErr::TypeError)?.to_string());
+    }
+    Ok(out)
 }
 
-fn json_to_hatch_paths(paths: &[Value]) -> Vec<Path> {
+fn json_to_pattern(lines: &[Value]) -> Res<Vec<PatternLine>> {
+    let mut out = Vec::new();
+    for l in lines {
+        let a = l.as_array().ok_or(crate::pyval::PyErr::TypeError)?;
+        let angle = req_f64(a.first())?;
+        let base_point = req_v2(a.get(1))?;
+        let offset = req_v2(a.get(2))?;
+        let dashes = match a.get(3).and_then(Value::as_array) {
+            Some(d) => {
+                let mut out_d = Vec::new();
+                for n in d {
+                    out_d.push(n.as_f64().ok_or(crate::pyval::PyErr::TypeError)?);
+                }
+                out_d
+            }
+            None => Vec::new(),
+        };
+        out.push(PatternLine { angle, base_point, offset, dashes });
+    }
+    Ok(out)
+}
+
+fn json_to_hatch_paths(paths: &[Value]) -> Res<Vec<Path>> {
     let mut out = Vec::new();
     for p in paths {
-        let ty = p.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let ty = p.get("type").and_then(|v| v.as_str()).ok_or(crate::pyval::PyErr::TypeError)?;
+        let flags = match p.get("flags") {
+            Some(v) => req_i64(Some(v))?,
+            None => 0,
+        };
+        let source = source_array(p.get("source"))?;
         if ty == "polyline" {
-            let is_closed = if p.get("is_closed").and_then(|v| v.as_bool()).unwrap_or(false) { 1 } else { 0 };
-            let vertices = p.get("vertices").and_then(|v| v.as_array()).map(|arr| {
-                arr.iter().filter_map(|v| {
-                    let a = v.as_array()?;
-                    Some([
-                        a.first()?.as_f64()?,
-                        a.get(1)?.as_f64()?,
-                        a.get(2).and_then(|n| n.as_f64()).unwrap_or(0.0),
-                    ])
-                }).collect()
-            }).unwrap_or_default();
-            out.push(Path::Polyline { flags: 0, is_closed, vertices, source: Vec::new() });
+            let is_closed = match p.get("is_closed") {
+                Some(v) => if req_bool(Some(v))? { 1 } else { 0 },
+                None => 0,
+            };
+            let mut vertices = Vec::new();
+            for v in req_arr(p.get("vertices"))? {
+                let a = v.as_array().ok_or(crate::pyval::PyErr::TypeError)?;
+                let x = req_f64(a.first())?;
+                let y = req_f64(a.get(1))?;
+                let z = match a.get(2) {
+                    Some(n) => n.as_f64().ok_or(crate::pyval::PyErr::TypeError)?,
+                    None => 0.0,
+                };
+                vertices.push([x, y, z]);
+            }
+            out.push(Path::Polyline { flags, is_closed, vertices, source });
         } else if ty == "edge" {
             let mut edges = Vec::new();
-            for e in p.get("edges").and_then(|v| v.as_array()).into_iter().flatten() {
-                let et = e.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            for e in req_arr(p.get("edges"))? {
+                let et = e.get("type").and_then(|v| v.as_str()).ok_or(crate::pyval::PyErr::TypeError)?;
                 match et {
                     "line" => {
-                        let start = e.get("start").and_then(v2).unwrap_or([0.0,0.0]);
-                        let end = e.get("end").and_then(v2).unwrap_or([0.0,0.0]);
+                        let start = req_v2(e.get("start"))?;
+                        let end = req_v2(e.get("end"))?;
                         edges.push(Edge::Line { start, end });
                     }
                     "arc" => {
-                        let center = e.get("center").and_then(v2).unwrap_or([0.0,0.0]);
-                        let radius = e.get("radius").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                        let start_angle = e.get("start_angle").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                        let end_angle = e.get("end_angle").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                        let ccw = e.get("ccw").and_then(|v| v.as_bool()).unwrap_or(true);
+                        let center = req_v2(e.get("center"))?;
+                        let radius = req_f64(e.get("radius"))?;
+                        let start_angle = req_f64(e.get("start_angle"))?;
+                        let end_angle = req_f64(e.get("end_angle"))?;
+                        let ccw = req_bool(e.get("ccw"))?;
                         edges.push(Edge::Arc { center, radius, start_angle, end_angle, ccw });
                     }
                     "ellipse" => {
-                        let center = e.get("center").and_then(v2).unwrap_or([0.0,0.0]);
-                        let major_axis = e.get("major_axis").and_then(v2).unwrap_or([1.0,0.0]);
-                        let ratio = e.get("ratio").and_then(|v| v.as_f64()).unwrap_or(1.0);
-                        let start_angle = e.get("start_angle").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                        let end_angle = e.get("end_angle").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                        let ccw = e.get("ccw").and_then(|v| v.as_bool()).unwrap_or(true);
+                        let center = req_v2(e.get("center"))?;
+                        let major_axis = req_v2(e.get("major_axis"))?;
+                        let ratio = req_f64(e.get("ratio"))?;
+                        let start_angle = req_f64(e.get("start_angle"))?;
+                        let end_angle = req_f64(e.get("end_angle"))?;
+                        let ccw = req_bool(e.get("ccw"))?;
                         edges.push(Edge::Ellipse { center, major_axis, ratio, start_angle, end_angle, ccw });
                     }
                     "spline" => {
-                        let degree = e.get("degree").and_then(|v| v.as_i64()).unwrap_or(3);
-                        let rational = if e.get("rational").and_then(|v| v.as_bool()).unwrap_or(false) { 1 } else { 0 };
-                        let periodic = if e.get("periodic").and_then(|v| v.as_bool()).unwrap_or(false) { 1 } else { 0 };
-                        let knots = e.get("knots").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|n| n.as_f64()).collect()).unwrap_or_default();
-                        let control_points = e.get("control_points").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(v2).collect()).unwrap_or_default();
-                        let weights = e.get("weights").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|n| n.as_f64()).collect()).unwrap_or_default();
-                        let fit_points = e.get("fit_points").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(v2).collect()).unwrap_or_default();
-                        let start_tangent = e.get("start_tangent").and_then(v2);
-                        let end_tangent = e.get("end_tangent").and_then(v2);
+                        let degree = req_i64(e.get("degree"))?;
+                        let rational = if req_bool(e.get("rational"))? { 1 } else { 0 };
+                        let periodic = if req_bool(e.get("periodic"))? { 1 } else { 0 };
+                        let knots = f64_array(req_arr(e.get("knots"))?)?;
+                        let control_points = v2_array(req_arr(e.get("control_points"))?)?;
+                        let weights = match e.get("weights") {
+                            Some(v) => f64_array(req_arr(Some(v))?)?,
+                            None => Vec::new(),
+                        };
+                        let fit_points = match e.get("fit_points") {
+                            Some(v) => v2_array(req_arr(Some(v))?)?,
+                            None => Vec::new(),
+                        };
+                        let start_tangent = match e.get("start_tangent") {
+                            Some(Value::Null) | None => None,
+                            Some(v) => Some(v2(v).ok_or(crate::pyval::PyErr::TypeError)?),
+                        };
+                        let end_tangent = match e.get("end_tangent") {
+                            Some(Value::Null) | None => None,
+                            Some(v) => Some(v2(v).ok_or(crate::pyval::PyErr::TypeError)?),
+                        };
                         edges.push(Edge::Spline(Spline { degree, rational, periodic, knots, control_points, fit_points, weights, start_tangent, end_tangent }));
                     }
-                    _ => {}
+                    _ => return Err(crate::pyval::PyErr::TypeError),
                 }
             }
-            out.push(Path::Edges { flags: 0, edges, source: Vec::new() });
+            out.push(Path::Edges { flags, edges, source });
+        } else {
+            return Err(crate::pyval::PyErr::TypeError);
         }
     }
-    out
+    Ok(out)
 }

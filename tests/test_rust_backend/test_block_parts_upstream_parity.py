@@ -104,6 +104,9 @@ def dump(e) -> dict:
             {"attribs": {k: _json(v) for k, v in vtx.dxf.all_existing_dxf_attribs().items() if k not in HIDDEN}}
             for vtx in e.vertices
         ]
+        seqend = e.seqend
+        if seqend is not None:
+            out["seqend"] = {"attribs": {k: _json(v) for k, v in seqend.dxf.all_existing_dxf_attribs().items() if k not in HIDDEN}}
     if e.dxftype() == "HATCH":
         out["paths"] = [_path_json(p) for p in e.paths]
         pat = e.pattern
@@ -127,6 +130,9 @@ def dump(e) -> dict:
             )
         if attribs_out:
             out["attrib_entities"] = attribs_out
+        seqend = e.seqend
+        if seqend is not None:
+            out["seqend"] = {"attribs": {k: _json(v) for k, v in seqend.dxf.all_existing_dxf_attribs().items() if k not in HIDDEN}}
     if e.dxftype() in ("DIMENSION", "ARC_DIMENSION"):
         geom = attribs.get("geometry")
         if geom and e.doc is not None and geom in e.doc.blocks:
@@ -172,7 +178,8 @@ def _arrow_block_steps(doc):
     steps = []
     for name in sorted(doc.blocks.block_names()):
         if name.startswith("_"):
-            steps.append({"op": "block_raw", "name": name, "entities": [dump(e) for e in doc.blocks.get(name)]})
+            block = doc.blocks.get(name)
+            steps.append({"op": "block_raw", "name": block.name, "entities": [dump(e) for e in block]})
     return steps
 
 
@@ -195,6 +202,9 @@ for op in ["virtual_full", "explode_full"]:
     SPECS.append({"kind": "linear", "insert": {"insert": [0, 0, 0], "xscale": 2, "yscale": 1, "zscale": 1, "extrusion": [0, 0, -1]}, "op": op, "render": True, "nested": False, "extrusion": (0, 0, -1), "with_midpoint": False})
 for op in ["virtual_full", "explode_full"]:
     SPECS.append({"kind": "linear", "insert": {"insert": [0, 0, 0], "xscale": 2, "yscale": 1, "zscale": 1}, "op": op, "render": True, "nested": True, "extrusion": None, "with_midpoint": False})
+for sname, scale in scales[:3]:
+    for op in ["virtual_full", "explode_full"]:
+        SPECS.append({"kind": "linear", "insert": {"insert": [10, 20, 0], **scale}, "op": op, "render": False, "nested": False, "extrusion": None, "with_midpoint": False})
 for sname, scale in scales:
     for op in ["virtual_full", "explode_full"]:
         SPECS.append({"kind": "linear", "insert": {"insert": [10, 20, 0], **scale}, "op": op, "render": False, "nested": False, "extrusion": None, "with_midpoint": True})
