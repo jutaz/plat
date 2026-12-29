@@ -54,3 +54,16 @@ pub struct BBox {
     pub min: [f64; 3],
     pub max: [f64; 3],
 }
+
+/// Run an explode session case through the facade.
+/// The caller provides the dimension render hook; no MLEADER virtual-entities
+/// hook is wired (unsupported until a real MULTILEADER renderer exists).
+pub fn run_explode_session(
+    case: &serde_json::Value,
+    render_dimension: &mut dxf_doc::explode_doc::RenderDimensionFn<'_>,
+) -> serde_json::Value {
+    let mut mleader_ve: dxf_doc::explode_doc::MLeaderVirtualEntitiesFn<'_> = None;
+    let mut setup: Option<&mut dyn FnMut(&mut dxf_doc::drawing::Drawing) -> dxf_doc::entitydb::Res<()>> =
+        Some(&mut |doc: &mut dxf_doc::drawing::Drawing| dxf_dimrender::setup::setup_drawing(doc));
+    dxf_doc::explode_doc::run_session_with_hooks(case, render_dimension, &mut mleader_ve, &mut setup)
+}

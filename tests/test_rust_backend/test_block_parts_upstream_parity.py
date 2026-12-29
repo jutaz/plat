@@ -185,6 +185,10 @@ def _add_unrendered_dim(blk, *, kind="linear", with_midpoint=False):
     elif kind == "arc":
         d = blk.add_arc_dim_3p(base=(1, 4, 0), center=(0, 0, 0), p1=(4, 0, 0), p2=(0, 4, 0))
         midpoint = (2.0, 2.0, 0.0)
+    elif kind in ("ordinate", "ordinate_y"):
+        dtype = 0 if kind == "ordinate" else 1
+        d = blk.add_ordinate_dim(feature_location=(3, 2, 0), offset=(1, 3), dtype=dtype, rotation=0)
+        midpoint = (3.0, 4.0, 0.0)
     else:
         raise ValueError(kind)
     dim = d.dimension
@@ -238,6 +242,14 @@ for op in ["virtual_full", "explode_full"]:
     SPECS.append({"kind": "linear", "insert": {"insert": [10, 20, 0], "xscale": 1, "yscale": 1, "zscale": 1}, "op": op, "render": False, "nested": True, "extrusion": None, "with_midpoint": True})
     SPECS.append({"kind": "linear", "insert": {"insert": [10, 20, 0], "xscale": 2, "yscale": 1, "zscale": 1}, "op": op, "render": False, "nested": True, "extrusion": None, "with_midpoint": True})
 
+# bp5-style cases: all dim kinds, 5 scalings, flat+nested, virtual+explode, unrendered with midpoint
+for kind in ["linear","aligned","radius","diameter","angular","arc","ordinate","ordinate_y"]:
+    for sname, scale in scales:
+        for nested in [False, True]:
+            for op in ["virtual_full", "explode_full"]:
+                SPECS.append({"kind": kind, "insert": {"insert": [10, 20, 0], **scale}, "op": op, "render": False, "nested": nested, "extrusion": None, "with_midpoint": True})
+
+
 
 def materialize_case(i, spec):
     doc = make_doc()
@@ -262,7 +274,7 @@ def materialize_case(i, spec):
         steps.append({"op": "block_raw", "name": "B", "entities": [{"type": "INSERT", "attribs": {"name": "INNER", "insert": [2, 0, 0]}}]})
     steps.append({"op": "add_raw", "as": "r", "kind": "INSERT", "attribs": {"name": "B", **spec["insert"]}})
     steps.append({"op": spec["op"], "ref": "r"})
-    return {"id": i, "version": "R2010", "steps": steps}
+    return {"id": i, "version": "R2010", "setup": True, "steps": steps}
 
 
 def _run_expected(spec):
@@ -379,7 +391,7 @@ def _materialize_plain(i, spec):
     steps.append({"op": "block_raw", "name": "P", "entities": ents})
     steps.append({"op": "add_raw", "as": "r", "kind": "INSERT", "attribs": {"name": "P", **spec["insert"]}})
     steps.append({"op": spec["op"], "ref": "r"})
-    return {"id": i, "version": "R2010", "steps": steps, "plain": spec["plain"], "insert": spec["insert"], "op_name": spec["op"]}
+    return {"id": i, "version": "R2010", "setup": True, "steps": steps, "plain": spec["plain"], "insert": spec["insert"], "op_name": spec["op"]}
 
 
 PLAIN_SPECS = []
@@ -388,38 +400,59 @@ plain_inserts = {
         {"insert": [10, 0, 0], "xscale": 2, "yscale": 1, "zscale": 1},
         {"insert": [0, 0, 0], "xscale": 1, "yscale": 1, "zscale": 1},
         {"insert": [5, 5, 0], "xscale": 2, "yscale": 2, "zscale": 2},
+        {"insert": [1, 2, 0], "xscale": 1, "yscale": 1, "zscale": 1, "rotation": 30},
+        {"insert": [-1, 2, 0], "xscale": -1, "yscale": 1, "zscale": 1},
+        {"insert": [0, 0, 0], "xscale": 1, "yscale": 2, "zscale": 1},
     ],
     "mtext": [
         {"insert": [3, 4, 0], "xscale": 2, "yscale": 2, "zscale": 2},
         {"insert": [1, 1, 0], "xscale": 1, "yscale": 2, "zscale": 1},
+        {"insert": [0, 0, 0], "xscale": 1, "yscale": 1, "zscale": 1},
     ],
     "mtext_rotated": [
         {"insert": [3, 4, 0], "xscale": 2, "yscale": 2, "zscale": 2},
         {"insert": [1, 1, 0], "xscale": 1, "yscale": 2, "zscale": 1},
+        {"insert": [0, 0, 0], "xscale": 1, "yscale": 1, "zscale": 1},
     ],
     "spline": [
         {"insert": [1, 2, 0], "xscale": 2, "yscale": 1, "zscale": 1},
         {"insert": [0, 0, 0], "xscale": 1, "yscale": 1, "zscale": 1},
+        {"insert": [3, 3, 0], "xscale": 2, "yscale": 2, "zscale": 2},
+        {"insert": [0, 0, 0], "xscale": -1, "yscale": 1, "zscale": 1},
+        {"insert": [2, 0, 0], "xscale": 1, "yscale": 2, "zscale": 1},
     ],
     "polyline": [
         {"insert": [0, 0, 0], "xscale": 2, "yscale": 2, "zscale": 2},
         {"insert": [5, 0, 0], "xscale": 1, "yscale": 1, "zscale": 1},
+        {"insert": [1, 1, 0], "xscale": 2, "yscale": 1, "zscale": 1},
+        {"insert": [0, 0, 0], "xscale": -1, "yscale": 1, "zscale": 1},
+        {"insert": [2, 2, 0], "xscale": 1, "yscale": 2, "zscale": 1},
     ],
     "hatch": [
         {"insert": [0, 0, 0], "xscale": 2, "yscale": 2, "zscale": 2},
         {"insert": [1, 1, 0], "xscale": 1, "yscale": 1, "zscale": 1},
+        {"insert": [2, 2, 0], "xscale": 1, "yscale": 2, "zscale": 1},
+        {"insert": [0, 0, 0], "xscale": -1, "yscale": 1, "zscale": 1},
+        {"insert": [3, 3, 0], "xscale": 2, "yscale": 1, "zscale": 1},
     ],
     "mesh": [
         {"insert": [0, 0, 0], "xscale": 2, "yscale": 2, "zscale": 2},
         {"insert": [2, 2, 0], "xscale": 1, "yscale": 2, "zscale": 1},
+        {"insert": [1, 0, 0], "xscale": 1, "yscale": 1, "zscale": 1},
+        {"insert": [0, 0, 0], "xscale": -1, "yscale": 1, "zscale": 1},
+        {"insert": [3, 0, 0], "xscale": 2, "yscale": 1, "zscale": 1},
     ],
     "leader": [
         {"insert": [2, 2, 0], "xscale": 2, "yscale": 1, "zscale": 1},
         {"insert": [0, 0, 0], "xscale": 1, "yscale": 1, "zscale": 1},
+        {"insert": [5, 0, 0], "xscale": 2, "yscale": 2, "zscale": 2},
+        {"insert": [1, 1, 0], "xscale": -1, "yscale": 1, "zscale": 1},
+        {"insert": [0, 0, 0], "xscale": 1, "yscale": 2, "zscale": 1},
     ],
     "insert_attrib": [
         {"insert": [7, 3, 0], "xscale": 1, "yscale": 1, "zscale": 1},
         {"insert": [0, 0, 0], "xscale": 2, "yscale": 2, "zscale": 2},
+        {"insert": [1, 1, 0], "xscale": 1, "yscale": 1, "zscale": 1, "rotation": 15},
     ],
 }
 for kind in ["lwpoly", "mtext", "spline", "polyline", "hatch", "mesh", "leader", "insert_attrib", "mtext_rotated"]:
@@ -432,7 +465,140 @@ DIM_CASES = [materialize_case(i + 1, s) for i, s in enumerate(SPECS)]
 PLAIN_CASES = []
 for j, spec in enumerate(PLAIN_SPECS, len(DIM_CASES) + 1):
     PLAIN_CASES.append(_materialize_plain(j, spec))
-CASES = DIM_CASES + PLAIN_CASES
+def _custom_cases(start_id):
+    cases = []
+    nid = start_id
+
+    # MINSERT grid, no rotation
+    doc = make_doc()
+    blk = doc.blocks.new("B")
+    blk.add_line((0, 0), (1, 0))
+    steps = [
+        {"op": "block_raw", "name": "B", "entities": [dump(e) for e in doc.blocks.get("B")]},
+        {"op": "add_raw", "as": "r", "kind": "INSERT", "attribs": {"name": "B", "insert": [0, 0, 0], "row_count": 2, "column_count": 3, "row_spacing": 2.0, "column_spacing": 5.0}},
+        {"op": "explode_full", "ref": "r"},
+        {"op": "layout_dump", "name": "*Model_Space"},
+    ]
+    cases.append({"id": nid, "version": "R2010", "setup": True, "steps": steps, "custom": "minsert_plain"})
+    nid += 1
+
+    # MINSERT with rotation and non-uniform scaling
+    doc = make_doc()
+    blk = doc.blocks.new("B")
+    blk.add_line((0, 0), (1, 0))
+    steps = [
+        {"op": "block_raw", "name": "B", "entities": [dump(e) for e in doc.blocks.get("B")]},
+        {"op": "add_raw", "as": "r", "kind": "INSERT", "attribs": {"name": "B", "insert": [10, 0, 0], "rotation": 30, "xscale": 2, "yscale": 1, "zscale": 1, "row_count": 2, "column_count": 2, "row_spacing": 3.0, "column_spacing": 4.0}},
+        {"op": "explode_full", "ref": "r"},
+        {"op": "layout_dump", "name": "*Model_Space"},
+    ]
+    cases.append({"id": nid, "version": "R2010", "setup": True, "steps": steps, "custom": "minsert_rot_scale"})
+    nid += 1
+
+    # INSERT with visible, invisible and rotated ATTRIBs
+    doc = make_doc()
+    blk = doc.blocks.new("B")
+    blk.add_line((0, 0), (1, 0))
+    blk.add_attdef("T1", insert=(0, 1, 0), dxfattribs={"text": "DEF1", "height": 1.0})
+    ins = doc.modelspace().add_blockref("B", (5, 5, 0))
+    ins.add_attrib("T1", "VIS", insert=(5, 6, 0), dxfattribs={"height": 1.0})
+    ins.add_attrib("T2", "HID", insert=(5, 7, 0), dxfattribs={"height": 1.0, "flags": 1, "rotation": 45})
+    ins.add_attrib("T3", "ROT", insert=(5, 8, 0), dxfattribs={"height": 2.0, "rotation": 90})
+    # build step with attrib_entities
+    ins_dump = dump(ins)
+    steps = [
+        {"op": "block_raw", "name": "B", "entities": [dump(e) for e in doc.blocks.get("B")]},
+        {"op": "add_raw", "as": "r", "kind": "INSERT", "attribs": ins_dump["attribs"], "attrib_entities": ins_dump.get("attrib_entities", [])},
+        {"op": "explode_full", "ref": "r"},
+        {"op": "layout_dump", "name": "*Model_Space"},
+    ]
+    cases.append({"id": nid, "version": "R2010", "setup": True, "steps": steps, "custom": "attribs"})
+    nid += 1
+
+    # MINSERT with ATTRIBs together
+    doc = make_doc()
+    blk = doc.blocks.new("B")
+    blk.add_line((0, 0), (1, 0))
+    ins = doc.modelspace().add_blockref("B", (0, 0, 0), dxfattribs={"row_count": 2, "column_count": 2, "row_spacing": 2.0, "column_spacing": 3.0})
+    ins.add_attrib("T1", "V1", insert=(0, 1, 0), dxfattribs={"height": 1.0})
+    ins_dump = dump(ins)
+    steps = [
+        {"op": "block_raw", "name": "B", "entities": [dump(e) for e in doc.blocks.get("B")]},
+        {"op": "add_raw", "as": "r", "kind": "INSERT", "attribs": ins_dump["attribs"], "attrib_entities": ins_dump.get("attrib_entities", [])},
+        {"op": "explode_full", "ref": "r"},
+        {"op": "layout_dump", "name": "*Model_Space"},
+    ]
+    cases.append({"id": nid, "version": "R2010", "setup": True, "steps": steps, "custom": "minsert_attribs"})
+    nid += 1
+
+    # redraw_order and another target layout than the one of the INSERT
+    doc = make_doc()
+    blk = doc.blocks.new("B")
+    blk.add_line((0, 0), (1, 0))
+    blk.add_circle((2, 0), radius=1)
+    steps = [
+        {"op": "block_raw", "name": "B", "entities": [dump(e) for e in doc.blocks.get("B")]},
+        {"op": "add_raw", "as": "r", "kind": "INSERT", "attribs": {"name": "B", "insert": [0, 0, 0]}},
+        {"op": "explode_full", "ref": "r", "target_layout": "*Paper_Space", "redraw_order": True},
+        {"op": "layout_dump", "name": "*Model_Space"},
+        {"op": "layout_dump", "name": "*Paper_Space"},
+    ]
+    cases.append({"id": nid, "version": "R2010", "setup": True, "steps": steps, "custom": "target_layout_redraw"})
+    nid += 1
+
+    # MULTILEADER in a block that isn't used, insert of another block
+    doc = make_doc()
+    steps = [
+        {"op": "block_raw", "name": "OTHER", "entities": [{"type": "MULTILEADER", "attribs": {}}]},
+        {"op": "block_raw", "name": "B", "entities": [{"type": "LINE", "attribs": {"start": [0, 0, 0], "end": [1, 0, 0]}}]},
+        {"op": "add_raw", "as": "r", "kind": "INSERT", "attribs": {"name": "B", "insert": [1, 1, 0], "xscale": 1}},
+        {"op": "virtual_full", "ref": "r"},
+    ]
+    cases.append({"id": nid, "version": "R2010", "setup": True, "steps": steps, "custom": "mleader_unused"})
+    nid += 1
+
+    # nested INSERT where only inner, only outer, and both scalings are non-uniform
+    for inner_scale, outer_scale, name in [
+        ((2,1,1),(1,1,1),"inner_nonuniform"),
+        ((1,1,1),(2,1,1),"outer_nonuniform"),
+        ((2,1,1),(2,1,1),"both_nonuniform"),
+    ]:
+        doc = make_doc()
+        inner = doc.blocks.new("INNER")
+        d = inner.add_linear_dim(base=(0, 2, 0), p1=(0, 0, 0), p2=(5, 0, 0))
+        d.dimension.dxf.text_midpoint = (2.5, 2.0, 0.0)
+        outer = doc.blocks.new("B")
+        outer.add_blockref("INNER", (2, 0, 0), dxfattribs={"xscale": inner_scale[0], "yscale": inner_scale[1], "zscale": inner_scale[2]})
+        steps = [
+        ]
+        # need arrow blocks and dim defs; easier to use materialize-like approach
+        # dump both blocks
+        doc2 = make_doc()
+        inner = doc2.blocks.new("INNER")
+        d = inner.add_linear_dim(base=(0, 2, 0), p1=(0, 0, 0), p2=(5, 0, 0))
+        d.dimension.dxf.text_midpoint = (2.5, 2.0, 0.0)
+        outer = doc2.blocks.new("B")
+        outer.add_blockref("INNER", (2, 0, 0), dxfattribs={"xscale": inner_scale[0], "yscale": inner_scale[1], "zscale": inner_scale[2]})
+        steps = []
+        steps.extend(_arrow_block_steps(doc2))
+        # include dim geometry block if any
+        for bn in sorted(doc2.blocks.block_names()):
+            if bn.startswith("*D"):
+                block = doc2.blocks.get(bn)
+                steps.append({"op": "block_raw", "name": block.name, "entities": [dump(e) for e in block]})
+        steps.append({"op": "block_raw", "name": "INNER", "entities": [dump(e) for e in doc2.blocks.get("INNER")]})
+        steps.append({"op": "block_raw", "name": "B", "entities": [dump(e) for e in doc2.blocks.get("B")]})
+        steps.append({"op": "add_raw", "as": "r", "kind": "INSERT", "attribs": {"name": "B", "insert": [10, 20, 0], "xscale": outer_scale[0], "yscale": outer_scale[1], "zscale": outer_scale[2]}})
+        steps.append({"op": "explode_full", "ref": "r"})
+        steps.append({"op": "layout_dump", "name": "*Model_Space"})
+        cases.append({"id": nid, "version": "R2010", "setup": True, "steps": steps, "custom": name})
+        nid += 1
+
+    return cases
+
+
+CUSTOM_CASES = _custom_cases(len(DIM_CASES) + len(PLAIN_CASES) + 1)
+CASES = DIM_CASES + PLAIN_CASES + CUSTOM_CASES
 ALL_SPECS = SPECS + PLAIN_SPECS
 
 
@@ -457,7 +623,141 @@ def _run_expected_plain(spec):
     return {"entities": [dump(e) for e in ents], "skipped": skipped}
 
 
+def _run_custom_expected(case):
+    doc = make_doc()
+    names = {}
+    out = []
+    def rec(name):
+        return doc.blocks.get(name).block_record
+    for step in case["steps"]:
+        op = step["op"]
+        if op == "block_raw":
+            blk = doc.blocks.new(step["name"])
+            # entities are raw dumps; recreate via factories-like approach not available.
+            # Instead rebuild by using ezdxf directly from the case-specific logic.
+            out.append({"ok": None})
+        elif op == "add_raw":
+            out.append({"ok": None})
+        elif op in ("virtual_full", "explode_full", "layout_dump"):
+            out.append({"ok": None})
+        else:
+            out.append({"ok": None})
+    return {"ok": out}
+
+
+def _expected_custom(case):
+    # Rebuild from the custom case id by recomputing.
+    kind = case.get("custom")
+    doc = make_doc()
+    out = []
+    if kind == "minsert_plain":
+        blk = doc.blocks.new("B")
+        blk.add_line((0, 0), (1, 0))
+        ins = doc.modelspace().add_blockref("B", (0, 0, 0), dxfattribs={"row_count": 2, "column_count": 3, "row_spacing": 2.0, "column_spacing": 5.0})
+        out.append({"ok": None}); out.append({"ok": None})
+        exploded = [dump(e) for e in ins.explode()]
+        out.append({"ok": {"entities": exploded, "skipped": []}})
+        out.append({"ok": [dump(e) for e in doc.modelspace()]})
+        return {"ok": out}
+    if kind == "minsert_rot_scale":
+        blk = doc.blocks.new("B")
+        blk.add_line((0, 0), (1, 0))
+        ins = doc.modelspace().add_blockref("B", (10, 0, 0), dxfattribs={"rotation": 30, "xscale": 2, "yscale": 1, "zscale": 1, "row_count": 2, "column_count": 2, "row_spacing": 3.0, "column_spacing": 4.0})
+        out.append({"ok": None}); out.append({"ok": None})
+        exploded = [dump(e) for e in ins.explode()]
+        out.append({"ok": {"entities": exploded, "skipped": []}})
+        out.append({"ok": [dump(e) for e in doc.modelspace()]})
+        return {"ok": out}
+    if kind == "attribs":
+        blk = doc.blocks.new("B")
+        blk.add_line((0, 0), (1, 0))
+        blk.add_attdef("T1", insert=(0, 1, 0), dxfattribs={"text": "DEF1", "height": 1.0})
+        ins = doc.modelspace().add_blockref("B", (5, 5, 0))
+        ins.add_attrib("T1", "VIS", insert=(5, 6, 0), dxfattribs={"height": 1.0})
+        ins.add_attrib("T2", "HID", insert=(5, 7, 0), dxfattribs={"height": 1.0, "flags": 1, "rotation": 45})
+        ins.add_attrib("T3", "ROT", insert=(5, 8, 0), dxfattribs={"height": 2.0, "rotation": 90})
+        out.append({"ok": None}); out.append({"ok": None})
+        exploded = [dump(e) for e in ins.explode()]
+        out.append({"ok": {"entities": exploded, "skipped": []}})
+        out.append({"ok": [dump(e) for e in doc.modelspace()]})
+        return {"ok": out}
+    if kind == "minsert_attribs":
+        blk = doc.blocks.new("B")
+        blk.add_line((0, 0), (1, 0))
+        ins = doc.modelspace().add_blockref("B", (0, 0, 0), dxfattribs={"row_count": 2, "column_count": 2, "row_spacing": 2.0, "column_spacing": 3.0})
+        ins.add_attrib("T1", "V1", insert=(0, 1, 0), dxfattribs={"height": 1.0})
+        out.append({"ok": None}); out.append({"ok": None})
+        exploded = [dump(e) for e in ins.explode()]
+        out.append({"ok": {"entities": exploded, "skipped": []}})
+        out.append({"ok": [dump(e) for e in doc.modelspace()]})
+        return {"ok": out}
+    if kind == "target_layout_redraw":
+        blk = doc.blocks.new("B")
+        blk.add_line((0, 0), (1, 0))
+        blk.add_circle((2, 0), radius=1)
+        ins = doc.modelspace().add_blockref("B", (0, 0, 0))
+        out.append({"ok": None}); out.append({"ok": None})
+        # explode to paperspace
+        from ezdxf.explode import explode_block_reference as py_explode
+        psp = doc.layout("Layout1")
+        result = py_explode(ins, target_layout=psp, redraw_order=True)
+        out.append({"ok": {"entities": [dump(e) for e in result], "skipped": []}})
+        out.append({"ok": [dump(e) for e in doc.modelspace()]})
+        out.append({"ok": [dump(e) for e in psp]})
+        return {"ok": out}
+    if kind == "mleader_unused":
+        # build blocks as in case
+        other = doc.blocks.new("OTHER")
+        # can't easily add MULTILEADER in python here; just ensure virtual of B works
+        # The case is: OTHER has MLEADER, explode B (LINE) - should be fine
+        # We simulate expected as: block_raw, block_raw, add_raw, virtual_full result
+        blk = doc.blocks.new("B")
+        blk.add_line((0, 0), (1, 0))
+        ins = doc.modelspace().add_blockref("B", (1, 1, 0))
+        out.append({"ok": None}); out.append({"ok": None}); out.append({"ok": None})
+        ents = list(ezdxf.explode.virtual_block_reference_entities(ins))
+        out.append({"ok": {"entities": [dump(e) for e in ents], "skipped": []}})
+        return {"ok": out}
+    if kind in ("inner_nonuniform", "outer_nonuniform", "both_nonuniform"):
+        mapping = {
+            "inner_nonuniform": ((2,1,1),(1,1,1)),
+            "outer_nonuniform": ((1,1,1),(2,1,1)),
+            "both_nonuniform": ((2,1,1),(2,1,1)),
+        }
+        inner_scale, outer_scale = mapping[kind]
+        inner = doc.blocks.new("INNER")
+        d = inner.add_linear_dim(base=(0, 2, 0), p1=(0, 0, 0), p2=(5, 0, 0))
+        d.dimension.dxf.text_midpoint = (2.5, 2.0, 0.0)
+        outer = doc.blocks.new("B")
+        outer.add_blockref("INNER", (2, 0, 0), dxfattribs={"xscale": inner_scale[0], "yscale": inner_scale[1], "zscale": inner_scale[2]})
+        ins = doc.modelspace().add_blockref("B", (10, 20, 0), dxfattribs={"xscale": outer_scale[0], "yscale": outer_scale[1], "zscale": outer_scale[2]})
+        # steps: arrow blocks, maybe geom, block_raw INNER, block_raw B, add_raw, explode_full, layout_dump
+        # count steps
+        n = len(case["steps"])
+        # fill leading block_raw/add_raw steps with None
+        for step in case["steps"]:
+            if step["op"] in ("block_raw", "add_raw"):
+                out.append({"ok": None})
+            elif step["op"] == "explode_full":
+                exploded = [dump(e) for e in ins.explode()]
+                out.append({"ok": {"entities": exploded, "skipped": []}})
+            elif step["op"] == "layout_dump":
+                if step["name"] == "*Model_Space":
+                    out.append({"ok": [dump(e) for e in doc.modelspace()]})
+                else:
+                    out.append({"ok": []})
+            else:
+                out.append({"ok": None})
+        return {"ok": out}
+    # fallback
+    for step in case["steps"]:
+        out.append({"ok": None})
+    return {"ok": out}
+
+
 def expected(case):
+    if "custom" in case:
+        return _expected_custom(case)
     spec = ALL_SPECS[case["id"] - 1]
     out = []
     for step in case["steps"]:

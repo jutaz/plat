@@ -927,7 +927,7 @@ fn ellipse_from_arc(ent: &Value) -> Result<Value, String> {
     Ok(json!({"type": "ELLIPSE", "attribs": a}))
 }
 
-pub type PartsOf<'a> = &'a dyn Fn(&Value) -> Result<Vec<Value>, String>;
+pub type PartsOf<'a> = &'a mut dyn FnMut(&Value) -> Result<Vec<Value>, String>;
 
 fn transform_virtual_parts(parts: &mut [Value], m: &Matrix44) -> Result<(), String> {
     for p in parts.iter_mut() {
@@ -988,13 +988,13 @@ fn transform_into(
                     crate::ops::virtual_polyline(&ent)?
                 };
                 for p in parts.as_array().cloned().unwrap_or_default() {
-                    transform_into(p, m, blocks, skipped, out, parts_of)?;
+                    transform_into(p, m, blocks, skipped, out, &mut *parts_of)?;
                 }
             }
             "DIMENSION" | "ARC_DIMENSION" | "MULTILEADER" => {
                 let parts = parts_of(&ent)?;
                 for p in parts {
-                    transform_into(p, m, blocks, skipped, out, parts_of)?;
+                    transform_into(p, m, blocks, skipped, out, &mut *parts_of)?;
                 }
             }
             _ => skipped.push(json!([ty, "unsupported non-uniform scaling"])),
@@ -1009,8 +1009,8 @@ fn transform_into(
                 vec![ent.clone()]
             };
             for s in singles {
-                for p in virtual_block_ref(&s, blocks, skipped, parts_of)? {
-                    transform_into(p, m, blocks, skipped, out, parts_of)?;
+                for p in virtual_block_ref(&s, blocks, skipped, &mut *parts_of)? {
+                    transform_into(p, m, blocks, skipped, out, &mut *parts_of)?;
                 }
             }
         }
@@ -1026,7 +1026,7 @@ pub fn json_parts_of(ent: &Value) -> Result<Vec<Value>, String> {
         return Ok(parts.clone());
     }
     if ty == "MULTILEADER" {
-        return Err("RustNotSupportedMultiLeaderVirtualEntities".into());
+        return Err("MissingMLeaderVirtualEntitiesHook".into());
     }
     if ty == "DIMENSION" || ty == "ARC_DIMENSION" {
         let a = ent.get("attribs").and_then(|v| v.as_object());
@@ -1054,7 +1054,7 @@ fn get_block<'a>(blocks: &'a Value, name: &str) -> Option<&'a Value> {
     })
 }
 
-fn virtual_block_ref(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>, parts_of: PartsOf<'_>) -> Result<Vec<Value>, String> {
+pub fn virtual_block_ref(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>, parts_of: PartsOf<'_>) -> Result<Vec<Value>, String> {
     let a = ins["attribs"].as_object().cloned().unwrap_or_default();
     let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let block = get_block(blocks, name);
@@ -1078,7 +1078,7 @@ fn virtual_block_ref(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>, part
                 copy["attribs"]["associative"] = json!(0);
             }
         }
-        transform_into(copy, &m, blocks, skipped, &mut out, parts_of)?;
+        transform_into(copy, &m, blocks, skipped, &mut out, &mut *parts_of)?;
     }
     Ok(out)
 }
@@ -1155,13 +1155,13 @@ fn attrib_to_text(at: &Value) -> Result<Value, String> {
     Ok(json!({"type": "TEXT", "attribs": a}))
 }
 
-fn virtual_case(case: &Value) -> Res {
+fn virtual_case(case: &Value, parts_of: PartsOf<'_>) -> Res {
     let mut skipped = Vec::new();
-    let entities = virtual_block_ref(&case["insert"], &case["blocks"], &mut skipped, &json_parts_of)?;
+    let entities = virtual_block_ref(&case["insert"], &case["blocks"], &mut skipped, &mut *parts_of)?;
     Ok(json!({"entities": entities, "skipped": skipped}))
 }
 
-fn explode_case(case: &Value) -> Res {
+fn explode_case(case: &Value, parts_of: PartsOf<'_>) -> Res {
     let ins = &case["insert"];
     let a = ins["attribs"].as_object().cloned().unwrap_or_default();
     let mcount = (if gfd(&a, "row_spacing", 0.0)?.abs() > 1e-9 { gfd(&a, "row_count", 1.0)? } else { 1.0 })
@@ -1170,12 +1170,27 @@ fn explode_case(case: &Value) -> Res {
     let mut out = Vec::new();
     let mut skipped = Vec::new();
     for s in &singles {
-        out.extend(virtual_block_ref(s, &case["blocks"], &mut skipped, &json_parts_of)?);
+        out.extend(virtual_block_ref(s, &case["blocks"], &mut skipped, &mut *parts_of)?);
         for at in s.get("attrib_entities").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
             out.push(attrib_to_text(&at)?);
         }
     }
     Ok(json!({"entities": out}))
+}
+
+pub fn run_with_parts(case: &Value, parts_of: PartsOf<'_>) -> Value {
+    let id = case.get("id").cloned().unwrap_or(Value::Null);
+    let r: Res = match case.get("ty").and_then(|v| v.as_str()).unwrap_or("") {
+        "transform" => transform_case(case),
+        "virtual_block_ref" => virtual_case(case, parts_of),
+        "explode_block_ref" => explode_case(case, parts_of),
+        _ => Err("ValueError".into()),
+    };
+    let value = match r {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    };
+    json!({"id": id, "value": value})
 }
 
 fn matrix_of(case: &Value) -> Result<Matrix44, String> {
@@ -1196,16 +1211,5 @@ fn transform_case(case: &Value) -> Res {
 }
 
 pub fn run(case: &Value) -> Value {
-    let id = case.get("id").cloned().unwrap_or(Value::Null);
-    let r: Res = match case.get("ty").and_then(|v| v.as_str()).unwrap_or("") {
-        "transform" => transform_case(case),
-        "virtual_block_ref" => virtual_case(case),
-        "explode_block_ref" => explode_case(case),
-        _ => Err("ValueError".into()),
-    };
-    let value = match r {
-        Ok(v) => json!({"ok": v}),
-        Err(e) => json!({"error": e}),
-    };
-    json!({"id": id, "value": value})
+    run_with_parts(case, &mut json_parts_of)
 }
