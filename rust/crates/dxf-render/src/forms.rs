@@ -283,6 +283,44 @@ fn v2_hypot(x: f64, y: f64) -> f64 {
     m * (x * x + y * y).sqrt()
 }
 
+fn v3_hypot(x: f64, y: f64, z: f64) -> f64 {
+    if x.is_nan() || y.is_nan() || z.is_nan() {
+        return x + y + z;
+    }
+    let ax = x.abs();
+    let ay = y.abs();
+    let az = z.abs();
+    let mut m = if ax > ay { ax } else { ay };
+    if az > m { m = az; }
+    if m == 0.0 { return 0.0; }
+    if m.is_infinite() { return m; }
+    let x = x / m;
+    let y = y / m;
+    let z = z / m;
+    m * (x * x + y * y + z * z).sqrt()
+}
+
+fn v3_normalize(v: Vec3, length: f64) -> Vec3 {
+    let m = v3_hypot(v.x, v.y, v.z);
+    v3(v.x * (length / m), v.y * (length / m), v.z * (length / m))
+}
+
+fn axis_rotate_cy(axis: Vec3, angle: f64) -> Result<Matrix44, Err> {
+    if axis.magnitude() == 0.0 {
+        return Err(ZERO_DIVISION);
+    }
+    let (cos_a, sin_a) = (angle.cos(), angle.sin());
+    let omc = 1.0 - cos_a;
+    let a = v3_normalize(axis, 1.0);
+    let (x, y, z) = (a.x, a.y, a.z);
+    Ok(Matrix44::from_rows([
+        [x * x * omc + cos_a, y * x * omc + z * sin_a, x * z * omc - y * sin_a, 0.0],
+        [x * y * omc - z * sin_a, y * y * omc + cos_a, y * z * omc + x * sin_a, 0.0],
+        [x * z * omc + y * sin_a, y * z * omc - x * sin_a, z * z * omc + cos_a, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]))
+}
+
 /// Cython `Vec3.rotate`.
 pub fn vec_rotate(v: Vec3, angle: f64) -> Vec3 {
     let a = v.y.atan2(v.x) + angle;
@@ -687,7 +725,7 @@ pub fn rotation_form(count: i64, profile: &[Vec3], angle: f64, axis: Vec3, caps:
         return Err(VALUE_ERROR);
     }
     let delta = angle / count as f64;
-    let m = axis_rotate(axis, delta).map_err(geo)?;
+    let m = axis_rotate_cy(axis, delta)?;
     let mut profile = profile.to_vec();
     let mut profiles = vec![profile.clone()];
     for _ in 0..count {
