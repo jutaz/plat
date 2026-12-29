@@ -307,8 +307,9 @@ impl OcsTransform {
             // Oracle: semicircle uses an arbitrary 1.0 checkpoint span.
             let check = self.transform_angle(start + 1.0);
             let new_span = arc_angle_span_rad(new_start, check);
+            // math.isclose(1.0, new_span, rel_tol=1e-8, abs_tol=0.0)
             let diff = (1.0 - new_span).abs();
-            if !(diff <= 1e-8 * new_span.abs() || diff <= 1e-8) {
+            if diff > 1e-8 * 1.0_f64.max(new_span.abs()) {
                 return (new_end, new_start);
             }
         } else if py_isclose(old_span, std::f64::consts::TAU, 0.0) {
@@ -326,8 +327,9 @@ impl OcsTransform {
 
     /// Mirrors `transform_ccw_arc_angles_deg`.
     pub fn transform_ccw_arc_angles_deg(&self, start: f64, end: f64) -> (f64, f64) {
+        const RAD: f64 = std::f64::consts::PI / 180.0;
         const DEG: f64 = 180.0 / std::f64::consts::PI;
-        let (s, e) = self.transform_ccw_arc_angles(start / DEG, end / DEG);
+        let (s, e) = self.transform_ccw_arc_angles(start * RAD, end * RAD);
         (s * DEG, e * DEG)
     }
 }
@@ -470,7 +472,7 @@ pub(crate) fn py_isclose(a: f64, b: f64, abs_tol: f64) -> bool {
 }
 
 /// Python float `%`: the result takes the sign of the divisor.
-pub(crate) fn py_mod(a: f64, b: f64) -> f64 {
+pub fn py_mod(a: f64, b: f64) -> f64 {
     let r = a % b;
     if r != 0.0 && (r < 0.0) != (b < 0.0) {
         r + b

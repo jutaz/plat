@@ -41,6 +41,7 @@ fn vj(v: Vec3) -> Value {
     json!([v.x, v.y, v.z])
 }
 
+
 fn gv(a: &Attribs, k: &str) -> Result<Option<Vec3>, String> {
     match a.get(k) {
         None | Some(Value::Null) => Ok(None),
@@ -798,7 +799,13 @@ fn tx_hatch(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> 
 // dispatch
 // ---------------------------------------------------------------------
 
+pub type MLeaderTx<'a> = &'a mut dyn FnMut(&mut Value, &Matrix44) -> Result<(), String>;
+
 pub fn transform_entity(e: &mut Value, m: &Matrix44) -> Result<(), String> {
+    transform_entity_with(e, m, &mut None)
+}
+
+pub fn transform_entity_with(e: &mut Value, m: &Matrix44, mleader_tx: &mut Option<MLeaderTx<'_>>) -> Result<(), String> {
     let ty = e["type"].as_str().unwrap_or("").to_string();
     if ty == "INSERT" {
         return tx_insert(e, m);
@@ -849,6 +856,7 @@ pub fn transform_entity(e: &mut Value, m: &Matrix44) -> Result<(), String> {
         }
         "DIMENSION" => tx_dimension(&mut a, m, false)?,
         "ARC_DIMENSION" => tx_dimension(&mut a, m, true)?,
+        "LARGE_RADIAL_DIMENSION" => { tx_dimension(&mut a, m, false)?; for name in ["chord_point", "override_center", "Jog_point"] { if let Some(p) = gv(&a, name)? { sv(&mut a, name, mt(m, p)); } } } ,
         "XLINE" | "RAY" => {
             let s = gvd(&a, "start", Vec3::new())?;
             sv(&mut a, "start", mt(m, s));
@@ -856,6 +864,13 @@ pub fn transform_entity(e: &mut Value, m: &Matrix44) -> Result<(), String> {
             sv(&mut a, "unit_vector", normalize(md(m, u), 1.0)?);
         }
         "SHAPE" => tx_shape(&mut a, m)?,
+        "MULTILEADER" | "MLEADER" => {
+            e["attribs"] = Value::Object(a);
+            if let Some(f) = mleader_tx.as_mut() {
+                return f(e, m);
+            }
+            return Err("MissingMLeaderVirtualEntitiesHook".into());
+        }
         _ => return Err("NotImplementedError".into()),
     }
     e["attribs"] = Value::Object(a);
@@ -927,12 +942,12 @@ fn ellipse_from_arc(ent: &Value) -> Result<Value, String> {
     Ok(json!({"type": "ELLIPSE", "attribs": a}))
 }
 
-pub type PartsOf<'a> = &'a dyn Fn(&Value) -> Result<Vec<Value>, String>;
+pub type PartsOf<'a> = &'a mut dyn FnMut(&Value) -> Result<Vec<Value>, String>;
 
-fn transform_virtual_parts(parts: &mut [Value], m: &Matrix44) -> Result<(), String> {
+fn transform_virtual_parts(parts: &mut [Value], m: &Matrix44, mleader_tx: &mut Option<MLeaderTx<'_>>) -> Result<(), String> {
     for p in parts.iter_mut() {
         let mut c = p.clone();
-        match transform_entity(&mut c, m) {
+        match transform_entity_with(&mut c, m, mleader_tx) {
             Ok(()) => *p = c,
             Err(e) if e == "NotImplementedError" || e == NON_UNIFORM => {}
             Err(e) => return Err(e),
@@ -948,14 +963,27 @@ fn transform_into(
     skipped: &mut Vec<Value>,
     out: &mut Vec<Value>,
     parts_of: PartsOf<'_>,
+    mleader_tx: &mut Option<MLeaderTx<'_>>,
 ) -> Result<(), String> {
     let ty = type_of(&ent);
+    if matches!(ty.as_str(), "OLE2FRAME" | "OLEFRAME") {
+        skipped.push(json!([ty, "non copyable"]));
+        return Ok(());
+    }
     let mut c = ent.clone();
-    let err = match transform_entity(&mut c, m) {
+    let err = match transform_entity_with(&mut c, m, mleader_tx) {
         Ok(()) => {
-            if ty == "DIMENSION" || ty == "ARC_DIMENSION" {
-                if let Some(parts) = c.get_mut("virtual_entities").and_then(|v| v.as_array_mut()) {
-                    transform_virtual_parts(parts, m)?;
+            if ty == "DIMENSION" || ty == "ARC_DIMENSION" || ty == "LARGE_RADIAL_DIMENSION" {
+                if c.get("virtual_entities").and_then(|v| v.as_array()).is_some() {
+                    if let Some(parts) = c.get_mut("virtual_entities").and_then(|v| v.as_array_mut()) {
+                        transform_virtual_parts(parts, m, mleader_tx)?;
+                    }
+                } else {
+                    let mut parts = parts_of(&ent)?;
+                    if !parts.is_empty() {
+                        transform_virtual_parts(&mut parts, m, mleader_tx)?;
+                        c["virtual_entities"] = Value::Array(parts);
+                    }
                 }
                 if let Some(a) = c.get_mut("attribs").and_then(|v| v.as_object_mut()) {
                     a.remove("geometry");
@@ -988,13 +1016,13 @@ fn transform_into(
                     crate::ops::virtual_polyline(&ent)?
                 };
                 for p in parts.as_array().cloned().unwrap_or_default() {
-                    transform_into(p, m, blocks, skipped, out, parts_of)?;
+                    transform_into(p, m, blocks, skipped, out, &mut *parts_of, mleader_tx)?;
                 }
             }
-            "DIMENSION" | "ARC_DIMENSION" | "MULTILEADER" => {
+            "DIMENSION" | "ARC_DIMENSION" | "LARGE_RADIAL_DIMENSION" | "MULTILEADER" | "MLEADER" => {
                 let parts = parts_of(&ent)?;
                 for p in parts {
-                    transform_into(p, m, blocks, skipped, out, parts_of)?;
+                    transform_into(p, m, blocks, skipped, out, &mut *parts_of, mleader_tx)?;
                 }
             }
             _ => skipped.push(json!([ty, "unsupported non-uniform scaling"])),
@@ -1009,8 +1037,8 @@ fn transform_into(
                 vec![ent.clone()]
             };
             for s in singles {
-                for p in virtual_block_ref(&s, blocks, skipped, parts_of)? {
-                    transform_into(p, m, blocks, skipped, out, parts_of)?;
+                for p in virtual_block_ref_with(&s, blocks, skipped, &mut *parts_of, mleader_tx)? {
+                    transform_into(p, m, blocks, skipped, out, &mut *parts_of, mleader_tx)?;
                 }
             }
         }
@@ -1020,14 +1048,13 @@ fn transform_into(
 }
 
 /// Default parts provider for JSON explode: reads embedded `virtual_entities`.
-/// MULTILEADER has no Rust virtual-entities implementation yet.
 pub fn json_parts_of(ent: &Value) -> Result<Vec<Value>, String> {
     let ty = ent["type"].as_str().unwrap_or("");
-    if ty == "MULTILEADER" {
-        return Err("RustNotSupportedMultiLeaderVirtualEntities".into());
-    }
     if let Some(parts) = ent.get("virtual_entities").and_then(|v| v.as_array()) {
         return Ok(parts.clone());
+    }
+    if ty == "MULTILEADER" {
+        return Err("MissingMLeaderVirtualEntitiesHook".into());
     }
     if ty == "DIMENSION" || ty == "ARC_DIMENSION" {
         let a = ent.get("attribs").and_then(|v| v.as_object());
@@ -1055,7 +1082,12 @@ fn get_block<'a>(blocks: &'a Value, name: &str) -> Option<&'a Value> {
     })
 }
 
-fn virtual_block_ref(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>, parts_of: PartsOf<'_>) -> Result<Vec<Value>, String> {
+pub fn virtual_block_ref(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>, parts_of: PartsOf<'_>) -> Result<Vec<Value>, String> {
+    let mut no_mleader: Option<MLeaderTx<'_>> = None;
+    virtual_block_ref_with(ins, blocks, skipped, parts_of, &mut no_mleader)
+}
+
+pub fn virtual_block_ref_with(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>, parts_of: PartsOf<'_>, mleader_tx: &mut Option<MLeaderTx<'_>>) -> Result<Vec<Value>, String> {
     let a = ins["attribs"].as_object().cloned().unwrap_or_default();
     let name = a.get("name").and_then(|n| n.as_str()).unwrap_or("");
     let block = get_block(blocks, name);
@@ -1079,7 +1111,7 @@ fn virtual_block_ref(ins: &Value, blocks: &Value, skipped: &mut Vec<Value>, part
                 copy["attribs"]["associative"] = json!(0);
             }
         }
-        transform_into(copy, &m, blocks, skipped, &mut out, parts_of)?;
+        transform_into(copy, &m, blocks, skipped, &mut out, &mut *parts_of, mleader_tx)?;
     }
     Ok(out)
 }
@@ -1156,13 +1188,23 @@ fn attrib_to_text(at: &Value) -> Result<Value, String> {
     Ok(json!({"type": "TEXT", "attribs": a}))
 }
 
-fn virtual_case(case: &Value) -> Res {
-    let mut skipped = Vec::new();
-    let entities = virtual_block_ref(&case["insert"], &case["blocks"], &mut skipped, &json_parts_of)?;
-    Ok(json!({"entities": entities, "skipped": skipped}))
+pub fn virtual_block_ref_values(case: &Value, parts_of: PartsOf<'_>) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let mut no_mleader: Option<MLeaderTx<'_>> = None;
+    virtual_block_ref_values_with(case, parts_of, &mut no_mleader)
 }
 
-fn explode_case(case: &Value) -> Res {
+pub fn virtual_block_ref_values_with(case: &Value, parts_of: PartsOf<'_>, mleader_tx: &mut Option<MLeaderTx<'_>>) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let mut skipped = Vec::new();
+    let entities = virtual_block_ref_with(&case["insert"], &case["blocks"], &mut skipped, &mut *parts_of, mleader_tx)?;
+    Ok((entities, skipped))
+}
+
+pub fn explode_block_ref_values(case: &Value, parts_of: PartsOf<'_>) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let mut no_mleader: Option<MLeaderTx<'_>> = None;
+    explode_block_ref_values_with(case, parts_of, &mut no_mleader)
+}
+
+pub fn explode_block_ref_values_with(case: &Value, parts_of: PartsOf<'_>, mleader_tx: &mut Option<MLeaderTx<'_>>) -> Result<(Vec<Value>, Vec<Value>), String> {
     let ins = &case["insert"];
     let a = ins["attribs"].as_object().cloned().unwrap_or_default();
     let mcount = (if gfd(&a, "row_spacing", 0.0)?.abs() > 1e-9 { gfd(&a, "row_count", 1.0)? } else { 1.0 })
@@ -1171,12 +1213,37 @@ fn explode_case(case: &Value) -> Res {
     let mut out = Vec::new();
     let mut skipped = Vec::new();
     for s in &singles {
-        out.extend(virtual_block_ref(s, &case["blocks"], &mut skipped, &json_parts_of)?);
+        out.extend(virtual_block_ref_with(s, &case["blocks"], &mut skipped, &mut *parts_of, mleader_tx)?);
         for at in s.get("attrib_entities").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
             out.push(attrib_to_text(&at)?);
         }
     }
+    Ok((out, skipped))
+}
+
+fn virtual_case(case: &Value, parts_of: PartsOf<'_>) -> Res {
+    let (entities, skipped) = virtual_block_ref_values(case, parts_of)?;
+    Ok(json!({"entities": entities, "skipped": skipped}))
+}
+
+fn explode_case(case: &Value, parts_of: PartsOf<'_>) -> Res {
+    let (out, _skipped) = explode_block_ref_values(case, parts_of)?;
     Ok(json!({"entities": out}))
+}
+
+pub fn run_with_parts(case: &Value, parts_of: PartsOf<'_>) -> Value {
+    let id = case.get("id").cloned().unwrap_or(Value::Null);
+    let r: Res = match case.get("ty").and_then(|v| v.as_str()).unwrap_or("") {
+        "transform" => transform_case(case),
+        "virtual_block_ref" => virtual_case(case, parts_of),
+        "explode_block_ref" => explode_case(case, parts_of),
+        _ => Err("ValueError".into()),
+    };
+    let value = match r {
+        Ok(v) => json!({"ok": v}),
+        Err(e) => json!({"error": e}),
+    };
+    json!({"id": id, "value": value})
 }
 
 fn matrix_of(case: &Value) -> Result<Matrix44, String> {
@@ -1197,16 +1264,5 @@ fn transform_case(case: &Value) -> Res {
 }
 
 pub fn run(case: &Value) -> Value {
-    let id = case.get("id").cloned().unwrap_or(Value::Null);
-    let r: Res = match case.get("ty").and_then(|v| v.as_str()).unwrap_or("") {
-        "transform" => transform_case(case),
-        "virtual_block_ref" => virtual_case(case),
-        "explode_block_ref" => explode_case(case),
-        _ => Err("ValueError".into()),
-    };
-    let value = match r {
-        Ok(v) => json!({"ok": v}),
-        Err(e) => json!({"error": e}),
-    };
-    json!({"id": id, "value": value})
+    run_with_parts(case, &mut json_parts_of)
 }
