@@ -19,7 +19,12 @@ fn arr(p: Vec3) -> [f64; 3] {
     [p.x, p.y, p.z]
 }
 
-fn bbox_of(points: &[Vec3]) -> BBox {
+fn bbox_of<T: Clone>(points: &[(Vec3, T)]) -> BBox {
+    let v: Vec<[f64; 3]> = points.iter().map(|(p, _)| arr(*p)).collect();
+    BBox::new(3, &v)
+}
+
+fn bbox_of_points(points: &[Vec3]) -> BBox {
     let v: Vec<[f64; 3]> = points.iter().map(|p| arr(*p)).collect();
     BBox::new(3, &v)
 }
@@ -43,24 +48,24 @@ fn isclose(a: Vec3, b: Vec3) -> bool {
 }
 
 #[derive(Debug, Clone)]
-pub struct LeafNode {
-    pub points: Vec<Vec3>,
+pub struct LeafNode<T: Clone = ()> {
+    pub points: Vec<(Vec3, T)>,
     pub bbox: BBox,
 }
 
 #[derive(Debug, Clone)]
-pub struct InnerNode {
-    pub children: Vec<Node>,
+pub struct InnerNode<T: Clone = ()> {
+    pub children: Vec<Node<T>>,
     pub bbox: BBox,
 }
 
 #[derive(Debug, Clone)]
-pub enum Node {
-    Leaf(LeafNode),
-    Inner(InnerNode),
+pub enum Node<T: Clone = ()> {
+    Leaf(LeafNode<T>),
+    Inner(InnerNode<T>),
 }
 
-impl Node {
+impl<T: Clone> Node<T> {
     fn bbox(&self) -> &BBox {
         match self {
             Node::Leaf(l) => &l.bbox,
@@ -75,9 +80,20 @@ impl Node {
         }
     }
 
+    pub fn iter_items(&self, out: &mut Vec<(Vec3, T)>) {
+        match self {
+            Node::Leaf(l) => out.extend(l.points.iter().cloned()),
+            Node::Inner(i) => {
+                for c in &i.children {
+                    c.iter_items(out);
+                }
+            }
+        }
+    }
+
     pub fn iter_points(&self, out: &mut Vec<Vec3>) {
         match self {
-            Node::Leaf(l) => out.extend_from_slice(&l.points),
+            Node::Leaf(l) => out.extend(l.points.iter().map(|(p, _)| *p)),
             Node::Inner(i) => {
                 for c in &i.children {
                     c.iter_points(out);
@@ -88,7 +104,7 @@ impl Node {
 
     pub fn contains(&self, point: Vec3) -> bool {
         match self {
-            Node::Leaf(l) => l.points.iter().any(|p| isclose(point, *p)),
+            Node::Leaf(l) => l.points.iter().any(|(p, _)| isclose(point, *p)),
             Node::Inner(i) => i.children.iter().any(|c| {
                 point_may_be_close_in_bbox(point, c.bbox()) && c.contains(point)
             }),
@@ -103,11 +119,11 @@ impl Node {
                     if l.points.is_empty() {
                         return;
                     }
-                    *nn = Some(l.points[0]);
-                    *nn_dist = target.distance(l.points[0]);
+                    *nn = Some(l.points[0].0);
+                    *nn_dist = target.distance(l.points[0].0);
                     start = 1;
                 }
-                for p in &l.points[start..] {
+                for (p, _) in &l.points[start..] {
                     let d = target.distance(*p);
                     if d < *nn_dist {
                         *nn = Some(*p);
@@ -153,31 +169,29 @@ impl Node {
         (nn.expect("non-empty"), nn_dist)
     }
 
-    fn sphere_hit(center: Vec3, radius: f64, b: &BBox) -> bool {
-        // `is_sphere_intersecting_bbox` op order.
-        let dx = center.x - b.center()[0];
-        let dy = center.y - b.center()[1];
-        let dz = center.z - b.center()[2];
-        let s = b.size();
-        let ix = s[0] * 0.5 + radius;
-        let iy = s[1] * 0.5 + radius;
-        let iz = s[2] * 0.5 + radius;
-        if dx.abs() > ix {
-            return false;
+    pub fn points_in_sphere_items(&self, center: Vec3, radius: f64, out: &mut Vec<(Vec3, T)>) {
+        match self {
+            Node::Leaf(l) => {
+                for (p, t) in &l.points {
+                    if center.distance(*p) <= radius {
+                        out.push((*p, t.clone()));
+                    }
+                }
+            }
+            Node::Inner(i) => {
+                for c in &i.children {
+                    if sphere_may_intersect_bbox(center, radius, c.bbox()) {
+                        c.points_in_sphere_items(center, radius, out);
+                    }
+                }
+            }
         }
-        if dy.abs() > iy {
-            return false;
-        }
-        if dz.abs() > iz {
-            return false;
-        }
-        true
     }
 
     pub fn points_in_sphere(&self, center: Vec3, radius: f64, out: &mut Vec<Vec3>) {
         match self {
             Node::Leaf(l) => {
-                for p in &l.points {
+                for (p, _) in &l.points {
                     if center.distance(*p) <= radius {
                         out.push(*p);
                     }
@@ -193,10 +207,29 @@ impl Node {
         }
     }
 
+    pub fn points_in_bbox_items(&self, bbox: &BBox, out: &mut Vec<(Vec3, T)>) {
+        match self {
+            Node::Leaf(l) => {
+                for (p, t) in &l.points {
+                    if point_in_bbox(*p, bbox) {
+                        out.push((*p, t.clone()));
+                    }
+                }
+            }
+            Node::Inner(i) => {
+                for c in &i.children {
+                    if bbox.has_overlap(c.bbox()) {
+                        c.points_in_bbox_items(bbox, out);
+                    }
+                }
+            }
+        }
+    }
+
     pub fn points_in_bbox(&self, bbox: &BBox, out: &mut Vec<Vec3>) {
         match self {
             Node::Leaf(l) => {
-                for p in &l.points {
+                for (p, _) in &l.points {
                     if point_in_bbox(*p, bbox) {
                         out.push(*p);
                     }
@@ -212,7 +245,7 @@ impl Node {
         }
     }
 
-    pub fn collect_leafs<'a>(&'a self, out: &mut Vec<&'a LeafNode>) {
+    pub fn collect_leafs<'a>(&'a self, out: &mut Vec<&'a LeafNode<T>>) {
         match self {
             Node::Leaf(l) => out.push(l),
             Node::Inner(i) => {
@@ -223,6 +256,7 @@ impl Node {
         }
     }
 }
+
 
 
 fn axis_isclose_in_range(value: f64, minimum: f64, maximum: f64) -> bool {
@@ -311,16 +345,16 @@ fn point_in_bbox(point: Vec3, bbox: &BBox) -> bool {
 
 /// Mirrors `make_node`/`box_split`: longest-axis stable sort, chunks of
 /// `ceil(n / max_size)`, recursion per chunk.
-pub fn make_node(points: Vec<Vec3>, max_size: usize) -> Node {
+pub fn make_node<T: Clone>(points: Vec<(Vec3, T)>, max_size: usize) -> Node<T> {
     if points.len() > max_size {
-        InnerNode::from_split(box_split(points, max_size))
+        InnerNode::from_split(box_split_items(points, max_size))
     } else {
         Node::Leaf(LeafNode { bbox: bbox_of(&points), points })
     }
 }
 
-impl InnerNode {
-    fn from_split(children: Vec<Node>) -> Node {
+impl<T: Clone> InnerNode<T> {
+    fn from_split(children: Vec<Node<T>>) -> Node<T> {
         let mut bbox = BBox::empty(3);
         let mut first = true;
         for c in &children {
@@ -340,7 +374,7 @@ impl InnerNode {
     }
 }
 
-pub fn box_split(mut points: Vec<Vec3>, max_size: usize) -> Vec<Node> {
+pub fn box_split_items<T: Clone>(mut points: Vec<(Vec3, T)>, max_size: usize) -> Vec<Node<T>> {
     let b = bbox_of(&points);
     let s = b.size();
     let mut dim = 0usize;
@@ -353,9 +387,9 @@ pub fn box_split(mut points: Vec<Vec3>, max_size: usize) -> Vec<Node> {
     // Stable sort by axis coordinate (first max wins, like
     // `size.index(max(size))`).
     match dim {
-        0 => points.sort_by(|a, b| a.x.partial_cmp(&b.x).unwrap()),
-        1 => points.sort_by(|a, b| a.y.partial_cmp(&b.y).unwrap()),
-        _ => points.sort_by(|a, b| a.z.partial_cmp(&b.z).unwrap()),
+        0 => points.sort_by(|a, b| a.0.x.partial_cmp(&b.0.x).unwrap()),
+        1 => points.sort_by(|a, b| a.0.y.partial_cmp(&b.0.y).unwrap()),
+        _ => points.sort_by(|a, b| a.0.z.partial_cmp(&b.0.z).unwrap()),
     }
     let n = points.len();
     let k = (n + max_size - 1) / max_size;
@@ -363,6 +397,10 @@ pub fn box_split(mut points: Vec<Vec3>, max_size: usize) -> Vec<Node> {
         .chunks(k)
         .map(|chunk| make_node(chunk.to_vec(), max_size))
         .collect()
+}
+
+pub fn box_split(points: Vec<Vec3>, max_size: usize) -> Vec<Node<()>> {
+    box_split_items(points.into_iter().map(|p| (p, ())).collect(), max_size)
 }
 
 /// Plain-f64 sample mean / stdev (oracle uses exact rational
@@ -389,7 +427,7 @@ fn average_exclusive_outliers(values: Vec<f64>, spread: f64) -> f64 {
     mean(&kept)
 }
 
-fn leaf_sizes(root: &Node) -> Vec<f64> {
+fn leaf_sizes<T: Clone>(root: &Node<T>) -> Vec<f64> {
     let mut leafs = vec![];
     root.collect_leafs(&mut leafs);
     leafs
@@ -402,24 +440,35 @@ fn leaf_sizes(root: &Node) -> Vec<f64> {
 }
 
 #[derive(Debug, Clone)]
-pub struct RTree {
-    root: Node,
+pub struct RTree<T: Clone = ()> {
+    root: Node<T>,
     is_2d: bool,
 }
 
-impl RTree {
-    pub fn new(points: Vec<Vec3>, max_node_size: usize) -> Result<RTree, GeoError> {
+impl RTree<()> {
+    pub fn new(points: Vec<Vec3>, max_node_size: usize) -> Result<RTree<()>, GeoError> {
         Self::new_with_dim(points, max_node_size, false)
     }
 
-    pub fn new_with_dim(points: Vec<Vec3>, max_node_size: usize, is_2d: bool) -> Result<RTree, GeoError> {
+    pub fn new_with_dim(points: Vec<Vec3>, max_node_size: usize, is_2d: bool) -> Result<RTree<()>, GeoError> {
+        let items: Vec<(Vec3, ())> = points.into_iter().map(|p| (p, ())).collect();
+        RTree::<()>::new_items_with_dim(items, max_node_size, is_2d)
+    }
+}
+
+impl<T: Clone> RTree<T> {
+    pub fn new_items(points: Vec<(Vec3, T)>, max_node_size: usize) -> Result<RTree<T>, GeoError> {
+        Self::new_items_with_dim(points, max_node_size, false)
+    }
+
+    pub fn new_items_with_dim(points: Vec<(Vec3, T)>, max_node_size: usize, is_2d: bool) -> Result<RTree<T>, GeoError> {
         if max_node_size < 2 {
             return Err(GeoError::Value);
         }
         if points.is_empty() {
             return Err(GeoError::Value);
         }
-        for p in &points {
+        for (p, _) in &points {
             if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() {
                 return Err(GeoError::Value);
             }
@@ -429,6 +478,12 @@ impl RTree {
 
     pub fn len(&self) -> usize {
         self.root.len()
+    }
+
+    pub fn iter_items(&self) -> Vec<(Vec3, T)> {
+        let mut out = vec![];
+        self.root.iter_items(&mut out);
+        out
     }
 
     pub fn iter_points(&self) -> Vec<Vec3> {
@@ -453,6 +508,19 @@ impl RTree {
         Ok(self.root.nearest_neighbor(t))
     }
 
+    pub fn points_in_sphere_items(&self, center: Vec3, radius: f64) -> Result<Vec<(Vec3, T)>, GeoError> {
+        if !center.x.is_finite() || !center.y.is_finite() || !center.z.is_finite() {
+            return Err(GeoError::Value);
+        }
+        if !radius.is_finite() || radius < 0.0 {
+            return Err(GeoError::Value);
+        }
+        let c = if self.is_2d { Vec3::from_xyz(center.x, center.y, 0.0) } else { center };
+        let mut out = vec![];
+        self.root.points_in_sphere_items(c, radius, &mut out);
+        Ok(out)
+    }
+
     pub fn points_in_sphere(&self, center: Vec3, radius: f64) -> Result<Vec<Vec3>, GeoError> {
         if !center.x.is_finite() || !center.y.is_finite() || !center.z.is_finite() {
             return Err(GeoError::Value);
@@ -464,6 +532,12 @@ impl RTree {
         let mut out = vec![];
         self.root.points_in_sphere(c, radius, &mut out);
         Ok(out)
+    }
+
+    pub fn points_in_bbox_items(&self, bbox: &BBox) -> Vec<(Vec3, T)> {
+        let mut out = vec![];
+        self.root.points_in_bbox_items(bbox, &mut out);
+        out
     }
 
     pub fn points_in_bbox(&self, bbox: &BBox) -> Vec<Vec3> {
@@ -482,7 +556,8 @@ impl RTree {
         let radii: Vec<f64> = leafs
             .iter()
             .map(|l| {
-                construct3d::spherical_envelope(&l.points)
+                let pts: Vec<Vec3> = l.points.iter().map(|(p, _)| *p).collect();
+                construct3d::spherical_envelope(&pts)
                     .map(|(_, r)| r)
                     .unwrap_or(0.0)
             })
@@ -497,9 +572,9 @@ impl RTree {
         for l in leafs {
             let n = l.points.len();
             if n > 1 {
-                for (i, p) in l.points[..n - 1].iter().enumerate() {
+                for (i, (p, _)) in l.points[..n - 1].iter().enumerate() {
                     let mut best = f64::INFINITY;
-                    for q in &l.points[i + 1..] {
+                    for (q, _) in &l.points[i + 1..] {
                         let d = p.distance(*q);
                         if d < best {
                             best = d;
@@ -512,7 +587,7 @@ impl RTree {
         average_exclusive_outliers(distances, spread)
     }
 
-    pub fn root(&self) -> &Node {
+    pub fn root(&self) -> &Node<T> {
         &self.root
     }
 }
