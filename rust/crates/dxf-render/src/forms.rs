@@ -5,7 +5,7 @@ use dxf_math::constructions::py_sum;
 use dxf_math::euler::EulerSpiral;
 use dxf_math::ocs::arc_angle_span_rad;
 use dxf_math::ucs::{axis_rotate, Ucs};
-use dxf_math::{Matrix44, Vec3};
+use dxf_math::{Matrix44, Vec2, Vec3};
 use std::f64::consts::{PI, TAU};
 
 /// Python exception type name raised by the oracle.
@@ -268,43 +268,8 @@ pub fn translate(vertices: &[Vec3], vec: Vec3) -> Vec<Vec3> {
     vertices.iter().map(|p| vec.add(*p)).collect()
 }
 
-fn v2_hypot(x: f64, y: f64) -> f64 {
-    if x.is_nan() || y.is_nan() {
-        return x + y;
-    }
-    let ax = x.abs();
-    let ay = y.abs();
-    let m = if ax > ay { ax } else { ay };
-    if m == 0.0 {
-        return 0.0;
-    }
-    if m.is_infinite() {
-        return m;
-    }
-    let x = x / m;
-    let y = y / m;
-    m * (x * x + y * y).sqrt()
-}
-
-fn v3_hypot(x: f64, y: f64, z: f64) -> f64 {
-    if x.is_nan() || y.is_nan() || z.is_nan() {
-        return x + y + z;
-    }
-    let ax = x.abs();
-    let ay = y.abs();
-    let az = z.abs();
-    let mut m = if ax > ay { ax } else { ay };
-    if az > m { m = az; }
-    if m == 0.0 { return 0.0; }
-    if m.is_infinite() { return m; }
-    let x = x / m;
-    let y = y / m;
-    let z = z / m;
-    m * (x * x + y * y + z * z).sqrt()
-}
-
 fn v3_normalize(v: Vec3, length: f64) -> Vec3 {
-    let m = v3_hypot(v.x, v.y, v.z);
+    let m = v.magnitude();
     v3(v.x * (length / m), v.y * (length / m), v.z * (length / m))
 }
 
@@ -327,7 +292,7 @@ fn axis_rotate_cy(axis: Vec3, angle: f64) -> Result<Matrix44, Err> {
 /// Cython `Vec3.rotate`.
 pub fn vec_rotate(v: Vec3, angle: f64) -> Vec3 {
     let a = v.y.atan2(v.x) + angle;
-    let m = v2_hypot(v.x, v.y);
+    let m = Vec2::from_xy(v.x, v.y).magnitude();
     let r = Vec3::from_angle(a, m);
     v3(r.x, r.y, v.z)
 }
