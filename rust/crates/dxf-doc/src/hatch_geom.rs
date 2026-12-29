@@ -369,7 +369,7 @@ pub fn render_pattern_lines(doc: &mut Drawing, id: Id) -> Res<Vec<(Vec3, Vec3)>>
     let elevation = ns_vec(doc, id, "elevation")?.z;
     let paths = hatch_boundary_paths(&hatch, ns_int(doc, id, "hatch_style")?)?;
 
-    let offsets: Vec<f64> = lines.iter().map(|l| py_hypot(l.offset[0], l.offset[1])).collect();
+    let offsets: Vec<f64> = lines.iter().map(|l| py_hypot(&[l.offset[0], l.offset[1]])).collect();
     let mean = py_sum(&offsets) / offsets.len() as f64;
     let jiggle = Vec2::from_xy(JIGGLE_FACTOR * mean, JIGGLE_FACTOR * mean);
 

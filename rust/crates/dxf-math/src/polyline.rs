@@ -1,6 +1,7 @@
 //! Port of `ezdxf.math.polyline`.
 
 use crate::constructions::GeoError;
+use crate::vec2::Vec2;
 use crate::vec3::Vec3;
 use std::collections::HashMap;
 
@@ -338,24 +339,7 @@ fn merge_bbox(a: BBox3D, b: BBox3D) -> BBox3D {
 }
 
 fn hypot3(x: f64, y: f64, z: f64) -> f64 {
-    // stable 3-arg hypot like Python's math.hypot(x,y,z)
-    if x.is_nan() || y.is_nan() || z.is_nan() {
-        return x + y + z;
-    }
-    let ax = x.abs();
-    let ay = y.abs();
-    let az = z.abs();
-    let mut m = if ax > ay { ax } else { ay };
-    if az > m {
-        m = az;
-    }
-    if m == 0.0 {
-        return 0.0;
-    }
-    if m.is_infinite() {
-        return m;
-    }
-    m * ((x / m) * (x / m) + (y / m) * (y / m) + (z / m) * (z / m)).sqrt()
+    crate::constructions::py_hypot(&[x, y, z])
 }
 
 fn bbox_diagonal(b: BBox3D) -> f64 {
@@ -371,18 +355,63 @@ fn bboxes_overlap(a: BBox3D, b: BBox3D, tolerance: f64) -> bool {
         || b.maxz + tolerance < a.minz)
 }
 
-fn cell_coord(v: f64, cell_size: f64) -> Result<i64, GeoError> {
-    let q = (v / cell_size).floor();
-    if !q.is_finite() {
-        return Err(GeoError::Arithmetic);
-    }
-    if q > i64::MAX as f64 {
-        Ok(i64::MAX)
-    } else if q < i64::MIN as f64 {
-        Ok(i64::MIN)
+fn fkey(v: f64) -> u64 {
+    if v == 0.0 {
+        0.0f64.to_bits()
     } else {
-        Ok(q as i64)
+        v.to_bits()
     }
+}
+
+fn cell_coord(v: f64, cell_size: f64) -> Result<f64, GeoError> {
+    let q = (v / cell_size).floor();
+    if q.is_nan() {
+        return Err(GeoError::Value);
+    }
+    if q.is_infinite() {
+        return Err(GeoError::Overflow);
+    }
+    if q == 0.0 {
+        Ok(0.0)
+    } else {
+        Ok(q)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Cell2(f64, f64);
+impl PartialEq for Cell2 {
+    fn eq(&self, other: &Self) -> bool {
+        fkey(self.0) == fkey(other.0) && fkey(self.1) == fkey(other.1)
+    }
+}
+impl Eq for Cell2 {}
+impl std::hash::Hash for Cell2 {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        fkey(self.0).hash(state);
+        fkey(self.1).hash(state);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Cell3(f64, f64, f64);
+impl PartialEq for Cell3 {
+    fn eq(&self, other: &Self) -> bool {
+        fkey(self.0) == fkey(other.0) && fkey(self.1) == fkey(other.1) && fkey(self.2) == fkey(other.2)
+    }
+}
+impl Eq for Cell3 {}
+impl std::hash::Hash for Cell3 {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        fkey(self.0).hash(state);
+        fkey(self.1).hash(state);
+        fkey(self.2).hash(state);
+    }
+}
+
+fn neighbor_ok(q: f64, d: f64) -> bool {
+    let n = q + d;
+    n - q == d
 }
 
 trait PPoint: Copy + PartialEq {
@@ -400,25 +429,54 @@ trait PPoint: Copy + PartialEq {
 }
 
 impl PPoint for (f64, f64) {
-    type Cell = (i64, i64);
-    fn is_finite_pt(self) -> bool { self.0.is_finite() && self.1.is_finite() }
-    fn sub_pt(self, other: Self) -> Self { (self.0 - other.0, self.1 - other.1) }
-    fn add_pt(self, other: Self) -> Self { (self.0 + other.0, self.1 + other.1) }
-    fn mul_pt(self, f: f64) -> Self { (self.0 * f, self.1 * f) }
-    fn dot_pt(self, other: Self) -> f64 { self.0 * other.0 + self.1 * other.1 }
-    fn magnitude_pt(self) -> f64 { self.0.hypot(self.1) }
-    fn distance_pt(self, other: Self) -> f64 { (self.0 - other.0).hypot(self.1 - other.1) }
+    type Cell = Cell2;
+    fn is_finite_pt(self) -> bool {
+        self.0.is_finite() && self.1.is_finite()
+    }
+    fn sub_pt(self, other: Self) -> Self {
+        (self.0 - other.0, self.1 - other.1)
+    }
+    fn add_pt(self, other: Self) -> Self {
+        (self.0 + other.0, self.1 + other.1)
+    }
+    fn mul_pt(self, f: f64) -> Self {
+        (self.0 * f, self.1 * f)
+    }
+    fn dot_pt(self, other: Self) -> f64 {
+        self.0 * other.0 + self.1 * other.1
+    }
+    fn magnitude_pt(self) -> f64 {
+        Vec2::from_xy(self.0, self.1).magnitude()
+    }
+    fn distance_pt(self, other: Self) -> f64 {
+        Vec2::from_xy(self.0 - other.0, self.1 - other.1).magnitude()
+    }
     fn point_box(self) -> BBox3D {
-        BBox3D { minx: self.0, miny: self.1, minz: 0.0, maxx: self.0, maxy: self.1, maxz: 0.0 }
+        BBox3D {
+            minx: self.0,
+            miny: self.1,
+            minz: 0.0,
+            maxx: self.0,
+            maxy: self.1,
+            maxz: 0.0,
+        }
     }
     fn cell(self, cell_size: f64) -> Result<Self::Cell, GeoError> {
-        Ok((cell_coord(self.0, cell_size)?, cell_coord(self.1, cell_size)?))
+        Ok(Cell2(cell_coord(self.0, cell_size)?, cell_coord(self.1, cell_size)?))
     }
     fn neighbors(cell: Self::Cell) -> Vec<Self::Cell> {
         let mut v = Vec::with_capacity(9);
         for dx in -1..=1 {
+            let dx = dx as f64;
+            if !neighbor_ok(cell.0, dx) {
+                continue;
+            }
             for dy in -1..=1 {
-                v.push((cell.0 + dx, cell.1 + dy));
+                let dy = dy as f64;
+                if !neighbor_ok(cell.1, dy) {
+                    continue;
+                }
+                v.push(Cell2(cell.0 + dx, cell.1 + dy));
             }
         }
         v
@@ -426,26 +484,63 @@ impl PPoint for (f64, f64) {
 }
 
 impl PPoint for Vec3 {
-    type Cell = (i64, i64, i64);
-    fn is_finite_pt(self) -> bool { is_finite_vec3(self) }
-    fn sub_pt(self, other: Self) -> Self { self.sub(other) }
-    fn add_pt(self, other: Self) -> Self { self.add(other) }
-    fn mul_pt(self, f: f64) -> Self { self.mul(f) }
-    fn dot_pt(self, other: Self) -> f64 { self.dot(other) }
-    fn magnitude_pt(self) -> f64 { self.magnitude() }
-    fn distance_pt(self, other: Self) -> f64 { self.distance(other) }
+    type Cell = Cell3;
+    fn is_finite_pt(self) -> bool {
+        is_finite_vec3(self)
+    }
+    fn sub_pt(self, other: Self) -> Self {
+        self.sub(other)
+    }
+    fn add_pt(self, other: Self) -> Self {
+        self.add(other)
+    }
+    fn mul_pt(self, f: f64) -> Self {
+        self.mul(f)
+    }
+    fn dot_pt(self, other: Self) -> f64 {
+        self.dot(other)
+    }
+    fn magnitude_pt(self) -> f64 {
+        self.magnitude()
+    }
+    fn distance_pt(self, other: Self) -> f64 {
+        self.distance(other)
+    }
     fn point_box(self) -> BBox3D {
-        BBox3D { minx: self.x, miny: self.y, minz: self.z, maxx: self.x, maxy: self.y, maxz: self.z }
+        BBox3D {
+            minx: self.x,
+            miny: self.y,
+            minz: self.z,
+            maxx: self.x,
+            maxy: self.y,
+            maxz: self.z,
+        }
     }
     fn cell(self, cell_size: f64) -> Result<Self::Cell, GeoError> {
-        Ok((cell_coord(self.x, cell_size)?, cell_coord(self.y, cell_size)?, cell_coord(self.z, cell_size)?))
+        Ok(Cell3(
+            cell_coord(self.x, cell_size)?,
+            cell_coord(self.y, cell_size)?,
+            cell_coord(self.z, cell_size)?,
+        ))
     }
     fn neighbors(cell: Self::Cell) -> Vec<Self::Cell> {
         let mut v = Vec::with_capacity(27);
         for dx in -1..=1 {
+            let dx = dx as f64;
+            if !neighbor_ok(cell.0, dx) {
+                continue;
+            }
             for dy in -1..=1 {
+                let dy = dy as f64;
+                if !neighbor_ok(cell.1, dy) {
+                    continue;
+                }
                 for dz in -1..=1 {
-                    v.push((cell.0 + dx, cell.1 + dy, cell.2 + dz));
+                    let dz = dz as f64;
+                    if !neighbor_ok(cell.2, dz) {
+                        continue;
+                    }
+                    v.push(Cell3(cell.0 + dx, cell.1 + dy, cell.2 + dz));
                 }
             }
         }
@@ -527,11 +622,13 @@ impl<P: PPoint> PolylineIntersection<P> {
         } else if let Some(&b) = self.bbox_cache2.get(&key) {
             return b;
         }
-        let points: *const Vec<P> = if which == 1 { &self.p1 } else { &self.p2 };
-        // SAFETY: points points to self.p1/self.p2 which are not mutated during bbox computation.
-        let points = unsafe { &*points };
         let b = if end - start == 1 {
-            merge_bbox(points[start as usize].point_box(), points[end as usize].point_box())
+            let (pa, pb) = if which == 1 {
+                (self.p1[start as usize], self.p1[end as usize])
+            } else {
+                (self.p2[start as usize], self.p2[end as usize])
+            };
+            merge_bbox(pa.point_box(), pb.point_box())
         } else {
             let mid = (start + end) / 2;
             let b1 = self.bbox_range(which, start, mid);

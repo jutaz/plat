@@ -61,9 +61,6 @@ impl GeoError {
 
 const ABS_TOL: f64 = 1e-12;
 
-/// `math.hypot(x, y)` of CPython >= 3.10: (nearly) correctly rounded, unlike
-/// libm `hypot`. Uses an fma two-product residual and one Newton correction.
-
 /// `math.fsum` (Shewchuk exact summation).
 pub fn fsum(values: &[f64]) -> f64 {
     let mut partials: Vec<f64> = Vec::new();
@@ -131,27 +128,63 @@ pub fn py_sum(v: &[f64]) -> f64 {
     sum + comp
 }
 
-pub fn py_hypot(x: f64, y: f64) -> f64 {
-    let (ax, ay) = (x.abs(), y.abs());
-    if !ax.is_finite() || !ay.is_finite() {
-        return if ax.is_infinite() || ay.is_infinite() { f64::INFINITY } else { f64::NAN };
-    }
-    let (big, small) = if ax >= ay { (ax, ay) } else { (ay, ax) };
-    if big == 0.0 {
+/// Euclidean norm for any number of coordinates, ported in the spirit of
+/// CPython's `vector_norm`/`math.hypot`: handles overflow/underflow by scaling
+/// and preserves subnormal inputs.
+pub fn py_hypot(values: &[f64]) -> f64 {
+    if values.is_empty() {
         return 0.0;
     }
-    let exp = big.log2().floor() as i32;
-    let scale = 2f64.powi(-exp);
-    let (a, b) = (big * scale, small * scale);
-    let (a2, a2e) = (a * a, a.mul_add(a, -(a * a)));
-    let (b2, b2e) = (b * b, b.mul_add(b, -(b * b)));
-    let sum = a2 + b2;
-    let sum_err = (a2 - sum) + b2 + a2e + b2e;
+    let mut max = 0.0f64;
+    let mut has_inf = false;
+    let mut has_nan = false;
+    for &x in values {
+        let ax = x.abs();
+        if ax.is_infinite() {
+            has_inf = true;
+        } else if ax.is_nan() {
+            has_nan = true;
+        } else if ax > max {
+            max = ax;
+        }
+    }
+    if has_inf {
+        return f64::INFINITY;
+    }
+    if has_nan {
+        return f64::NAN;
+    }
+    if max == 0.0 {
+        return 0.0;
+    }
+
+    let (scale, inv) = if max < f64::MIN_POSITIVE {
+        (2f64.powi(1022), 2f64.powi(-1022))
+    } else {
+        let exp = max.log2().floor() as i32;
+        (2f64.powi(-exp), 2f64.powi(exp))
+    };
+
+    let mut sum: f64 = 0.0;
+    let mut csum: f64 = 0.0;
+    for &x in values {
+        let v = x.abs() * scale;
+        if v == 0.0 {
+            continue;
+        }
+        let v2 = v * v;
+        let err = v.mul_add(v, -v2);
+        let y = v2 - csum;
+        let t = sum + y;
+        csum = (t - sum) - y;
+        csum -= err;
+        sum = t;
+    }
     let h = sum.sqrt();
     let h2 = h * h;
-    let h2e = h.mul_add(h, -h2);
-    let resid = (sum - h2) + (sum_err - h2e);
-    (h + resid / (2.0 * h)) / scale
+    let h2_err = h.mul_add(h, -h2);
+    let resid = (sum - h2) + (-csum - h2_err);
+    (h + resid / (2.0 * h)) * inv
 }
 
 fn sub(a: V, b: V) -> V {
@@ -688,7 +721,7 @@ impl BBox {
     }
 
     pub fn circumcircle_radius(&self) -> f64 {
-        py_hypot(self.width, self.height) * 0.5
+        py_hypot(&[self.width, self.height]) * 0.5
     }
 
     pub fn bounding_box(&self) -> (V, V) {

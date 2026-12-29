@@ -177,6 +177,19 @@ for bad in [-1.0, -1e-12, float("nan"), float("inf"), float("-inf")]:
     case("intersect2d", [[0, 0], [1, 1]], [[0, 1], [1, 0]], _s(bad), 1e-12)
     case("intersect2d", [[0, 0], [1, 1]], [[0, 1], [1, 0]], 1e-9, _s(bad))
 
+# (b) floor(inf) -> OverflowError, floor(nan) -> ValueError in cell coord
+# large finite coords with tiny cell_size => v/cell_size is inf
+case("intersect2d", [[1e308, 0.0], [1e308, 1.0]], [[1e308, 0.0], [1e308, 1.0]], 1e-300, 0.0)
+case("intersect2d", [[-1e308, 0.0], [-1e308, 1.0]], [[-1e308, 0.0], [-1e308, 1.0]], 1e-300, 0.0)
+case("intersect3d", [[1e308, 0.0, 0.0], [1e308, 1.0, 0.0]], [[1e308, 0.0, 0.0], [1e308, 1.0, 0.0]], 1e-300, 0.0)
+case("intersect2d", [[1e308, 1e308], [1e308, 1e308 + 1.0]], [[1e308, 1e308], [1e308, 1e308 + 1.0]], 1e-300, 1e-300)
+# (a) huge but finite cell coordinates (beyond i64 range) must not overflow
+case("intersect2d", [[1e30, 0.0], [1e30 + 1.0, 0.0]], [[1e30, -1.0], [1e30 + 1.0, 1.0]], 1e-9, 1e-12)
+case("intersect2d", [[-1e30, 0.0], [-1e30 + 1.0, 0.0]], [[-1e30, -1.0], [-1e30 + 1.0, 1.0]], 1e-9, 1e-12)
+case("intersect3d", [[1e30, 0.0, 0.0], [1e30 + 1.0, 0.0, 0.0]], [[1e30, -1.0, 0.0], [1e30 + 1.0, 1.0, 0.0]], 1e-9, 1e-12)
+case("intersect2d", [[1e100, 1e100], [1e100 + 1e90, 1e100]], [[1e100, 1e100 - 1e90], [1e100 + 1e90, 1e100 + 1e90]], 1e-9, 1e-12)
+case("intersect3d", [[1e100, 1e100, 1e100], [1e100 + 1e90, 1e100, 1e100]], [[1e100, 1e100 - 1e90, 1e100], [1e100 + 1e90, 1e100 + 1e90, 1e100]], 1e-9, 1e-12)
+
 # nan/inf in coordinates (errors) - one at a time
 bad_vals = ["nan", "inf", "-inf"]
 for bv in bad_vals:
@@ -482,20 +495,12 @@ def _dispatch(fn, a):
 def python_expected(c: dict):
     try:
         return _dispatch(c["fn"], c["args"])
-    except ZeroDivisionError:
-        return {"error": "ZeroDivisionError"}
-    except ValueError:
-        return {"error": "ValueError"}
-    except TypeError:
-        return {"error": "TypeError"}
-    except IndexError:
-        return {"error": "IndexError"}
-    except ArithmeticError:
-        return {"error": "ArithmeticError"}
+    except (ValueError, OverflowError, ArithmeticError, TypeError, IndexError, ZeroDivisionError) as e:
+        return {"error": type(e).__name__}
     except AssertionError as e:
         if e.args and isinstance(e.args[0], tuple):
             raise
-        return {"error": "AssertionError"}
+        return {"error": type(e).__name__}
 
 
 def test_polyline_upstream_matches_python(tmp_path):

@@ -1119,7 +1119,7 @@ impl<'a> Frontend<'a> {
     ) -> R<Option<()>> {
         let ocs = Ocs::new(vattr(a, "extrusion", z_axis()));
         let elevation = vattr(a, "elevation", Vec3::new()).z;
-        let offsets: Vec<f64> = lines.iter().map(|l| py_hypot(l.offset.x, l.offset.y)).collect();
+        let offsets: Vec<f64> = lines.iter().map(|l| py_hypot(&[l.offset.x, l.offset.y])).collect();
         let mean = py_sum(&offsets) / offsets.len() as f64;
         // the oracle draws a random factor, the port the mid value of its range
         let jiggle = Vec2::from_xy(HATCH_JIGGLE_FACTOR * mean, HATCH_JIGGLE_FACTOR * mean);
