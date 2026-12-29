@@ -6,6 +6,7 @@
 //! `transform_thickness_and_extrusion_without_ocs`, and LINE translate.
 
 use dxf_math::{Matrix44, Vec3};
+use dxf_math::constructions::GeoError;
 
 /// Mirrors `sign()` in `construct2d.py`: -1 only for negative, else +1.
 pub fn sign(f: f64) -> f64 {
@@ -335,10 +336,10 @@ pub struct TextState {
 
 /// Mirrors `Text.transform(m)`: defaulted align_point, OCS vertex remap,
 /// rotation/oblique/width/height rescale, thickness + extrusion update.
-pub fn transform_text(state: TextState, m: &Matrix44) -> Result<TextState, String> {
+pub fn transform_text(state: TextState, m: &Matrix44) -> Result<TextState, GeoError> {
     use dxf_math::OcsTransform;
     let align = state.align_point.unwrap_or(state.insert);
-    let ocs = OcsTransform::from_extrusion(state.extrusion, m).map_err(|e| e.name().to_string())?;
+    let ocs = OcsTransform::from_extrusion(state.extrusion, m)?;
     let insert = ocs.transform_vertex(state.insert);
     let align_point = Some(ocs.transform_vertex(align));
     let old_rotation = state.rotation;
@@ -368,8 +369,8 @@ pub fn transform_text(state: TextState, m: &Matrix44) -> Result<TextState, Strin
         height,
         extrusion: ocs.new_extrusion(),
         thickness,
-    }
     })
+}
 
 /// Mirrors `Text.translate(dx, dy, dz)` in OCS space.
 pub fn translate_text(state: TextState, dx: f64, dy: f64, dz: f64) -> TextState {

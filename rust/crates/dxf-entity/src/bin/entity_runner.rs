@@ -6482,7 +6482,7 @@ fn run_textent_step(
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
-                let out = graphic::transform_text(text_state(entity)?, &m);
+                let out = graphic::transform_text(text_state(entity)?, &m).map_err(|e| e.name().to_string())?;
                 apply_text_state(entity, out);
                 Ok(graphic::text_state_json(&out))
             }
@@ -8764,7 +8764,7 @@ fn run_attrib_step(
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
-                let out = graphic::transform_text(text_state(entity)?, &m);
+                let out = graphic::transform_text(text_state(entity)?, &m).map_err(|e| e.name().to_string())?;
                 apply_text_state(entity, out);
                 Ok(json!({
                     "insert": [out.insert.x, out.insert.y, out.insert.z],
