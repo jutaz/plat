@@ -401,8 +401,7 @@ fn add_block_content(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Cont
 
 fn ensure_arrow_block(doc: &mut Drawing, name: &str) -> Res<String> {
     let key = dxf_doc::pyval::PyVal::Str(name.to_string());
-    let exists = match doc.blocks.contains(&doc.tables, &key) { Ok(v) => v, Err(_) => false };
-    if exists {
+    if doc.blocks.contains(&doc.tables, &key)? {
         return Ok(name.to_string());
     }
     if arrows::contains(name) {
@@ -414,8 +413,7 @@ fn ensure_arrow_block(doc: &mut Drawing, name: &str) -> Res<String> {
     }
     let closed = "_CLOSEDFILLED".to_string();
     let key2 = dxf_doc::pyval::PyVal::Str(closed.clone());
-    let exists2 = match doc.blocks.contains(&doc.tables, &key2) { Ok(v) => v, Err(_) => false };
-    if exists2 {
+    if doc.blocks.contains(&doc.tables, &key2)? {
         return Ok(closed);
     }
     doc.arrow_create_block("_CLOSEDFILLED")
