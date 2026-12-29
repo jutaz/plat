@@ -219,6 +219,10 @@ impl Points2d {
         extents2(&self.v)
     }
 
+    pub fn bbox(&self) -> Result<Option<(P2, P2)>, ShapeError> {
+        bbox2d_of_extents(self.extents())
+    }
+
     pub fn transform_inplace(&mut self, m: &[f64]) -> Result<(), ShapeError> {
         if self.v.is_empty() {
             return Ok(());
@@ -241,6 +245,10 @@ impl Points3d {
 
     pub fn extents(&self) -> Result<([f64; 3], [f64; 3]), ShapeError> {
         extents3(&self.v)
+    }
+
+    pub fn bbox(&self) -> Result<Option<([f64; 3], [f64; 3])>, ShapeError> {
+        bbox3d_of_extents(self.extents())
     }
 
     pub fn transform_inplace(&mut self, m: &[f64]) -> Result<(), ShapeError> {
@@ -325,6 +333,10 @@ impl Path2d {
 
     pub fn extents(&self) -> Result<(P2, P2), ShapeError> {
         extents2(&self.v)
+    }
+
+    pub fn bbox(&self) -> Result<Option<(P2, P2)>, ShapeError> {
+        bbox2d_of_extents(self.extents())
     }
 
     pub fn transform_inplace(&mut self, m: &[f64]) -> Result<(), ShapeError> {
