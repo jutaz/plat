@@ -966,6 +966,10 @@ fn transform_into(
     mleader_tx: &mut Option<MLeaderTx<'_>>,
 ) -> Result<(), String> {
     let ty = type_of(&ent);
+    if matches!(ty.as_str(), "OLE2FRAME" | "OLEFRAME") {
+        skipped.push(json!([ty, "non copyable"]));
+        return Ok(());
+    }
     let mut c = ent.clone();
     let err = match transform_entity_with(&mut c, m, mleader_tx) {
         Ok(()) => {
