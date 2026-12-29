@@ -50,8 +50,24 @@ pub fn ellipse(count: i64, rx: f64, ry: f64, start: f64, end: f64, elevation: f6
 }
 
 pub fn euler_spiral(count: i64, length: f64, curvature: f64, elevation: f64) -> Result<Vec<Vec3>, Err> {
-    let spiral = EulerSpiral::new(curvature).map_err(|_| ZERO_DIVISION)?;
-    let pts = spiral.approximate(length, count - 1).map_err(|_| ZERO_DIVISION)?;
+    if count < 2 {
+        return Err(VALUE_ERROR);
+    }
+    if !length.is_finite() || !elevation.is_finite() || !curvature.is_finite() {
+        // match Python as_float / EulerSpiral validation errors
+        if !length.is_finite() {
+            return Err(VALUE_ERROR);
+        }
+        if !elevation.is_finite() {
+            return Err(VALUE_ERROR);
+        }
+        return Err(VALUE_ERROR);
+    }
+    if length < 0.0 {
+        return Err(VALUE_ERROR);
+    }
+    let spiral = EulerSpiral::new(curvature).map_err(geo)?;
+    let pts = spiral.approximate(length, count - 1).map_err(geo)?;
     Ok(pts.into_iter().map(|v| v3(v.x, v.y, elevation)).collect())
 }
 
