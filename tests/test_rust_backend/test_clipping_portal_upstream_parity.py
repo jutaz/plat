@@ -310,7 +310,7 @@ for stages in STAGES_LIST:
         case("portal", "clip_polyline", stages=stages, points=vts(pl))
     for pg in POLYGONS[:6]:
         case("portal", "clip_polygon", stages=stages, points=vts(pg))
-    for paths, sag in [([PATHS[0]],0.1), ([PATHS[2]],0.0)]:
+    for paths, sag in [([PATHS[0]],0.1), ([PATHS[2]],0.0), ([PATHS[1], PATHS[6]], 0.05), ([PATHS[3]], 0.0)]:
         case("portal", "clip_paths", stages=stages, paths=paths, max_sagitta=tok(sag))
         case("portal", "clip_filled_paths", stages=stages, paths=paths, max_sagitta=tok(sag))
 
@@ -464,11 +464,11 @@ def expected(case):
             if fn == "clip_polyline":
                 inp = NumpyPoints2d([Vec2(*nvec(p)) for p in case["points"]])
                 r = s.clip_polyline(inp)
-                return [vts(list(part.vertices())) for part in r], vts(list(inp.vertices()))
+                return [[vts(list(part.vertices())) for part in r], vts(list(inp.vertices()))]
             if fn == "clip_polygon":
                 inp = NumpyPoints2d([Vec2(*nvec(p)) for p in case["points"]])
                 r = s.clip_polygon(inp)
-                return [vts(list(part.vertices())) for part in r], vts(list(inp.vertices()))
+                return [[vts(list(part.vertices())) for part in r], vts(list(inp.vertices()))]
             if fn == "clip_paths":
                 paths = [NumpyPath2d(build_path(p)) for p in case["paths"]]
                 r = list(s.clip_paths(paths, float(num(case["max_sagitta"]))))
@@ -503,11 +503,11 @@ def expected(case):
             if fn == "clip_polyline":
                 inp = NumpyPoints2d([Vec2(*nvec(p)) for p in case["points"]])
                 r = p.clip_polyline(inp)
-                return [vts(list(part.vertices())) for part in r], vts(list(inp.vertices()))
+                return [[vts(list(part.vertices())) for part in r], vts(list(inp.vertices()))]
             if fn == "clip_polygon":
                 inp = NumpyPoints2d([Vec2(*nvec(p)) for p in case["points"]])
                 r = p.clip_polygon(inp)
-                return [vts(list(part.vertices())) for part in r], vts(list(inp.vertices()))
+                return [[vts(list(part.vertices())) for part in r], vts(list(inp.vertices()))]
             if fn == "clip_paths":
                 paths = [NumpyPath2d(build_path(p)) for p in case["paths"]]
                 r = p.clip_paths(paths, float(num(case["max_sagitta"])))
