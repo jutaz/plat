@@ -846,18 +846,32 @@ fn run(case: &Value) -> Value {
                 q => panic!("bspline_approx query {q}"),
             })
         })()),
-        "intersect2d" => {
+        "intersect2d" => geo((|| {
             let p1: Vec<(f64, f64)> = a[0].as_array().expect("p1").iter().map(|v| (num(&v[0]), num(&v[1]))).collect();
             let p2: Vec<(f64, f64)> = a[1].as_array().expect("p2").iter().map(|v| (num(&v[0]), num(&v[1]))).collect();
-            json!(dxf_math::polyline::intersect_polylines_2d(&p1, &p2, a.get(2).map_or(1e-10, num))
-                .into_iter().map(|p| json!([p.0, p.1])).collect::<Vec<_>>())
-        }
-        "intersect3d" => {
+            let (rel_tol, abs_tol) = if a.len() >= 4 {
+                (num(&a[2]), num(&a[3]))
+            } else if a.len() == 3 {
+                (1e-9, num(&a[2]))
+            } else {
+                (1e-9, 1e-12)
+            };
+            let r = dxf_math::polyline::intersect_polylines_2d(&p1, &p2, rel_tol, abs_tol)?;
+            Ok(json!(r.into_iter().map(|p| json!([p.0, p.1])).collect::<Vec<_>>()))
+        })()),
+        "intersect3d" => geo((|| {
             let p1 = vecs(&a[0]);
             let p2 = vecs(&a[1]);
-            json!(dxf_math::polyline::intersect_polylines_3d(&p1, &p2, a.get(2).map_or(1e-10, num))
-                .into_iter().map(v3j).collect::<Vec<_>>())
-        }
+            let (rel_tol, abs_tol) = if a.len() >= 4 {
+                (num(&a[2]), num(&a[3]))
+            } else if a.len() == 3 {
+                (1e-9, num(&a[2]))
+            } else {
+                (1e-9, 1e-12)
+            };
+            let r = dxf_math::polyline::intersect_polylines_3d(&p1, &p2, rel_tol, abs_tol)?;
+            Ok(json!(r.into_iter().map(v3j).collect::<Vec<_>>()))
+        })()),
         "bspline_tools" => geo((|| {
             // Args vary per op; solved geometry is never compared exactly.
             Ok(match a[0].as_str().expect("op") {
@@ -1012,16 +1026,20 @@ fn run(case: &Value) -> Value {
             ]))
         })()),
         "tvector" => geo((|| {
+            let method = a[0].as_str().expect("method");
+            if method == "uniform_n" {
+                return Ok(jvec(dxf_math::parametrize::uniform_t_vector(a[1].as_i64().expect("n"))?));
+            }
             let pts = vecs(&a[1]);
-            Ok(match a[0].as_str().expect("method") {
-                "uniform" => json!(dxf_math::parametrize::uniform_t_vector(pts.len() as i64)?),
-                "distance" => json!(dxf_math::parametrize::distance_t_vector(&pts)),
-                "centripetal" => json!(dxf_math::parametrize::centripetal_t_vector(&pts)),
-                "arc" => json!(dxf_math::parametrize::arc_t_vector(&pts)),
-                "chord_length" => json!(dxf_math::parametrize::chord_length(&pts)),
-                "arc_distances" => json!(dxf_math::parametrize::arc_distances(&pts)),
-                "linear_distances" => json!(dxf_math::parametrize::linear_distances(&pts)),
-                "create" => json!(dxf_math::parametrize::create_t_vector(&pts, a[2].as_str().expect("kind"))?),
+            Ok(match method {
+                "uniform" => jvec(dxf_math::parametrize::uniform_t_vector(pts.len() as i64)?),
+                "distance" => jvec(dxf_math::parametrize::distance_t_vector(&pts)?),
+                "centripetal" => jvec(dxf_math::parametrize::centripetal_t_vector(&pts)?),
+                "arc" => jvec(dxf_math::parametrize::arc_t_vector(&pts)?),
+                "chord_length" => jf(dxf_math::parametrize::chord_length(&pts)?),
+                "arc_distances" => jvec(dxf_math::parametrize::arc_distances(&pts)?),
+                "linear_distances" => jvec(dxf_math::parametrize::linear_distances(&pts)?),
+                "create" => jvec(dxf_math::parametrize::create_t_vector(&pts, a[2].as_str().expect("kind"))?),
                 q => panic!("tvector query {q}"),
             })
         })()),
@@ -1044,8 +1062,12 @@ fn run(case: &Value) -> Value {
                 ),
                 "endmag" => {
                     let (s, e) = dxf_math::parametrize::estimate_end_tangent_magnitude(&pts, a[2].as_str().expect("kind"))?;
-                    json!([s, e])
+                    json!([jf(s), jf(e)])
                 }
+                "cardinal" => Value::Array(
+                    dxf_math::parametrize::cardinal_interpolation(&pts, num(&a[2]))?
+                        .into_iter().map(v3j).collect(),
+                ),
                 q => panic!("tangents query {q}"),
             })
         })()),

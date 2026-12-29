@@ -1,6 +1,7 @@
 //! Port of `ezdxf.math.polyline`.
 
 use crate::constructions::GeoError;
+use crate::vec2::Vec2;
 use crate::vec3::Vec3;
 use std::collections::HashMap;
 
@@ -309,399 +310,544 @@ impl ApproxParamT {
 
 // ---------- intersections ----------
 
-const REL_TOL_INTER: f64 = REL_TOL_DEFAULT;
-
-fn bbox_2d(points: &[(f64,f64)]) -> (f64,f64,f64,f64) {
-    let mut x0 = f64::INFINITY; let mut y0 = f64::INFINITY;
-    let mut x1 = f64::NEG_INFINITY; let mut y1 = f64::NEG_INFINITY;
-    for &(x,y) in points {
-        x0 = x0.min(x); y0 = y0.min(y);
-        x1 = x1.max(x); y1 = y1.max(y);
+fn as_tol(v: f64) -> Result<f64, GeoError> {
+    if !v.is_finite() || v < 0.0 {
+        return Err(GeoError::Value);
     }
-    (x0,y0,x1,y1)
+    Ok(v)
 }
 
-fn bboxes_overlap_2d(a:(f64,f64,f64,f64), b:(f64,f64,f64,f64), tol:f64) -> bool {
-    !(a.2 + tol < b.0 || b.2 + tol < a.0 || a.3 + tol < b.1 || b.3 + tol < a.1)
+#[derive(Clone, Copy, Debug)]
+struct BBox3D {
+    minx: f64,
+    miny: f64,
+    minz: f64,
+    maxx: f64,
+    maxy: f64,
+    maxz: f64,
 }
 
-fn bbox_3d(points: &[Vec3]) -> ([f64;3],[f64;3]) {
-    let mut lo = [f64::INFINITY;3];
-    let mut hi = [f64::NEG_INFINITY;3];
-    for p in points {
-        let c=[p.x,p.y,p.z];
-        for i in 0..3 { lo[i]=lo[i].min(c[i]); hi[i]=hi[i].max(c[i]); }
+fn merge_bbox(a: BBox3D, b: BBox3D) -> BBox3D {
+    BBox3D {
+        minx: a.minx.min(b.minx),
+        miny: a.miny.min(b.miny),
+        minz: a.minz.min(b.minz),
+        maxx: a.maxx.max(b.maxx),
+        maxy: a.maxy.max(b.maxy),
+        maxz: a.maxz.max(b.maxz),
     }
-    (lo,hi)
 }
 
-fn bboxes_overlap_3d(a:([f64;3],[f64;3]), b:([f64;3],[f64;3]), tol:f64) -> bool {
-    for i in 0..3 {
-        if a.1[i] + tol < b.0[i] || b.1[i] + tol < a.0[i] {
-            return false;
+fn hypot3(x: f64, y: f64, z: f64) -> f64 {
+    crate::constructions::py_hypot(&[x, y, z])
+}
+
+fn bbox_diagonal(b: BBox3D) -> f64 {
+    hypot3(b.maxx - b.minx, b.maxy - b.miny, b.maxz - b.minz)
+}
+
+fn bboxes_overlap(a: BBox3D, b: BBox3D, tolerance: f64) -> bool {
+    !(a.maxx + tolerance < b.minx
+        || b.maxx + tolerance < a.minx
+        || a.maxy + tolerance < b.miny
+        || b.maxy + tolerance < a.miny
+        || a.maxz + tolerance < b.minz
+        || b.maxz + tolerance < a.minz)
+}
+
+fn fkey(v: f64) -> u64 {
+    if v == 0.0 {
+        0.0f64.to_bits()
+    } else {
+        v.to_bits()
+    }
+}
+
+fn cell_coord(v: f64, cell_size: f64) -> Result<f64, GeoError> {
+    let q = (v / cell_size).floor();
+    if q.is_nan() {
+        return Err(GeoError::Value);
+    }
+    if q.is_infinite() {
+        return Err(GeoError::Overflow);
+    }
+    if q == 0.0 {
+        Ok(0.0)
+    } else {
+        Ok(q)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Cell2(f64, f64);
+impl PartialEq for Cell2 {
+    fn eq(&self, other: &Self) -> bool {
+        fkey(self.0) == fkey(other.0) && fkey(self.1) == fkey(other.1)
+    }
+}
+impl Eq for Cell2 {}
+impl std::hash::Hash for Cell2 {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        fkey(self.0).hash(state);
+        fkey(self.1).hash(state);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Cell3(f64, f64, f64);
+impl PartialEq for Cell3 {
+    fn eq(&self, other: &Self) -> bool {
+        fkey(self.0) == fkey(other.0) && fkey(self.1) == fkey(other.1) && fkey(self.2) == fkey(other.2)
+    }
+}
+impl Eq for Cell3 {}
+impl std::hash::Hash for Cell3 {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        fkey(self.0).hash(state);
+        fkey(self.1).hash(state);
+        fkey(self.2).hash(state);
+    }
+}
+
+fn neighbor_ok(q: f64, d: f64) -> bool {
+    let n = q + d;
+    n - q == d
+}
+
+trait PPoint: Copy + PartialEq {
+    type Cell: std::hash::Hash + Eq + Copy;
+    fn is_finite_pt(self) -> bool;
+    fn sub_pt(self, other: Self) -> Self;
+    fn add_pt(self, other: Self) -> Self;
+    fn mul_pt(self, f: f64) -> Self;
+    fn dot_pt(self, other: Self) -> f64;
+    fn magnitude_pt(self) -> f64;
+    fn distance_pt(self, other: Self) -> f64;
+    fn point_box(self) -> BBox3D;
+    fn cell(self, cell_size: f64) -> Result<Self::Cell, GeoError>;
+    fn neighbors(cell: Self::Cell) -> Vec<Self::Cell>;
+}
+
+impl PPoint for (f64, f64) {
+    type Cell = Cell2;
+    fn is_finite_pt(self) -> bool {
+        self.0.is_finite() && self.1.is_finite()
+    }
+    fn sub_pt(self, other: Self) -> Self {
+        (self.0 - other.0, self.1 - other.1)
+    }
+    fn add_pt(self, other: Self) -> Self {
+        (self.0 + other.0, self.1 + other.1)
+    }
+    fn mul_pt(self, f: f64) -> Self {
+        (self.0 * f, self.1 * f)
+    }
+    fn dot_pt(self, other: Self) -> f64 {
+        self.0 * other.0 + self.1 * other.1
+    }
+    fn magnitude_pt(self) -> f64 {
+        Vec2::from_xy(self.0, self.1).magnitude()
+    }
+    fn distance_pt(self, other: Self) -> f64 {
+        Vec2::from_xy(self.0 - other.0, self.1 - other.1).magnitude()
+    }
+    fn point_box(self) -> BBox3D {
+        BBox3D {
+            minx: self.0,
+            miny: self.1,
+            minz: 0.0,
+            maxx: self.0,
+            maxy: self.1,
+            maxz: 0.0,
         }
     }
-    true
-}
-
-fn max_segment_length_2d(p: &[(f64,f64)]) -> f64 {
-    if p.len()<2 { return 0.0; }
-    let mut prev = p[0];
-    let mut mx = 0.0f64;
-    for pt in &p[1..] {
-        let dx = pt.0-prev.0; let dy=pt.1-prev.1;
-        let l = dx.hypot(dy);
-        if l > mx { mx = l; }
-        prev = *pt;
+    fn cell(self, cell_size: f64) -> Result<Self::Cell, GeoError> {
+        Ok(Cell2(cell_coord(self.0, cell_size)?, cell_coord(self.1, cell_size)?))
     }
-    mx
-}
-fn max_segment_length_3d(p: &[Vec3]) -> f64 {
-    if p.len()<2 { return 0.0; }
-    let mut prev = p[0];
-    let mut mx = 0.0f64;
-    for pt in &p[1..] {
-        let l = pt.sub(prev).magnitude();
-        if l > mx { mx = l; }
-        prev = *pt;
-    }
-    mx
-}
-
-fn cell_coords_2d(point: (f64,f64), cell_size: f64) -> (i64,i64) {
-    ((point.0 / cell_size).floor() as i64, (point.1 / cell_size).floor() as i64)
-}
-fn cell_coords_3d(point: Vec3, cell_size: f64) -> (i64,i64,i64) {
-    ((point.x / cell_size).floor() as i64, (point.y / cell_size).floor() as i64, (point.z / cell_size).floor() as i64)
-}
-
-fn neighbor_cells_2d(cell: (i64,i64)) -> Vec<(i64,i64)> {
-    let mut v=Vec::new();
-    for dx in -1..=1 { for dy in -1..=1 { v.push((cell.0+dx, cell.1+dy)); } }
-    v
-}
-fn neighbor_cells_3d(cell: (i64,i64,i64)) -> Vec<(i64,i64,i64)> {
-    let mut v=Vec::new();
-    for dx in -1..=1 { for dy in -1..=1 { for dz in -1..=1 { v.push((cell.0+dx, cell.1+dy, cell.2+dz)); } } }
-    v
-}
-
-pub fn intersect_polylines_2d(p1: &[(f64,f64)], p2: &[(f64,f64)], abs_tol: f64) -> Vec<(f64,f64)> {
-    if p1.len() < 2 || p2.len() < 2 { return vec![]; }
-    let rel_tol = REL_TOL_INTER;
-    let max_length = max_segment_length_2d(p1).max(max_segment_length_2d(p2));
-    let grid_cell_size = abs_tol + rel_tol * max_length;
-
-    // divide and conquer with bbox cache keyed by (which,start,end) storing merged bbox of point range
-    // We'll implement recursively with closure capturing caches.
-    let mut bbox_cache: HashMap<(i32,i64,i64), (f64,f64,f64,f64)> = HashMap::new();
-    fn bbox_range_2d(
-        cache: &mut HashMap<(i32,i64,i64),(f64,f64,f64,f64)>,
-        pts: &[(f64,f64)],
-        which: i32, start: i64, end: i64,
-    ) -> (f64,f64,f64,f64) {
-        let key = (which, start, end);
-        if let Some(b) = cache.get(&key) { return *b; }
-        let slice = &pts[start as usize..=end as usize];
-        let b = if end - start == 1 {
-            let a = pts[start as usize]; let c = pts[end as usize];
-            let (mut x0,mut y0)=(a.0.min(c.0), a.1.min(c.1));
-            let (mut x1,mut y1)=(a.0.max(c.0), a.1.max(c.1));
-            (x0,y0,x1,y1)
-        } else {
-            let mid = (start+end)/2;
-            let b1 = bbox_range_2d(cache, pts, which, start, mid);
-            let b2 = bbox_range_2d(cache, pts, which, mid, end);
-            (b1.0.min(b2.0), b1.1.min(b2.1), b1.2.max(b2.2), b1.3.max(b2.3))
-        };
-        // cache under correct polyline? We pass pts for which; but cache key includes which only, and pts differs. To avoid cross-polyline cache collision, store separate caches per polyline outside. Here we use one cache but key which distinguishes; pts param is the right one. Fine.
-        cache.insert(key, b);
-        b
-    }
-
-    let mut grid: HashMap<(i64,i64), Vec<(f64,f64)>> = HashMap::new();
-    let mut out: Vec<(f64,f64)> = Vec::new();
-
-    fn pair_tol_2d(l1: ((f64,f64),(f64,f64)), l2: ((f64,f64),(f64,f64)), abs_tol: f64, rel_tol: f64) -> f64 {
-        let len1 = ((l1.1.0-l1.0.0).powi(2)+(l1.1.1-l1.0.1).powi(2)).sqrt();
-        let len2 = ((l2.1.0-l2.0.0).powi(2)+(l2.1.1-l2.0.1).powi(2)).sqrt();
-        abs_tol + rel_tol * len1.max(len2)
-    }
-
-    // We need recursive function with mutable borrows; use indices and pass slices.
-    // Implement iterative recursion via a stack of (s1,e1,s2,e2).
-    // But overlap uses bbox of polyline segment ranges. We'll do recursive helper with raw pointers? Use closures capturing &p1,&p2.
-    // Rust borrow checker: define a recursive fn taking all needed &mut via a struct.
-    struct Ctx<'a> {
-        p1: &'a [(f64,f64)],
-        p2: &'a [(f64,f64)],
-        abs_tol: f64,
-        rel_tol: f64,
-        grid_cell_size: f64,
-        cache1: HashMap<(i64,i64),(f64,f64,f64,f64)>,
-        cache2: HashMap<(i64,i64),(f64,f64,f64,f64)>,
-        grid: HashMap<(i64,i64), Vec<(f64,f64)>>,
-        out: Vec<(f64,f64)>,
-    }
-
-    fn bbox_range_cached(cache: &mut HashMap<(i64,i64),(f64,f64,f64,f64)>, pts: &[(f64,f64)], start: i64, end: i64) -> (f64,f64,f64,f64) {
-        let key = (start,end);
-        if let Some(b) = cache.get(&key) { return *b; }
-        let b = if end - start == 1 {
-            let a = pts[start as usize]; let c = pts[end as usize];
-            (a.0.min(c.0), a.1.min(c.1), a.0.max(c.0), a.1.max(c.1))
-        } else {
-            let mid = (start+end)/2;
-            let b1 = bbox_range_cached(cache, pts, start, mid);
-            let b2 = bbox_range_cached(cache, pts, mid, end);
-            (b1.0.min(b2.0), b1.1.min(b2.1), b1.2.max(b2.2), b1.3.max(b2.3))
-        };
-        cache.insert(key, b);
-        b
-    }
-
-    fn overlap(ctx: &mut Ctx, s1:i64,e1:i64,s2:i64,e2:i64) -> bool {
-        if e1 <= s1 || e2 <= s2 { return false; }
-        let box1 = bbox_range_cached(&mut ctx.cache1, ctx.p1, s1, e1);
-        let box2 = bbox_range_cached(&mut ctx.cache2, ctx.p2, s2, e2);
-        let diag1 = ((box1.2-box1.0).powi(2)+(box1.3-box1.1).powi(2)).sqrt();
-        let diag2 = ((box2.2-box2.0).powi(2)+(box2.3-box2.1).powi(2)).sqrt();
-        let tol = ctx.abs_tol + ctx.rel_tol * diag1.max(diag2);
-        // bboxes overlap
-        !(box1.2 + tol < box2.0 || box2.2 + tol < box1.0 || box1.3 + tol < box2.1 || box2.3 + tol < box1.1)
-    }
-
-    fn add_intersection(ctx: &mut Ctx, point: (f64,f64), tolerance: f64) {
-        let cell_size = ctx.grid_cell_size;
-        if cell_size <= 0.0 {
-            if ctx.out.iter().any(|q| (point.0-q.0).abs()<=tolerance && (point.1-q.1).abs()<=tolerance) { // loose
-                // keep simple: exact equality check
+    fn neighbors(cell: Self::Cell) -> Vec<Self::Cell> {
+        let mut v = Vec::with_capacity(9);
+        for dx in -1..=1 {
+            let dx = dx as f64;
+            if !neighbor_ok(cell.0, dx) {
+                continue;
             }
-            // fallback exact
-            if ctx.out.iter().any(|q| q.0==point.0 && q.1==point.1) { return; }
-            ctx.out.push(point);
-            return;
-        }
-        let cell = cell_coords_2d(point, cell_size);
-        let neighbors = neighbor_cells_2d(cell);
-        for nb in &neighbors {
-            if let Some(list) = ctx.grid.get(nb) {
-                for other in list {
-                    let d = ((point.0-other.0).powi(2)+(point.1-other.1).powi(2)).sqrt();
-                    if d <= tolerance { return; }
+            for dy in -1..=1 {
+                let dy = dy as f64;
+                if !neighbor_ok(cell.1, dy) {
+                    continue;
                 }
+                v.push(Cell2(cell.0 + dx, cell.1 + dy));
             }
         }
-        ctx.out.push(point);
-        ctx.grid.entry(cell).or_insert_with(Vec::new).push(point);
-    }
-
-    fn seg_intersect(ctx: &mut Ctx, s1:i64,e1:i64,s2:i64,e2:i64) {
-        let a1 = ctx.p1[s1 as usize]; let b1 = ctx.p1[e1 as usize];
-        let a2 = ctx.p2[s2 as usize]; let b2 = ctx.p2[e2 as usize];
-        // zero-length skip
-        if a1==b1 || a2==b2 { return; }
-        // intersection_line_line_2d virtual
-        let r = crate::construct::intersection_line_line_2d([a1,b1],[a2,b2], true, ctx.abs_tol);
-        if let Some(p) = r {
-            let tol = pair_tol_2d((a1,b1),(a2,b2), ctx.abs_tol, ctx.rel_tol);
-            // point within segment checks
-            let origin = a1;
-            let local_p = (p.0-origin.0, p.1-origin.1);
-            let local_a1 = (0.0,0.0);
-            let local_b1 = (b1.0-origin.0, b1.1-origin.1);
-            let local_a2 = (a2.0-origin.0, a2.1-origin.1);
-            let local_b2 = (b2.0-origin.0, b2.1-origin.1);
-            // _point_within_segment: distance from point to segment <= tol
-            fn point_seg_dist(p:(f64,f64), s:(f64,f64), e:(f64,f64)) -> f64 {
-                let seg = (e.0-s.0, e.1-s.1);
-                let lsq = seg.0*seg.0+seg.1*seg.1;
-                let off = (p.0-s.0, p.1-s.1);
-                if lsq == 0.0 { return (off.0*off.0+off.1*off.1).sqrt(); }
-                let factor = (off.0*seg.0+off.1*seg.1)/lsq;
-                if factor <= 0.0 { return (off.0*off.0+off.1*off.1).sqrt(); }
-                if factor >= 1.0 {
-                    let d=(p.0-e.0,p.1-e.1); return (d.0*d.0+d.1*d.1).sqrt();
-                }
-                let proj=(seg.0*factor, seg.1*factor);
-                let diff=(off.0-proj.0, off.1-proj.1);
-                (diff.0*diff.0+diff.1*diff.1).sqrt()
-            }
-            if point_seg_dist(local_p, local_a1, local_b1) > tol { return; }
-            if point_seg_dist(local_p, local_a2, local_b2) > tol { return; }
-            add_intersection(ctx, p, tol);
-        }
-    }
-
-    fn rec(ctx: &mut Ctx, s1:i64,e1:i64,s2:i64,e2:i64) {
-        if e1 <= s1 || e2 <= s2 { return; }
-        if e1 - s1 == 1 && e2 - s2 == 1 {
-            seg_intersect(ctx, s1, e1, s2, e2);
-            return;
-        }
-        let mid1 = (s1+e1)/2;
-        let mid2 = (s2+e2)/2;
-        if e1 - s1 == 1 {
-            if overlap(ctx, s1, e1, s2, mid2) { rec(ctx, s1, e1, s2, mid2); }
-            if overlap(ctx, s1, e1, mid2, e2) { rec(ctx, s1, e1, mid2, e2); }
-        } else if e2 - s2 == 1 {
-            if overlap(ctx, s1, mid1, s2, e2) { rec(ctx, s1, mid1, s2, e2); }
-            if overlap(ctx, mid1, e1, s2, e2) { rec(ctx, mid1, e1, s2, e2); }
-        } else {
-            if overlap(ctx, s1, mid1, s2, mid2) { rec(ctx, s1, mid1, s2, mid2); }
-            if overlap(ctx, s1, mid1, mid2, e2) { rec(ctx, s1, mid1, mid2, e2); }
-            if overlap(ctx, mid1, e1, s2, mid2) { rec(ctx, mid1, e1, s2, mid2); }
-            if overlap(ctx, mid1, e1, mid2, e2) { rec(ctx, mid1, e1, mid2, e2); }
-        }
-    }
-
-    let mut ctx = Ctx {
-        p1, p2, abs_tol, rel_tol: REL_TOL_INTER, grid_cell_size,
-        cache1: HashMap::new(), cache2: HashMap::new(), grid: HashMap::new(), out: Vec::new(),
-    };
-    rec(&mut ctx, 0, p1.len() as i64 - 1, 0, p2.len() as i64 - 1);
-    ctx.out
-}
-
-pub fn intersect_polylines_3d(p1: &[Vec3], p2: &[Vec3], abs_tol: f64) -> Vec<Vec3> {
-    if p1.len() < 2 || p2.len() < 2 { return vec![]; }
-    let rel_tol = REL_TOL_INTER;
-    let max_length = max_segment_length_3d(p1).max(max_segment_length_3d(p2));
-    let grid_cell_size = abs_tol + rel_tol * max_length;
-
-    struct Ctx<'a> {
-        p1: &'a [Vec3],
-        p2: &'a [Vec3],
-        abs_tol: f64,
-        rel_tol: f64,
-        grid_cell_size: f64,
-        cache1: HashMap<(i64,i64), Vec<Vec3>>,
-        cache2: HashMap<(i64,i64), Vec<Vec3>>,
-        grid: HashMap<(i64,i64,i64), Vec<Vec3>>,
-        out: Vec<Vec3>,
-    }
-
-    fn bbox_range_cached(cache: &mut HashMap<(i64,i64),Vec<Vec3>>, pts: &[Vec3], start:i64, end:i64) -> Vec<Vec3> {
-        let key=(start,end);
-        if let Some(v)=cache.get(&key) { return v.clone(); }
-        let v = if end-start==1 {
-            vec![pts[start as usize], pts[end as usize]]
-        } else {
-            let mid=(start+end)/2;
-            let mut a=bbox_range_cached(cache,pts,start,mid);
-            let b=bbox_range_cached(cache,pts,mid,end);
-            a.extend(b);
-            a
-        };
-        // store merged bbox? We need bbox not points. Rework: store bbox as (lo,hi). But cache type Vec<Vec3>. Let's instead store points slice for overlap bbox computation. Overlap needs bbox; compute from points. OK.
-        cache.insert(key, v.clone());
         v
     }
+}
 
-    // We need bbox for overlap. Compute bbox from cached points.
-    fn bbox_of(points: &[Vec3]) -> ([f64;3],[f64;3]) {
-        let mut lo=[f64::INFINITY;3]; let mut hi=[f64::NEG_INFINITY;3];
-        for p in points {
-            let c=[p.x,p.y,p.z];
-            for i in 0..3 { lo[i]=lo[i].min(c[i]); hi[i]=hi[i].max(c[i]); }
-        }
-        (lo,hi)
+impl PPoint for Vec3 {
+    type Cell = Cell3;
+    fn is_finite_pt(self) -> bool {
+        is_finite_vec3(self)
     }
-
-    fn overlap(ctx: &mut Ctx, s1:i64,e1:i64,s2:i64,e2:i64) -> bool {
-        if e1<=s1 || e2<=s2 { return false; }
-        let pts1 = bbox_range_cached(&mut ctx.cache1, ctx.p1, s1, e1);
-        let pts2 = bbox_range_cached(&mut ctx.cache2, ctx.p2, s2, e2);
-        let b1 = bbox_of(&pts1);
-        let b2 = bbox_of(&pts2);
-        let diag1 = ((b1.1[0]-b1.0[0]).powi(2)+(b1.1[1]-b1.0[1]).powi(2)+(b1.1[2]-b1.0[2]).powi(2)).sqrt();
-        let diag2 = ((b2.1[0]-b2.0[0]).powi(2)+(b2.1[1]-b2.0[1]).powi(2)+(b2.1[2]-b2.0[2]).powi(2)).sqrt();
-        let tol = ctx.abs_tol + ctx.rel_tol * diag1.max(diag2);
-        for i in 0..3 {
-            if b1.1[i]+tol < b2.0[i] || b2.1[i]+tol < b1.0[i] { return false; }
-        }
-        true
+    fn sub_pt(self, other: Self) -> Self {
+        self.sub(other)
     }
-
-    fn pair_tol(l1: (Vec3,Vec3), l2: (Vec3,Vec3), abs_tol: f64, rel_tol: f64) -> f64 {
-        let len1 = l1.1.sub(l1.0).magnitude();
-        let len2 = l2.1.sub(l2.0).magnitude();
-        abs_tol + rel_tol * len1.max(len2)
+    fn add_pt(self, other: Self) -> Self {
+        self.add(other)
     }
-
-    fn add_intersection(ctx: &mut Ctx, point: Vec3, tolerance: f64) {
-        let cell_size = ctx.grid_cell_size;
-        if cell_size <= 0.0 {
-            if ctx.out.iter().any(|q| point.isclose(*q, 1e-9, ctx.abs_tol)) { return; }
-            ctx.out.push(point);
-            return;
+    fn mul_pt(self, f: f64) -> Self {
+        self.mul(f)
+    }
+    fn dot_pt(self, other: Self) -> f64 {
+        self.dot(other)
+    }
+    fn magnitude_pt(self) -> f64 {
+        self.magnitude()
+    }
+    fn distance_pt(self, other: Self) -> f64 {
+        self.distance(other)
+    }
+    fn point_box(self) -> BBox3D {
+        BBox3D {
+            minx: self.x,
+            miny: self.y,
+            minz: self.z,
+            maxx: self.x,
+            maxy: self.y,
+            maxz: self.z,
         }
-        let cell = cell_coords_3d(point, cell_size);
-        let neighbors = neighbor_cells_3d(cell);
-        for nb in &neighbors {
-            if let Some(list) = ctx.grid.get(nb) {
-                for other in list {
-                    if point.distance(*other) <= tolerance { return; }
+    }
+    fn cell(self, cell_size: f64) -> Result<Self::Cell, GeoError> {
+        Ok(Cell3(
+            cell_coord(self.x, cell_size)?,
+            cell_coord(self.y, cell_size)?,
+            cell_coord(self.z, cell_size)?,
+        ))
+    }
+    fn neighbors(cell: Self::Cell) -> Vec<Self::Cell> {
+        let mut v = Vec::with_capacity(27);
+        for dx in -1..=1 {
+            let dx = dx as f64;
+            if !neighbor_ok(cell.0, dx) {
+                continue;
+            }
+            for dy in -1..=1 {
+                let dy = dy as f64;
+                if !neighbor_ok(cell.1, dy) {
+                    continue;
+                }
+                for dz in -1..=1 {
+                    let dz = dz as f64;
+                    if !neighbor_ok(cell.2, dz) {
+                        continue;
+                    }
+                    v.push(Cell3(cell.0 + dx, cell.1 + dy, cell.2 + dz));
                 }
             }
         }
-        ctx.out.push(point);
-        ctx.grid.entry(cell).or_insert_with(Vec::new).push(point);
+        v
+    }
+}
+
+fn point_segment_distance<P: PPoint>(point: P, start: P, end: P) -> f64 {
+    let seg = end.sub_pt(start);
+    let length_sq = seg.dot_pt(seg);
+    let offset = point.sub_pt(start);
+    if length_sq == 0.0 {
+        return offset.magnitude_pt();
+    }
+    let factor = offset.dot_pt(seg) / length_sq;
+    if factor <= 0.0 {
+        return offset.magnitude_pt();
+    }
+    if factor >= 1.0 {
+        return point.distance_pt(end);
+    }
+    offset.sub_pt(seg.mul_pt(factor)).magnitude_pt()
+}
+
+fn point_within_segment<P: PPoint>(point: P, start: P, end: P, tolerance: f64) -> bool {
+    point_segment_distance(point, start, end) <= tolerance
+}
+
+fn max_segment_length<P: PPoint>(points: &[P]) -> f64 {
+    if points.len() < 2 {
+        return 0.0;
+    }
+    let mut prev = points[0];
+    let mut max_len = 0.0f64;
+    for &point in &points[1..] {
+        let len = point.sub_pt(prev).magnitude_pt();
+        if len > max_len {
+            max_len = len;
+        }
+        prev = point;
+    }
+    max_len
+}
+
+struct PolylineIntersection<P: PPoint> {
+    p1: Vec<P>,
+    p2: Vec<P>,
+    rel_tol: f64,
+    abs_tol: f64,
+    intersections: Vec<P>,
+    bbox_cache1: HashMap<(i64, i64), BBox3D>,
+    bbox_cache2: HashMap<(i64, i64), BBox3D>,
+    grid_cell_size: f64,
+    grid: HashMap<P::Cell, Vec<P>>,
+}
+
+impl<P: PPoint> PolylineIntersection<P> {
+    fn new(p1: Vec<P>, p2: Vec<P>, rel_tol: f64, abs_tol: f64) -> Self {
+        Self {
+            p1,
+            p2,
+            rel_tol,
+            abs_tol,
+            intersections: Vec::new(),
+            bbox_cache1: HashMap::new(),
+            bbox_cache2: HashMap::new(),
+            grid_cell_size: 0.0,
+            grid: HashMap::new(),
+        }
     }
 
-    fn seg_intersect(ctx: &mut Ctx, s1:i64,e1:i64,s2:i64,e2:i64) {
-        let a1 = ctx.p1[s1 as usize]; let b1 = ctx.p1[e1 as usize];
-        let a2 = ctx.p2[s2 as usize]; let b2 = ctx.p2[e2 as usize];
-        if a1 == b1 || a2 == b2 { return; }
-        let origin = a1;
-        let local1 = (a1.sub(origin), b1.sub(origin));
-        let local2 = (a2.sub(origin), b2.sub(origin));
-        let r = crate::construct3d::intersection_line_line_3d(&[local1.0, local1.1], &[local2.0, local2.1], true, ctx.abs_tol);
-        if let Ok(Some(p)) = r {
-            let tol = pair_tol((a1,b1),(a2,b2), ctx.abs_tol, ctx.rel_tol);
-            // point within segment checks
-            fn point_seg_dist(point: Vec3, start: Vec3, end: Vec3) -> f64 {
-                let segment = end.sub(start);
-                let length_sq = segment.dot(segment);
-                let offset = point.sub(start);
-                if length_sq == 0.0 { return offset.magnitude(); }
-                let factor = offset.dot(segment) / length_sq;
-                if factor <= 0.0 { return offset.magnitude(); }
-                if factor >= 1.0 { return point.distance(end); }
-                (offset.sub(segment.mul(factor))).magnitude()
+
+    fn bbox_range(&mut self, which: i32, start: i64, end: i64) -> BBox3D {
+        let key = (start, end);
+        if which == 1 {
+            if let Some(&b) = self.bbox_cache1.get(&key) {
+                return b;
             }
-            if point_seg_dist(p, local1.0, local1.1) > tol { return; }
-            if point_seg_dist(p, local2.0, local2.1) > tol { return; }
-            add_intersection(ctx, p.add(origin), tol);
+        } else if let Some(&b) = self.bbox_cache2.get(&key) {
+            return b;
         }
-    }
-
-    fn rec(ctx: &mut Ctx, s1:i64,e1:i64,s2:i64,e2:i64) {
-        if e1<=s1 || e2<=s2 { return; }
-        if e1-s1==1 && e2-s2==1 {
-            seg_intersect(ctx, s1,e1,s2,e2);
-            return;
-        }
-        let mid1=(s1+e1)/2;
-        let mid2=(s2+e2)/2;
-        if e1-s1==1 {
-            if overlap(ctx, s1,e1,s2,mid2) { rec(ctx, s1,e1,s2,mid2); }
-            if overlap(ctx, s1,e1,mid2,e2) { rec(ctx, s1,e1,mid2,e2); }
-        } else if e2-s2==1 {
-            if overlap(ctx, s1,mid1,s2,e2) { rec(ctx, s1,mid1,s2,e2); }
-            if overlap(ctx, mid1,e1,s2,e2) { rec(ctx, mid1,e1,s2,e2); }
+        let b = if end - start == 1 {
+            let (pa, pb) = if which == 1 {
+                (self.p1[start as usize], self.p1[end as usize])
+            } else {
+                (self.p2[start as usize], self.p2[end as usize])
+            };
+            merge_bbox(pa.point_box(), pb.point_box())
         } else {
-            if overlap(ctx, s1,mid1,s2,mid2) { rec(ctx, s1,mid1,s2,mid2); }
-            if overlap(ctx, s1,mid1,mid2,e2) { rec(ctx, s1,mid1,mid2,e2); }
-            if overlap(ctx, mid1,e1,s2,mid2) { rec(ctx, mid1,e1,s2,mid2); }
-            if overlap(ctx, mid1,e1,mid2,e2) { rec(ctx, mid1,e1,mid2,e2); }
+            let mid = (start + end) / 2;
+            let b1 = self.bbox_range(which, start, mid);
+            let b2 = self.bbox_range(which, mid, end);
+            merge_bbox(b1, b2)
+        };
+        if which == 1 {
+            self.bbox_cache1.insert(key, b);
+        } else {
+            self.bbox_cache2.insert(key, b);
         }
+        b
     }
 
-    let mut ctx = Ctx {
-        p1, p2, abs_tol, rel_tol: REL_TOL_INTER, grid_cell_size,
-        cache1: HashMap::new(), cache2: HashMap::new(), grid: HashMap::new(), out: Vec::new(),
+    fn overlap(&mut self, s1: i64, e1: i64, s2: i64, e2: i64) -> bool {
+        if e1 <= s1 || e2 <= s2 {
+            return false;
+        }
+        let box1 = self.bbox_range(1, s1, e1);
+        let box2 = self.bbox_range(2, s2, e2);
+        let tolerance = self.abs_tol + self.rel_tol * bbox_diagonal(box1).max(bbox_diagonal(box2));
+        bboxes_overlap(box1, box2, tolerance)
+    }
+
+    fn pair_tolerance(&self, line1: (P, P), line2: (P, P)) -> f64 {
+        let length1 = line1.1.sub_pt(line1.0).magnitude_pt();
+        let length2 = line2.1.sub_pt(line2.0).magnitude_pt();
+        self.abs_tol + self.rel_tol * length1.max(length2)
+    }
+
+    fn add_intersection(&mut self, point: P, tolerance: f64) -> Result<(), GeoError> {
+        let cell_size = self.grid_cell_size;
+        if cell_size <= 0.0 {
+            if self.intersections.iter().any(|&other| point == other) {
+                return Ok(());
+            }
+            self.intersections.push(point);
+            return Ok(());
+        }
+        let cell = point.cell(cell_size)?;
+        for neighbor in P::neighbors(cell) {
+            if let Some(list) = self.grid.get(&neighbor) {
+                for &other in list {
+                    if point.distance_pt(other) <= tolerance {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        self.intersections.push(point);
+        self.grid.entry(cell).or_insert_with(Vec::new).push(point);
+        Ok(())
+    }
+}
+fn line_intersection_2d(
+    ctx: &mut PolylineIntersection<(f64, f64)>,
+    s1: i64,
+    e1: i64,
+    s2: i64,
+    e2: i64,
+) -> Result<(), GeoError> {
+    let line1 = (ctx.p1[s1 as usize], ctx.p1[e1 as usize]);
+    let line2 = (ctx.p2[s2 as usize], ctx.p2[e2 as usize]);
+    if line1.0 == line1.1 || line2.0 == line2.1 {
+        return Ok(());
+    }
+    let origin = line1.0;
+    let local1 = (line1.0.sub_pt(origin), line1.1.sub_pt(origin));
+    let local2 = (line2.0.sub_pt(origin), line2.1.sub_pt(origin));
+    let p = crate::construct::intersection_line_line_2d(
+        [local1.0, local1.1],
+        [local2.0, local2.1],
+        true,
+        ctx.abs_tol,
+    );
+    let Some(p) = p else {
+        return Ok(());
     };
-    rec(&mut ctx, 0, p1.len() as i64 - 1, 0, p2.len() as i64 - 1);
-    ctx.out
+    let tolerance = ctx.pair_tolerance(line1, line2);
+    if !point_within_segment(p, local1.0, local1.1, tolerance) {
+        return Ok(());
+    }
+    if !point_within_segment(p, local2.0, local2.1, tolerance) {
+        return Ok(());
+    }
+    ctx.add_intersection(p.add_pt(origin), tolerance)
+}
+
+fn line_intersection_3d(
+    ctx: &mut PolylineIntersection<Vec3>,
+    s1: i64,
+    e1: i64,
+    s2: i64,
+    e2: i64,
+) -> Result<(), GeoError> {
+    let line1 = (ctx.p1[s1 as usize], ctx.p1[e1 as usize]);
+    let line2 = (ctx.p2[s2 as usize], ctx.p2[e2 as usize]);
+    if line1.0 == line1.1 || line2.0 == line2.1 {
+        return Ok(());
+    }
+    let origin = line1.0;
+    let local1 = (line1.0.sub_pt(origin), line1.1.sub_pt(origin));
+    let local2 = (line2.0.sub_pt(origin), line2.1.sub_pt(origin));
+    let p = crate::construct3d::intersection_line_line_3d(
+        &[local1.0, local1.1],
+        &[local2.0, local2.1],
+        true,
+        ctx.abs_tol,
+    )
+    .map_err(GeoError::from)?;
+    let Some(p) = p else {
+        return Ok(());
+    };
+    let tolerance = ctx.pair_tolerance(line1, line2);
+    if !point_within_segment(p, local1.0, local1.1, tolerance) {
+        return Ok(());
+    }
+    if !point_within_segment(p, local2.0, local2.1, tolerance) {
+        return Ok(());
+    }
+    ctx.add_intersection(p.add_pt(origin), tolerance)
+}
+
+fn intersect_generic<P: PPoint>(
+    ctx: &mut PolylineIntersection<P>,
+    s1: i64,
+    e1: i64,
+    s2: i64,
+    e2: i64,
+    line_intersection: &impl Fn(&mut PolylineIntersection<P>, i64, i64, i64, i64) -> Result<(), GeoError>,
+) -> Result<(), GeoError> {
+    if e1 <= s1 || e2 <= s2 {
+        return Ok(());
+    }
+    if e1 - s1 == 1 && e2 - s2 == 1 {
+        return line_intersection(ctx, s1, e1, s2, e2);
+    }
+    let mid1 = (s1 + e1) / 2;
+    let mid2 = (s2 + e2) / 2;
+    if e1 - s1 == 1 {
+        if ctx.overlap(s1, e1, s2, mid2) {
+            intersect_generic(ctx, s1, e1, s2, mid2, line_intersection)?;
+        }
+        if ctx.overlap(s1, e1, mid2, e2) {
+            intersect_generic(ctx, s1, e1, mid2, e2, line_intersection)?;
+        }
+    } else if e2 - s2 == 1 {
+        if ctx.overlap(s1, mid1, s2, e2) {
+            intersect_generic(ctx, s1, mid1, s2, e2, line_intersection)?;
+        }
+        if ctx.overlap(mid1, e1, s2, e2) {
+            intersect_generic(ctx, mid1, e1, s2, e2, line_intersection)?;
+        }
+    } else {
+        if ctx.overlap(s1, mid1, s2, mid2) {
+            intersect_generic(ctx, s1, mid1, s2, mid2, line_intersection)?;
+        }
+        if ctx.overlap(s1, mid1, mid2, e2) {
+            intersect_generic(ctx, s1, mid1, mid2, e2, line_intersection)?;
+        }
+        if ctx.overlap(mid1, e1, s2, mid2) {
+            intersect_generic(ctx, mid1, e1, s2, mid2, line_intersection)?;
+        }
+        if ctx.overlap(mid1, e1, mid2, e2) {
+            intersect_generic(ctx, mid1, e1, mid2, e2, line_intersection)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_polyline<P: PPoint>(points: &[P]) -> Result<(), GeoError> {
+    for &p in points {
+        if !p.is_finite_pt() {
+            return Err(GeoError::Value);
+        }
+    }
+    Ok(())
+}
+
+pub fn intersect_polylines_2d(
+    p1: &[(f64, f64)],
+    p2: &[(f64, f64)],
+    rel_tol: f64,
+    abs_tol: f64,
+) -> Result<Vec<(f64, f64)>, GeoError> {
+    let rel_tol = as_tol(rel_tol)?;
+    let abs_tol = as_tol(abs_tol)?;
+    validate_polyline(p1)?;
+    validate_polyline(p2)?;
+    let mut ctx = PolylineIntersection::new(p1.to_vec(), p2.to_vec(), rel_tol, abs_tol);
+    let l1 = ctx.p1.len() as i64;
+    let l2 = ctx.p2.len() as i64;
+    if l1 < 2 || l2 < 2 {
+        return Ok(Vec::new());
+    }
+    let max_length = max_segment_length(&ctx.p1).max(max_segment_length(&ctx.p2));
+    ctx.grid_cell_size = ctx.abs_tol + ctx.rel_tol * max_length;
+    intersect_generic(&mut ctx, 0, l1 - 1, 0, l2 - 1, &line_intersection_2d)?;
+    Ok(ctx.intersections)
+}
+
+pub fn intersect_polylines_3d(
+    p1: &[Vec3],
+    p2: &[Vec3],
+    rel_tol: f64,
+    abs_tol: f64,
+) -> Result<Vec<Vec3>, GeoError> {
+    let rel_tol = as_tol(rel_tol)?;
+    let abs_tol = as_tol(abs_tol)?;
+    validate_polyline(p1)?;
+    validate_polyline(p2)?;
+    let mut ctx = PolylineIntersection::new(p1.to_vec(), p2.to_vec(), rel_tol, abs_tol);
+    let l1 = ctx.p1.len() as i64;
+    let l2 = ctx.p2.len() as i64;
+    if l1 < 2 || l2 < 2 {
+        return Ok(Vec::new());
+    }
+    let max_length = max_segment_length(&ctx.p1).max(max_segment_length(&ctx.p2));
+    ctx.grid_cell_size = ctx.abs_tol + ctx.rel_tol * max_length;
+    intersect_generic(&mut ctx, 0, l1 - 1, 0, l2 - 1, &line_intersection_3d)?;
+    Ok(ctx.intersections)
 }
