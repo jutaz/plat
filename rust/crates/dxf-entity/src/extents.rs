@@ -274,7 +274,7 @@ fn add_ellipse(path: &mut Path, g: &EllipseGeom) -> R<()> {
     if path.len() == 0 {
         path.set_start(g.start_point().map_err(ge)?).map_err(pe)?;
     }
-    add_bezier4p(path, &bezier_from_ellipse(g, 1)?);
+    add_bezier4p(path, &bezier_from_ellipse(g, 1)?)?;
     Ok(())
 }
 
@@ -315,7 +315,7 @@ fn add_2d_polyline(path: &mut Path, points: &[(f64, f64, f64)], close: bool, ocs
         if prev_bulge != 0.0 {
             bulge_to(path, p, point, prev_bulge)?;
         } else {
-            path.line_to(point);
+            path.line_to(point).map_err(pe)?;
         }
         prev = Some(point);
         prev_bulge = b;
@@ -324,11 +324,11 @@ fn add_2d_polyline(path: &mut Path, points: &[(f64, f64, f64)], close: bool, ocs
         if prev_bulge != 0.0 {
             bulge_to(path, path.end(), path.start(), prev_bulge)?;
         } else {
-            path.line_to(path.start());
+            path.line_to(path.start()).map_err(pe)?;
         }
     }
     if ocs.transform || elevation != 0.0 {
-        path.to_wcs(ocs, elevation);
+        path.to_wcs(ocs, elevation).map_err(pe)?;
     }
     Ok(())
 }
@@ -1012,18 +1012,18 @@ pub(crate) fn multi_recursive(ents: Vec<Ent>, fast: bool, blocks: &Blocks) -> R<
     Ok(out)
 }
 
-pub(crate) fn union(boxes: &[BBox]) -> BBox {
+pub(crate) fn union(boxes: &[BBox]) -> R<BBox> {
     let mut acc = BBox::empty(3);
     for b in boxes {
-        acc.extend(&[b.min, b.max]);
+        acc.extend(&[b.min, b.max]).map_err(ge)?;
     }
-    acc
+    Ok(acc)
 }
 
 fn multi_flat(ents: &[Ent], fast: bool, blocks: &Blocks) -> R<Vec<BBox>> {
     let mut out = Vec::new();
     for e in ents {
-        let b = union(&multi_recursive(vec![e.clone()], fast, blocks)?);
+        let b = union(&multi_recursive(vec![e.clone()], fast, blocks)?)?;
         if b.has_data() {
             out.push(b);
         }
@@ -1111,7 +1111,7 @@ fn run_inner(case: &Value) -> R<Value> {
     let fast = case.get("fast").and_then(|f| f.as_bool()).unwrap_or(false);
     let ty = case.get("ty").and_then(|t| t.as_str()).unwrap_or("");
     match ty {
-        "extents" => Ok(box_json(&union(&multi_flat(&ents, fast, &blocks)?))),
+        "extents" => Ok(box_json(&union(&multi_flat(&ents, fast, &blocks)?)?)),
         "multi_flat" => Ok(boxes_json(&multi_flat(&ents, fast, &blocks)?)),
         "multi_recursive" => Ok(boxes_json(&multi_recursive(ents, fast, &blocks)?)),
         "recursive_decompose" => Ok(Value::Array(recursive_decompose(ents, &blocks)?.iter().map(dump).collect())),

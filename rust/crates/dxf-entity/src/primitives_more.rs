@@ -297,7 +297,7 @@ fn hatch_prim(spec: &Value, a: &Attribs) -> R<Out> {
         let closed = p.get("closed").and_then(Value::as_bool).unwrap_or(true);
         paths.push(hatch_polyline_path(&vs, closed, ext, elevation)?);
     }
-    from_path(to_multi_path(&paths))
+    from_path(to_multi_path(&paths).map_err(|e| e.to_string())?)
 }
 
 fn isclose2(a: (f64, f64), b: (f64, f64)) -> bool {
