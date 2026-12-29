@@ -551,12 +551,15 @@ fn transform_all(m: &Matrix44, vs: &[Vec3]) -> Vec<Vec3> {
 
 pub fn cone(count: i64, radius: f64, apex: Vec3, caps: bool) -> Result<MeshBuilder, Err> {
     let mut mesh = merger();
-    let base = circle(count, radius, 0.0, true)?;
-    for w in base.windows(2) {
+    let mut base_circle = circle(count, radius, 0.0, true)?;
+    if apex.z < 0.0 {
+        base_circle.reverse();
+    }
+    for w in base_circle.windows(2) {
         mesh.add_face(&[w[0], w[1], apex]);
     }
     if caps {
-        mesh.add_face(&reversed(&base));
+        mesh.add_face(&reversed(&base_circle));
     }
     Ok(mesh.copy_plain())
 }
@@ -564,20 +567,24 @@ pub fn cone(count: i64, radius: f64, apex: Vec3, caps: bool) -> Result<MeshBuild
 pub fn cylinder(count: i64, radius: f64, top_radius: Option<f64>, top_center: Vec3, caps: bool) -> Result<MeshBuilder, Err> {
     let top_radius = top_radius.unwrap_or(radius);
     if py_isclose0(top_radius, 0.0) {
-        return cone(count, radius, top_center, true);
+        return cone(count, radius, top_center, caps);
     }
-    let base = circle(count, radius, 0.0, true)?;
-    let top = translate(&circle(count, top_radius, 0.0, true)?, top_center);
-    from_profiles_linear(&[base, top], false, true, caps)
+    let mut base_profile = circle(count, radius, 0.0, true)?;
+    let mut top_profile = translate(&circle(count, top_radius, 0.0, true)?, top_center);
+    if top_center.z < 0.0 {
+        base_profile.reverse();
+        top_profile.reverse();
+    }
+    from_profiles_linear(&[base_profile, top_profile], false, true, caps)
 }
 
 fn heading_ucs(origin: Vec3, heading: Vec3) -> Result<Ucs, Err> {
     let z = v3(0.0, 0.0, 1.0);
-    match Ucs::new(origin, None, Some(z.cross(heading)), Some(heading)) {
-        Ok(u) => Ok(u),
-        Err(GeoError::ZeroDivision) => Ucs::new(origin, Some(v3(1.0, 0.0, 0.0)), None, Some(heading)).map_err(geo),
-        Err(e) => Err(geo(e)),
+    let uy = z.cross(heading);
+    if uy.magnitude() == 0.0 {
+        return Ucs::new(origin, Some(v3(1.0, 0.0, 0.0)), None, Some(heading)).map_err(geo);
     }
+    Ucs::new(origin, None, Some(uy), Some(heading)).map_err(geo)
 }
 
 pub fn cylinder_2p(count: i64, radius: f64, base_center: Vec3, top_center: Vec3, caps: bool) -> Result<MeshBuilder, Err> {
@@ -791,30 +798,65 @@ pub fn torus(
     Ok(mesh.copy_plain())
 }
 
+fn as_non_null_vec3(v: Vec3, _name: &str) -> Result<Vec3, GeoError> {
+    if !v.x.is_finite() || !v.y.is_finite() || !v.z.is_finite() {
+        return Err(GeoError::Value);
+    }
+    if v.magnitude() == 0.0 {
+        return Err(GeoError::Value);
+    }
+    Ok(v)
+}
+
+fn as_vec3(v: Vec3, _name: &str) -> Result<Vec3, GeoError> {
+    if !v.x.is_finite() || !v.y.is_finite() || !v.z.is_finite() {
+        return Err(GeoError::Value);
+    }
+    Ok(v)
+}
+
+fn reference_frame_z_inner(heading_vec: Vec3, origin_vec: Vec3, uy: Vec3) -> Result<Ucs, GeoError> {
+    Ucs::new(origin_vec, None, Some(uy), Some(heading_vec))
+}
+
 pub fn reference_frame_z(heading: Vec3, origin: Vec3) -> Result<Ucs, GeoError> {
-    Ucs::new(origin, None, Some(v3(0.0, 0.0, 1.0).cross(heading)), Some(heading))
+    let heading_vec = as_non_null_vec3(heading, "heading")?;
+    let origin_vec = as_vec3(origin, "origin")?;
+    let uy = v3(0.0, 0.0, 1.0).cross(heading_vec);
+    if uy.magnitude() == 0.0 {
+        return Err(GeoError::Value);
+    }
+    reference_frame_z_inner(heading_vec, origin_vec, uy)
 }
 
 pub fn reference_frame_ext(frame: &Ucs, origin: Vec3) -> Result<Ucs, GeoError> {
     let z = v3(0.0, 0.0, 1.0);
-    match Ucs::new(origin, None, Some(z.cross(frame.ux())), Some(z)) {
-        Err(GeoError::ZeroDivision) => Ucs::new(origin, Some(frame.uy().cross(z)), None, Some(z)),
-        other => other,
+    let uy = z.cross(frame.ux());
+    if uy.magnitude() != 0.0 {
+        return Ucs::new(origin, None, Some(uy), Some(z));
     }
+    Ucs::new(origin, Some(frame.uy().cross(z)), None, Some(z))
 }
 
 pub fn make_next_reference_frame(frame: &Ucs, heading: Vec3, origin: Vec3) -> Result<Ucs, GeoError> {
-    let attempt = || -> Result<Ucs, GeoError> {
-        let mut next = reference_frame_z(heading, origin)?;
-        if next.uy().dot(frame.uy()) < 0.0 {
-            next = Ucs::new(origin, None, Some(next.uy().neg()), Some(next.uz()))?;
-        }
-        Ok(next)
-    };
-    match attempt() {
-        Err(GeoError::ZeroDivision) => reference_frame_ext(frame, origin),
-        other => other,
+    let heading_vec = as_non_null_vec3(heading, "heading")?.normalize(1.0);
+    let origin_vec = as_vec3(origin, "origin")?;
+    let mut expected_uy = frame.uy();
+    let cos_bend = frame.uz().dot(heading_vec);
+    if !py_isclose0(cos_bend, -1.0) {
+        let factor = expected_uy.dot(heading_vec) / (1.0 + cos_bend);
+        let adj = frame.uz().add(heading_vec).mul(factor);
+        expected_uy = expected_uy.sub(adj);
     }
+    let uy = v3(0.0, 0.0, 1.0).cross(heading_vec);
+    if uy.magnitude() == 0.0 {
+        return Ucs::new(origin_vec, None, Some(expected_uy), Some(heading_vec));
+    }
+    let mut next_frame = reference_frame_z_inner(heading_vec, origin_vec, uy)?;
+    if next_frame.uy().dot(expected_uy) < 0.0 {
+        next_frame = Ucs::new(origin_vec, None, Some(next_frame.uy().neg()), Some(next_frame.uz()))?;
+    }
+    Ok(next_frame)
 }
 
 fn sweep_start_end(profile: &[Vec3], path: &[Vec3]) -> Result<(Vec<Vec<Vec3>>, Vec<Vec<Vec3>>), Err> {
