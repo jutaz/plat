@@ -368,7 +368,7 @@ pub fn triangulate(paths: &[Path], max_sagitta: f64, min_segments: i64) -> Resul
         };
         let exterior = flat(&polygon[0])?;
         let holes = polygon[1..].iter().map(flat).collect::<Result<Vec<_>, _>>()?;
-        out.extend(earcut_2d(&exterior, &holes).map_err(|_| "ValueError")?);
+        out.extend(earcut_2d(&exterior, &holes).map_err(crate::math_err)?);
     }
     Ok(out)
 }

@@ -451,10 +451,8 @@ impl Cx {
             k += hole.len();
         }
         queue.sort_by(|&a, &b| {
-            self.nodes[a]
-                .x
-                .total_cmp(&self.nodes[b].x)
-                .then_with(|| self.nodes[a].y.total_cmp(&self.nodes[b].y))
+            cmp_like_python(self.nodes[a].x, self.nodes[b].x)
+                .then_with(|| cmp_like_python(self.nodes[a].y, self.nodes[b].y))
         });
         let mut outer = outer;
         for h in queue {
@@ -721,6 +719,17 @@ fn intersects(cx: &Cx, p1: usize, q1: usize, p2: usize, q2: usize) -> bool {
         return true;
     }
     false
+}
+
+/// `<` and `>` as in a Python sort key: `-0.0` and `0.0` are equal, unlike in `f64::total_cmp`.
+fn cmp_like_python(a: f64, b: f64) -> std::cmp::Ordering {
+    if a < b {
+        std::cmp::Ordering::Less
+    } else if a > b {
+        std::cmp::Ordering::Greater
+    } else {
+        std::cmp::Ordering::Equal
+    }
 }
 
 fn clamp_z_coord(value: f64) -> i64 {

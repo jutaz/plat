@@ -314,5 +314,15 @@ for seed in (100, 101, 102):
         case(ext, [], "triangles")
 
 
+# holes whose leftmost points differ only in the sign of zero: -0.0 == 0.0 in the sort key
+rng = random.Random(3)
+for _ in range(200):
+    holes = []
+    for y in rng.sample([-7.0, -3.0, 0.0, 4.0], rng.randint(2, 4)):
+        zero = rng.choice([0.0, -0.0])
+        holes.append([[zero, y], [1.0 + rng.random(), y], [1.0, y + 1.5]])
+    case([[-9.0, -9.0], [9.0, -9.0], [9.0, 9.0], [-9.0, 9.0]], holes, "triangles")
+
+
 def test_earcut_upstream_matches_python(tmp_path):
     assert_parity(CASES, python_expected, tmp_path, "dxf-math", "math_runner")
