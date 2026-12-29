@@ -94,6 +94,9 @@ pub fn intersection_ray_ray_3d(ray1: [Vec3; 2], ray2: [Vec3; 2], abs_tol: f64) -
     let det2 = determinant(o2_o1, d1, d1xd2);
     let p1 = o1.add(d1.mul(det1 / denominator));
     let p2 = o2.add(d2.mul(det2 / denominator));
+    if abs_tol < 0.0 {
+        return Err(MathError::Value);
+    }
     if p1.isclose(p2, 1e-9, abs_tol) {
         Ok(vec![p1])
     } else {
