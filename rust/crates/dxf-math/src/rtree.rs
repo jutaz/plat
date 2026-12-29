@@ -12,6 +12,9 @@ use crate::constructions::GeoError;
 use crate::construct3d;
 use crate::Vec3;
 
+const ABS_TOL: f64 = 1e-12;
+const REL_TOL: f64 = 1e-9;
+
 fn arr(p: Vec3) -> [f64; 3] {
     [p.x, p.y, p.z]
 }
@@ -87,7 +90,7 @@ impl Node {
         match self {
             Node::Leaf(l) => l.points.iter().any(|p| isclose(point, *p)),
             Node::Inner(i) => i.children.iter().any(|c| {
-                c.bbox().inside(arr(point)) && c.contains(point)
+                point_may_be_close_in_bbox(point, c.bbox()) && c.contains(point)
             }),
         }
     }
@@ -95,15 +98,18 @@ impl Node {
     fn nearest(&self, target: Vec3, nn: &mut Option<Vec3>, nn_dist: &mut f64) {
         match self {
             Node::Leaf(l) => {
-                for p in &l.points {
+                let mut start = 0usize;
+                if nn.is_none() {
+                    if l.points.is_empty() {
+                        return;
+                    }
+                    *nn = Some(l.points[0]);
+                    *nn_dist = target.distance(l.points[0]);
+                    start = 1;
+                }
+                for p in &l.points[start..] {
                     let d = target.distance(*p);
-                    let replace = match *nn {
-                        None => true,
-                        Some(q) => {
-                            d < *nn_dist || (d == *nn_dist && cython_lt(*p, q))
-                        }
-                    };
-                    if replace {
+                    if d < *nn_dist {
                         *nn = Some(*p);
                         *nn_dist = d;
                     }
@@ -131,9 +137,7 @@ impl Node {
                     if k == best {
                         continue;
                     }
-                    let mut grown = c.bbox().clone();
-                    grown.grow(*nn_dist).expect("grow");
-                    if grown.inside(arr(target)) {
+                    if bbox_expanded_contains(target, c.bbox(), *nn_dist) {
                         c.nearest(target, nn, nn_dist);
                     }
                 }
@@ -181,7 +185,7 @@ impl Node {
             }
             Node::Inner(i) => {
                 for c in &i.children {
-                    if Self::sphere_hit(center, radius, c.bbox()) {
+                    if sphere_may_intersect_bbox(center, radius, c.bbox()) {
                         c.points_in_sphere(center, radius, out);
                     }
                 }
@@ -193,7 +197,7 @@ impl Node {
         match self {
             Node::Leaf(l) => {
                 for p in &l.points {
-                    if bbox.inside(arr(*p)) {
+                    if point_in_bbox(*p, bbox) {
                         out.push(*p);
                     }
                 }
@@ -218,6 +222,91 @@ impl Node {
             }
         }
     }
+}
+
+
+fn axis_isclose_in_range(value: f64, minimum: f64, maximum: f64) -> bool {
+    if minimum <= value && value <= maximum {
+        return true;
+    }
+    let max_abs = value.abs().max(minimum.abs()).max(maximum.abs());
+    let mut tolerance = REL_TOL * max_abs;
+    if tolerance < ABS_TOL {
+        tolerance = ABS_TOL;
+    }
+    minimum - tolerance <= value && value <= maximum + tolerance
+}
+
+fn point_may_be_close_in_bbox(point: Vec3, bbox: &BBox) -> bool {
+    let extmin = bbox.min;
+    let extmax = bbox.max;
+    if !axis_isclose_in_range(point.x, extmin[0], extmax[0]) {
+        return false;
+    }
+    if !axis_isclose_in_range(point.y, extmin[1], extmax[1]) {
+        return false;
+    }
+    if bbox.dim >= 3 {
+        if !axis_isclose_in_range(point.z, extmin[2], extmax[2]) {
+            return false;
+        }
+    }
+    true
+}
+
+fn bbox_expanded_contains(point: Vec3, bbox: &BBox, distance: f64) -> bool {
+    let extmin = bbox.min;
+    let extmax = bbox.max;
+    if point.x < extmin[0] - distance || point.x > extmax[0] + distance {
+        return false;
+    }
+    if point.y < extmin[1] - distance || point.y > extmax[1] + distance {
+        return false;
+    }
+    if bbox.dim >= 3 {
+        if point.z < extmin[2] - distance || point.z > extmax[2] + distance {
+            return false;
+        }
+    }
+    true
+}
+
+fn sphere_may_intersect_bbox(center: Vec3, radius: f64, bbox: &BBox) -> bool {
+    let extmin = bbox.min;
+    let extmax = bbox.max;
+    if center.x < extmin[0] - radius || center.x > extmax[0] + radius {
+        return false;
+    }
+    if center.y < extmin[1] - radius || center.y > extmax[1] + radius {
+        return false;
+    }
+    if bbox.dim >= 3 {
+        if center.z < extmin[2] - radius || center.z > extmax[2] + radius {
+            return false;
+        }
+    }
+    true
+}
+
+fn point_in_bbox(point: Vec3, bbox: &BBox) -> bool {
+    if !bbox.has_data() {
+        return false;
+    }
+    let extmin = bbox.min;
+    let extmax = bbox.max;
+    if point.x < extmin[0] || point.x > extmax[0] {
+        return false;
+    }
+    if point.y < extmin[1] || point.y > extmax[1] {
+        return false;
+    }
+    if bbox.dim >= 3 {
+        let z = point.z;
+        if z < extmin[2] || z > extmax[2] {
+            return false;
+        }
+    }
+    true
 }
 
 /// Mirrors `make_node`/`box_split`: longest-axis stable sort, chunks of
@@ -305,17 +394,27 @@ fn leaf_sizes(root: &Node) -> Vec<f64> {
 #[derive(Debug, Clone)]
 pub struct RTree {
     root: Node,
+    is_2d: bool,
 }
 
 impl RTree {
     pub fn new(points: Vec<Vec3>, max_node_size: usize) -> Result<RTree, GeoError> {
+        Self::new_with_dim(points, max_node_size, false)
+    }
+
+    pub fn new_with_dim(points: Vec<Vec3>, max_node_size: usize, is_2d: bool) -> Result<RTree, GeoError> {
         if max_node_size < 2 {
             return Err(GeoError::Value);
         }
         if points.is_empty() {
             return Err(GeoError::Value);
         }
-        Ok(RTree { root: make_node(points, max_node_size) })
+        for p in &points {
+            if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() {
+                return Err(GeoError::Value);
+            }
+        }
+        Ok(RTree { root: make_node(points, max_node_size), is_2d })
     }
 
     pub fn len(&self) -> usize {
@@ -329,16 +428,19 @@ impl RTree {
     }
 
     pub fn contains(&self, point: Vec3) -> bool {
-        self.root.contains(point)
+        let p = if self.is_2d { Vec3::from_xyz(point.x, point.y, 0.0) } else { point };
+        self.root.contains(p)
     }
 
     pub fn nearest_neighbor(&self, target: Vec3) -> (Vec3, f64) {
-        self.root.nearest_neighbor(target)
+        let t = if self.is_2d { Vec3::from_xyz(target.x, target.y, 0.0) } else { target };
+        self.root.nearest_neighbor(t)
     }
 
     pub fn points_in_sphere(&self, center: Vec3, radius: f64) -> Vec<Vec3> {
+        let c = if self.is_2d { Vec3::from_xyz(center.x, center.y, 0.0) } else { center };
         let mut out = vec![];
-        self.root.points_in_sphere(center, radius, &mut out);
+        self.root.points_in_sphere(c, radius, &mut out);
         out
     }
 
