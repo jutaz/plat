@@ -253,6 +253,14 @@ for bad in SPECIAL:
     case("gear", 8, 1.0, 2.0, bad, 10.0, 0.0, False)
     case("gear", 8, 1.0, 2.0, 1.0, bad, 0.0, False)
     case("gear", 8, 1.0, 2.0, 1.0, 10.0, bad, False)
+# math.cos(inf) raises ValueError when length / curvature is huge
+case("euler_spiral", 2, 1e+154, 1.0, 0.0)
+case("euler_spiral", 8, 1e+154, 0.5, 0.0)
+case("euler_spiral", 8, 1e+160, 1.0, 0.0)
+case("euler_spiral", 5, 1e+100, 1e-100, 0.0)
+case("euler_spiral", 5, 1e+100, 1e-54, 0.0)
+case("euler_spiral", 3, 1e+300, 1e-10, 0.0)
+case("euler_spiral", 4, 1e+30, 1.0, 0.0)
 # asin order: Python checks top_width asin before bottom_width asin
 case("gear", 8, 1e154, "nan", 1.0, 10.0, 0.0, False)
 case("gear", 8, "nan", 1e154, 1.0, 10.0, 0.0, False)
