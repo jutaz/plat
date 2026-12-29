@@ -122,16 +122,16 @@ pub fn k_means(
         }
     }
 
-    let classify = |centroids: &[Vec3]| -> Groups {
-        let tree = RTree::new(centroids.to_vec(), 5).expect("centroids");
+    let classify = |centroids: &[Vec3]| -> Result<Groups, GeoError> {
+        let tree = RTree::new(centroids.to_vec(), 5)?;
         let by_bits: HashMap<[u64; 3], [u64; 3]> =
             centroids.iter().map(|c| (bits(*c), bits(*c))).collect();
         let mut groups = Groups::new();
         for (pi, p) in points.iter().enumerate() {
-            let (nn, _) = match tree.nearest_neighbor(*p) { Ok(v) => v, Err(e) => return groups };
+            let (nn, _) = tree.nearest_neighbor(*p)?;
             groups.add(by_bits[&bits(nn)], pi);
         }
-        groups
+        Ok(groups)
     };
     let signature = |groups: &Groups| -> Vec<i64> {
         let mut sigs: Vec<i64> = groups
@@ -151,7 +151,7 @@ pub fn k_means(
         .into_iter()
         .map(|i| points[i])
         .collect();
-    let mut groups = classify(&initial);
+    let mut groups = classify(&initial)?;
     for _ in 0..max_iter {
         // Recenter: `Vec3.sum(cluster) / len` in cluster order, then
         // refill from `random.sample` when clusters collapsed.
@@ -171,7 +171,7 @@ pub fn k_means(
                 next.push(points[i]);
             }
         }
-        let fresh = classify(&next);
+        let fresh = classify(&next)?;
         if signature(&fresh) == signature(&groups) {
             // Oracle breaks WITHOUT adopting the fresh clusters.
             break;

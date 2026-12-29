@@ -21,16 +21,16 @@ fn area(item: &BoxStruct) -> f64 {
     s[0] * s[1]
 }
 
-fn separate(exterior: &BBox, candidates: Vec<BoxStruct>) -> (Vec<BoxStruct>, Vec<BoxStruct>) {
+fn separate(exterior: &BBox, candidates: Vec<BoxStruct>) -> Result<(Vec<BoxStruct>, Vec<BoxStruct>), GeoError> {
     let (mut holes, mut outside) = (vec![], vec![]);
     for c in candidates {
-        if match exterior.inside(c.bbox.center()) { Ok(v) => v, Err(e) => false } {
+        if exterior.inside(c.bbox.center())? {
             holes.push(c);
         } else {
             outside.push(c);
         }
     }
-    (holes, outside)
+    Ok((holes, outside))
 }
 
 enum Raw {
@@ -38,18 +38,18 @@ enum Raw {
     List(Vec<Raw>),
 }
 
-fn polygon_structure(mut outside: Vec<BoxStruct>) -> Vec<Raw> {
+fn polygon_structure(mut outside: Vec<BoxStruct>) -> Result<Vec<Raw>, GeoError> {
     let mut polygons = vec![];
     while let Some(exterior) = outside.pop() {
-        let (holes, rest) = separate(&exterior.bbox, outside);
+        let (holes, rest) = separate(&exterior.bbox, outside)?;
         outside = rest;
         let mut polygon = vec![Raw::Box(exterior)];
         if !holes.is_empty() {
-            polygon.extend(polygon_structure(holes));
+            polygon.extend(polygon_structure(holes)?);
         }
         polygons.push(Raw::List(polygon));
     }
-    polygons
+    Ok(polygons)
 }
 
 fn as_nested(raw: Vec<Raw>) -> Vec<Node> {
@@ -61,7 +61,7 @@ fn as_nested(raw: Vec<Raw>) -> Vec<Node> {
         .collect()
 }
 
-pub fn make_polygon_structure(paths: &[Path]) -> Vec<Node> {
+pub fn make_polygon_structure(paths: &[Path]) -> Result<Vec<Node>, GeoError> {
     let mut boxed: Vec<BoxStruct> = paths
         .iter()
         .filter_map(|p| {
@@ -70,7 +70,7 @@ pub fn make_polygon_structure(paths: &[Path]) -> Vec<Node> {
         })
         .collect();
     boxed.sort_by(|a, b| area(a).partial_cmp(&area(b)).unwrap_or(std::cmp::Ordering::Equal));
-    as_nested(polygon_structure(boxed))
+    Ok(as_nested(polygon_structure(boxed)?))
 }
 
 pub fn winding_deconstruction(polygons: &[Node]) -> (Vec<Path>, Vec<Path>) {
@@ -104,14 +104,15 @@ pub fn flatten_polygons(polygons: &[Node]) -> Vec<Path> {
     out
 }
 
-pub fn group_paths(paths: &[Path]) -> Vec<Vec<Path>> {
-    make_polygon_structure(paths)
+pub fn group_paths(paths: &[Path]) -> Result<Vec<Vec<Path>>, GeoError> {
+    let polys = make_polygon_structure(paths)?;
+    Ok(polys
         .iter()
         .map(|n| match n {
             Node::List(l) => flatten_polygons(l),
             Node::Path(p) => vec![p.clone()],
         })
-        .collect()
+        .collect())
 }
 
 fn node_from_json(v: &Value) -> Node {
@@ -142,8 +143,8 @@ fn paths_from_json(v: &Value) -> Vec<Path> {
 
 pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
     Some(Ok(match fn_ {
-        "make_polygon_structure" => Value::Array(make_polygon_structure(&paths_from_json(&a[0])).iter().map(node_to_json).collect()),
-        "group_paths" => Value::Array(group_paths(&paths_from_json(&a[0])).iter().map(|g| paths_json(g)).collect()),
+        "make_polygon_structure" => Value::Array(make_polygon_structure(&paths_from_json(&a[0])).unwrap_or_default().iter().map(node_to_json).collect()),
+        "group_paths" => Value::Array(group_paths(&paths_from_json(&a[0])).unwrap_or_default().iter().map(|g| paths_json(g)).collect()),
         "flatten_polygons" => paths_json(&flatten_polygons(&nodes_from_json(&a[0]))),
         "winding_deconstruction" => {
             let (ccw, cw) = winding_deconstruction(&nodes_from_json(&a[0]));

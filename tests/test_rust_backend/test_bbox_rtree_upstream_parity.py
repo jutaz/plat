@@ -199,7 +199,6 @@ def python_expected(c):
                 pts = [Vec2(p) if dim == 2 else Vec3(p) for p in arg]
                 return b.all_inside(pts)
             if q == "has_intersection":
-                o = cls(arg[1]) if False else None
                 ob = BoundingBox2d(arg[1]) if dim == 2 else BoundingBox(arg[1])
                 return b.has_intersection(ob)
             if q == "has_overlap":

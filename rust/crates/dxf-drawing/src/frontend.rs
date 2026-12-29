@@ -599,17 +599,18 @@ impl<'a> Frontend<'a> {
         pat
     }
 
-    fn p_point(&mut self, pos: P2, p: &Props) {
+    fn p_point(&mut self, pos: P2, p: &Props) -> R<()> {
         let mut pos = pos;
         if self.portal.is_active() {
             match self.portal.clip_point(pos) {
                 Ok(Some(q)) => pos = q,
-                Ok(None) => return,
-                Err(e) => return,
+                Ok(None) => return Ok(()),
+                Err(e) => return Err(shape_err(e)),
             }
         }
         let bp = self.bprops(p);
         self.backend.draw_point(pos, &bp);
+        Ok(())
     }
 
     fn p_line(&mut self, s: P2, e: P2, p: &Props) {
@@ -752,7 +753,7 @@ impl<'a> Frontend<'a> {
         }
         let loc = vattr(a, "location", Vec3::new());
         if pdmode == 0 {
-            self.p_point(xy(loc), p);
+            self.p_point(xy(loc), p)?;
             return Ok(());
         }
         let ext = a.get("extrusion").and_then(v3);
@@ -762,7 +763,7 @@ impl<'a> Frontend<'a> {
             match prim {
                 PointPrimitive::Line { start, end } => {
                     if start.isclose(end, 1e-9, 1e-12) {
-                        self.p_point(xy(start), p);
+                        self.p_point(xy(start), p)?;
                     } else {
                         self.p_line(xy(start), xy(end), p);
                     }

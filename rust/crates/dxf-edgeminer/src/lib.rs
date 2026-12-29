@@ -419,15 +419,12 @@ impl Deposit {
             .collect())
     }
 
-    pub fn find_nearest_edge(&self, vertex: Vec3) -> Option<&Edge> {
+    pub fn find_nearest_edge(&self, vertex: Vec3) -> Result<Option<&Edge>, EmError> {
         let nearest = match self.tree.nearest(vertex) {
             Ok(p) => p.0,
-            Err(e) => return None,
+            Err(_) => return Ok(None),
         };
-        let edges = match self.edges_linked_to(nearest, -1.0) {
-            Ok(v) => v,
-            Err(e) => return None,
-        };
+        let edges = self.edges_linked_to(nearest, -1.0)?;
         let dist = |e: &Edge| match distance_point_line_3d(vertex, e.start, e.end) {
             Ok(d) => d,
             Err(_) => e.start.distance(vertex),
@@ -439,18 +436,18 @@ impl Deposit {
                 best = Some((e, d));
             }
         }
-        best.map(|(e, _)| e)
+        Ok(best.map(|(e, _)| e))
     }
 
     /// Ids of the network containing `edge`; empty for a solitary edge.
-    pub fn find_network(&self, edge: &Edge) -> HashSet<usize> {
+    pub fn find_network(&self, edge: &Edge) -> Result<HashSet<usize>, EmError> {
         let mut todo: Vec<Edge> = vec![edge.clone()];
         let mut network: HashSet<usize> = HashSet::from([edge.id]);
         while let Some(e) = todo.pop() {
             for v in [e.start, e.end] {
                 let mut fresh: Vec<&Edge> = vec![];
                 let mut seen: HashSet<usize> = HashSet::new();
-                for l in (match self.edges_linked_to(v, -1.0) { Ok(v) => v, Err(e) => Vec::new() }) {
+                for l in self.edges_linked_to(v, -1.0)? {
                     if !network.contains(&l.id) && seen.insert(l.id) {
                         fresh.push(l);
                     }
@@ -462,37 +459,37 @@ impl Deposit {
             }
         }
         if network.len() > 1 {
-            network
+            Ok(network)
         } else {
-            HashSet::new()
+            Ok(HashSet::new())
         }
     }
 
-    pub fn find_all_networks(&self) -> Vec<HashSet<usize>> {
+    pub fn find_all_networks(&self) -> Result<Vec<HashSet<usize>>, EmError> {
         let mut edges: Vec<&Edge> = unique_by_id(&self.edges);
         let mut networks: Vec<HashSet<usize>> = vec![];
         while !edges.is_empty() {
             let edge = edges.remove(0);
-            let network = self.find_network(edge);
+            let network = self.find_network(edge)?;
             if !network.is_empty() {
                 edges.retain(|e| !network.contains(&e.id));
                 networks.push(network);
             }
         }
         networks.sort_by_key(|n| n.len());
-        networks
+        Ok(networks)
     }
 
-    pub fn find_leafs(&self) -> Vec<&Edge> {
+    pub fn find_leafs(&self) -> Result<Vec<&Edge>, EmError> {
         let mut out = vec![];
         for e in &self.edges {
-            if (match self.edges_linked_to(e.start, -1.0) { Ok(v) => v, Err(e) => Vec::new() }).len() == 1
-                || (match self.edges_linked_to(e.end, -1.0) { Ok(v) => v, Err(e) => Vec::new() }).len() == 1
+            if self.edges_linked_to(e.start, -1.0)?.len() == 1
+                || self.edges_linked_to(e.end, -1.0)?.len() == 1
             {
                 out.push(e);
             }
         }
-        out
+        Ok(out)
     }
 }
 
@@ -643,14 +640,14 @@ fn chain_key(edges: &[Edge], reverse: bool) -> Vec<usize> {
 // simple chains
 // ---------------------------------------------------------------------------
 
-fn simple_forward_chain(dep: &Deposit, edge: &Edge) -> Vec<Edge> {
+fn simple_forward_chain(dep: &Deposit, edge: &Edge) -> Result<Vec<Edge>, EmError> {
     let gap = dep.gap_tol;
     let mut chain = vec![edge.clone()];
     loop {
         let last = chain.last().unwrap().clone();
-        let linked = (match dep.edges_linked_to(last.end, gap) { Ok(v) => v, Err(e) => Vec::new() });
+        let linked = dep.edges_linked_to(last.end, gap)?;
         if linked.len() != 2 {
-            return chain;
+            return Ok(chain);
         }
         let next = if linked[0].id == last.id { linked[1] } else { linked[0] };
         if isclose(last.end, next.start, gap) {
@@ -659,38 +656,38 @@ fn simple_forward_chain(dep: &Deposit, edge: &Edge) -> Vec<Edge> {
             chain.push(next.reversed());
         }
         if is_loop_fast(&chain, gap) {
-            return chain;
+            return Ok(chain);
         }
     }
 }
 
-pub fn find_simple_chain(dep: &Deposit, start: &Edge) -> Vec<Edge> {
-    let forward = simple_forward_chain(dep, start);
+pub fn find_simple_chain(dep: &Deposit, start: &Edge) -> Result<Vec<Edge>, EmError> {
+    let forward = simple_forward_chain(dep, start)?;
     if is_loop_fast(&forward, dep.gap_tol) {
-        return forward;
+        return Ok(forward);
     }
-    let mut backwards = simple_forward_chain(dep, &start.reversed());
+    let mut backwards = simple_forward_chain(dep, &start.reversed())?;
     if backwards.len() == 1 {
-        return forward;
+        return Ok(forward);
     }
     backwards.reverse();
     backwards.pop();
     let mut out: Vec<Edge> = backwards.iter().map(|e| e.reversed()).collect();
     out.extend(forward);
-    out
+    Ok(out)
 }
 
-pub fn find_all_simple_chains(dep: &Deposit) -> Vec<Vec<Edge>> {
+pub fn find_all_simple_chains(dep: &Deposit) -> Result<Vec<Vec<Edge>>, EmError> {
     let mut edges: Vec<Edge> = unique_by_id(dep.edges()).into_iter().cloned().collect();
     let mut out = vec![];
     while !edges.is_empty() {
         let first = edges.remove(0);
-        let chain = find_simple_chain(dep, &first);
+        let chain = find_simple_chain(dep, &first)?;
         let ids: HashSet<usize> = chain.iter().map(|e| e.id).collect();
         edges.retain(|e| !ids.contains(&e.id));
         out.push(chain);
     }
-    out
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -817,7 +814,7 @@ impl LoopFinder {
             let end_point = chain[chain.len() - 1].end;
             let chain_ids: HashSet<usize> = chain.iter().map(|e| e.id).collect();
             let mut seen: HashSet<usize> = HashSet::new();
-            let survivors: Vec<&Edge> = (match dep.edges_linked_to(end_point, gap) { Ok(v) => v, Err(e) => Vec::new() })
+            let survivors: Vec<&Edge> = dep.edges_linked_to(end_point, gap)?
                 .into_iter()
                 .filter(|e| !chain_ids.contains(&e.id) && seen.insert(e.id))
                 .collect();
@@ -853,7 +850,7 @@ impl LoopFinder {
 }
 
 pub fn find_loop(dep: &Deposit, timeout: f64) -> Result<Vec<Edge>, EmError> {
-    let chains = find_all_simple_chains(dep);
+    let chains = find_all_simple_chains(dep)?;
     if chains.is_empty() {
         return Ok(vec![]);
     }
@@ -879,7 +876,7 @@ pub fn find_loop(dep: &Deposit, timeout: f64) -> Result<Vec<Edge>, EmError> {
 }
 
 pub fn find_all_loops(dep: &Deposit, timeout: f64) -> Result<Vec<Vec<Edge>>, EmError> {
-    let chains = find_all_simple_chains(dep);
+    let chains = find_all_simple_chains(dep)?;
     if chains.is_empty() {
         return Ok(vec![]);
     }
@@ -924,14 +921,14 @@ struct OpenChainFinder<'a> {
 }
 
 impl<'a> OpenChainFinder<'a> {
-    fn unvisited(&self, point: Vec3, chain: &[Edge]) -> Vec<Edge> {
+    fn unvisited(&self, point: Vec3, chain: &[Edge]) -> Result<Vec<Edge>, EmError> {
         let ids: HashSet<usize> = chain.iter().map(|e| e.id).collect();
         let mut seen = HashSet::new();
-        (match self.dep.edges_linked_to(point, -1.0) { Ok(v) => v, Err(e) => Vec::new() })
+        Ok(self.dep.edges_linked_to(point, -1.0)?
             .into_iter()
             .filter(|e| !ids.contains(&e.id) && seen.insert(e.id))
             .cloned()
-            .collect()
+            .collect())
     }
 
     fn search(&mut self, edge: &Edge) -> Result<(), EmError> {
@@ -949,7 +946,7 @@ impl<'a> OpenChainFinder<'a> {
             }
             let chain = todo.pop().unwrap();
             let start_point = chain[chain.len() - 1].end;
-            let backwards = self.unvisited(start_point, &chain);
+            let backwards = self.unvisited(start_point, &chain)?;
             if backwards.is_empty() {
                 forward.push(chain);
                 continue;
@@ -976,7 +973,7 @@ impl<'a> OpenChainFinder<'a> {
             }
             let chain = todo.pop().unwrap();
             let start_point = chain[0].start;
-            let backwards = self.unvisited(start_point, &chain);
+            let backwards = self.unvisited(start_point, &chain)?;
             if backwards.is_empty() {
                 self.add_solution(chain);
                 continue;
@@ -1016,7 +1013,7 @@ pub fn find_all_open_chains(dep: &Deposit, timeout: f64) -> Result<Vec<Vec<Edge>
         solutions: vec![],
         watchdog: Watchdog::new(timeout),
     };
-    for edge in dep.find_leafs() {
+    for edge in dep.find_leafs()? {
         finder.search(edge)?;
     }
     let mut sols = finder.solutions;
@@ -1035,13 +1032,13 @@ pub fn line_checker(abs_tol: f64) -> impl Fn(&Edge, &Edge) -> bool {
     }
 }
 
-pub fn filter_coincident_edges(dep: &Deposit, eq_fn: &dyn Fn(&Edge, &Edge) -> bool) -> Vec<Edge> {
+pub fn filter_coincident_edges(dep: &Deposit, eq_fn: &dyn Fn(&Edge, &Edge) -> bool) -> Result<Vec<Edge>, EmError> {
     let mut edges: Vec<Edge> = unique_by_id(dep.edges()).into_iter().cloned().collect();
     let mut unique: Vec<Edge> = vec![];
     while !edges.is_empty() {
         let edge = edges.remove(0);
-        let mut candidates: Vec<&Edge> = (match dep.edges_linked_to(edge.start, -1.0) { Ok(v) => v, Err(e) => Vec::new() });
-        candidates.extend((match dep.edges_linked_to(edge.end, -1.0) { Ok(v) => v, Err(e) => Vec::new() }));
+        let mut candidates: Vec<&Edge> = dep.edges_linked_to(edge.start, -1.0)?;
+        candidates.extend(dep.edges_linked_to(edge.end, -1.0)?);
         let mut seen = HashSet::new();
         let candidates: Vec<&Edge> = candidates
             .into_iter()
@@ -1054,7 +1051,7 @@ pub fn filter_coincident_edges(dep: &Deposit, eq_fn: &dyn Fn(&Edge, &Edge) -> bo
         }
         unique.push(edge);
     }
-    unique
+    Ok(unique)
 }
 
 // ---------------------------------------------------------------------------
@@ -1109,10 +1106,9 @@ pub fn find_loop_by_edge(dep: &Deposit, start: &Edge, clockwise: bool) -> Result
         let last = chain.last().unwrap().clone();
         let end_point = last.end;
         let mut seen = HashSet::new();
-        let survivors: Vec<Edge> = (match dep.edges_linked_to(end_point, gap) { Ok(v) => v, Err(e) => Vec::new() })
+        let survivors: Vec<Edge> = dep.edges_linked_to(end_point, gap)?.into_iter().cloned().collect::<Vec<_>>()
             .into_iter()
             .filter(|e| !chain_set.contains(&e.id) && seen.insert(e.id))
-            .cloned()
             .collect();
         let mut next = match survivors.len() {
             0 => return Ok(vec![]),

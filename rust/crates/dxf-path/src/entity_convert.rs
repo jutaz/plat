@@ -330,7 +330,7 @@ fn polygon_converter(
     };
 
     let mut out = vec![];
-    for group in group_paths(&single_paths(&paths)) {
+    for group in group_paths(&single_paths(&paths)).unwrap_or_default() {
         if group.is_empty() {
             continue;
         }
