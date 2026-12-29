@@ -7,7 +7,6 @@
 
 use crate::ops;
 use dxf_math::bbox::BBox;
-use dxf_math::bezier::cubic_bezier_arc_parameters;
 use dxf_math::bspline::{round_knots, BSpline};
 use dxf_math::constructions::{linspace, Arc};
 use dxf_math::ellipse::{ellipse_minor_axis, mid_param, rytz, EllipseGeom};
@@ -261,20 +260,11 @@ pub(crate) fn parse_blocks(case: &Value) -> R<Blocks> {
 // ---------------------------------------------------------------------
 
 fn bezier_from_ellipse(g: &EllipseGeom, segments: i64) -> R<Vec<Vec<Vec3>>> {
-    let span = g.param_span();
-    if span.abs() < 1e-9 {
-        return Ok(vec![]);
-    }
-    let start = py_mod(g.start_param, TAU);
-    let mut end = start + span;
-    while start > end {
-        end += TAU;
-    }
-    let curves = cubic_bezier_arc_parameters(start, end, segments).map_err(ge)?;
-    Ok(curves
-        .iter()
-        .map(|c| c.iter().map(|p| g.center.add(g.major_axis.mul(p.x)).add(g.minor_axis.mul(p.y))).collect())
-        .collect())
+    let curves = dxf_math::bezier::cubic_bezier_from_ellipse(
+        g.center, g.major_axis, g.extrusion, g.ratio, g.start_param, g.end_param, segments,
+    )
+    .map_err(ge)?;
+    Ok(curves.iter().map(|c| c.to_vec()).collect())
 }
 
 fn add_ellipse(path: &mut Path, g: &EllipseGeom) -> R<()> {

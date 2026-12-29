@@ -227,7 +227,7 @@ for k in (0, 1, 2, 5, 10, 30, 60):
         case("linalg_binom", k, i)
 # k above 2**53 and near 2**63 with small i (overflow / integer rounding)
 for k in (2**53 + 1, 2**53 + 3, 2**60, 2**62, 2**63 - 1, 2**63 - 2):
-    for i in (0, 1):
+    for i in (0, 1, 2, 3, 4, 5, 7, 17, 20):
         case("linalg_binom", k, i)
 case("linalg_binom", -1, 0)
 case("linalg_binom", 5, -1)
