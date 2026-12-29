@@ -34,8 +34,16 @@ pub fn checked_ocs(extrusion: Vec3) -> Result<Ocs, GeoError> {
 }
 
 /// Mirrors `Matrix44.axis_rotate` of the Cython oracle.
+#[cfg_attr(not(target_os = "windows"), link(name = "m"))]
+extern "C" {
+    fn cos(x: f64) -> f64;
+    fn sin(x: f64) -> f64;
+}
+fn cos_libm(x: f64) -> f64 { let f: unsafe extern "C" fn(f64)->f64 = cos; unsafe { f(std::hint::black_box(x)) } }
+fn sin_libm(x: f64) -> f64 { let f: unsafe extern "C" fn(f64)->f64 = sin; unsafe { f(std::hint::black_box(x)) } }
+
 pub fn axis_rotate(axis: Vec3, angle: f64) -> Result<Matrix44, GeoError> {
-    let (cos_a, sin_a) = (angle.cos(), angle.sin());
+    let (cos_a, sin_a) = (cos_libm(angle), sin_libm(angle));
     let omc = 1.0 - cos_a;
     if !axis.x.is_finite() || !axis.y.is_finite() || !axis.z.is_finite() {
         return Err(GeoError::Value);

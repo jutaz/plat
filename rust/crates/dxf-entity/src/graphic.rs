@@ -286,25 +286,18 @@ pub struct EllipseState {
 
 /// Mirrors `Ellipse.transform(m)` via the construction tool.
 pub fn transform_ellipse_state(state: EllipseState, m: &Matrix44) -> EllipseState {
-    use dxf_math::ellipse::{transform_ellipse, ConstructionEllipse};
-    let out = transform_ellipse(
-        &ConstructionEllipse {
-            center: state.center,
-            major_axis: state.major_axis,
-            extrusion: state.extrusion,
-            ratio: state.ratio,
-            start_param: state.start_param,
-            end_param: state.end_param,
-        },
-        m,
-    );
+    use dxf_math::ellipse::EllipseGeom;
+    let mut g = EllipseGeom::new(state.center, state.major_axis, state.extrusion, state.ratio, state.start_param, state.end_param, true).unwrap_or(EllipseGeom {
+        center: state.center, major_axis: state.major_axis, extrusion: state.extrusion, ratio: state.ratio, start_param: state.start_param, end_param: state.end_param, minor_axis: state.major_axis,
+    });
+    let _ = g.transform(m);
     EllipseState {
-        center: out.center,
-        major_axis: out.major_axis,
-        extrusion: out.extrusion,
-        ratio: out.ratio,
-        start_param: out.start_param,
-        end_param: out.end_param,
+        center: g.center,
+        major_axis: g.major_axis,
+        extrusion: g.extrusion,
+        ratio: g.ratio,
+        start_param: g.start_param,
+        end_param: g.end_param,
     }
 }
 
