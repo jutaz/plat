@@ -923,6 +923,41 @@ pub fn pattern_baselines(
     r.map(|_| out)
 }
 
+pub fn hatch_entity_from_spec(
+    pattern_lines: &[PatternLine],
+    elevation: f64,
+    extrusion: Vec3,
+    solid_fill: bool,
+    has_pattern: bool,
+    jiggle_origin: bool,
+    handle: Option<&str>,
+    offset: Vec2,
+    paths: &[HPath],
+    max_intersections: i64,
+) -> Result<Vec<(Vec3, Vec3)>, HatchError> {
+    if solid_fill || (!has_pattern && pattern_lines.is_empty()) {
+        return Ok(Vec::new());
+    }
+    if pattern_lines.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !extrusion.x.is_finite() || !extrusion.y.is_finite() || !extrusion.z.is_finite() {
+        return Err(HatchError::ValueError);
+    }
+    let ocs = Ocs::new(extrusion);
+    let baselines =
+        pattern_baselines_from_entity(pattern_lines, MIN_HATCH_LINE_DISTANCE, jiggle_origin, handle)?;
+    hatch_entity_lines(
+        &baselines,
+        paths,
+        &ocs,
+        elevation,
+        offset,
+        None,
+        max_intersections,
+    )
+}
+
 pub fn hatch_entity_lines_simple(
     baselines: &[HatchBaseLine],
     paths: &[HPath],

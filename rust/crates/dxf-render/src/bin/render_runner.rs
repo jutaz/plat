@@ -698,22 +698,14 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
                 }).collect();
                 let elevation = f(d.get("elevation_z").unwrap_or(&json!(0.0)));
                 let extrusion = pv(d.get("extrusion").unwrap_or(&json!([0.0,0.0,1.0])));
-                if !extrusion.x.is_finite() || !extrusion.y.is_finite() || !extrusion.z.is_finite() {
-                    return Ok(json!({"out": [], "error": "ValueError"}));
-                }
-                let solid = d.get("solid_fill").and_then(|v| v.as_i64()).unwrap_or(0);
+                let solid = d.get("solid_fill").and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|x| x as i64))).unwrap_or(0) != 0;
                 let has_pattern = d.get("has_pattern").and_then(|v| v.as_bool()).unwrap_or(true);
-                // HATCH does not have offset_vector (MPOLYGON does). Mirror Python's
-                // DXFAttributeError when the attribute is set on a HATCH entity.
-                if d.get("offset_vector").is_some() {
-                    return Ok(json!({"error": "DXFAttributeError"}));
-                }
-                if solid != 0 || (!has_pattern && lines.is_empty()) {
-                    return Ok(json!({"out": []}));
-                }
-                if lines.is_empty() {
-                    return Ok(json!({"out": []}));
-                }
+                let offset_vec = if let Some(ov) = d.get("offset_vector") {
+                    let p = p2(ov);
+                    dxf_math::vec2::Vec2::from_xy(p.x, p.y)
+                } else {
+                    dxf_math::vec2::Vec2::new()
+                };
                 // boundary paths
                 let mut paths: Vec<h::HPath> = Vec::new();
                 for bp in d.get("boundary_paths").and_then(|v| v.as_array()).unwrap_or(&vec![]) {
@@ -798,16 +790,21 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
                 }
                 let jiggle_origin = d.get("jiggle_origin").and_then(|v| v.as_bool()).unwrap_or(false);
                 let handle = d.get("handle").and_then(|v| if v.is_null() { None } else { v.as_str() });
-                let bl = match h::pattern_baselines_from_entity(&lines, h::MIN_HATCH_LINE_DISTANCE, jiggle_origin, handle) {
-                    Ok(b) => b,
-                    Err(e) => return Ok(json!({"out": [], "error": e.name()})),
-                };
-                let offset_vec = dxf_math::vec2::Vec2::new();
                 let max_i = d.get("max_intersections").and_then(|v| v.as_i64()).unwrap_or(i64::MAX);
-                let ocs = dxf_math::ocs::Ocs::new(extrusion);
-                match h::hatch_entity_lines(&bl, &paths, &ocs, elevation, offset_vec, None, max_i) {
+                match h::hatch_entity_from_spec(
+                    &lines,
+                    elevation,
+                    extrusion,
+                    solid,
+                    has_pattern,
+                    jiggle_origin,
+                    handle,
+                    offset_vec,
+                    &paths,
+                    max_i,
+                ) {
                     Ok(out) => Ok(json!({"out": out.iter().map(|(s,e)| json!([jv(s), jv(e)])).collect::<Vec<_>>()})),
-                    Err(e) => return Ok(json!({"out": [], "error": e.name()})),
+                    Err(e) => Ok(json!({"out": [], "error": e.name()})),
                 }
             } else {
                 // old format [pattern_lines, polyline vertices, elevation, extrusion]
