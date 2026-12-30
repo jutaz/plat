@@ -158,6 +158,9 @@ fn revert_bulge_points(mut pts: BulgePoints) -> BulgePoints {
     pts.reverse();
     let mut bulges: Vec<f64> = pts.iter().map(|p| p.1).collect();
     if bulges.iter().any(|b| *b != 0.0) {
+        // the reversed direction inverts the orientation of the arcs
+        bulges = bulges.iter().map(|b| if *b != 0.0 { -b } else { 0.0 }).collect();
+        // shift bulge values to previous vertex
         let first = bulges.remove(0);
         bulges.push(first);
         return pts.iter().zip(bulges).map(|(p, b)| (p.0, b)).collect();
@@ -311,5 +314,20 @@ pub fn run_inner(case: &Value) -> R<Value> {
             Ok(json!(hits.iter().map(|(i, d)| json!([i, d])).collect::<Vec<_>>()))
         }
         _ => Err("ValueError".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::revert_bulge_points;
+
+    #[test]
+    fn revert_bulge_points_negates_and_shifts_bulges() {
+        // mirrors edgesmith.lwpolyline_from_chain on a reversed LWPOLYLINE edge:
+        // points (0,0,b=0.5),(4,0,b=0),(4,4,b=0.25) reversed -> bulge signs inverted then shifted
+        let pts = vec![((0.0, 0.0), 0.5), ((4.0, 0.0), 0.0), ((4.0, 4.0), 0.25)];
+        let got = revert_bulge_points(pts);
+        let want = vec![((4.0, 4.0), 0.0), ((4.0, 0.0), -0.5), ((0.0, 0.0), -0.25)];
+        assert_eq!(got, want);
     }
 }
