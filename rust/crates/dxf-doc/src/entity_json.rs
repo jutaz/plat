@@ -144,9 +144,95 @@ pub fn dump_entity(db: &EntityDb, id: Id) -> Res<Value> {
                 out["seqend"] = json!({"attribs": sattribs});
             }
         }
+        "MULTILEADER" | "MLEADER" => {
+            if let Some(ml) = &record.extra.mleader {
+                out["context"] = mleader_context_to_json(&ml.context);
+                out["arrow_heads"] = Value::Array(ml.arrow_heads.iter().map(|(i,h)| json!([i,h])).collect());
+            }
+        }
         _ => {}
     }
     Ok(out)
+}
+
+fn mleader_context_to_json(c: &crate::mleader::Context) -> Value {
+    let mut o = Map::new();
+    o.insert("scale".into(), json!(c.scale));
+    o.insert("base_point".into(), json!(c.base_point));
+    o.insert("char_height".into(), json!(c.char_height));
+    o.insert("arrow_head_size".into(), json!(c.arrow_head_size));
+    o.insert("landing_gap_size".into(), json!(c.landing_gap_size));
+    o.insert("plane_origin".into(), json!(c.plane_origin));
+    o.insert("plane_x_axis".into(), json!(c.plane_x_axis));
+    o.insert("plane_y_axis".into(), json!(c.plane_y_axis));
+    o.insert("plane_normal_reversed".into(), json!(c.plane_normal_reversed));
+    o.insert("text_attachment_direction".into(), json!(c.attachment_type));
+    // leaders
+    let leaders = c.leaders.iter().map(|ld| {
+        let lines = ld.lines.iter().map(|l| {
+            let breaks = l.breaks.iter().map(|b| match b {
+                crate::mleader::Break::Index(i) => json!(i),
+                crate::mleader::Break::Vertex(p) => json!(p),
+            }).collect::<Vec<_>>();
+            json!({
+                "vertices": l.vertices,
+                "breaks": breaks,
+                "index": l.index,
+                "color": l.color,
+            })
+        }).collect::<Vec<_>>();
+        json!({
+            "lines": lines,
+            "last_leader_point": ld.last_leader_point,
+            "dogleg_vector": ld.dogleg_vector,
+            "dogleg_length": ld.dogleg_length,
+            "index": ld.index,
+            "attachment_direction": ld.attachment_direction,
+            "breaks": ld.breaks,
+        })
+    }).collect::<Vec<_>>();
+    o.insert("leaders".into(), Value::Array(leaders));
+    if let Some(mt) = &c.mtext {
+        o.insert("mtext".into(), json!({
+            "default_content": mt.default_content,
+            "extrusion": mt.extrusion,
+            "style_handle": mt.style_handle,
+            "insert": mt.insert,
+            "text_direction": mt.text_direction,
+            "rotation": mt.rotation,
+            "width": mt.width,
+            "defined_height": mt.defined_height,
+            "line_spacing_factor": mt.line_spacing_factor,
+            "line_spacing_style": mt.line_spacing_style,
+            "color": mt.color,
+            "alignment": mt.alignment,
+            "flow_direction": mt.flow_direction,
+            "bg_color": mt.bg_color,
+            "bg_scale_factor": mt.bg_scale_factor,
+            "bg_transparency": mt.bg_transparency,
+            "use_window_bg_color": mt.use_window_bg_color,
+            "has_bg_fill": mt.has_bg_fill,
+            "column_type": mt.column_type,
+            "use_auto_height": mt.use_auto_height,
+            "column_width": mt.column_width,
+            "column_gutter_width": mt.column_gutter_width,
+            "column_flow_reversed": mt.column_flow_reversed,
+            "column_sizes": mt.column_sizes,
+            "use_word_break": mt.use_word_break,
+        }));
+    }
+    if let Some(b) = &c.block {
+        o.insert("block".into(), json!({
+            "block_record_handle": b.block_record_handle,
+            "extrusion": b.extrusion,
+            "insert": b.insert,
+            "scale": b.scale,
+            "rotation": b.rotation,
+            "color": b.color,
+            "matrix": b.matrix,
+        }));
+    }
+    Value::Object(o)
 }
 
 fn pattern_to_json(lines: &[PatternLine]) -> Value {
@@ -366,7 +452,247 @@ pub fn apply_entity_json(db: &mut EntityDb, id: Id, ent: &Value) -> Res<()> {
                 db.records[id].extra.vertices = verts;
             }
         }
+        "MULTILEADER" | "MLEADER" => {
+            if let Some(ctx) = ent.get("context") {
+                if let Some(ml) = db.records[id].extra.mleader.as_mut() {
+                    apply_mleader_context(&mut ml.context, ctx)?;
+                }
+            }
+        }
         _ => {}
+    }
+    Ok(())
+}
+
+fn jv3(v: &Value, key: &str) -> Option<[f64;3]> {
+    let a = v.get(key)?.as_array()?;
+    Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(0.0)])
+}
+fn jf(v: &Value, key: &str) -> Option<f64> { v.get(key)?.as_f64() }
+fn ji(v: &Value, key: &str) -> Option<i64> { v.get(key)?.as_i64() }
+fn jvec3(v: &Value) -> Option<[f64;3]> {
+    let a = v.as_array()?;
+    Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(Value::as_f64).unwrap_or(0.0)])
+}
+
+fn req_v3v(v: &Value) -> Res<[f64;3]> {
+    jvec3(v).ok_or(crate::pyval::PyErr::TypeError)
+}
+fn req_f64v(v: &Value) -> Res<f64> { v.as_f64().ok_or(crate::pyval::PyErr::TypeError) }
+fn req_i64v(v: &Value) -> Res<i64> { v.as_i64().ok_or(crate::pyval::PyErr::TypeError) }
+fn req_strv(v: &Value) -> Res<String> { v.as_str().map(|s| s.to_string()).ok_or(crate::pyval::PyErr::TypeError) }
+fn req_arrv(v: &Value) -> Res<&Vec<Value>> { v.as_array().ok_or(crate::pyval::PyErr::TypeError) }
+
+fn mtext_from_json(v: &Value) -> Res<crate::mleader::MTextData> {
+    let mut m = crate::mleader::MTextData::default();
+    if let Some(x) = v.get("default_content") { m.default_content = req_strv(x)?; }
+    if let Some(x) = v.get("extrusion") { m.extrusion = req_v3v(x)?; }
+    if let Some(x) = v.get("style_handle") { m.style_handle = req_strv(x)?; }
+    if let Some(x) = v.get("insert") { m.insert = req_v3v(x)?; }
+    if let Some(x) = v.get("text_direction") { m.text_direction = req_v3v(x)?; }
+    if let Some(x) = v.get("rotation") { m.rotation = req_f64v(x)?; }
+    if let Some(x) = v.get("width") { m.width = req_f64v(x)?; }
+    if let Some(x) = v.get("defined_height") { m.defined_height = req_f64v(x)?; }
+    if let Some(x) = v.get("line_spacing_factor") { m.line_spacing_factor = req_f64v(x)?; }
+    if let Some(x) = v.get("line_spacing_style") { m.line_spacing_style = req_i64v(x)?; }
+    if let Some(x) = v.get("color") { m.color = req_i64v(x)?; }
+    if let Some(x) = v.get("alignment") { m.alignment = req_i64v(x)?; }
+    if let Some(x) = v.get("flow_direction") { m.flow_direction = req_i64v(x)?; }
+    if let Some(x) = v.get("bg_color") { m.bg_color = req_i64v(x)?; }
+    if let Some(x) = v.get("bg_scale_factor") { m.bg_scale_factor = req_f64v(x)?; }
+    if let Some(x) = v.get("bg_transparency") { m.bg_transparency = req_i64v(x)?; }
+    if let Some(x) = v.get("use_window_bg_color") { m.use_window_bg_color = req_i64v(x)?; }
+    if let Some(x) = v.get("has_bg_fill") { m.has_bg_fill = req_i64v(x)?; }
+    if let Some(x) = v.get("column_type") { m.column_type = req_i64v(x)?; }
+    if let Some(x) = v.get("use_auto_height") { m.use_auto_height = req_i64v(x)?; }
+    if let Some(x) = v.get("column_width") { m.column_width = req_f64v(x)?; }
+    if let Some(x) = v.get("column_gutter_width") { m.column_gutter_width = req_f64v(x)?; }
+    if let Some(x) = v.get("column_flow_reversed") { m.column_flow_reversed = req_i64v(x)?; }
+    if let Some(x) = v.get("column_sizes") {
+        m.column_sizes = req_arrv(x)?.iter().map(req_f64v).collect::<Res<Vec<_>>>()?;
+    }
+    if let Some(x) = v.get("use_word_break") { m.use_word_break = req_i64v(x)?; }
+    Ok(m)
+}
+
+fn block_from_json(v: &Value) -> Res<crate::mleader::BlockData> {
+    let mut b = crate::mleader::BlockData::default();
+    if let Some(x) = v.get("block_record_handle") {
+        b.block_record_handle = if x.is_null() { None } else { Some(req_strv(x)?) };
+    }
+    if let Some(x) = v.get("extrusion") { b.extrusion = req_v3v(x)?; }
+    if let Some(x) = v.get("insert") { b.insert = req_v3v(x)?; }
+    if let Some(x) = v.get("scale") { b.scale = req_v3v(x)?; }
+    if let Some(x) = v.get("rotation") { b.rotation = if x.is_null() { None } else { Some(req_f64v(x)?) }; }
+    if let Some(x) = v.get("color") { b.color = req_i64v(x)?; }
+    if let Some(x) = v.get("matrix") {
+        b.matrix = req_arrv(x)?.iter().map(req_f64v).collect::<Res<Vec<_>>>()?;
+    }
+    Ok(b)
+}
+
+fn leader_line_from_json(v: &Value) -> Res<crate::mleader::LeaderLine> {
+    let mut l = crate::mleader::LeaderLine {
+        vertices: Vec::new(),
+        breaks: Vec::new(),
+        index: 0,
+        color: -1056964608,
+    };
+    if let Some(x) = v.get("vertices") {
+        l.vertices = req_arrv(x)?.iter().map(req_v3v).collect::<Res<Vec<_>>>()?;
+    }
+    if let Some(x) = v.get("breaks") {
+        let mut out = Vec::new();
+        for b in req_arrv(x)? {
+            if let Some(i) = b.as_i64() { out.push(crate::mleader::Break::Index(i)); }
+            else { out.push(crate::mleader::Break::Vertex(req_v3v(b)?)); }
+        }
+        l.breaks = out;
+    }
+    if let Some(x) = v.get("index") { l.index = req_i64v(x)?; }
+    if let Some(x) = v.get("color") { l.color = req_i64v(x)?; }
+    Ok(l)
+}
+
+fn leader_from_json(v: &Value) -> Res<crate::mleader::LeaderData> {
+    let mut ld = crate::mleader::LeaderData::default();
+    if let Some(x) = v.get("lines") {
+        ld.lines = req_arrv(x)?.iter().map(leader_line_from_json).collect::<Res<Vec<_>>>()?;
+    }
+    if let Some(x) = v.get("last_leader_point") { ld.last_leader_point = req_v3v(x)?; }
+    if let Some(x) = v.get("dogleg_vector") { ld.dogleg_vector = req_v3v(x)?; }
+    if let Some(x) = v.get("dogleg_length") { ld.dogleg_length = req_f64v(x)?; }
+    if let Some(x) = v.get("index") { ld.index = req_i64v(x)?; }
+    if let Some(x) = v.get("attachment_direction") { ld.attachment_direction = req_i64v(x)?; }
+    if let Some(x) = v.get("breaks") {
+        ld.breaks = req_arrv(x)?.iter().map(req_v3v).collect::<Res<Vec<_>>>()?;
+    }
+    Ok(ld)
+}
+
+fn context_from_json(v: &Value) -> Res<crate::mleader::Context> {
+    let mut c = crate::mleader::Context::default();
+    if let Some(x) = v.get("leaders") {
+        c.leaders = req_arrv(x)?.iter().map(leader_from_json).collect::<Res<Vec<_>>>()?;
+    }
+    if let Some(x) = v.get("scale") { c.scale = req_f64v(x)?; }
+    if let Some(x) = v.get("base_point") { c.base_point = req_v3v(x)?; }
+    if let Some(x) = v.get("char_height") { c.char_height = req_f64v(x)?; }
+    if let Some(x) = v.get("arrow_head_size") { c.arrow_head_size = req_f64v(x)?; }
+    if let Some(x) = v.get("landing_gap_size") { c.landing_gap_size = req_f64v(x)?; }
+    if let Some(x) = v.get("plane_origin") { c.plane_origin = req_v3v(x)?; }
+    if let Some(x) = v.get("plane_x_axis") { c.plane_x_axis = req_v3v(x)?; }
+    if let Some(x) = v.get("plane_y_axis") { c.plane_y_axis = req_v3v(x)?; }
+    if let Some(x) = v.get("plane_normal_reversed") { c.plane_normal_reversed = req_i64v(x)?; }
+    if let Some(x) = v.get("text_attachment_direction") { c.attachment_type = req_i64v(x)?; }
+    if let Some(x) = v.get("top_attachment") { c.top_attachment = req_i64v(x)?; }
+    if let Some(x) = v.get("bottom_attachment") { c.bottom_attachment = req_i64v(x)?; }
+    if let Some(mt) = v.get("mtext") { c.mtext = Some(mtext_from_json(mt)?); }
+    if let Some(bv) = v.get("block") { c.block = Some(block_from_json(bv)?); }
+    Ok(c)
+}
+
+pub fn transform_mleader_entity_json(e: &mut Value, m: &dxf_math::Matrix44) -> Res<()> {
+    let ctx_val = e.get("context").cloned().ok_or(crate::pyval::PyErr::DxfStructureError)?;
+    let mut ctx = context_from_json(&ctx_val)?;
+    let wcs = dxf_math::ocs::WcsTransform::new(m).map_err(|e| crate::pyval::PyErr::Named(e.name()))?;
+    if !wcs.has_uniform_xy_scaling {
+        return Err(crate::pyval::PyErr::Named("NonUniformScalingError"));
+    }
+    let px = ctx.plane_x_axis;
+    let py = ctx.plane_y_axis;
+    if px[2].abs() > 1e-12 || py[2].abs() > 1e-12 {
+        if !wcs.has_uniform_xyz_scaling {
+            return Err(crate::pyval::PyErr::Named("NonUniformScalingError"));
+        }
+    }
+    let scale = wcs.uniform_scale;
+    ctx.transform(&wcs)?;
+    // copy redundant attributes from sub-structures
+    let attribs = e.get_mut("attribs").and_then(|v| v.as_object_mut()).ok_or(crate::pyval::PyErr::DxfStructureError)?;
+    attribs.insert("arrow_head_size".into(), json!(ctx.arrow_head_size));
+    attribs.insert("scale".into(), json!(ctx.scale));
+    let dogleg = attribs.get("dogleg_length").and_then(|v| v.as_f64()).unwrap_or(8.0);
+    attribs.insert("dogleg_length".into(), json!(dogleg * scale));
+    if let Some(block) = &ctx.block {
+        if let Some(rot) = block.rotation {
+            attribs.insert("block_rotation".into(), json!(rot));
+        }
+        attribs.insert("block_scale_vector".into(), json!([block.scale[0], block.scale[1], block.scale[2]]));
+    }
+    if let Some(obj) = e.as_object_mut() { obj.remove("proxy_graphic"); }
+    e["context"] = mleader_context_to_json(&ctx);
+    Ok(())
+}
+
+fn apply_mleader_context(c: &mut crate::mleader::Context, v: &Value) -> Res<()> {
+    if let Some(x) = v.get("scale") { c.scale = x.as_f64().ok_or(crate::pyval::PyErr::TypeError)?; }
+    if let Some(x) = v.get("base_point") { c.base_point = req_v3v(x)?; }
+    if let Some(x) = v.get("char_height") { c.char_height = x.as_f64().ok_or(crate::pyval::PyErr::TypeError)?; }
+    if let Some(x) = v.get("arrow_head_size") { c.arrow_head_size = x.as_f64().ok_or(crate::pyval::PyErr::TypeError)?; }
+    if let Some(x) = v.get("landing_gap_size") { c.landing_gap_size = x.as_f64().ok_or(crate::pyval::PyErr::TypeError)?; }
+    if let Some(x) = v.get("plane_origin") { c.plane_origin = req_v3v(x)?; }
+    if let Some(x) = v.get("plane_x_axis") { c.plane_x_axis = req_v3v(x)?; }
+    if let Some(x) = v.get("plane_y_axis") { c.plane_y_axis = req_v3v(x)?; }
+    if let Some(x) = v.get("plane_normal_reversed") { c.plane_normal_reversed = x.as_i64().ok_or(crate::pyval::PyErr::TypeError)?; }
+    if let Some(leaders) = v.get("leaders") {
+        let leaders = leaders.as_array().ok_or(crate::pyval::PyErr::TypeError)?;
+        for (i, lv) in leaders.iter().enumerate() {
+            let ld = c.leaders.get_mut(i).ok_or(crate::pyval::PyErr::TypeError)?;
+            if let Some(x) = lv.get("last_leader_point") { ld.last_leader_point = req_v3v(x)?; }
+            if let Some(x) = lv.get("dogleg_vector") { ld.dogleg_vector = req_v3v(x)?; }
+            if let Some(x) = lv.get("dogleg_length") { ld.dogleg_length = x.as_f64().ok_or(crate::pyval::PyErr::TypeError)?; }
+            if let Some(arr) = lv.get("breaks") {
+                let arr = arr.as_array().ok_or(crate::pyval::PyErr::TypeError)?;
+                ld.breaks = arr.iter().map(req_v3v).collect::<Res<Vec<_>>>()?;
+            }
+            if let Some(lines) = lv.get("lines") {
+                let lines = lines.as_array().ok_or(crate::pyval::PyErr::TypeError)?;
+                for (j, linev) in lines.iter().enumerate() {
+                    let line = ld.lines.get_mut(j).ok_or(crate::pyval::PyErr::TypeError)?;
+                    if let Some(arr) = linev.get("vertices") {
+                        let arr = arr.as_array().ok_or(crate::pyval::PyErr::TypeError)?;
+                        line.vertices = arr.iter().map(req_v3v).collect::<Res<Vec<_>>>()?;
+                    }
+                    if let Some(arr) = linev.get("breaks") {
+                        let arr = arr.as_array().ok_or(crate::pyval::PyErr::TypeError)?;
+                        let mut out = Vec::new();
+                        for b in arr {
+                            if let Some(idx) = b.as_i64() { out.push(crate::mleader::Break::Index(idx)); }
+                            else { out.push(crate::mleader::Break::Vertex(req_v3v(b)?)); }
+                        }
+                        line.breaks = out;
+                    }
+                }
+            }
+        }
+    }
+    if let Some(mt) = v.get("mtext") {
+        let m = c.mtext.as_mut().ok_or(crate::pyval::PyErr::TypeError)?;
+        if let Some(x) = mt.get("extrusion") { m.extrusion = req_v3v(x)?; }
+        if let Some(x) = mt.get("insert") { m.insert = req_v3v(x)?; }
+        if let Some(x) = mt.get("text_direction") { m.text_direction = req_v3v(x)?; }
+        if let Some(x) = mt.get("rotation") { m.rotation = x.as_f64().ok_or(crate::pyval::PyErr::TypeError)?; }
+        if let Some(x) = mt.get("width") { m.width = x.as_f64().ok_or(crate::pyval::PyErr::TypeError)?; }
+        if let Some(x) = mt.get("defined_height") { m.defined_height = x.as_f64().ok_or(crate::pyval::PyErr::TypeError)?; }
+        if let Some(x) = mt.get("column_width") { m.column_width = x.as_f64().ok_or(crate::pyval::PyErr::TypeError)?; }
+        if let Some(x) = mt.get("column_gutter_width") { m.column_gutter_width = x.as_f64().ok_or(crate::pyval::PyErr::TypeError)?; }
+        if let Some(arr) = mt.get("column_sizes") {
+            let arr = arr.as_array().ok_or(crate::pyval::PyErr::TypeError)?;
+            m.column_sizes = arr.iter().map(|n| n.as_f64().ok_or(crate::pyval::PyErr::TypeError)).collect::<Res<Vec<_>>>()?;
+        }
+        if let Some(s) = mt.get("default_content") { m.default_content = s.as_str().ok_or(crate::pyval::PyErr::TypeError)?.to_string(); }
+    }
+    if let Some(bv) = v.get("block") {
+        let b = c.block.as_mut().ok_or(crate::pyval::PyErr::TypeError)?;
+        if let Some(x) = bv.get("extrusion") { b.extrusion = req_v3v(x)?; }
+        if let Some(x) = bv.get("insert") { b.insert = req_v3v(x)?; }
+        if let Some(x) = bv.get("scale") { b.scale = req_v3v(x)?; }
+        if let Some(x) = bv.get("rotation") { b.rotation = Some(x.as_f64().ok_or(crate::pyval::PyErr::TypeError)?); }
+        if let Some(arr) = bv.get("matrix") {
+            let arr = arr.as_array().ok_or(crate::pyval::PyErr::TypeError)?;
+            b.matrix = arr.iter().map(|n| n.as_f64().ok_or(crate::pyval::PyErr::TypeError)).collect::<Res<Vec<_>>>()?;
+        }
     }
     Ok(())
 }

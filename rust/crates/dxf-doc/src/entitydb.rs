@@ -511,8 +511,13 @@ impl EntityDb {
     pub fn resolve_xdicts(&mut self) {
         for id in 0..self.records.len() {
             let Some(handle) = self.records[id].xdict.clone() else { continue };
-            if self.get(&handle).is_none() {
-                self.records[id].xdict = None;
+            match self.get(&handle) {
+                Some(dict_id) if self.records[dict_id].entity.alive => {
+                    self.records[id].extra.xdict = Some(dict_id);
+                }
+                _ => {
+                    self.records[id].xdict = None;
+                }
             }
         }
         self.xdicts_resolved = true;

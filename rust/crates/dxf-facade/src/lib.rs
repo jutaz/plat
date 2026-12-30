@@ -54,3 +54,49 @@ pub struct BBox {
     pub min: [f64; 3],
     pub max: [f64; 3],
 }
+
+/// Explode one INSERT into DXF primitives.
+/// The dimension render hook is wired internally.
+pub fn explode_block_reference(
+    doc: &mut dxf_doc::drawing::Drawing,
+    insert: dxf_doc::entitydb::Id,
+    target_layout: Option<dxf_doc::entitydb::Id>,
+    redraw_order: bool,
+) -> dxf_doc::entitydb::Res<dxf_doc::explode_doc::ExplodeBlockRefResult> {
+    let mut render_dimension: dxf_doc::explode_doc::RenderDimensionFn<'_> =
+        Some(&mut |doc: &mut dxf_doc::drawing::Drawing, dim: dxf_doc::entitydb::Id| -> dxf_doc::entitydb::Res<()> {
+            dxf_dimrender::doc_render::render_dimension(doc, dim)
+        });
+    let mut mleader_ve: dxf_doc::explode_doc::MLeaderVirtualEntitiesFn<'_> = None;
+    dxf_doc::explode_doc::explode_block_reference(
+        doc,
+        insert,
+        target_layout,
+        redraw_order,
+        &mut render_dimension,
+        &mut mleader_ve,
+    )
+}
+
+/// Run an explode session case through the facade.
+/// The dimension render hook is wired internally.
+pub fn run_explode_session(case: &serde_json::Value) -> serde_json::Value {
+    let mut render_dimension: dxf_doc::explode_doc::RenderDimensionFn<'_> =
+        Some(&mut |doc: &mut dxf_doc::drawing::Drawing, dim: dxf_doc::entitydb::Id| -> dxf_doc::entitydb::Res<()> {
+            dxf_dimrender::doc_render::render_dimension(doc, dim)
+        });
+    let mut mleader_ve: dxf_doc::explode_doc::MLeaderVirtualEntitiesFn<'_> = None;
+    let mut setup: Option<&mut dyn FnMut(&mut dxf_doc::drawing::Drawing) -> dxf_doc::entitydb::Res<()>> =
+        Some(&mut |doc: &mut dxf_doc::drawing::Drawing| dxf_dimrender::setup::setup_drawing(doc));
+    if case.get("dxf").is_some() {
+        return dxf_doc::explode_doc::run_block_parts_case_with_hooks(
+            case,
+            &mut render_dimension,
+            &mut mleader_ve,
+            &mut setup,
+        );
+    }
+    dxf_doc::explode_doc::run_session_with_hooks(case, &mut render_dimension, &mut mleader_ve, &mut setup)
+}
+
+

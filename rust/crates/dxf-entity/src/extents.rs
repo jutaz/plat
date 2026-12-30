@@ -735,7 +735,7 @@ fn lw_mesh(e: &Ent) -> R<Vec<Vec3>> {
         .iter()
         .map(|p| {
             let (sw, ew) = if *const_width != 0.0 { (*const_width, *const_width) } else { (p[2], p[3]) };
-            PolyPoint { loc: (p[0], p[1]), start_width: sw, end_width: ew, bulge: p[4] }
+            PolyPoint { loc: dxf_math::Vec2::from_xy(p[0], p[1]), start_width: sw, end_width: ew, bulge: p[4], flags: 0 }
         })
         .collect();
     let tb = TraceBuilder::from_points(points, flags & 1 != 0, 64).map_err(ge)?;
@@ -766,10 +766,11 @@ fn poly_mesh(e: &Ent) -> R<Vec<Vec3>> {
             .iter()
             .filter(|v| v.flags & (VTX_EXTRA_VERTEX_CREATED | VTX_SPLINE_FRAME_CONTROL_POINT) == 0)
             .map(|v| PolyPoint {
-                loc: (v.loc.x, v.loc.y),
+                loc: dxf_math::Vec2::from_xy(v.loc.x, v.loc.y),
                 start_width: v.start_width.unwrap_or(default_widths.0),
                 end_width: v.end_width.unwrap_or(default_widths.1),
                 bulge: v.bulge,
+                flags: v.flags as i64,
             })
             .collect();
         let tb = TraceBuilder::from_points(points, flags & 1 != 0, 64).map_err(ge)?;

@@ -847,10 +847,11 @@ impl<'a> Frontend<'a> {
             let points: Vec<PolyPoint> = raw
                 .iter()
                 .map(|r| PolyPoint {
-                    loc: (r[0], r[1]),
+                    loc: dxf_math::Vec2::from_xy(r[0], r[1]),
                     start_width: cw.unwrap_or(r[2]),
                     end_width: cw.unwrap_or(r[3]),
                     bulge: r[4],
+                    flags: 0,
                 })
                 .collect();
             (points, has_width, num(a, "elevation", 0.0))
@@ -872,10 +873,11 @@ impl<'a> Frontend<'a> {
                 }
                 let loc = vattr(va, "location", Vec3::new());
                 points.push(PolyPoint {
-                    loc: (loc.x, loc.y),
+                    loc: dxf_math::Vec2::from_xy(loc.x, loc.y),
                     start_width: sw.unwrap_or(dsw),
                     end_width: ew.unwrap_or(dew),
                     bulge: num(va, "bulge", 0.0),
+                    flags: int(va, "flags", 0),
                 });
             }
             (points, has_width, vattr(a, "elevation", Vec3::new()).z)
@@ -893,7 +895,7 @@ impl<'a> Frontend<'a> {
         for hairline in tb.hairlines() {
             let pts: Vec<Vec3> = hairline
                 .iter()
-                .map(|v| ocs.to_wcs(Vec3::from_xyz(v.0, v.1, elevation)))
+                .map(|v| ocs.to_wcs(Vec3::from_xyz(v.x, v.y, elevation)))
                 .collect();
             let path = path_from_vertices(&pts, false).map_err(|e| e.to_string())?;
             self.p_path(to_path2d(&path)?, p)?;
@@ -905,7 +907,11 @@ impl<'a> Frontend<'a> {
                 .map(|g| g.into_iter().map(xy).collect())
                 .collect()
         } else {
-            tb.polygons().map_err(geo_err)?
+            tb.polygons()
+                .map_err(geo_err)?
+                .into_iter()
+                .map(|g| g.into_iter().map(|v| (v.x, v.y)).collect())
+                .collect()
         };
         for polygon in polygons {
             if polygon.len() < 3 {

@@ -65,7 +65,7 @@ pub fn render_spline(
     // Oracle: empty control points fail `order > count` (the dxf-math
     // closed factory indexes into the empty list instead).
     if points.is_empty() && kind != SplineKind::FitPoints {
-        return Err(GeoError::DxfValue);
+        return Err(GeoError::Value);
     }
     let spline: BSpline = match kind {
         SplineKind::FitPoints => {
@@ -99,16 +99,6 @@ pub fn cubic_bezier_from_ellipse(
     dxf_math::bezier::cubic_bezier_from_ellipse(center, major, extrusion, ratio, start_param, end_param, segments)
 }
 
-/// Python float `%` (sign of the divisor).
-fn py_mod(a: f64, b: f64) -> f64 {
-    let r = a % b;
-    if r != 0.0 && (r < 0.0) != (b < 0.0) {
-        r + b
-    } else {
-        r
-    }
-}
-
 /// Mirrors `R12Spline.approximate` (pure math; `render` needs a layout).
 pub fn r12spline_approximate(
     points: Vec<Vec3>,
@@ -118,7 +108,7 @@ pub fn r12spline_approximate(
     ucs: Option<&dxf_math::ucs::Ucs>,
 ) -> Result<Vec<Vec3>, GeoError> {
     if points.is_empty() {
-        return Err(GeoError::DxfValue);
+        return Err(GeoError::Value);
     }
     let order = degree + 1;
     let spline = if closed {

@@ -5,7 +5,7 @@ use dxf_math::constructions::py_sum;
 use dxf_math::euler::EulerSpiral;
 use dxf_math::ocs::arc_angle_span_rad;
 use dxf_math::ucs::{axis_rotate, Ucs};
-use dxf_math::{Matrix44, Vec3};
+use dxf_math::{Matrix44, Vec2, Vec3};
 use std::f64::consts::{PI, TAU};
 
 /// Python exception type name raised by the oracle.
@@ -41,17 +41,32 @@ pub fn ellipse(count: i64, rx: f64, ry: f64, start: f64, end: f64, elevation: f6
         return Err(ZERO_DIVISION);
     }
     let delta = (end - start) / (count - 1) as f64;
-    Ok((0..count.max(0))
-        .map(|p| {
-            let alpha = start + p as f64 * delta;
-            v3(alpha.cos() * rx, alpha.sin() * ry, elevation)
-        })
-        .collect())
+    let mut out = Vec::new();
+    for p in 0..count.max(0) {
+        let alpha = start + p as f64 * delta;
+        if alpha.is_infinite() {
+            return Err(VALUE_ERROR);
+        }
+        out.push(v3(alpha.cos() * rx, alpha.sin() * ry, elevation));
+    }
+    Ok(out)
 }
 
 pub fn euler_spiral(count: i64, length: f64, curvature: f64, elevation: f64) -> Result<Vec<Vec3>, Err> {
-    let spiral = EulerSpiral::new(curvature).map_err(|_| ZERO_DIVISION)?;
-    let pts = spiral.approximate(length, count - 1).map_err(|_| ZERO_DIVISION)?;
+    if count < 2 {
+        return Err(VALUE_ERROR);
+    }
+    if !length.is_finite() {
+        return Err(VALUE_ERROR);
+    }
+    if length < 0.0 {
+        return Err(VALUE_ERROR);
+    }
+    if !elevation.is_finite() {
+        return Err(VALUE_ERROR);
+    }
+    let spiral = EulerSpiral::new(curvature).map_err(geo)?;
+    let pts = spiral.approximate(length, count - 1).map_err(geo)?;
     Ok(pts.into_iter().map(|v| v3(v.x, v.y, elevation)).collect())
 }
 
@@ -74,15 +89,26 @@ pub fn boxf(sx: f64, sy: f64, center: bool) -> Vec<Vec3> {
     }
 }
 
-pub fn open_arrow(size: f64, angle: f64) -> Vec<Vec3> {
-    let h = (angle / 2.0).to_radians().sin() * size;
-    vec![v3(-size, h, 0.0), v3(0.0, 0.0, 0.0), v3(-size, -h, 0.0)]
+fn sin_deg(v: f64) -> Result<f64, Err> {
+    let r = v.to_radians();
+    if r.is_infinite() { return Err(VALUE_ERROR); }
+    Ok(r.sin())
+}
+fn tan_deg(v: f64) -> Result<f64, Err> {
+    let r = v.to_radians();
+    if r.is_infinite() { return Err(VALUE_ERROR); }
+    Ok(r.tan())
 }
 
-pub fn arrow2(size: f64, angle: f64, beta: f64) -> Vec<Vec3> {
-    let h = (angle / 2.0).to_radians().sin() * size;
-    let back_step = beta.to_radians().tan() * h;
-    vec![v3(-size, h, 0.0), v3(0.0, 0.0, 0.0), v3(-size, -h, 0.0), v3(-size + back_step, 0.0, 0.0)]
+pub fn open_arrow(size: f64, angle: f64) -> Result<Vec<Vec3>, Err> {
+    let h = sin_deg(angle / 2.0)? * size;
+    Ok(vec![v3(-size, h, 0.0), v3(0.0, 0.0, 0.0), v3(-size, -h, 0.0)])
+}
+
+pub fn arrow2(size: f64, angle: f64, beta: f64) -> Result<Vec<Vec3>, Err> {
+    let h = sin_deg(angle / 2.0)? * size;
+    let back_step = tan_deg(beta)? * h;
+    Ok(vec![v3(-size, h, 0.0), v3(0.0, 0.0, 0.0), v3(-size, -h, 0.0), v3(-size + back_step, 0.0, 0.0)])
 }
 
 pub fn ngon(
@@ -96,11 +122,13 @@ pub fn ngon(
     if count < 3 {
         return Err(VALUE_ERROR);
     }
+
     let radius = if let Some(length) = length {
         if length <= 0.0 {
             return Err(VALUE_ERROR);
         }
-        length / 2.0 / (PI / count as f64).sin()
+        let denom = (PI / count as f64).sin();
+        length / 2.0 / denom
     } else if let Some(r) = radius {
         if r <= 0.0 {
             return Err(VALUE_ERROR);
@@ -113,6 +141,9 @@ pub fn ngon(
     let mut angle = rotation;
     let mut out = Vec::new();
     for _ in 0..count {
+        if angle.is_infinite() {
+            return Err(VALUE_ERROR);
+        }
         out.push(v3(radius * angle.cos(), radius * angle.sin(), elevation));
         angle += delta;
     }
@@ -158,9 +189,14 @@ pub fn gear(
         return Err(VALUE_ERROR);
     }
     let base_radius = outside_radius - height;
-    let alpha_top = (top_width / 2.0 / outside_radius).asin();
-    let alpha_bottom = (bottom_width / 2.0 / base_radius).asin();
-    if alpha_top.is_nan() || alpha_bottom.is_nan() {
+    let top_arg = top_width / 2.0 / outside_radius;
+    let alpha_top = top_arg.asin();
+    if alpha_top.is_nan() && !top_arg.is_nan() {
+        return Err(VALUE_ERROR);
+    }
+    let bottom_arg = bottom_width / 2.0 / base_radius;
+    let alpha_bottom = bottom_arg.asin();
+    if alpha_bottom.is_nan() && !bottom_arg.is_nan() {
         return Err(VALUE_ERROR);
     }
     let alpha_difference = (alpha_bottom - alpha_top) / 2.0;
@@ -189,7 +225,7 @@ pub fn gear(
 }
 
 fn py_float(s: &str) -> Result<f64, Err> {
-    s.trim().parse::<f64>().map_err(|_| VALUE_ERROR)
+    dxf_codec::pynum::py_float_parse(s).ok_or(VALUE_ERROR)
 }
 
 pub fn turtle(commands: &str, start: (f64, f64), angle: f64) -> Result<Vec<(f64, f64)>, Err> {
@@ -228,10 +264,31 @@ pub fn translate(vertices: &[Vec3], vec: Vec3) -> Vec<Vec3> {
     vertices.iter().map(|p| vec.add(*p)).collect()
 }
 
+fn v3_normalize(v: Vec3, length: f64) -> Vec3 {
+    let m = v.magnitude();
+    v3(v.x * (length / m), v.y * (length / m), v.z * (length / m))
+}
+
+fn axis_rotate_cy(axis: Vec3, angle: f64) -> Result<Matrix44, Err> {
+    if axis.magnitude() == 0.0 {
+        return Err(ZERO_DIVISION);
+    }
+    let (cos_a, sin_a) = (angle.cos(), angle.sin());
+    let omc = 1.0 - cos_a;
+    let a = v3_normalize(axis, 1.0);
+    let (x, y, z) = (a.x, a.y, a.z);
+    Ok(Matrix44::from_rows([
+        [x * x * omc + cos_a, y * x * omc + z * sin_a, x * z * omc - y * sin_a, 0.0],
+        [x * y * omc - z * sin_a, y * y * omc + cos_a, y * z * omc + x * sin_a, 0.0],
+        [x * z * omc + y * sin_a, y * z * omc - x * sin_a, z * z * omc + cos_a, 0.0],
+        [0.0, 0.0, 0.0, 1.0],
+    ]))
+}
+
 /// Cython `Vec3.rotate`.
 pub fn vec_rotate(v: Vec3, angle: f64) -> Vec3 {
     let a = v.y.atan2(v.x) + angle;
-    let m = v.x.hypot(v.y);
+    let m = Vec2::from_xy(v.x, v.y).magnitude();
     let r = Vec3::from_angle(a, m);
     v3(r.x, r.y, v.z)
 }
@@ -249,25 +306,38 @@ pub fn close_polygon(vertices: &[Vec3], rel_tol: f64, abs_tol: f64) -> Result<Ve
     let mut poly = vertices.to_vec();
     let first = *poly.first().ok_or(INDEX_ERROR)?;
     let last = *poly.last().ok_or(INDEX_ERROR)?;
+    // Python indexes the vertices first, then isclose validates tolerances.
+    if rel_tol < 0.0 || abs_tol < 0.0 {
+        return Err(VALUE_ERROR);
+    }
     if !first.isclose(last, rel_tol, abs_tol) {
         poly.push(first);
     }
     Ok(poly)
 }
 
-pub fn helix(radius: f64, pitch: f64, turns: f64, resolution: i64, ccw: bool) -> Vec<Vec3> {
+pub const OVERFLOW_ERROR: Err = "OverflowError";
+
+pub fn helix(radius: f64, pitch: f64, turns: f64, resolution: i64, ccw: bool) -> Result<Vec<Vec3>, Err> {
     let mut step = 1.0 / resolution.max(1) as f64;
     if !ccw {
         step = -step;
     }
-    let total = (turns / step.abs()) as i64;
-    (0..=total)
+    let total_f = turns / step.abs();
+    if total_f.is_nan() {
+        return Err(VALUE_ERROR);
+    }
+    if total_f.is_infinite() {
+        return Err(OVERFLOW_ERROR);
+    }
+    let total = total_f as i64;
+    Ok((0..=total)
         .map(|i| {
             let t = step * i as f64;
             let angle = t * TAU;
             v3(angle.cos() * radius, angle.sin() * radius, t.abs() * pitch)
         })
-        .collect()
+        .collect())
 }
 
 // --- mesh forms ---------------------------------------------------------------
@@ -416,7 +486,14 @@ pub fn divide_path_into_steps(path: &[Vec3], max_step: f64) -> Result<Vec<Vec3>,
             if max_step == 0.0 {
                 return Err(ZERO_DIVISION);
             }
-            let parts = (length / max_step).ceil() as i64;
+            let parts_f = (length / max_step).ceil();
+            if parts_f.is_nan() {
+                return Err(VALUE_ERROR);
+            }
+            if !parts_f.is_finite() {
+                return Err(OVERFLOW_ERROR);
+            }
+            let parts = parts_f as i64;
             if parts == 0 {
                 return Err(ZERO_DIVISION);
             }
@@ -460,6 +537,9 @@ pub fn extrude_twist_scale(
     for (target, factor) in extrusion[1..].iter().zip(factors[1..].iter()) {
         let current_scale = 1.0 + (scale - 1.0) * factor;
         let current_rotation = twist * factor;
+        if current_rotation.is_infinite() {
+            return Err(VALUE_ERROR);
+        }
         let t = target.sub(start_point);
         let sc = current_scale * current_rotation.cos();
         let ss = current_scale * current_rotation.sin();
@@ -492,12 +572,15 @@ fn transform_all(m: &Matrix44, vs: &[Vec3]) -> Vec<Vec3> {
 
 pub fn cone(count: i64, radius: f64, apex: Vec3, caps: bool) -> Result<MeshBuilder, Err> {
     let mut mesh = merger();
-    let base = circle(count, radius, 0.0, true)?;
-    for w in base.windows(2) {
+    let mut base_circle = circle(count, radius, 0.0, true)?;
+    if apex.z < 0.0 {
+        base_circle.reverse();
+    }
+    for w in base_circle.windows(2) {
         mesh.add_face(&[w[0], w[1], apex]);
     }
     if caps {
-        mesh.add_face(&reversed(&base));
+        mesh.add_face(&reversed(&base_circle));
     }
     Ok(mesh.copy_plain())
 }
@@ -505,20 +588,24 @@ pub fn cone(count: i64, radius: f64, apex: Vec3, caps: bool) -> Result<MeshBuild
 pub fn cylinder(count: i64, radius: f64, top_radius: Option<f64>, top_center: Vec3, caps: bool) -> Result<MeshBuilder, Err> {
     let top_radius = top_radius.unwrap_or(radius);
     if py_isclose0(top_radius, 0.0) {
-        return cone(count, radius, top_center, true);
+        return cone(count, radius, top_center, caps);
     }
-    let base = circle(count, radius, 0.0, true)?;
-    let top = translate(&circle(count, top_radius, 0.0, true)?, top_center);
-    from_profiles_linear(&[base, top], false, true, caps)
+    let mut base_profile = circle(count, radius, 0.0, true)?;
+    let mut top_profile = translate(&circle(count, top_radius, 0.0, true)?, top_center);
+    if top_center.z < 0.0 {
+        base_profile.reverse();
+        top_profile.reverse();
+    }
+    from_profiles_linear(&[base_profile, top_profile], false, true, caps)
 }
 
 fn heading_ucs(origin: Vec3, heading: Vec3) -> Result<Ucs, Err> {
     let z = v3(0.0, 0.0, 1.0);
-    match Ucs::new(origin, None, Some(z.cross(heading)), Some(heading)) {
-        Ok(u) => Ok(u),
-        Err(GeoError::ZeroDivision) => Ucs::new(origin, Some(v3(1.0, 0.0, 0.0)), None, Some(heading)).map_err(geo),
-        Err(e) => Err(geo(e)),
+    let uy = z.cross(heading);
+    if uy.magnitude() == 0.0 {
+        return Ucs::new(origin, Some(v3(1.0, 0.0, 0.0)), None, Some(heading)).map_err(geo);
     }
+    Ucs::new(origin, None, Some(uy), Some(heading)).map_err(geo)
 }
 
 pub fn cylinder_2p(count: i64, radius: f64, base_center: Vec3, top_center: Vec3, caps: bool) -> Result<MeshBuilder, Err> {
@@ -606,7 +693,7 @@ pub fn rotation_form(count: i64, profile: &[Vec3], angle: f64, axis: Vec3, caps:
         return Err(VALUE_ERROR);
     }
     let delta = angle / count as f64;
-    let m = axis_rotate(axis, delta).map_err(geo)?;
+    let m = axis_rotate_cy(axis, delta)?;
     let mut profile = profile.to_vec();
     let mut profiles = vec![profile.clone()];
     for _ in 0..count {
@@ -732,30 +819,65 @@ pub fn torus(
     Ok(mesh.copy_plain())
 }
 
+fn as_non_null_vec3(v: Vec3, _name: &str) -> Result<Vec3, GeoError> {
+    if !v.x.is_finite() || !v.y.is_finite() || !v.z.is_finite() {
+        return Err(GeoError::Value);
+    }
+    if v.magnitude() == 0.0 {
+        return Err(GeoError::Value);
+    }
+    Ok(v)
+}
+
+fn as_vec3(v: Vec3, _name: &str) -> Result<Vec3, GeoError> {
+    if !v.x.is_finite() || !v.y.is_finite() || !v.z.is_finite() {
+        return Err(GeoError::Value);
+    }
+    Ok(v)
+}
+
+fn reference_frame_z_inner(heading_vec: Vec3, origin_vec: Vec3, uy: Vec3) -> Result<Ucs, GeoError> {
+    Ucs::new(origin_vec, None, Some(uy), Some(heading_vec))
+}
+
 pub fn reference_frame_z(heading: Vec3, origin: Vec3) -> Result<Ucs, GeoError> {
-    Ucs::new(origin, None, Some(v3(0.0, 0.0, 1.0).cross(heading)), Some(heading))
+    let heading_vec = as_non_null_vec3(heading, "heading")?;
+    let origin_vec = as_vec3(origin, "origin")?;
+    let uy = v3(0.0, 0.0, 1.0).cross(heading_vec);
+    if uy.magnitude() == 0.0 {
+        return Err(GeoError::Value);
+    }
+    reference_frame_z_inner(heading_vec, origin_vec, uy)
 }
 
 pub fn reference_frame_ext(frame: &Ucs, origin: Vec3) -> Result<Ucs, GeoError> {
     let z = v3(0.0, 0.0, 1.0);
-    match Ucs::new(origin, None, Some(z.cross(frame.ux())), Some(z)) {
-        Err(GeoError::ZeroDivision) => Ucs::new(origin, Some(frame.uy().cross(z)), None, Some(z)),
-        other => other,
+    let uy = z.cross(frame.ux());
+    if uy.magnitude() != 0.0 {
+        return Ucs::new(origin, None, Some(uy), Some(z));
     }
+    Ucs::new(origin, Some(frame.uy().cross(z)), None, Some(z))
 }
 
 pub fn make_next_reference_frame(frame: &Ucs, heading: Vec3, origin: Vec3) -> Result<Ucs, GeoError> {
-    let attempt = || -> Result<Ucs, GeoError> {
-        let mut next = reference_frame_z(heading, origin)?;
-        if next.uy().dot(frame.uy()) < 0.0 {
-            next = Ucs::new(origin, None, Some(next.uy().neg()), Some(next.uz()))?;
-        }
-        Ok(next)
-    };
-    match attempt() {
-        Err(GeoError::ZeroDivision) => reference_frame_ext(frame, origin),
-        other => other,
+    let heading_vec = as_non_null_vec3(heading, "heading")?.normalize(1.0);
+    let origin_vec = as_vec3(origin, "origin")?;
+    let mut expected_uy = frame.uy();
+    let cos_bend = frame.uz().dot(heading_vec);
+    if !py_isclose0(cos_bend, -1.0) {
+        let factor = expected_uy.dot(heading_vec) / (1.0 + cos_bend);
+        let adj = frame.uz().add(heading_vec).mul(factor);
+        expected_uy = expected_uy.sub(adj);
     }
+    let uy = v3(0.0, 0.0, 1.0).cross(heading_vec);
+    if uy.magnitude() == 0.0 {
+        return Ucs::new(origin_vec, None, Some(expected_uy), Some(heading_vec));
+    }
+    let mut next_frame = reference_frame_z_inner(heading_vec, origin_vec, uy)?;
+    if next_frame.uy().dot(expected_uy) < 0.0 {
+        next_frame = Ucs::new(origin_vec, None, Some(next_frame.uy().neg()), Some(next_frame.uz()))?;
+    }
+    Ok(next_frame)
 }
 
 fn sweep_start_end(profile: &[Vec3], path: &[Vec3]) -> Result<(Vec<Vec<Vec3>>, Vec<Vec<Vec3>>), Err> {

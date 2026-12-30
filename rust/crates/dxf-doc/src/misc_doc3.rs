@@ -243,7 +243,8 @@ impl Session {
             }
             "virtual" => {
                 let insert = self.id(s(step, "ref"))?;
-                let ids = crate::explode_doc::virtual_entities(&mut self.doc, insert)?;
+                let mut mleader_ve: crate::explode_doc::MLeaderVirtualEntitiesFn<'_> = None;
+                let ids = crate::explode_doc::virtual_entities(&mut self.doc, insert, &mut mleader_ve)?;
                 let mut infos = Vec::new();
                 for (i, id) in ids.iter().enumerate() {
                     self.names.push((format!("{}{i}", s(step, "as")), *id));

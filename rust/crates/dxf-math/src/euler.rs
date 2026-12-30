@@ -65,8 +65,12 @@ fn fresnel_series(q: f64) -> (f64, f64) {
     (x_sum, y_sum)
 }
 
-fn fresnel_asymptotic(q: f64) -> (f64, f64) {
+fn fresnel_asymptotic(q: f64) -> Result<(f64, f64), GeoError> {
     let theta = 0.5 * q * q;
+    // Python: `math.cos(inf)` is a ValueError.
+    if theta.is_infinite() {
+        return Err(GeoError::Value);
+    }
     let cos_theta = theta.cos();
     let sin_theta = theta.sin();
     let mut coefficient_real = 0.0;
@@ -98,12 +102,12 @@ fn fresnel_asymptotic(q: f64) -> (f64, f64) {
     let tail_real = cos_theta * sum_real - sin_theta * sum_imag;
     let tail_imag = cos_theta * sum_imag + sin_theta * sum_real;
     let sp = sqrt_pi_over_2();
-    (sp - tail_real, sp - tail_imag)
+    Ok((sp - tail_real, sp - tail_imag))
 }
 
-fn point_positive(t: f64, curvature: f64) -> Vec3 {
+fn point_positive(t: f64, curvature: f64) -> Result<Vec3, GeoError> {
     if t == 0.0 {
-        return Vec3::from_xyz(0.0, 0.0, 0.0);
+        return Ok(Vec3::from_xyz(0.0, 0.0, 0.0));
     }
     let q = t / curvature;
     if q < 0.1 {
@@ -113,14 +117,14 @@ fn point_positive(t: f64, curvature: f64) -> Vec3 {
         let x_factor = 1.0 - q4 / 40.0 + q8 / 3456.0 - q8 * q4 / 599040.0;
         let mut y = (t * q) * q / 6.0;
         y *= 1.0 - q4 / 56.0 + q8 / 7040.0;
-        return Vec3::from_xyz(t * x_factor, y, 0.0);
+        return Ok(Vec3::from_xyz(t * x_factor, y, 0.0));
     }
     if q <= SERIES_LIMIT {
         let (x_dimless, y_dimless) = fresnel_series(q);
-        return Vec3::from_xyz(t * (x_dimless / q), t * (y_dimless / q), 0.0);
+        return Ok(Vec3::from_xyz(t * (x_dimless / q), t * (y_dimless / q), 0.0));
     }
-    let (x_dimless, y_dimless) = fresnel_asymptotic(q);
-    Vec3::from_xyz(curvature * x_dimless, curvature * y_dimless, 0.0)
+    let (x_dimless, y_dimless) = fresnel_asymptotic(q)?;
+    Ok(Vec3::from_xyz(curvature * x_dimless, curvature * y_dimless, 0.0))
 }
 
 fn radius_fn(t: f64, curvature: f64) -> f64 {
@@ -183,9 +187,9 @@ impl EulerSpiral {
         }
         let curvature = self.scale();
         if t < 0.0 {
-            return Ok(-point_positive(-t, curvature));
+            return Ok(-point_positive(-t, curvature)?);
         }
-        Ok(point_positive(t, curvature))
+        point_positive(t, curvature)
     }
 
     pub fn approximate(&self, length: f64, segments: i64) -> Result<Vec<Vec3>, GeoError> {
@@ -197,9 +201,9 @@ impl EulerSpiral {
         let mut out = Vec::new();
         for index in 0..segments {
             let t = length * (index as f64 / segments as f64);
-            out.push(point_positive(t, curvature));
+            out.push(point_positive(t, curvature)?);
         }
-        out.push(point_positive(length, curvature));
+        out.push(point_positive(length, curvature)?);
         Ok(out)
     }
 
@@ -208,7 +212,7 @@ impl EulerSpiral {
             return Err(GeoError::Value);
         }
         let curvature = self.scale();
-        let point = point_positive(t, curvature);
+        let point = point_positive(t, curvature)?;
         let r = radius_fn(t, curvature);
         let tan = tangent_fn(t, curvature);
         let ort = Vec3::from_xyz(-tan.y, tan.x, tan.z);
@@ -233,7 +237,7 @@ impl EulerSpiral {
         let mut derivatives: Vec<Vec3> = Vec::new();
         for index in 0..=segments {
             let t = length * (index as f64 / segments as f64);
-            fit_points.push(point_positive(t, curvature));
+            fit_points.push(point_positive(t, curvature)?);
             let tan = tangent_fn(t, curvature);
             derivatives.push(tan * length);
         }

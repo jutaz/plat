@@ -43,6 +43,143 @@ fn rounded(v: &Value) -> Value {
     }
 }
 
+pub type RenderDimensionFn<'a> = Option<&'a mut dyn FnMut(&mut Drawing, Id) -> Res<()>>;
+pub type MLeaderVirtualEntitiesFn<'a> = Option<&'a mut dyn FnMut(&mut Drawing, Id) -> Res<Vec<Value>>>;
+
+pub struct ExplodeBlockRefResult {
+    pub entity_ids: Vec<Id>,
+    pub skipped: Vec<Value>,
+    pub insert_alive: bool,
+}
+
+/// Explode a block reference (INSERT) into DXF primitives, following
+/// `explode_block_reference` in `explode.py` step by step.
+fn entities_in_block_order(doc: &Drawing, record: Id, redraw_order: bool) -> Res<Vec<Id>> {
+    if redraw_order {
+        doc.entities_in_redraw_order(record, false)
+    } else {
+        Ok(layout_core::entities(&doc.tables.db, record))
+    }
+}
+
+fn run_block_ref_case(
+    doc: &mut Drawing,
+    insert: Id,
+    case_ty: &str,
+    redraw_order: bool,
+    mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>,
+) -> Res<(Vec<(Id, Option<Vec<Value>>)>, Vec<Value>)> {
+    if doc.tables.db.records[insert].entity.dxftype != "INSERT" {
+        return Err(PyErr::AttributeError);
+    }
+    let mut blocks = Map::new();
+    let block_names = doc.blocks.block_names(&doc.tables);
+    for block_name in block_names {
+        let Ok(ids) = doc.tables.get(BLOCK_RECORD, &PyVal::Str(block_name.clone())) else { continue };
+        let record = ids[0];
+        let Some(block) = doc.tables.db.records[record].extra.block else { continue };
+        let base_point = doc.tables.db.alive(block)?.entity.ns.attr("base_point").map_err(ns_err)?;
+        let mut entities = Vec::new();
+        let content: Vec<Id> = entities_in_block_order(doc, record, redraw_order)?;
+        for id in content {
+            let mut item = dump(doc, id)?;
+            item["src"] = json!(id);
+            entities.push(item);
+        }
+        let real = match doc.tables.db.alive(record)?.entity.ns.attr("name").map_err(ns_err)? {
+            Value::String(real) => real,
+            _ => block_name,
+        };
+        blocks.insert(real, json!({"base_point": base_point, "entities": entities}));
+    }
+    let case = json!({"id": 0, "ty": case_ty, "insert": dump(doc, insert)?, "blocks": blocks});
+    let mut parts = |ent: &Value| -> Result<Vec<Value>, String> {
+        let ty = ent.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        if ty == "MULTILEADER" || ty == "MLEADER" {
+            let Some(provider) = mleader_ve.as_mut() else {
+                return Err("MissingMLeaderVirtualEntitiesHook".to_string());
+            };
+            if let Some(src) = ent.get("src").and_then(Value::as_u64) {
+                return provider(doc, src as Id).map_err(|e| e.to_string());
+            }
+            return Err("MissingMLeaderVirtualEntitiesHook".to_string());
+        }
+        if is_dimension_type(ty) {
+            return dimension_virtual_parts_from_json(doc, ent).map_err(|e| e.to_string());
+        }
+        dxf_entity::explode::json_parts_of(ent)
+    };
+    let mut mleader_tx_fn = |e: &mut Value, m: &dxf_math::Matrix44| -> Result<(), String> {
+        crate::entity_json::transform_mleader_entity_json(e, m).map_err(|e| e.to_string())
+    };
+    let mut mleader_tx: Option<dxf_entity::explode::MLeaderTx<'_>> = Some(&mut mleader_tx_fn);
+    let (entities, skipped) = if case_ty == "explode_block_ref" {
+        dxf_entity::explode::explode_block_ref_values_with(&case, &mut parts, &mut mleader_tx).map_err(|e| py_err(&e))?
+    } else {
+        dxf_entity::explode::virtual_block_ref_values_with(&case, &mut parts, &mut mleader_tx).map_err(|e| py_err(&e))?
+    };
+    let mut out = Vec::new();
+    for entity in entities {
+        let item = materialize_entity(doc, &entity)?;
+        out.push(item);
+    }
+    Ok((out, skipped))
+}
+
+pub fn explode_block_reference(
+    doc: &mut Drawing,
+    insert: Id,
+    target_layout: Option<Id>,
+    redraw_order: bool,
+    render_dimension: &mut RenderDimensionFn<'_>,
+    mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>,
+) -> Res<ExplodeBlockRefResult> {
+    let source_layout = layout_core::get_layout(&doc.tables.db, insert)?.ok_or(PyErr::DxfStructureError)?;
+    let layout = target_layout.unwrap_or(source_layout);
+    let (items, skipped) = run_block_ref_case(doc, insert, "explode_block_ref", redraw_order, mleader_ve)?;
+    let mut entity_ids = Vec::new();
+    for (id, parts) in &items {
+        let ty = doc.tables.db.records[*id].entity.dxftype.clone();
+        if is_dimension_type(&ty) {
+            let has_geom = matches!(
+                doc.tables.db.alive(*id)?.entity.ns.attr("geometry").map_err(ns_err)?,
+                Value::String(ref s) if !s.is_empty()
+            );
+            if !has_geom {
+                if let Some(parts) = parts {
+                    ensure_dimension_geometry(doc, *id, parts)?;
+                }
+            }
+            let has_geom = matches!(
+                doc.tables.db.alive(*id)?.entity.ns.attr("geometry").map_err(ns_err)?,
+                Value::String(ref s) if !s.is_empty()
+            );
+            layout_core::add_entity(&mut doc.tables.db, layout, *id)?;
+            if ty == "DIMENSION" && !has_geom {
+                let Some(render) = render_dimension.as_mut() else {
+                    return Err(py_err("MissingDimensionRenderHook"));
+                };
+                render(doc, *id)?;
+            }
+        } else {
+            layout_core::add_entity(&mut doc.tables.db, layout, *id)?;
+        }
+        entity_ids.push(*id);
+    }
+    if doc.tables.db.records[insert].entity.alive {
+        if let Some(src_layout) = layout_core::get_layout(&doc.tables.db, insert)? {
+            layout_core::delete_entity(&mut doc.tables.db, src_layout, insert)?;
+        } else {
+            doc.tables.db.destroy_tree(insert);
+        }
+    }
+    Ok(ExplodeBlockRefResult {
+        entity_ids,
+        skipped,
+        insert_alive: doc.tables.db.records[insert].entity.alive,
+    })
+}
+
 impl Session {
     fn id(&self, name: &str) -> Res<Id> {
         self.names.iter().find(|(n, _)| n == name).map(|(_, i)| *i).ok_or(PyErr::KeyError)
@@ -75,16 +212,16 @@ impl Session {
         factories::add(&mut self.doc.tables.db, &version, record, s(step, "kind"), &args, &attribs)
     }
 
-    fn virtual_entities(&mut self, insert: Id) -> Res<Vec<Id>> {
-        let ids = virtual_entities(&mut self.doc, insert)?;
+    fn virtual_entities(&mut self, insert: Id, mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>) -> Res<Vec<Id>> {
+        let ids = virtual_entities(&mut self.doc, insert, mleader_ve)?;
         for &id in &ids {
             self.block_ref.entry(id).or_insert(insert);
         }
         Ok(ids)
     }
 
-    fn virtual_entities_full(&mut self, insert: Id) -> Res<(Vec<Id>, Vec<Value>)> {
-        let (ids, skipped) = virtual_entities_full(&mut self.doc, insert)?;
+    fn virtual_entities_full(&mut self, insert: Id, mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>) -> Res<(Vec<Id>, Vec<Value>)> {
+        let (ids, skipped) = virtual_entities_full(&mut self.doc, insert, mleader_ve)?;
         for &id in &ids {
             self.block_ref.entry(id).or_insert(insert);
         }
@@ -117,28 +254,29 @@ impl Session {
         Ok(flags.as_i64().unwrap_or(0) & XREF_FLAGS != 0)
     }
 
-    /// `Insert.explode()` into the layout of the insert (no MINSERT, no attribs).
-    fn explode(&mut self, insert: Id) -> Res<Value> {
-        let layout = layout_core::get_layout(&self.doc.tables.db, insert)?.ok_or(PyErr::DxfStructureError)?;
-        let entities = self.virtual_entities(insert)?;
+    /// `Insert.explode()` into the layout of the insert (or target_layout).
+    fn explode(&mut self, insert: Id, target_layout: Option<Id>, redraw_order: bool, render_dimension: &mut RenderDimensionFn<'_>, mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>) -> Res<Value> {
+        let r = explode_block_reference(&mut self.doc, insert, target_layout, redraw_order, render_dimension, mleader_ve)?;
         let mut types = Vec::new();
-        for id in &entities {
+        for id in &r.entity_ids {
             self.block_ref.remove(id);
-            layout_core::add_entity(&mut self.doc.tables.db, layout, *id)?;
             types.push(self.doc.tables.db.records[*id].entity.dxftype.clone());
         }
-        layout_core::delete_entity(&mut self.doc.tables.db, layout, insert)?;
         self.block_ref.remove(&insert);
-        Ok(json!({"types": types, "insert_alive": self.doc.tables.db.records[insert].entity.alive}))
+        Ok(json!({"types": types, "insert_alive": r.insert_alive}))
     }
 
-    fn step(&mut self, step: &Value) -> Res<Value> {
+    fn step(&mut self, step: &Value, render_dimension: &mut RenderDimensionFn<'_>, mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>) -> Res<Value> {
         match s(step, "op") {
             "block" => {
                 let name = s(step, "name");
                 let base = PyVal::List(vec![PyVal::Float(0.0); 3]);
                 let Drawing { tables, blocks, .. } = &mut self.doc;
-                let record = blocks.new_block(tables, &PyVal::Str(name.to_string()), &base, Vec::new())?;
+                let key = PyVal::Str(name.to_string());
+                if tables.has(crate::tabledefs::index_of("BLOCK_RECORD").ok_or(PyErr::Unsupported)?, &key)? {
+                    panic!("block already exists: {name}");
+                }
+                let record = blocks.new_block(tables, &key, &base, Vec::new())?;
                 for item in step["entities"].as_array().into_iter().flatten() {
                     self.add(record, item)?;
                 }
@@ -147,7 +285,11 @@ impl Session {
                 let name = s(step, "name");
                 let base = PyVal::List(vec![PyVal::Float(0.0); 3]);
                 let Drawing { tables, blocks, .. } = &mut self.doc;
-                let record = blocks.new_block(tables, &PyVal::Str(name.to_string()), &base, Vec::new())?;
+                let key = PyVal::Str(name.to_string());
+                if tables.has(crate::tabledefs::index_of("BLOCK_RECORD").ok_or(PyErr::Unsupported)?, &key)? {
+                    panic!("block_raw already exists: {name}");
+                }
+                let record = blocks.new_block(tables, &key, &base, Vec::new())?;
                 let items = step["entities"].as_array().ok_or(PyErr::TypeError)?;
                 for item in items {
                     let id = materialize_new_entity_from_json(&mut tables.db, item)?;
@@ -175,7 +317,7 @@ impl Session {
             }
             "virtual" => {
                 let insert = self.id(s(step, "ref"))?;
-                let ids = self.virtual_entities(insert)?;
+                let ids = self.virtual_entities(insert, mleader_ve)?;
                 for (i, id) in ids.iter().enumerate() {
                     self.bind(&format!("{}{i}", s(step, "as")), *id);
                 }
@@ -183,7 +325,7 @@ impl Session {
             }
             "virtual_full" => {
                 let insert = self.id(s(step, "ref"))?;
-                let (ids, skipped) = self.virtual_entities_full(insert)?;
+                let (ids, skipped) = self.virtual_entities_full(insert, mleader_ve)?;
                 if let Some(as_name) = step.get("as").and_then(Value::as_str) {
                     for (i, id) in ids.iter().enumerate() {
                         self.bind(&format!("{as_name}{i}"), *id);
@@ -199,31 +341,36 @@ impl Session {
                 self.bind(s(step, "as"), id);
             }
             "is_xref" => return Ok(json!(self.is_xref(self.id(s(step, "ref"))?)?)),
-            "explode" => return self.explode(self.id(s(step, "ref"))?),
+            "explode" => {
+                let target = match step.get("target_layout").and_then(Value::as_str) {
+                    Some(name) => Some(self.record(name)?),
+                    None => None,
+                };
+                let redraw = step.get("redraw_order").and_then(Value::as_bool).unwrap_or(false);
+                return self.explode(self.id(s(step, "ref"))?, target, redraw, render_dimension, mleader_ve);
+            }
             "explode_full" => {
                 let insert = self.id(s(step, "ref"))?;
-                let layout = layout_core::get_layout(&self.doc.tables.db, insert)?.ok_or(PyErr::DxfStructureError)?;
-                let (items, skipped) = virtual_entities_full_inner(&mut self.doc, insert)?;
+                let target = match step.get("target_layout").and_then(Value::as_str) {
+                    Some(name) => Some(self.record(name)?),
+                    None => None,
+                };
+                let redraw = step.get("redraw_order").and_then(Value::as_bool).unwrap_or(false);
+                let r = explode_block_reference(&mut self.doc, insert, target, redraw, render_dimension, mleader_ve)?;
                 let mut dumps = Vec::new();
-                for (id, parts) in &items {
+                for id in &r.entity_ids {
                     self.block_ref.remove(id);
-                    let ty = self.doc.tables.db.records[*id].entity.dxftype.clone();
-                    if (ty == "DIMENSION" || ty == "ARC_DIMENSION") {
-                        let has_geom = matches!(self.doc.tables.db.alive(*id)?.entity.ns.attr("geometry").map_err(ns_err)?, Value::String(ref s) if !s.is_empty());
-                        if !has_geom {
-                            if let Some(parts) = parts {
-                                if !parts.is_empty() {
-                                    ensure_dimension_geometry(&mut self.doc, *id, parts)?;
-                                }
-                            }
-                        }
-                    }
-                    layout_core::add_entity(&mut self.doc.tables.db, layout, *id)?;
                     dumps.push(dump(&self.doc, *id)?);
                 }
-                layout_core::delete_entity(&mut self.doc.tables.db, layout, insert)?;
                 self.block_ref.remove(&insert);
-                return Ok(json!({"entities": dumps, "skipped": skipped}));
+                return Ok(json!({"entities": dumps, "skipped": r.skipped}));
+            }
+            "layout_dump" => {
+                let layout = self.record(s(step, "name"))?;
+                let ids = layout_core::entities(&self.doc.tables.db, layout);
+                let mut out = Vec::new();
+                for id in ids { out.push(dump(&self.doc, id)?); }
+                return Ok(Value::Array(out));
             }
             "msp_len" => return Ok(json!(layout_core::entities(&self.doc.tables.db, self.record(MODEL_SPACE)?).len())),
             _ => return Err(PyErr::Unsupported),
@@ -232,11 +379,24 @@ impl Session {
     }
 }
 
+fn get_text_midpoint(db: &crate::entitydb::EntityDb, dim: Id) -> Res<Value> {
+    let v = db.alive(dim)?.entity.ns.attr("text_midpoint").map_err(ns_err)?;
+    if v.is_null() {
+        return Err(PyErr::DxfStructureError);
+    }
+    Ok(v)
+}
+
 fn dimension_virtual_parts(doc: &Drawing, dim: Id) -> Res<Vec<Value>> {
     let db = &doc.tables.db;
     let geom_name = match db.alive(dim)?.entity.ns.attr("geometry").map_err(ns_err)? {
         Value::String(s) if !s.is_empty() => s,
-        _ => return Ok(Vec::new()),
+        _ => {
+            // Python __virtual_entities__ reads text_midpoint before yielding
+            // empty content for an unrendered dimension.
+            let _ = get_text_midpoint(db, dim)?;
+            return Ok(Vec::new());
+        }
     };
     let record_ids = doc.tables.get(BLOCK_RECORD, &PyVal::Str(geom_name.clone()))?;
     let record = record_ids[0];
@@ -253,42 +413,35 @@ fn dimension_virtual_parts(doc: &Drawing, dim: Id) -> Res<Vec<Value>> {
     Ok(out)
 }
 
-fn dump_db(db: &crate::entitydb::EntityDb, id: Id) -> Res<Value> {
-    crate::entity_json::dump_entity(db, id)
+fn dimension_virtual_parts_from_json(doc: &mut Drawing, entity: &Value) -> Res<Vec<Value>> {
+    let id = materialize_new_entity_from_json(&mut doc.tables.db, entity)?;
+    let res = dimension_virtual_parts(doc, id);
+    let _ = doc.tables.db.destroy_tree(id);
+    res
 }
 
-fn dump(doc: &Drawing, id: Id) -> Res<Value> {
-    let mut out = crate::entity_json::dump_entity(&doc.tables.db, id)?;
-    let record = doc.tables.db.alive(id)?;
-    if record.entity.dxftype == "DIMENSION" || record.entity.dxftype == "ARC_DIMENSION" {
-        if let Some(geom) = out.get("attribs").and_then(|a| a.get("geometry")).and_then(|v| v.as_str()) {
-            if !geom.is_empty() {
-                let ids = doc.tables.get(BLOCK_RECORD, &PyVal::Str(geom.to_string()))?;
-                let content = layout_core::entities(&doc.tables.db, ids[0]);
-                let mut ents = Vec::new();
-                for eid in content {
-                    let d = dump(doc, eid)?;
-                    ents.push(d);
-                }
-                out["geometry_block"] = Value::Array(ents);
-            }
-        }
-    }
-    Ok(out)
+fn vec3_from_json(v: &Value) -> Res<dxf_math::Vec3> {
+    let arr = v.as_array().ok_or(PyErr::TypeError)?;
+    let x = arr.first().and_then(|n| n.as_f64()).ok_or(PyErr::TypeError)?;
+    let y = arr.get(1).and_then(|n| n.as_f64()).ok_or(PyErr::TypeError)?;
+    let z = arr.get(2).and_then(|n| n.as_f64()).ok_or(PyErr::TypeError)?;
+    Ok(dxf_math::Vec3::from_xyz(x, y, z))
+}
+
+fn is_dimension_type(ty: &str) -> bool {
+    ty == "DIMENSION" || ty == "ARC_DIMENSION" || ty == "LARGE_RADIAL_DIMENSION"
 }
 
 fn wcs_to_ocs_matrix(ocs: &dxf_math::Ocs) -> Option<dxf_math::Matrix44> {
     if !ocs.transform {
         return None;
     }
-    let m = ocs.matrix;
-    m.transpose();
-    Some(m)
+    Some(ocs.matrix.transpose())
 }
 
 fn ensure_dimension_geometry(doc: &mut Drawing, dim: Id, virtual_parts: &[Value]) -> Res<()> {
     let ty = doc.tables.db.alive(dim)?.entity.dxftype.clone();
-    if ty != "DIMENSION" && ty != "ARC_DIMENSION" {
+    if !is_dimension_type(&ty) {
         return Ok(());
     }
     let geom = doc.tables.db.alive(dim)?.entity.ns.attr("geometry").map_err(ns_err)?;
@@ -299,11 +452,8 @@ fn ensure_dimension_geometry(doc: &mut Drawing, dim: Id, virtual_parts: &[Value]
         return Ok(());
     }
     let extrusion = doc.tables.db.alive(dim)?.entity.ns.attr("extrusion").map_err(ns_err)?;
-    let arr = extrusion.as_array().ok_or(PyErr::TypeError)?;
-    let ex = arr.first().and_then(|v| v.as_f64()).ok_or(PyErr::TypeError)?;
-    let ey = arr.get(1).and_then(|v| v.as_f64()).ok_or(PyErr::TypeError)?;
-    let ez = arr.get(2).and_then(|v| v.as_f64()).ok_or(PyErr::TypeError)?;
-    let ocs = dxf_math::Ocs::new(dxf_math::Vec3::from_xyz(ex, ey, ez));
+    let ext = vec3_from_json(&extrusion)?;
+    let ocs = dxf_math::Ocs::try_new(ext).map_err(|e| py_err(e.name()))?;
     let to_ocs = wcs_to_ocs_matrix(&ocs);
     let base = PyVal::List(vec![PyVal::Float(0.0); 3]);
     let Drawing { tables, blocks, .. } = doc;
@@ -326,6 +476,30 @@ fn ensure_dimension_geometry(doc: &mut Drawing, dim: Id, virtual_parts: &[Value]
     }
     doc.tables.db.set_ns(dim, "geometry", Value::String(block_name))?;
     Ok(())
+}
+
+fn dump_db(db: &crate::entitydb::EntityDb, id: Id) -> Res<Value> {
+    crate::entity_json::dump_entity(db, id)
+}
+
+fn dump(doc: &Drawing, id: Id) -> Res<Value> {
+    let mut out = crate::entity_json::dump_entity(&doc.tables.db, id)?;
+    let record = doc.tables.db.alive(id)?;
+    if is_dimension_type(&record.entity.dxftype) {
+        if let Some(geom) = out.get("attribs").and_then(|a| a.get("geometry")).and_then(|v| v.as_str()) {
+            if !geom.is_empty() {
+                let ids = doc.tables.get(BLOCK_RECORD, &PyVal::Str(geom.to_string()))?;
+                let content = layout_core::entities(&doc.tables.db, ids[0]);
+                let mut ents = Vec::new();
+                for eid in content {
+                    let d = dump(doc, eid)?;
+                    ents.push(d);
+                }
+                out["geometry_block"] = Value::Array(ents);
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn materialize_new_entity_from_json(db: &mut crate::entitydb::EntityDb, entity: &Value) -> Res<Id> {
@@ -389,7 +563,7 @@ fn materialize_entity(doc: &mut Drawing, entity: &Value) -> Res<(Id, Option<Vec<
         let src = src as Id;
         let copy = layout_core::copy_entity(&mut doc.tables.db, src)?;
         // clear geometry when JSON removed it (dimension uniform-scale path)
-        if (ty == "DIMENSION" || ty == "ARC_DIMENSION")
+        if (ty == "DIMENSION" || ty == "ARC_DIMENSION" || ty == "LARGE_RADIAL_DIMENSION")
             && entity.get("attribs").and_then(|a| a.get("geometry")).is_none()
         {
             doc.tables.db.alive_mut(copy)?.entity.ns.discard("geometry");
@@ -418,71 +592,183 @@ fn materialize_entity(doc: &mut Drawing, entity: &Value) -> Res<(Id, Option<Vec<
 }
 
 /// `virtual_block_reference_entities` + `Insert.virtual_entities`.
-pub(crate) fn virtual_entities(doc: &mut Drawing, insert: Id) -> Res<Vec<Id>> {
-    Ok(virtual_entities_full(doc, insert)?.0)
+pub(crate) fn virtual_entities(doc: &mut Drawing, insert: Id, mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>) -> Res<Vec<Id>> {
+    Ok(virtual_entities_full(doc, insert, mleader_ve)?.0)
 }
 
-pub(crate) fn virtual_entities_full(doc: &mut Drawing, insert: Id) -> Res<(Vec<Id>, Vec<Value>)> {
-    let (items, skipped) = virtual_entities_full_inner(doc, insert)?;
+pub(crate) fn virtual_entities_full(doc: &mut Drawing, insert: Id, mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>) -> Res<(Vec<Id>, Vec<Value>)> {
+    let (items, skipped) = virtual_entities_full_inner(doc, insert, mleader_ve)?;
     Ok((items.into_iter().map(|(id, _)| id).collect(), skipped))
 }
 
-fn virtual_entities_full_inner(doc: &mut Drawing, insert: Id) -> Res<(Vec<(Id, Option<Vec<Value>>)>, Vec<Value>)> {
-    let db = &doc.tables.db;
-    if db.records[insert].entity.dxftype != "INSERT" {
-        return Err(PyErr::AttributeError);
-    }
-    let mut blocks = Map::new();
-    for block_name in doc.blocks.block_names(&doc.tables) {
-        let Ok(ids) = doc.tables.get(BLOCK_RECORD, &PyVal::Str(block_name.clone())) else { continue };
-        let record = ids[0];
-        let Some(block) = db.records[record].extra.block else { continue };
-        let base_point = db.alive(block)?.entity.ns.attr("base_point").map_err(ns_err)?;
-        let mut entities = Vec::new();
-        for id in layout_core::entities(db, record) {
-            let mut item = dump(doc, id)?;
-            let ty = db.records[id].entity.dxftype.as_str();
-            if ty == "DIMENSION" || ty == "ARC_DIMENSION" {
-                let parts = dimension_virtual_parts(doc, id)?;
-                if !parts.is_empty() {
-                    item["virtual_entities"] = Value::Array(parts);
-                }
-            }
-            item["src"] = json!(id);
-            entities.push(item);
-        }
-        let real = match db.alive(record)?.entity.ns.attr("name").map_err(ns_err)? {
-            Value::String(real) => real,
-            _ => block_name,
-        };
-        blocks.insert(real, json!({"attribs": {"base_point": base_point}, "entities": entities}));
-    }
-    let case = json!({"id": 0, "ty": "virtual_block_ref", "insert": dump(doc, insert)?, "blocks": blocks});
-    let result = dxf_entity::explode::run(&case);
-    if let Some(error) = result["value"]["error"].as_str() {
-        return Err(py_err(error));
-    }
-    let skipped = result["value"]["ok"]["skipped"].as_array().cloned().unwrap_or_default();
-    let mut out = Vec::new();
-    for entity in result["value"]["ok"]["entities"].as_array().cloned().unwrap_or_default() {
-        let item = materialize_entity(doc, &entity)?;
-        out.push(item);
-    }
-    Ok((out, skipped))
+fn virtual_entities_full_inner(doc: &mut Drawing, insert: Id, mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>) -> Res<(Vec<(Id, Option<Vec<Value>>)>, Vec<Value>)> {
+    run_block_ref_case(doc, insert, "virtual_block_ref", false, mleader_ve)
 }
 
 pub fn run_session(case: &Value) -> Value {
-    let doc = match Drawing::new(case.get("version").and_then(Value::as_str).unwrap_or("AC1027")) {
+    let mut render_dimension: RenderDimensionFn<'_> = None;
+    let mut mleader_ve: MLeaderVirtualEntitiesFn<'_> = None;
+    let mut setup: Option<&mut dyn FnMut(&mut Drawing) -> Res<()>> = None;
+    run_session_with_hooks(case, &mut render_dimension, &mut mleader_ve, &mut setup)
+}
+
+pub fn run_session_with_hooks(
+    case: &Value,
+    render_dimension: &mut RenderDimensionFn<'_>,
+    mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>,
+    setup: &mut Option<&mut dyn FnMut(&mut Drawing) -> Res<()>>,
+) -> Value {
+    let mut doc = match Drawing::new(case.get("version").and_then(Value::as_str).unwrap_or("AC1027")) {
         Ok(doc) => doc,
         Err(e) => return json!({"error": e.to_string()}),
     };
+    if case.get("setup").and_then(Value::as_bool).unwrap_or(false) {
+        if let Some(setup_fn) = setup.as_mut() {
+            if let Err(e) = setup_fn(&mut doc) {
+                return json!({"error": e.to_string()});
+            }
+        }
+    }
     let mut st = Session { doc, names: Vec::new(), block_ref: HashMap::new() };
     let mut out = Vec::new();
     for step in case["steps"].as_array().expect("steps") {
-        out.push(match st.step(step) {
+        out.push(match st.step(step, render_dimension, mleader_ve) {
             Ok(v) => json!({"ok": v}),
             Err(e) => json!({"error": e.to_string()}),
         });
     }
     json!({"ok": out})
+}
+
+fn find_by_handle(doc: &Drawing, handle: &str) -> Res<Id> {
+    let want = handle.trim().to_ascii_uppercase();
+    for (id, rec) in doc.tables.db.records.iter().enumerate() {
+        if !rec.entity.alive { continue; }
+        let h = rec.entity.ns.attr("handle").unwrap_or(Value::Null);
+        let hs = match h {
+            Value::String(s) => s,
+            Value::Number(n) => n.to_string(),
+            _ => continue,
+        };
+        if hs.trim().to_ascii_uppercase() == want {
+            return Ok(id);
+        }
+    }
+    Err(PyErr::KeyError)
+}
+
+fn layout_dump_json(doc: &Drawing, name: &str) -> Res<Value> {
+    // try layout by name (modelspace/paperspace/layout name)
+    if let Some((_, layout)) = doc.layouts.iter().find(|(n, _)| n.eq_ignore_ascii_case(name) || n == name) {
+        let ids = layout_core::entities(&doc.tables.db, layout.block_record);
+        let mut out = Vec::new();
+        for id in ids { out.push(dump(doc, id)?); }
+        return Ok(Value::Array(out));
+    }
+    // try block record
+    let ids = doc.tables.get(BLOCK_RECORD, &PyVal::Str(name.to_string()))?;
+    let record = ids[0];
+    let content = layout_core::entities(&doc.tables.db, record);
+    let mut out = Vec::new();
+    for id in content { out.push(dump(doc, id)?); }
+    Ok(Value::Array(out))
+}
+
+fn geometry_blocks_dump(doc: &Drawing) -> Res<Value> {
+    let mut map = Map::new();
+    let mut names = doc.blocks.block_names(&doc.tables);
+    names.sort();
+    for name in names {
+        if !(name.starts_with("*D") || name.starts_with("*U")) { continue; }
+        let ids = doc.tables.get(BLOCK_RECORD, &PyVal::Str(name.clone()))?;
+        let record = ids[0];
+        let content = layout_core::entities(&doc.tables.db, record);
+        let mut out = Vec::new();
+        for id in content { out.push(dump(doc, id)?); }
+        map.insert(name, Value::Array(out));
+    }
+    Ok(Value::Object(map))
+}
+
+fn run_block_parts_case_inner(
+    case: &Value,
+    render_dimension: &mut RenderDimensionFn<'_>,
+    mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>,
+    setup: &mut Option<&mut dyn FnMut(&mut Drawing) -> Res<()>>,
+) -> Res<Value> {
+    let dxf = case.get("dxf").and_then(Value::as_str).expect("case needs dxf");
+    let mut doc = Drawing::load(dxf.as_bytes())?;
+    if case.get("setup").and_then(Value::as_bool).unwrap_or(false) {
+        if let Some(setup_fn) = setup.as_mut() {
+            setup_fn(&mut doc)?;
+        }
+    }
+    let handle = case.get("insert_handle").and_then(Value::as_str).unwrap_or_else(|| panic!("case needs insert_handle"));
+    let insert = match find_by_handle(&doc, handle) { Ok(id) => id, Err(_) => panic!("missing insert handle {handle}") };
+    let function = case.get("function").and_then(Value::as_str).expect("case needs function");
+    let redraw_order = case.get("redraw_order").and_then(Value::as_bool).unwrap_or(false);
+    let target_layout_name = case.get("target_layout").and_then(Value::as_str);
+
+    let mut result = Map::new();
+    match function {
+        "virtual_block_reference_entities" => {
+            let (items, skipped) = run_block_ref_case(&mut doc, insert, "virtual_block_ref", redraw_order, mleader_ve)?;
+            let mut entities = Vec::new();
+            for (id, _parts) in &items {
+                entities.push(dump(&doc, *id)?);
+            }
+            result.insert("entities".to_string(), Value::Array(entities));
+            result.insert("skipped".to_string(), Value::Array(skipped));
+        }
+        "explode_block_reference" => {
+            let target = if let Some(name) = target_layout_name {
+                if let Some((_, layout)) = doc.layouts.iter().find(|(n, _)| n == name || n.eq_ignore_ascii_case(name)) {
+                    Some(layout.block_record)
+                } else {
+                    let ids = match doc.tables.get(BLOCK_RECORD, &PyVal::Str(name.to_string())) {
+                        Ok(ids) => ids,
+                        Err(_) => panic!("unknown target layout {name}"),
+                    };
+                    Some(ids[0])
+                }
+            } else {
+                None
+            };
+            let r = explode_block_reference(&mut doc, insert, target, redraw_order, render_dimension, mleader_ve)?;
+            let mut entities = Vec::new();
+            for id in &r.entity_ids {
+                entities.push(dump(&doc, *id)?);
+            }
+            result.insert("entities".to_string(), Value::Array(entities));
+        }
+        _ => panic!("unknown function {function}"),
+    }
+
+    let mut layouts = Map::new();
+    let mut layout_names: Vec<String> = Vec::new();
+    for (_, layout) in doc.layouts.iter() {
+        layout_names.push(layout.name.clone());
+    }
+    if let Some(t) = target_layout_name {
+        if !layout_names.iter().any(|n| n == t) { layout_names.push(t.to_string()); }
+    }
+    for name in layout_names {
+        let v = layout_dump_json(&doc, &name)?;
+        layouts.insert(name, v);
+    }
+    result.insert("layouts".to_string(), Value::Object(layouts));
+    result.insert("geometry_blocks".to_string(), geometry_blocks_dump(&doc)?);
+    Ok(json!({"ok": Value::Object(result)}))
+}
+
+pub fn run_block_parts_case_with_hooks(
+    case: &Value,
+    render_dimension: &mut RenderDimensionFn<'_>,
+    mleader_ve: &mut MLeaderVirtualEntitiesFn<'_>,
+    setup: &mut Option<&mut dyn FnMut(&mut Drawing) -> Res<()>>,
+) -> Value {
+    match run_block_parts_case_inner(case, render_dimension, mleader_ve, setup) {
+        Ok(v) => v,
+        Err(e) => json!({"error": e.to_string()}),
+    }
 }

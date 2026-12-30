@@ -111,7 +111,7 @@ impl V2 {
     }
 
     pub fn mag(self) -> f64 {
-        self.x.hypot(self.y)
+        dxf_math::Vec2::from_xy(self.x, self.y).magnitude()
     }
 
     pub fn normalize(self, length: f64) -> R<V2> {
@@ -162,12 +162,12 @@ impl V2 {
     }
 
     pub fn distance(self, o: V2) -> f64 {
-        (self.x - o.x).hypot(self.y - o.y)
+        dxf_math::Vec2::from_xy(self.x - o.x, self.y - o.y).magnitude()
     }
 
     pub fn rotate_deg(self, angle: f64) -> V2 {
         let a = self.y.atan2(self.x);
-        V2::from_angle(a + angle * DEG2RAD, self.x.hypot(self.y))
+        V2::from_angle(a + angle * DEG2RAD, dxf_math::Vec2::from_xy(self.x, self.y).magnitude())
     }
 
     pub fn project(self, o: V2) -> R<V2> {
