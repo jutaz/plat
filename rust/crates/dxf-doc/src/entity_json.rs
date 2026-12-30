@@ -4,7 +4,7 @@
 //! writes: `{"type", "attribs", ...}` plus type-specific content fields.
 
 use crate::entitydb::{EntityDb, Id, Res};
-use crate::hatch::{Edge, Path, PatternLine, Spline};
+use crate::hatch::{Edge, Gradient, Path, PatternLine, Spline};
 use serde_json::{json, Map, Value};
 
 fn v3(v: &Value) -> Option<[f64; 3]> {
@@ -92,10 +92,19 @@ pub fn dump_entity(db: &EntityDb, id: Id) -> Res<Value> {
                 out["seqend"] = json!({"attribs": sattribs});
             }
         }
-        "HATCH" => {
+        "HATCH" | "MPOLYGON" => {
             if let Some(h) = &record.extra.hatch {
                 out["paths"] = hatch_paths_to_json(&h.paths);
                 out["pattern"] = match &h.pattern { Some(lines) => pattern_to_json(lines), None => Value::Null };
+                out["gradient"] = match &h.gradient {
+                    Some(g) => json!({
+                        "kind": g.kind, "colors": g.number_of_colors, "color1": g.color1, "aci1": g.aci1,
+                        "color2": g.color2, "aci2": g.aci2, "one_color": g.one_color, "rotation": g.rotation,
+                        "centered": g.centered, "tint": g.tint, "name": g.name,
+                    }),
+                    None => Value::Null,
+                };
+                out["seeds"] = json!(h.seeds);
             }
         }
         "MESH" => {
@@ -383,7 +392,7 @@ pub fn apply_entity_json(db: &mut EntityDb, id: Id, ent: &Value) -> Res<()> {
                 }
             }
         }
-        "HATCH" => {
+        "HATCH" | "MPOLYGON" => {
             if db.records[id].extra.hatch.is_none() {
                 db.records[id].extra.hatch = Some(crate::hatch::Hatch::default());
             }
@@ -393,6 +402,17 @@ pub fn apply_entity_json(db: &mut EntityDb, id: Id, ent: &Value) -> Res<()> {
                 }
                 if let Some(lines) = ent.get("pattern").and_then(|v| v.as_array()) {
                     h.pattern = Some(json_to_pattern(lines)?);
+                }
+                if let Some(g) = ent.get("gradient").filter(|v| !v.is_null()) {
+                    h.gradient = Some(json_to_gradient(g)?);
+                }
+                if let Some(seeds) = ent.get("seeds").and_then(|v| v.as_array()) {
+                    let mut out = Vec::new();
+                    for s in seeds {
+                        let a = s.as_array().ok_or(crate::pyval::PyErr::TypeError)?;
+                        out.push([req_f64(a.first())?, req_f64(a.get(1))?]);
+                    }
+                    h.seeds = out;
                 }
             }
         }
@@ -757,6 +777,52 @@ fn json_to_pattern(lines: &[Value]) -> Res<Vec<PatternLine>> {
     Ok(out)
 }
 
+fn json_to_gradient(v: &Value) -> Res<Gradient> {
+    let o = v.as_object().ok_or(crate::pyval::PyErr::TypeError)?;
+    let kind = o.get("kind").and_then(|x| x.as_i64()).unwrap_or(1);
+    let number_of_colors = match o.get("colors").or_else(|| o.get("number_of_colors")).and_then(|x| x.as_i64()) {
+        Some(v) => v,
+        None => 2,
+    };
+    let color1 = req_i64_array(o.get("color1"))?;
+    let aci1 = o.get("aci1").and_then(|x| x.as_i64());
+    let color2 = req_i64_array(o.get("color2"))?;
+    let aci2 = o.get("aci2").and_then(|x| x.as_i64());
+    let one_color = o.get("one_color").and_then(|x| x.as_i64()).unwrap_or(0);
+    let rotation = o.get("rotation").and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let centered = o.get("centered").and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let tint = o.get("tint").and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let name = o.get("name").and_then(|x| x.as_str()).unwrap_or("").to_string();
+    let mut c1 = [0i64; 3];
+    let mut c2 = [0i64; 3];
+    for i in 0..3 {
+        c1[i] = *color1.get(i).unwrap_or(&0);
+        c2[i] = *color2.get(i).unwrap_or(&0);
+    }
+    Ok(Gradient {
+        kind,
+        number_of_colors,
+        color1: c1,
+        aci1,
+        color2: c2,
+        aci2,
+        one_color,
+        rotation,
+        centered,
+        tint,
+        name,
+    })
+}
+
+fn req_i64_array(v: Option<&Value>) -> Res<Vec<i64>> {
+    let arr = v.and_then(|x| x.as_array()).ok_or(crate::pyval::PyErr::TypeError)?;
+    let mut out = Vec::new();
+    for n in arr {
+        out.push(n.as_i64().ok_or(crate::pyval::PyErr::TypeError)?);
+    }
+    Ok(out)
+}
+
 fn json_to_hatch_paths(paths: &[Value]) -> Res<Vec<Path>> {
     let mut out = Vec::new();
     for p in paths {
@@ -843,4 +909,11 @@ fn json_to_hatch_paths(paths: &[Value]) -> Res<Vec<Path>> {
         }
     }
     Ok(out)
+}
+
+/// Transform an entity in place through the shared entity transformation code.
+pub fn transform_entity(db: &mut crate::entitydb::EntityDb, id: crate::entitydb::Id, m: &dxf_math::Matrix44) -> Res<()> {
+    let mut e = dump_entity(db, id)?;
+    dxf_entity::explode::transform_entity(&mut e, m).map_err(|name| crate::tables::py_err(&name))?;
+    write_back_entity(db, id, &e)
 }

@@ -930,7 +930,15 @@ impl Parser {
         if n == 0 {
             return value;
         }
-        let expr: String = tail[..n].iter().collect();
+        let expr: String = tail[..n]
+            .iter()
+            .map(|&c| {
+                match dxf_lldxf::recover::digit_val(c, false).and_then(|d| char::from_digit(d, 10)) {
+                    Some(d) => d,
+                    None => c,
+                }
+            })
+            .collect();
         self.scanner.consume_unchecked(n);
         let mut expr = expr;
         if expr.starts_with('.') {
@@ -964,7 +972,15 @@ impl Parser {
         let tail: Vec<char> = self.scanner.tail().chars().collect();
         let n = match_float_prefix(&tail, false);
         if n > 0 {
-            let expr: String = tail[..n].iter().collect();
+            let expr: String = tail[..n]
+            .iter()
+            .map(|&c| {
+                match dxf_lldxf::recover::digit_val(c, false).and_then(|d| char::from_digit(d, 10)) {
+                    Some(d) => d,
+                    None => c,
+                }
+            })
+            .collect();
             self.scanner.consume_unchecked(n);
             let expr = if expr.starts_with('.') { format!("0{expr}") } else { expr };
             if let Ok(v) = expr.parse::<f64>() {
@@ -978,7 +994,15 @@ impl Parser {
         let tail: Vec<char> = self.scanner.tail().chars().collect();
         let n = match_int_prefix(&tail);
         if n > 0 {
-            let expr: String = tail[..n].iter().collect();
+            let expr: String = tail[..n]
+            .iter()
+            .map(|&c| {
+                match dxf_lldxf::recover::digit_val(c, false).and_then(|d| char::from_digit(d, 10)) {
+                    Some(d) => d,
+                    None => c,
+                }
+            })
+            .collect();
             self.scanner.consume_unchecked(n);
             if let Ok(aci) = expr.parse::<i64>() {
                 if aci < 257 {
@@ -993,7 +1017,15 @@ impl Parser {
         let tail: Vec<char> = self.scanner.tail().chars().collect();
         let n = match_int_prefix(&tail);
         if n > 0 {
-            let expr: String = tail[..n].iter().collect();
+            let expr: String = tail[..n]
+            .iter()
+            .map(|&c| {
+                match dxf_lldxf::recover::digit_val(c, false).and_then(|d| char::from_digit(d, 10)) {
+                    Some(d) => d,
+                    None => c,
+                }
+            })
+            .collect();
             self.scanner.consume_unchecked(n);
             if let Ok(v) = expr.parse::<u128>() {
                 // stored order is (r, g, b) from an (r, g, b) int:
@@ -1025,7 +1057,15 @@ impl Parser {
             if n == 0 {
                 return String::new();
             }
-            let expr: String = tail[..n].iter().collect();
+            let expr: String = tail[..n]
+            .iter()
+            .map(|&c| {
+                match dxf_lldxf::recover::digit_val(c, false).and_then(|d| char::from_digit(d, 10)) {
+                    Some(d) => d,
+                    None => c,
+                }
+            })
+            .collect();
             sc.consume_unchecked(n);
             // skip commas like the oracle
             while sc.peek(0) == Some(',') {

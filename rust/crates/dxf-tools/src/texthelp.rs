@@ -372,7 +372,15 @@ pub fn scale_mtext_inline_commands(content: &str, factor: f64) -> String {
                 }
             }
             if has_digit && j > num_start {
-                let num_str: String = chars[num_start..j].iter().collect();
+                let num_str: String = chars[num_start..j]
+                    .iter()
+                    .map(|&c| {
+                        match dxf_lldxf::recover::digit_val(c, false).and_then(|d| char::from_digit(d, 10)) {
+                            Some(d) => d,
+                            None => c,
+                        }
+                    })
+                    .collect();
                 let relative = j < n && chars[j] == 'x';
                 if relative {
                     // copy unchanged

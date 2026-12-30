@@ -317,9 +317,7 @@ fn dim_ocs_to_wcs(db: &mut crate::entitydb::EntityDb, copy: Id, ocs: &dxf_math::
 
 /// `entity.transform(m)` through the shared entity transformation code.
 fn dim_translate(db: &mut crate::entitydb::EntityDb, copy: Id, m: &dxf_math::Matrix44) -> Res<()> {
-    let mut e = crate::entity_json::dump_entity(db, copy)?;
-    dxf_entity::explode::transform_entity(&mut e, m).map_err(|name| crate::tables::py_err(&name))?;
-    crate::entity_json::write_back_entity(db, copy, &e)
+    crate::entity_json::transform_entity(db, copy, m)
 }
 
 /// `Dimension.virtual_entities()` of the source DIMENSION `dim`: copies of the

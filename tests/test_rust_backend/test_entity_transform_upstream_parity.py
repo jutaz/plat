@@ -59,6 +59,7 @@ MTEXT_CONTENTS = [
     "\\H2.5;", "\\H2.5x", "\\\\H2.5", "\\H-1e3", "\\H.5", "\\H5.",
     "\\H1e", "\\Habc", "\\H1e400",
     "\\H2.5;\\H3.0",
+    "\\H\u0663;", "\\H\u0663x", "\\H\u06f3.\u0665",
 ]
 
 def base_attribs(ty, extrusion, oblique=None):
