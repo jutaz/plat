@@ -1444,7 +1444,7 @@ fn build_mirror_map() -> HashMap<char, char> {
 }
 
 /// Returns `true` when `text` should enter the bidirectional layout path.
-pub fn has_rtl(text: &str) -> bool {
+fn has_rtl(text: &str) -> bool {
     if is_ascii(text) {
         return false;
     }
@@ -1460,7 +1460,7 @@ pub fn has_rtl(text: &str) -> bool {
 }
 
 /// Returns `true` when `text` contains a strong RTL character.
-pub fn has_strong_rtl(text: &str) -> bool {
+fn has_strong_rtl(text: &str) -> bool {
     if is_ascii(text) {
         return false;
     }
@@ -1476,7 +1476,7 @@ pub fn has_strong_rtl(text: &str) -> bool {
 }
 
 /// Removes explicit Unicode bidirectional formatting controls from `text`.
-pub fn strip_bidi_controls(text: &str) -> String {
+fn strip_bidi_controls(text: &str) -> String {
     if is_ascii(text) {
         return text.to_string();
     }
@@ -1495,7 +1495,7 @@ fn is_combining_or_variation(ch: char) -> bool {
 }
 
 /// Reverses neutral clusters and mirrors glyphs for standalone odd-level cells.
-pub fn mirror_neutral_rtl(text: &str) -> String {
+fn mirror_neutral_rtl(text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
@@ -1577,7 +1577,7 @@ fn first_strong_level(
 }
 
 /// Resolves per-character bidirectional embedding levels for one paragraph.
-pub fn resolve_levels(text: &str, base_level: Option<i32>) -> (i32, Vec<i32>) {
+fn resolve_levels(text: &str, base_level: Option<i32>) -> (i32, Vec<i32>) {
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
     if n == 0 {
@@ -1789,17 +1789,17 @@ pub fn resolve_levels(text: &str, base_level: Option<i32>) -> (i32, Vec<i32>) {
                 }
             };
 
-        let sos = if (prev_level.max(run_level)) % 2 == 1 {
+        let sos = if (prev_level.max(run_level)).rem_euclid(2) == 1 {
             "R"
         } else {
             "L"
         };
-        let eos = if (run_level.max(next_level)) % 2 == 1 {
+        let eos = if (run_level.max(next_level)).rem_euclid(2) == 1 {
             "R"
         } else {
             "L"
         };
-        let embed_dir = if run_level % 2 == 1 { "R" } else { "L" };
+        let embed_dir = if run_level.rem_euclid(2) == 1 { "R" } else { "L" };
 
         // W1
         let mut prev_type = sos;
@@ -1929,7 +1929,7 @@ pub fn resolve_levels(text: &str, base_level: Option<i32>) -> (i32, Vec<i32>) {
         // I1 & I2
         for &idx in seq.iter() {
             let t = types[idx];
-            if run_level % 2 == 0 {
+            if run_level.rem_euclid(2) == 0 {
                 if t == "R" {
                     resolved_levels[idx] = run_level + 1;
                 } else if t == "AN" || t == "EN" {
@@ -2066,66 +2066,84 @@ fn resolve_paired_brackets(
 }
 
 /// Applies UAX #9 rule L1 level resets for one line.
-pub fn apply_l1_levels(
+fn apply_l1_levels(
     levels: &[i32],
     is_whitespace: &[bool],
     base_level: i32,
     is_separator: Option<&[bool]>,
-) -> Vec<i32> {
+) -> super::Res<Vec<i32>> {
     let mut line_levels: Vec<i32> = levels.to_vec();
     if let Some(is_sep) = is_separator {
         for (sep_idx, &sep) in is_sep.iter().enumerate() {
             if sep {
-                if sep_idx < line_levels.len() {
-                    line_levels[sep_idx] = base_level;
+                if sep_idx >= line_levels.len() {
+                    return super::fail("IndexError");
                 }
-                let mut j: isize = sep_idx as isize - 1;
-                while j >= 0 && (j as usize) < is_whitespace.len() && is_whitespace[j as usize] {
-                    line_levels[j as usize] = base_level;
+                line_levels[sep_idx] = base_level;
+                let mut j = sep_idx as isize - 1;
+                while j >= 0 {
+                    let jj = j as usize;
+                    if jj >= is_whitespace.len() {
+                        return super::fail("IndexError");
+                    }
+                    if !is_whitespace[jj] {
+                        break;
+                    }
+                    if jj >= line_levels.len() {
+                        return super::fail("IndexError");
+                    }
+                    line_levels[jj] = base_level;
                     j -= 1;
                 }
             }
         }
     }
 
-    let mut idx: isize = line_levels.len() as isize - 1;
-    while idx >= 0 && (idx as usize) < is_whitespace.len() && is_whitespace[idx as usize] {
-        line_levels[idx as usize] = base_level;
+    let mut idx = line_levels.len() as isize - 1;
+    while idx >= 0 {
+        let ii = idx as usize;
+        if ii >= is_whitespace.len() {
+            return super::fail("IndexError");
+        }
+        if !is_whitespace[ii] {
+            break;
+        }
+        line_levels[ii] = base_level;
         idx -= 1;
     }
-    line_levels
+    Ok(line_levels)
 }
 
 /// Returns visual left-to-right item indices for one line (UAX #9 L1 and L2).
-pub fn reorder_visual_indices(
+fn reorder_visual_indices(
     levels: &[i32],
     is_whitespace: &[bool],
     base_level: i32,
     is_separator: Option<&[bool]>,
-) -> Vec<usize> {
+) -> super::Res<Vec<usize>> {
     let n = levels.len();
     if n <= 1 {
-        return (0..n).collect();
+        return Ok((0..n).collect());
     }
 
-    let line_levels = apply_l1_levels(levels, is_whitespace, base_level, is_separator);
+    let line_levels = apply_l1_levels(levels, is_whitespace, base_level, is_separator)?;
 
     let max_level = match line_levels.iter().copied().max() {
         Some(v) => v,
-        None => return (0..n).collect(),
+        None => return Ok((0..n).collect()),
     };
     if max_level == 0 {
-        return (0..n).collect();
+        return Ok((0..n).collect());
     }
 
     let mut min_odd: i32 = max_level + 1;
     for &lvl in &line_levels {
-        if lvl % 2 == 1 && lvl < min_odd {
+        if lvl.rem_euclid(2) == 1 && lvl < min_odd {
             min_odd = lvl;
         }
     }
     if min_odd > max_level {
-        return (0..n).collect();
+        return Ok((0..n).collect());
     }
 
     let mut order: Vec<usize> = (0..n).collect();
@@ -2146,7 +2164,7 @@ pub fn reorder_visual_indices(
         }
         level -= 1;
     }
-    order
+    Ok(order)
 }
 
 #[cfg(test)]
@@ -2199,6 +2217,15 @@ mod tests {
     }
 
     #[test]
+    fn resolve_levels_negative_base_level() {
+        // upstream 5e3dc6c95: base_level -1 must be handled like Python
+        assert_eq!(
+            resolve_levels("abc \u{05D0}", Some(-1)),
+            (-1, vec![0, 0, 0, -1, -1])
+        );
+    }
+
+    #[test]
     fn resolve_levels_empty_and_ascii() {
         assert_eq!(resolve_levels("", None), (0, vec![]));
         assert_eq!(resolve_levels("", Some(1)), (1, vec![]));
@@ -2236,19 +2263,95 @@ mod tests {
         // trailing whitespace reset
         let levels = vec![0, 1, 1, 0];
         let ws = vec![false, false, false, true];
-        let reset = apply_l1_levels(&levels, &ws, 0, None);
+        let reset = apply_l1_levels(&levels, &ws, 0, None).unwrap();
         assert_eq!(reset, vec![0, 1, 1, 0]); // last is whitespace already level 0
-        let reset2 = apply_l1_levels(&[0, 1, 1, 1], &[false, false, false, true], 0, None);
+        let reset2 =
+            apply_l1_levels(&[0, 1, 1, 1], &[false, false, false, true], 0, None).unwrap();
         assert_eq!(reset2, vec![0, 1, 1, 0]);
 
         // reorder
-        let order = reorder_visual_indices(&[0, 1, 1, 0], &[false, false, false, false], 0, None);
+        let order =
+            reorder_visual_indices(&[0, 1, 1, 0], &[false, false, false, false], 0, None)
+                .unwrap();
         assert_eq!(order, vec![0, 2, 1, 3]);
         // empty
         assert_eq!(
-            reorder_visual_indices(&[], &[], 0, None),
+            reorder_visual_indices(&[], &[], 0, None).unwrap(),
             Vec::<usize>::new()
         );
-        assert_eq!(apply_l1_levels(&[], &[], 0, None), Vec::<i32>::new());
+        assert_eq!(apply_l1_levels(&[], &[], 0, None).unwrap(), Vec::<i32>::new());
+    }
+
+    #[test]
+    fn apply_l1_levels_mismatched_lengths_match_python() {
+        // shorter is_whitespace than levels => IndexError
+        assert_eq!(
+            apply_l1_levels(&[0, 1, 2], &[false], 0, None),
+            Err("IndexError".to_string())
+        );
+        // longer is_whitespace than levels => ok (Python ignores extra)
+        assert_eq!(
+            apply_l1_levels(&[0], &[false, true], 0, None),
+            Ok(vec![0])
+        );
+        // empty levels, nonempty ws => ok
+        assert_eq!(apply_l1_levels(&[], &[false], 0, None), Ok(vec![]));
+        // nonempty levels, empty ws => IndexError
+        assert_eq!(
+            apply_l1_levels(&[0], &[], 0, None),
+            Err("IndexError".to_string())
+        );
+        // empty both => ok
+        assert_eq!(apply_l1_levels(&[], &[], 0, None), Ok(vec![]));
+
+        // separator longer than levels, true beyond levels => IndexError
+        assert_eq!(
+            apply_l1_levels(&[0], &[false], 0, Some(&[false, true])),
+            Err("IndexError".to_string())
+        );
+        // separator shorter than levels => ok
+        assert_eq!(
+            apply_l1_levels(&[0, 1], &[false, false], 0, Some(&[true])),
+            Ok(vec![0, 1])
+        );
+        // separator triggers but whitespace shorter => IndexError
+        assert_eq!(
+            apply_l1_levels(&[0, 1], &[], 0, Some(&[true, false])),
+            Err("IndexError".to_string())
+        );
+        assert_eq!(
+            apply_l1_levels(&[0, 1], &[false], 0, Some(&[false, true])),
+            Err("IndexError".to_string())
+        );
+    }
+
+    #[test]
+    fn reorder_visual_indices_mismatched_lengths_match_python() {
+        // shorter is_whitespace than levels => IndexError
+        assert_eq!(
+            reorder_visual_indices(&[0, 1, 2], &[false], 0, None),
+            Err("IndexError".to_string())
+        );
+        // longer is_whitespace than levels => ok
+        assert_eq!(
+            reorder_visual_indices(&[0], &[false, true], 0, None),
+            Ok(vec![0])
+        );
+        // empty levels, nonempty ws => ok (n<=1 early return)
+        assert_eq!(reorder_visual_indices(&[], &[false], 0, None), Ok(vec![]));
+        // nonempty levels, empty ws => ok for n<=1 early return (matches Python)
+        assert_eq!(reorder_visual_indices(&[0], &[], 0, None), Ok(vec![0]));
+        // empty both => ok
+        assert_eq!(reorder_visual_indices(&[], &[], 0, None), Ok(vec![]));
+        // separator mismatch => IndexError
+        assert_eq!(
+            reorder_visual_indices(&[0, 1], &[false], 0, Some(&[true, false])),
+            Err("IndexError".to_string())
+        );
+        // n>1 with empty ws => IndexError
+        assert_eq!(
+            reorder_visual_indices(&[0, 1], &[], 0, None),
+            Err("IndexError".to_string())
+        );
     }
 }

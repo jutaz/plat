@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 pub mod api;
-pub mod bidi;
+mod bidi;
 pub mod estimate;
 pub mod script;
 mod util;
