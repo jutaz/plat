@@ -255,6 +255,56 @@ def transform_cases():
             "proxy_graphic": 3,
             "xdata": [[1000, "x"]],
         })), "matrix": mat(make_matrix(mn)), "name": mn})
+    # Isolated durable one-call cases for HATCH/MPOLYGON metadata transport.
+    isolated_matrices = ["identity", "translation", "rot_z", "uniform", "nonuniform", "mirrored"]
+    # HATCH with pattern only.
+    for mn in isolated_matrices:
+        out.append({"ty": "transform", "entity": dump_entity(build_entity({
+            "type": "HATCH",
+            "attribs": {"elevation": [0.0, 0.0, 2.5], "extrusion": [1.0, 2.0, 3.0], "pattern_scale": 2.0, "pattern_angle": 10.0, "solid_fill": 0, "pattern_name": "ANSI31"},
+            "paths": hatch_paths,
+            "pattern": [[45, [0.5, 0.25], [-0.25, 0.1767766953], [0.5, -0.25, 0.0]]],
+        })), "matrix": mat(make_matrix(mn)), "name": mn})
+    # HATCH with gradient only.
+    for mn in isolated_matrices:
+        out.append({"ty": "transform", "entity": dump_entity(build_entity({
+            "type": "HATCH",
+            "attribs": {"elevation": [0.0, 0.0, 2.5], "extrusion": [1.0, 2.0, 3.0]},
+            "paths": hatch_paths,
+            "gradient": {"kind": 1, "number_of_colors": 2, "color1": [0, 0, 0], "aci1": 7, "color2": [255, 255, 255], "aci2": 1, "one_color": 0, "rotation": 15.0, "centered": 0.0, "tint": 0.0, "name": "LINEAR"},
+        })), "matrix": mat(make_matrix(mn)), "name": mn})
+    # HATCH with seeds only.
+    for mn in isolated_matrices:
+        out.append({"ty": "transform", "entity": dump_entity(build_entity({
+            "type": "HATCH",
+            "attribs": {"elevation": [0.0, 0.0, 2.5], "extrusion": [1.0, 2.0, 3.0]},
+            "paths": hatch_paths,
+            "seeds": [[0.5, 0.5], [1.5, 1.5]],
+        })), "matrix": mat(make_matrix(mn)), "name": mn})
+    # MPOLYGON with offset_vector only.
+    for mn in isolated_matrices:
+        out.append({"ty": "transform", "entity": dump_entity(build_entity({
+            "type": "MPOLYGON",
+            "attribs": {"elevation": [0.0, 0.0, 2.5], "extrusion": [1.0, 2.0, 3.0], "offset_vector": [1.0, 2.0]},
+            "paths": hatch_paths,
+        })), "matrix": mat(make_matrix(mn)), "name": mn})
+    # entity with proxy_graphic only.
+    for mn in isolated_matrices:
+        out.append({"ty": "transform", "entity": dump_entity(build_entity({
+            "type": "HATCH",
+            "attribs": {"elevation": [0.0, 0.0, 2.5], "extrusion": [1.0, 2.0, 3.0]},
+            "paths": hatch_paths,
+            "proxy_graphic": 3,
+        })), "matrix": mat(make_matrix(mn)), "name": mn})
+    # entity with xdata only.
+    for mn in isolated_matrices:
+        out.append({"ty": "transform", "entity": dump_entity(build_entity({
+            "type": "HATCH",
+            "attribs": {"elevation": [0.0, 0.0, 2.5], "extrusion": [1.0, 2.0, 3.0]},
+            "paths": hatch_paths,
+            "xdata": [[1000, "x"]],
+        })), "matrix": mat(make_matrix(mn)), "name": mn})
+
     # Elevation edge cases for HATCH/MPOLYGON transform.
     elevation_variants = [
         None,  # absent
