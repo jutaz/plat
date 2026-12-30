@@ -882,6 +882,10 @@ fn run_hatch_case(case: &Value) -> Value {
                 data.seeds.push((n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0)));
             }
         }
+        if let Some(v) = case.get("pattern") { entity.ns.unprotected_set("pattern", v.clone()); }
+        if let Some(v) = case.get("gradient") { entity.ns.unprotected_set("gradient", v.clone()); }
+        if let Some(v) = case.get("proxy_graphic") { entity.ns.unprotected_set("proxy_graphic", v.clone()); }
+        if let Some(v) = case.get("xdata") { entity.ns.unprotected_set("xdata", v.clone()); }
         entity
     };
     let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
@@ -998,16 +1002,20 @@ fn run_hatch_step(
                 )
                 .map_err(|e| e.to_string())?;
                 let mut __attribs = entity.ns.values_clone();
-                if let Some(v) = __attribs.get("elevation").cloned() {
-                    let __vec = json_vec_result(&v).unwrap_or(dxf_math::Vec3::new());
-                    __attribs.insert("elevation".into(), json!([__vec.x, __vec.y, __vec.z]));
-                }
+                let opt_pattern = __attribs.remove("pattern");
+                let opt_gradient = __attribs.remove("gradient");
+                let opt_proxy = __attribs.remove("proxy_graphic");
+                let opt_xdata = __attribs.remove("xdata");
                 let mut e_json = json!({
                     "type": "HATCH",
                     "attribs": __attribs,
                     "paths": data.paths.iter().map(graphic::hatch_path_to_json).collect::<Vec<_>>(),
                     "seeds": data.seeds.iter().map(|(x, y)| json!([x, y])).collect::<Vec<_>>(),
                 });
+                if let Some(v) = opt_pattern { e_json["pattern"] = v; }
+                if let Some(v) = opt_gradient { e_json["gradient"] = v; }
+                if let Some(v) = opt_proxy { e_json["proxy_graphic"] = v; }
+                if let Some(v) = opt_xdata { e_json["xdata"] = v; }
                 dxf_entity::explode::transform_entity(&mut e_json, &m).map_err(|e| e.to_string())?;
                 if let Some(ps) = e_json.get("paths").and_then(|v| v.as_array()) {
                     let mut np = Vec::new();
@@ -1028,7 +1036,13 @@ fn run_hatch_step(
                     for (k, v) in attribs {
                         entity.ns.unprotected_set(k, v.clone());
                     }
-                }                let extrusion_attr = entity.ns.attr("extrusion");
+                }
+                for key in ["pattern", "gradient", "proxy_graphic", "xdata"] {
+                    if let Some(v) = e_json.get(key) {
+                        entity.ns.unprotected_set(key, v.clone());
+                    }
+                }
+                let extrusion_attr = entity.ns.attr("extrusion");
                 let extrusion = json_vec_result(&extrusion_attr.map_err(|e| e.to_string())?)?;
                 Ok(json!({
                     "paths": data.paths.iter().map(hatch_path_json).collect::<Vec<_>>(),
@@ -1113,9 +1127,28 @@ fn run_mpolygon_case(case: &Value) -> Value {
                 });
             }
         }
+        if let Some(v) = case.get("pattern") { entity.ns.unprotected_set("pattern", v.clone()); }
+        if let Some(v) = case.get("gradient") { entity.ns.unprotected_set("gradient", v.clone()); }
+        if let Some(v) = case.get("proxy_graphic") { entity.ns.unprotected_set("proxy_graphic", v.clone()); }
+        if let Some(v) = case.get("xdata") { entity.ns.unprotected_set("xdata", v.clone()); }
         entity
     };
     let mut pattern: Vec<dxf_tools::pattern::PatLine> = Vec::new();
+    if let Some(ps) = case.get("pattern").and_then(|v| v.as_array()) {
+        for line in ps {
+            let arr = line.as_array().expect("pattern line");
+            let angle = arr.first().and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let base = arr.get(1).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+            let bx = base.first().and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let by = base.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let off = arr.get(2).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+            let ox = off.first().and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let oy = off.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let dashes = arr.get(3).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+            let ds: Vec<f64> = dashes.iter().filter_map(|x| x.as_f64()).collect();
+            pattern.push(dxf_tools::pattern::PatLine { angle, base: (bx, by), offset: (ox, oy), dashes: ds });
+        }
+    }
     let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
     let results: Vec<Value> = steps
         .iter()
@@ -1251,16 +1284,26 @@ fn run_mpolygon_step(
                 )
                 .map_err(|e| e.to_string())?;
                 let mut __attribs = entity.ns.values_clone();
-                if let Some(v) = __attribs.get("elevation").cloned() {
-                    let __vec = json_vec_result(&v).unwrap_or(dxf_math::Vec3::new());
-                    __attribs.insert("elevation".into(), json!([__vec.x, __vec.y, __vec.z]));
-                }
+                let opt_proxy = __attribs.remove("proxy_graphic");
+                let opt_xdata = __attribs.remove("xdata");
+                let opt_gradient = __attribs.remove("gradient");
+                // pattern side storage -> JSON
+                let pat_json: Value = Value::Array(pattern.iter().map(|l| json!([
+                    l.angle,
+                    [l.base.0, l.base.1],
+                    [l.offset.0, l.offset.1],
+                    l.dashes,
+                ])).collect());
                 let mut e_json = json!({
                     "type": "MPOLYGON",
                     "attribs": __attribs,
                     "paths": data.paths.iter().map(graphic::hatch_path_to_json).collect::<Vec<_>>(),
                     "seeds": data.seeds.iter().map(|(x, y)| json!([x, y])).collect::<Vec<_>>(),
                 });
+                if !pattern.is_empty() { e_json["pattern"] = pat_json; }
+                if let Some(v) = opt_gradient { e_json["gradient"] = v; }
+                if let Some(v) = opt_proxy { e_json["proxy_graphic"] = v; }
+                if let Some(v) = opt_xdata { e_json["xdata"] = v; }
                 dxf_entity::explode::transform_entity(&mut e_json, &m).map_err(|e| e.to_string())?;
                 if let Some(ps) = e_json.get("paths").and_then(|v| v.as_array()) {
                     let mut np = Vec::new();
@@ -1277,11 +1320,34 @@ fn run_mpolygon_step(
                     }
                     data.seeds = nsd;
                 }
+                if let Some(pa) = e_json.get("pattern").and_then(|v| v.as_array()) {
+                    let mut npat = Vec::new();
+                    for line in pa {
+                        let arr = line.as_array().ok_or("TypeError")?;
+                        let angle = arr.first().and_then(|x| x.as_f64()).ok_or("TypeError")?;
+                        let base = arr.get(1).ok_or("TypeError")?;
+                        let bx = base.get(0).and_then(|x| x.as_f64()).ok_or("TypeError")?;
+                        let by = base.get(1).and_then(|x| x.as_f64()).ok_or("TypeError")?;
+                        let off = arr.get(2).ok_or("TypeError")?;
+                        let ox = off.get(0).and_then(|x| x.as_f64()).ok_or("TypeError")?;
+                        let oy = off.get(1).and_then(|x| x.as_f64()).ok_or("TypeError")?;
+                        let dashes = arr.get(3).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+                        let ds: Vec<f64> = dashes.iter().filter_map(|x| x.as_f64()).collect();
+                        npat.push(dxf_tools::pattern::PatLine { angle, base: (bx, by), offset: (ox, oy), dashes: ds });
+                    }
+                    *pattern = npat;
+                }
                 if let Some(attribs) = e_json.get("attribs").and_then(|v| v.as_object()) {
                     for (k, v) in attribs {
                         entity.ns.unprotected_set(k, v.clone());
                     }
-                }                let extrusion_attr = entity.ns.attr("extrusion");
+                }
+                for key in ["gradient", "proxy_graphic", "xdata"] {
+                    if let Some(v) = e_json.get(key) {
+                        entity.ns.unprotected_set(key, v.clone());
+                    }
+                }
+                let extrusion_attr = entity.ns.attr("extrusion");
                 let extrusion = json_vec_result(&extrusion_attr.map_err(|e| e.to_string())?)?;
                 Ok(json!({
                     "paths": data.paths.iter().map(hatch_path_json).collect::<Vec<_>>(),
