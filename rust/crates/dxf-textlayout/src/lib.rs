@@ -691,11 +691,12 @@ impl World {
             return fail("AttributeError");
         };
         let (cc, stroke) = (cc.clone(), *stroke);
-        let left = cc.fx.ok_or_else(|| "TypeError".to_string())? - extend_left;
+        let left0 = cc.fx.ok_or_else(|| "TypeError".to_string())?;
         let top = cc.fy.ok_or_else(|| "TypeError".to_string())?;
         let height = cc.height;
         let bottom = top - height;
-        let right = left + cc.width + extend_right;
+        let right = left0 + cc.width + extend_right;
+        let left = left0 - extend_left;
         if cc.renderer.is_none() {
             return fail("AssertionError");
         }
@@ -1384,5 +1385,50 @@ impl World {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Rec(Rc<RefCell<Vec<String>>>);
+    impl ContentRenderer for Rec {
+        fn render(&mut self, l: f64, b: f64, r: f64, t: f64, _m: Option<&Matrix44>) -> Res<()> {
+            self.0.borrow_mut().push(format!("R({l},{b},{r},{t})"));
+            Ok(())
+        }
+        fn line(&mut self, x1: f64, y1: f64, x2: f64, y2: f64, _m: Option<&Matrix44>) -> Res<()> {
+            self.0.borrow_mut().push(format!("L({x1},{y1},{x2},{y2})"));
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn render_stroke_extends_both_sides_from_original_position() {
+        let lines = Rc::new(RefCell::new(Vec::new()));
+        let renderer: Renderer = Rc::new(RefCell::new(Rec(lines.clone())));
+        let mut w = World {
+            nodes: vec![],
+            names: HashMap::new(),
+            log: Rc::new(RefCell::new(Vec::new())),
+        };
+        let t = w.push(Node::Text {
+            cc: Cc {
+                fx: Some(1.0),
+                fy: Some(-2.0),
+                width: 3.0,
+                height: 1.0,
+                valign: 0,
+                renderer: Some(renderer),
+            },
+            stroke: STROKE_UNDERLINE,
+        });
+        w.render_stroke(t, 0.0, 0.0, None).unwrap();
+        w.render_stroke(t, 0.5, 2.0, None).unwrap();
+        let got = lines.borrow().clone();
+        assert_eq!(got, vec!["L(1,-3.2,4,-3.2)", "L(0.5,-3.2,6,-3.2)"]);
     }
 }
