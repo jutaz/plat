@@ -259,7 +259,7 @@ fn run_step(st: &mut State, step: &Value) -> Res<Value> {
             let mut trace = dxf_tools::render_small::trace::LinearTrace::default();
             for sta in step["stations"].as_array().expect("stations") {
                 let p = floats(&sta[0]);
-                trace.add_station((p[0], p[1]), sta[1].as_f64().expect("width"), sta.get(2).and_then(Value::as_f64));
+                trace.add_station(dxf_math::Vec2::from_xy(p[0], p[1]), sta[1].as_f64().expect("width"), sta.get(2).and_then(Value::as_f64));
             }
             let faces = trace.faces().map_err(|_| PyErr::Unsupported)?;
             let layout = msp(st)?;
@@ -269,7 +269,7 @@ fn run_step(st: &mut State, step: &Value) -> Res<Value> {
                 for i in 0..4 {
                     let src = if dxftype != "3DFACE" && i >= 2 { 5 - i } else { i };
                     attribs.retain(|(k, _)| k != &format!("vtx{i}"));
-                    attribs.push((format!("vtx{i}"), json!([face[src].0, face[src].1, 0.0])));
+                    attribs.push((format!("vtx{i}"), json!([face[src].x, face[src].y, 0.0])));
                 }
                 let id = dxf_doc::entities::create_db_entry(&mut st.doc.tables.db, dxftype, attribs)?;
                 handles.push(json!({"type": dxftype, "in_db": st.doc.tables.db.handle_of(id)?.is_some()}));
