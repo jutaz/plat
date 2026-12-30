@@ -29,9 +29,6 @@ fn visclose_rel0(a: V, b: V, abs_tol: f64) -> bool {
     a.isclose(b, 0.0, abs_tol)
 }
 
-fn zero_div() -> GeoError {
-    GeoError::ZeroDivision
-}
 
 #[derive(Debug, Clone, Copy)]
 pub struct LinearStation {
@@ -53,10 +50,10 @@ impl Default for LinearTrace {
 }
 
 fn normal_offset_points(start: V, end: V, start_width: f64, end_width: f64) -> Result<Face, GeoError> {
-    let dir_vector = (end - start).normalize(1.0).map_err(|_| zero_div())?;
+    let dir_vector = (end - start).normalize(1.0)?;
     let ortho = dir_vector.orthogonal(true);
-    let offset_start = ortho.normalize(start_width / 2.0).map_err(|_| zero_div())?;
-    let offset_end = ortho.normalize(end_width / 2.0).map_err(|_| zero_div())?;
+    let offset_start = ortho.normalize(start_width / 2.0)?;
+    let offset_end = ortho.normalize(end_width / 2.0)?;
     Ok([start + offset_start, end + offset_end, start - offset_start, end - offset_end])
 }
 
@@ -98,7 +95,7 @@ impl LinearTrace {
         let intersect = |ray1: &Ray, ray2: &Ray, default: V| -> Result<V, GeoError> {
             let d1 = Vec2::from_xy(ray1.direction.0, ray1.direction.1);
             let d2 = Vec2::from_xy(ray2.direction.0, ray2.direction.1);
-            let angle = d1.angle_between(d2).map_err(|_| zero_div())?.abs();
+            let angle = d1.angle_between(d2)?.abs();
             if angle < 0.031415 || (PI - angle).abs() < 0.031415 {
                 return Ok(default);
             }
@@ -123,7 +120,7 @@ impl LinearTrace {
             }
             let direction = stations[segment + 1].vertex - stations[segment].vertex;
             let next_direction = stations[next_segment + 1].vertex - stations[next_segment].vertex;
-            let angle = direction.angle_between(next_direction).map_err(|_| zero_div())?;
+            let angle = direction.angle_between(next_direction)?;
             Ok(angle > MIN_MITER_ANGLE - 1e-6)
         };
 
@@ -261,7 +258,7 @@ impl CurvedTrace {
         let normal = if visclose(V::from_xy(0.0, 0.0), normal, ABS_TOL) {
             V::from_xy(0.0, 0.0)
         } else {
-            normal.normalize(width / 2.0).map_err(|_| zero_div())?
+            normal.normalize(width / 2.0)?
         };
         self.stations.push((point + normal, point - normal));
         Ok(())
@@ -485,7 +482,7 @@ impl TraceBuilder {
         let mut linear = LinearTrace::default();
         for p in &points {
             if store_bulge != 0.0 {
-                let (center, sa, ea, radius) = bulge_to_arc((store_point.x, store_point.y), (p.loc.x, p.loc.y), store_bulge).map_err(|_| GeoError::ZeroDivision)?;
+                let (center, sa, ea, radius) = bulge_to_arc((store_point.x, store_point.y), (p.loc.x, p.loc.y), store_bulge)?;
                 if radius > 0.0 {
                     let arc = Arc::new(center, radius, sa.to_degrees(), ea.to_degrees(), true);
                     let start_pt = arc.start_point();

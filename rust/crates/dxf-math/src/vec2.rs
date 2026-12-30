@@ -172,11 +172,11 @@ impl Vec2 {
         close(self.x, other.x, rel_tol, abs_tol) && close(self.y, other.y, rel_tol, abs_tol)
     }
 
-    pub fn normalize(self, length: f64) -> Result<Self, ()> {
+    pub fn normalize(self, length: f64) -> Result<Self, crate::constructions::GeoError> {
         let x = self.x;
         let y = self.y;
         if x == 0.0 && y == 0.0 {
-            return Err(());
+            return Err(crate::constructions::GeoError::ZeroDivision);
         }
         let ratio = length / self.magnitude();
         Ok(Self {
@@ -200,7 +200,7 @@ impl Vec2 {
         }
     }
 
-    pub fn angle_between(self, other: Self) -> Result<f64, ()> {
+    pub fn angle_between(self, other: Self) -> Result<f64, crate::constructions::GeoError> {
         let a = self.normalize(1.0)?;
         let b = other.normalize(1.0)?;
         let cos_theta = a.x * b.x + a.y * b.y;
