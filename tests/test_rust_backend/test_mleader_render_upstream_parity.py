@@ -235,6 +235,7 @@ def build_mtext_case(name, *, content="Hello", leader_type=1, dogleg=True, leade
                      right_attachment=None, left_attachment=None, top_attachment=None, bottom_attachment=None,
                      default_content_override=None, char_height=0.2, landing_gap=0.2,
                      dogleg_length=1.0, content_none=False, block_name="Box",
+                     mleader_style_char_height=None,
                      block_with_attdef=False, attach_left=1, attach_right=1,
                      attach_top=9, attach_bottom=9, block_alignment=BlockAlignment.center_extents,
                      use_insert_point=False, insert_point=(5,5), rotation=0.0):
@@ -247,6 +248,8 @@ def build_mtext_case(name, *, content="Hello", leader_type=1, dogleg=True, leade
         b.add_line((0, 0), (-1, -0.2))
         b.add_line((0, 0), (-1, 0.2))
 
+    if mleader_style_char_height is not None:
+        doc.mleader_styles.get("Standard").dxf.char_height = mleader_style_char_height
     msp = doc.modelspace()
     builder = msp.add_multileader_mtext("Standard")
     ml = builder.multileader
@@ -954,6 +957,20 @@ for _i, _pts in enumerate([
     b.build(insert=Vec2(5, 5))
     CASES.append(case_from_mleader(doc, b.multileader, f"spline_shape_{_i}"))
 
+
+# --- char_height fallback (nondefault style, MTEXT default 2.5) ---
+import math as _math
+for _val, _label in (
+    (0.0, "zero"),
+    (-1.0, "neg"),
+    (1.5, "pos"),
+):
+    CASES.append(build_mtext_case(
+        f"ch_fallback_{_label}",
+        content="fallback height",
+        char_height=_val,
+        mleader_style_char_height=7.0,
+    ))
 
 # ensure unique ids
 _seen = set()
