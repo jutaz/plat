@@ -12,6 +12,7 @@ import math
 import random
 
 from ezdxf.entities import factory
+from ezdxf.lldxf.const import VTX_EXTRA_VERTEX_CREATED, VTX_SPLINE_FRAME_CONTROL_POINT
 from ezdxf.math import OCS, BSpline, ConstructionArc, Vec3
 from ezdxf.render.trace import CurvedTrace, LinearTrace, TraceBuilder
 
@@ -461,10 +462,14 @@ for bulge in (0, 1, -1, 1e-9, 1e9):
     poly("poly2d", [[0, 0, 1, 1, bulge, 0], [4, 0, 1, 1, 0, 0], [4, 3, 1, 1, 0, 0]], False, 16, Z, 0)
 
 # flags for extra vertices and spline frame control points (2D POLYLINE)
-# VTX_EXTRA_VERTEX_CREATED = 16, VTX_SPLINE_FRAME_CONTROL_POINT = 64 (common values)
-poly("poly2d", [[0, 0, 1, 1, 0, 0], [1, 1, 1, 1, 0, 16], [2, 0, 1, 1, 0, 0], [3, 1, 1, 1, 0, 0]], False, 8, Z, 0)
-poly("poly2d", [[0, 0, 1, 1, 0, 0], [1, 1, 1, 1, 0, 64], [2, 0, 1, 1, 0, 0], [3, 1, 1, 1, 0, 0]], False, 8, Z, 0)
-poly("poly2d", [[0, 0, 1, 1, 0, 0], [1, 1, 1, 1, 0, 16], [2, 0, 1, 1, 0, 64], [3, 1, 1, 1, 0, 0]], True, 8, Z, 0)
+# authoritative upstream values: VTX_EXTRA_VERTEX_CREATED=1, VTX_SPLINE_FRAME_CONTROL_POINT=16
+poly("poly2d", [[0, 0, 1, 1, 0, 0], [1, 1, 1, 1, 0, 0], [2, 0, 1, 1, 0, 0], [3, 1, 1, 1, 0, 0]], False, 8, Z, 0)  # control: no flags
+poly("poly2d", [[0, 0, 1, 1, 0, 0], [1, 1, 1, 1, 0, VTX_EXTRA_VERTEX_CREATED], [2, 0, 1, 1, 0, 0], [3, 1, 1, 1, 0, 0]], False, 8, Z, 0)
+poly("poly2d", [[0, 0, 1, 1, 0, 0], [1, 1, 1, 1, 0, VTX_SPLINE_FRAME_CONTROL_POINT], [2, 0, 1, 1, 0, 0], [3, 1, 1, 1, 0, 0]], False, 8, Z, 0)
+poly("poly2d", [[0, 0, 1, 1, 0, 0], [1, 1, 1, 1, 0, VTX_EXTRA_VERTEX_CREATED | VTX_SPLINE_FRAME_CONTROL_POINT], [2, 0, 1, 1, 0, 0], [3, 1, 1, 1, 0, 0]], False, 8, Z, 0)
+poly("poly2d", [[0, 0, 1, 1, 0, 0], [1, 1, 1, 1, 0, VTX_EXTRA_VERTEX_CREATED], [2, 0, 1, 1, 0, VTX_SPLINE_FRAME_CONTROL_POINT], [3, 1, 1, 1, 0, 0]], True, 8, Z, 0)
+poly("poly2d", [[0, 0, 1, 1, 0, 0], [1, 1, 1, 1, 0, 64], [2, 0, 1, 1, 0, 0], [3, 1, 1, 1, 0, 0]], False, 8, Z, 0)  # unrelated bit, kept (must not be filtered)
+poly("poly2d", [[0, 0, 1, 1, 0, 0], [1, 1, 1, 1, 0, VTX_SPLINE_FRAME_CONTROL_POINT], [2, 0, 1, 1, 0, 64], [3, 1, 1, 1, 0, 0]], True, 8, Z, 0)  # meaningful + unrelated bit
 
 # segments -1,0,1,2,16
 for segs in (-1, 0, 1, 2, 16):
