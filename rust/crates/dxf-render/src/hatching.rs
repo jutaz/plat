@@ -1,25 +1,25 @@
-//! Mirrors `src/ezdxf/render/hatching.py` (pure geometry parts).
-//!
-//! Paths cross as explicit command lists (the `dxf-path` crate depends on this
-//! one); `hatch_entity` is ported from boundary paths + pattern lines on.
+//! Mirrors `src/ezdxf/render/hatching.py` (upstream 5e3dc6c95).
 
 use dxf_math::bezier::Bezier;
-use dxf_math::linalg::cubic_equation;
+use dxf_math::constructions::fsum;
 use dxf_math::ocs::Ocs;
+use dxf_math::pyrandom::Mt19937;
 use dxf_math::vec2::Vec2;
 use dxf_math::Vec3;
+use sha2::{Digest, Sha512};
 use std::collections::HashMap;
 
 pub const MIN_HATCH_LINE_DISTANCE: f64 = 1e-4;
 const KEY_NDIGITS: usize = 4;
 const SORT_NDIGITS: usize = 10;
-const REL_TOL: f64 = 1e-9;
 const ABS_TOL: f64 = 1e-12;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HatchError {
     HatchLineDirectionError,
     DenseHatchingLinesError,
+    ValueError,
+    OverflowError,
 }
 
 impl HatchError {
@@ -27,6 +27,8 @@ impl HatchError {
         match self {
             Self::HatchLineDirectionError => "HatchLineDirectionError",
             Self::DenseHatchingLinesError => "DenseHatchingLinesError",
+            Self::ValueError => "ValueError",
+            Self::OverflowError => "OverflowError",
         }
     }
 }
@@ -40,6 +42,8 @@ pub enum IntersectionType {
     Collinear = 4,
 }
 
+const NONE_VEC2: Vec2 = Vec2 { x: f64::NAN, y: f64::NAN };
+
 #[derive(Debug, Clone, Copy)]
 pub struct Intersection {
     pub kind: IntersectionType,
@@ -47,14 +51,11 @@ pub struct Intersection {
     pub p1: Vec2,
 }
 
-const NONE_VEC2: Vec2 = Vec2 { x: f64::NAN, y: f64::NAN };
-
 impl Intersection {
-    fn none() -> Self {
+    pub fn none() -> Self {
         Self { kind: IntersectionType::None, p0: NONE_VEC2, p1: NONE_VEC2 }
     }
-
-    fn new(kind: IntersectionType, p0: Vec2, p1: Vec2) -> Self {
+    pub fn new(kind: IntersectionType, p0: Vec2, p1: Vec2) -> Self {
         Self { kind, p0, p1 }
     }
 }
@@ -66,44 +67,24 @@ pub struct Line {
     pub distance: f64,
 }
 
-fn det(a: Vec2, b: Vec2) -> f64 {
-    a.x * b.y - a.y * b.x
-}
-
-fn dot(a: Vec2, b: Vec2) -> f64 {
-    a.x * b.x + a.y * b.y
-}
-
-fn close(a: f64, b: f64) -> bool {
-    let diff = (b - a).abs();
-    diff <= (REL_TOL * b).abs() || diff <= (REL_TOL * a).abs() || diff <= ABS_TOL
-}
-
-pub fn isclose(a: Vec2, b: Vec2) -> bool {
-    close(a.x, b.x) && close(a.y, b.y)
+fn isclose(a: Vec2, b: Vec2) -> bool {
+    a.isclose(b, 1e-9, ABS_TOL)
 }
 
 pub fn isclose3_pub(a: Vec3, b: Vec3) -> bool {
-    isclose3(a, b)
+    a.isclose(b, 1e-9, ABS_TOL)
 }
 
-fn isclose3(a: Vec3, b: Vec3) -> bool {
-    close(a.x, b.x) && close(a.y, b.y) && close(a.z, b.z)
-}
-
-fn lerp(a: Vec2, b: Vec2, f: f64) -> Vec2 {
-    Vec2::from_xy(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
-}
-
-fn lt(a: Vec2, b: Vec2) -> bool {
-    if a.x == b.x {
-        a.y < b.y
+fn side_of_line(distance: f64) -> i32 {
+    if distance.abs() < 1e-12 {
+        0
+    } else if distance > 0.0 {
+        1
     } else {
-        a.x < b.x
+        -1
     }
 }
 
-/// Python `round(x, ndigits)` for finite floats.
 fn round_n(x: f64, n: usize) -> f64 {
     if !x.is_finite() {
         return x;
@@ -111,7 +92,6 @@ fn round_n(x: f64, n: usize) -> f64 {
     format!("{:.*}", n, x).parse().unwrap_or(x)
 }
 
-/// Python `divmod(a, b)` for floats (b != 0).
 fn divmod(vx: f64, wx: f64) -> (f64, f64) {
     let mut m = vx % wx;
     let mut div = (vx - m) / wx;
@@ -135,16 +115,8 @@ fn divmod(vx: f64, wx: f64) -> (f64, f64) {
     (floordiv, m)
 }
 
-
-
-fn side_of_line(distance: f64) -> i32 {
-    if distance.abs() < 1e-12 {
-        0
-    } else if distance > 0.0 {
-        1
-    } else {
-        -1
-    }
+fn py_min(a: f64, b: f64) -> f64 {
+    if b < a { b } else { a }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -169,15 +141,25 @@ impl HatchLine {
         }
         if side_a != side_b {
             let factor = ((dist_a - self.distance) / (dist_a - dist_b)).abs();
-            return Intersection::new(IntersectionType::Regular, lerp(a, b, factor), NONE_VEC2);
+            return Intersection::new(IntersectionType::Regular, a.lerp(b, factor), NONE_VEC2);
         }
         Intersection::none()
     }
 
-    pub fn intersect_cubic_bezier_curve(&self, curve: &[Vec3; 4]) -> Result<Vec<Intersection>, dxf_math::constructions::GeoError> {
-        let p1 = self.origin.add(self.direction);
+    pub fn intersect_cubic_bezier_curve(&self, curve: &[Vec3; 4]) -> Result<Vec<Intersection>, HatchError> {
+        let p1 = self.origin + self.direction;
         let bez = Bezier::new(curve, 4).expect("4 points");
-        Ok(intersection_params_ray_cubic_bezier(self.origin, p1, curve)?
+        let params = dxf_math::bezier_more::intersection_params_ray_cubic_bezier(
+            (self.origin.x, self.origin.y),
+            (p1.x, p1.y),
+            &[[curve[0].x, curve[0].y], [curve[1].x, curve[1].y], [curve[2].x, curve[2].y], [curve[3].x, curve[3].y]],
+        )
+        .map_err(|e| match e.name() {
+            "ZeroDivisionError" => HatchError::HatchLineDirectionError,
+            "OverflowError" => HatchError::OverflowError,
+            _ => HatchError::ValueError,
+        })?;
+        Ok(params
             .into_iter()
             .map(|t| {
                 let p = bez.point(t).expect("t in range");
@@ -185,12 +167,6 @@ impl HatchLine {
             })
             .collect())
     }
-}
-
-fn intersection_params_ray_cubic_bezier(p0: Vec2, p1: Vec2, cp: &[Vec3; 4]) -> Result<Vec<f64>, dxf_math::constructions::GeoError> {
-    let pts = [[cp[0].x, cp[0].y], [cp[1].x, cp[1].y], [cp[2].x, cp[2].y], [cp[3].x, cp[3].y]];
-    dxf_math::bezier_more::intersection_params_ray_cubic_bezier((p0.x, p0.y), (p1.x, p1.y), &pts)
-        .map_err(|e| match e.name() { "ZeroDivisionError" => dxf_math::constructions::GeoError::ZeroDivision, _ => dxf_math::constructions::GeoError::Value })
 }
 
 pub type Seg = (Vec2, Vec2);
@@ -204,18 +180,22 @@ pub struct PatternRenderer {
 }
 
 impl PatternRenderer {
-    pub fn new(hatch_line: &HatchLine, pattern: &[f64]) -> Result<Self, dxf_math::constructions::GeoError> {
+    pub fn new(hatch_line: &HatchLine, pattern: &[f64]) -> Result<Self, HatchError> {
         let abs: Vec<f64> = pattern.iter().map(|e| e.abs()).collect();
+        let pattern_length = fsum(&abs).map_err(|e| match e.name() {
+            "OverflowError" => HatchError::OverflowError,
+            _ => HatchError::ValueError,
+        })?;
         Ok(Self {
             origin: hatch_line.origin,
             direction: hatch_line.direction,
             pattern: pattern.to_vec(),
-            pattern_length: dxf_math::constructions::fsum(&abs)?,
+            pattern_length,
         })
     }
 
     fn sequence_origin(&self, index: f64) -> Vec2 {
-        self.origin.add(self.direction.mul(self.pattern_length * index))
+        self.origin + self.direction * (self.pattern_length * index)
     }
 
     pub fn render(&self, start: Vec2, end: Vec2) -> Vec<Seg> {
@@ -230,12 +210,12 @@ impl PatternRenderer {
         }
         let (mut start, mut end) = (start, end);
         let direction = self.direction;
-        if dot(direction, end.sub(start)) < 0.0 {
+        if direction.dot(end - start) < 0.0 {
             std::mem::swap(&mut start, &mut end);
         }
         let origin = self.origin;
-        let s_dist = dot(direction, start.sub(origin));
-        let e_dist = dot(direction, end.sub(origin));
+        let s_dist = direction.dot(start - origin);
+        let e_dist = direction.dot(end - origin);
         let (mut s_index, s_offset) = divmod(s_dist, length);
         let (e_index, e_offset) = divmod(e_dist, length);
 
@@ -263,7 +243,7 @@ impl PatternRenderer {
             if dash == 0.0 {
                 out.push((start_point, start_point));
             } else {
-                let end_point = start_point.add(self.direction.mul(dash.abs()));
+                let end_point = start_point + self.direction * dash.abs();
                 if dash > 0.0 {
                     out.push((start_point, end_point));
                 }
@@ -274,7 +254,7 @@ impl PatternRenderer {
 
     pub fn render_offset_to_offset(&self, index: f64, s_offset: f64, e_offset: f64, out: &mut Vec<Seg>) {
         let origin = self.sequence_origin(index);
-        let mut start_point = origin.add(self.direction.mul(s_offset));
+        let mut start_point = origin + self.direction * s_offset;
         let mut distance = 0.0;
         for &dash in &self.pattern {
             distance += dash.abs();
@@ -284,7 +264,7 @@ impl PatternRenderer {
             if dash == 0.0 {
                 out.push((start_point, start_point));
             } else {
-                let end_point = origin.add(self.direction.mul(py_min(distance, e_offset)));
+                let end_point = origin + self.direction * py_min(distance, e_offset);
                 if dash > 0.0 {
                     out.push((start_point, end_point));
                 }
@@ -294,15 +274,6 @@ impl PatternRenderer {
                 start_point = end_point;
             }
         }
-    }
-}
-
-/// Python `min(a, b)`: returns `b` only if `b < a`.
-fn py_min(a: f64, b: f64) -> f64 {
-    if b < a {
-        b
-    } else {
-        a
     }
 }
 
@@ -324,87 +295,119 @@ impl HatchBaseLine {
         line_pattern: &[f64],
         min_hatch_line_distance: f64,
     ) -> Result<Self, HatchError> {
-        let h = direction.x.hypot(direction.y);
-        if h == 0.0 {
-            return Err(HatchError::HatchLineDirectionError);
-        }
-        let factor = 1.0 / h;
-        let direction = Vec2::from_xy(direction.x * factor, direction.y * factor);
-        let normal_distance = det(offset.neg(), direction.sub(offset));
+        let direction = direction.normalize(1.0).map_err(|_| HatchError::HatchLineDirectionError)?;
+        let normal_distance = (direction.x * offset.y - direction.y * offset.x);
         if normal_distance.abs() < min_hatch_line_distance {
             return Err(HatchError::DenseHatchingLinesError);
         }
+        let end = origin + direction;
         Ok(Self {
             origin,
             direction,
             offset,
             normal_distance,
             line_pattern: line_pattern.to_vec(),
-            end: origin.add(direction),
+            end,
         })
     }
 
     pub fn hatch_line(&self, distance: f64) -> HatchLine {
         let factor = distance / self.normal_distance;
         HatchLine {
-            origin: self.origin.add(self.offset.mul(factor)),
+            origin: self.origin + self.offset * factor,
             direction: self.direction,
             distance,
         }
     }
 
     pub fn signed_distance(&self, point: Vec2) -> f64 {
-        det(self.origin.sub(point), self.end.sub(point))
+        {
+            let a = self.origin - point;
+            let b = self.end - point;
+            a.x * b.y - a.y * b.x
+        }
     }
 
-    pub fn pattern_renderer(&self, distance: f64) -> Result<PatternRenderer, dxf_math::constructions::GeoError> {
+    pub fn pattern_renderer(&self, distance: f64) -> Result<PatternRenderer, HatchError> {
         PatternRenderer::new(&self.hatch_line(distance), &self.line_pattern)
     }
 }
 
-pub fn hatch_line_distances(point_distances: &[f64], normal_distance: f64) -> Vec<f64> {
-    let factors: Vec<f64> = point_distances.iter().map(|d| d / normal_distance).collect();
-    let max = factors.iter().cloned().fold(f64::NEG_INFINITY, |a, b| if b > a { b } else { a });
-    let min = factors.iter().cloned().fold(f64::INFINITY, |a, b| if b < a { b } else { a });
-    let max_c = max.ceil();
-    let min_c = min.ceil();
-    if !max_c.is_finite() || !min_c.is_finite() {
-        // TODO: Python raises ValueError for nan, OverflowError for inf.
-        return Vec::new();
-    }
-    let max_n = max_c as i64;
-    let min_n = min_c as i64;
-    (min_n..max_n).map(|n| normal_distance * n as f64).collect()
+fn round_key(distance: f64) -> f64 {
+    round_n(distance, KEY_NDIGITS)
 }
 
-type Hits = Vec<(Intersection, f64)>;
+fn to_int_or_err(x: f64) -> Result<i64, HatchError> {
+    if x.is_nan() {
+        return Err(HatchError::ValueError);
+    }
+    if x.is_infinite() {
+        return Err(HatchError::OverflowError);
+    }
+    // Python int(ceil(x)) for finite is safe here (values are bounded in practice)
+    Ok(x as i64)
+}
 
-pub fn intersect_polygon(baseline: &HatchBaseLine, polygon: &[Vec2]) -> Hits {
+pub fn hatch_line_distances(point_distances: &[f64], normal_distance: f64) -> Result<Vec<f64>, HatchError> {
     let mut out = Vec::new();
+    for d in iter_hatch_line_distances(point_distances, normal_distance)? {
+        out.push(d);
+    }
+    Ok(out)
+}
+
+pub fn iter_hatch_line_distances(point_distances: &[f64], normal_distance: f64) -> Result<impl Iterator<Item = f64> + '_, HatchError> {
+    if normal_distance == 0.0 {
+        return Err(HatchError::ValueError);
+    }
+    let mut max_f = f64::NEG_INFINITY;
+    let mut min_f = f64::INFINITY;
+    for &d in point_distances {
+        let fct = d / normal_distance;
+        if fct > max_f { max_f = fct; }
+        if fct < min_f { min_f = fct; }
+    }
+    let max_n = to_int_or_err(max_f.ceil())?;
+    let min_n = to_int_or_err(min_f.ceil())?;
+    let nd = normal_distance;
+    Ok((min_n..max_n).map(move |n| nd * n as f64))
+}
+
+pub type Hit = (Intersection, f64);
+
+pub fn intersect_polygon(baseline: &HatchBaseLine, polygon: &[Vec2]) -> Vec<Hit> {
+    let mut out = Vec::new();
+    let mut emit = |h: Hit| -> Result<(), HatchError> { out.push(h); Ok(()) };
+    let _ = visit_intersect_polygon(baseline, polygon, &mut emit);
+    out
+}
+
+pub fn visit_intersect_polygon(baseline: &HatchBaseLine, polygon: &[Vec2], emit: &mut dyn FnMut(Hit) -> Result<(), HatchError>) -> Result<(), HatchError> {
     let mut count = polygon.len();
     if count < 3 {
-        return out;
+        return Ok(());
     }
     if isclose(polygon[0], polygon[count - 1]) {
         count -= 1;
         if count < 3 {
-            return out;
+            return Ok(());
         }
     }
     let mut prev_point = polygon[count - 1];
     let mut dist_prev = baseline.signed_distance(prev_point);
     for &point in polygon.iter().take(count) {
         let dist_point = baseline.signed_distance(point);
-        for d in hatch_line_distances(&[dist_prev, dist_point], baseline.normal_distance) {
-            let ip = baseline.hatch_line(d).intersect_line(prev_point, point, dist_prev, dist_point);
+        for hatch_line_distance in iter_hatch_line_distances(&[dist_prev, dist_point], baseline.normal_distance)? {
+            let hatch_line = baseline.hatch_line(hatch_line_distance);
+            let ip = hatch_line.intersect_line(prev_point, point, dist_prev, dist_point);
             if ip.kind != IntersectionType::None && ip.kind != IntersectionType::Collinear {
-                out.push((ip, d));
+                emit((ip, hatch_line_distance))?;
             }
         }
         prev_point = point;
         dist_prev = dist_point;
     }
-    out
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -435,17 +438,20 @@ pub enum PathElement {
     Cubic([Vec3; 4]),
 }
 
-/// `quadratic_to_cubic_bezier`
-fn quadratic_to_cubic(start: Vec3, control: Vec3, end: Vec3) -> Result<[Vec3; 4], dxf_math::constructions::GeoError> {
-    dxf_math::bezier_more::quadratic_to_cubic_bezier(&[start, control, end])
-        .map_err(|_| dxf_math::constructions::GeoError::Value)
-}
-
 fn v2(p: Vec3) -> Vec2 {
     Vec2::from_xy(p.x, p.y)
 }
 
-pub fn path_elements(path: &HPath) -> Result<Vec<PathElement>, dxf_math::constructions::GeoError> {
+fn isclose3(a: Vec3, b: Vec3) -> bool {
+    a.isclose(b, 1e-9, ABS_TOL)
+}
+
+fn quadratic_to_cubic(start: Vec3, control: Vec3, end: Vec3) -> Result<[Vec3; 4], HatchError> {
+    dxf_math::bezier_more::quadratic_to_cubic_bezier(&[start, control, end])
+        .map_err(|e| match e.name() { "OverflowError" => HatchError::OverflowError, _ => HatchError::ValueError })
+}
+
+pub fn path_elements(path: &HPath) -> Result<Vec<PathElement>, HatchError> {
     let mut out = Vec::new();
     if path.cmds.is_empty() {
         return Ok(out);
@@ -477,59 +483,121 @@ pub fn path_elements(path: &HPath) -> Result<Vec<PathElement>, dxf_math::constru
     Ok(out)
 }
 
-pub fn intersect_path(baseline: &HatchBaseLine, path: &HPath) -> Result<Hits, dxf_math::constructions::GeoError> {
+pub fn intersect_path(baseline: &HatchBaseLine, path: &HPath) -> Result<Vec<Hit>, HatchError> {
     let mut out = Vec::new();
+    let mut emit = |h: Hit| -> Result<(), HatchError> { out.push(h); Ok(()) };
+    visit_intersect_path(baseline, path, &mut emit)?;
+    Ok(out)
+}
+
+pub fn visit_intersect_path(baseline: &HatchBaseLine, path: &HPath, emit: &mut dyn FnMut(Hit) -> Result<(), HatchError>) -> Result<(), HatchError> {
     for el in path_elements(path)? {
         match el {
             PathElement::Cubic(cp) => {
                 let dists: Vec<f64> = cp.iter().map(|p| baseline.signed_distance(v2(*p))).collect();
-                for d in hatch_line_distances(&dists, baseline.normal_distance) {
+                for d in iter_hatch_line_distances(&dists, baseline.normal_distance)? {
                     for ip in baseline.hatch_line(d).intersect_cubic_bezier_curve(&cp)? {
-                        out.push((ip, d));
+                        emit((ip, d))?;
                     }
                 }
             }
             PathElement::Line(a, b) => {
                 let dist_a = baseline.signed_distance(a);
                 let dist_b = baseline.signed_distance(b);
-                for d in hatch_line_distances(&[dist_a, dist_b], baseline.normal_distance) {
+                for d in iter_hatch_line_distances(&[dist_a, dist_b], baseline.normal_distance)? {
                     let ip = baseline.hatch_line(d).intersect_line(a, b, dist_a, dist_b);
                     if ip.kind != IntersectionType::None && ip.kind != IntersectionType::Collinear {
-                        out.push((ip, d));
+                        emit((ip, d))?;
                     }
                 }
             }
         }
     }
-    Ok(out)
+    Ok(())
 }
 
-pub fn hatch_polygons(baseline: &HatchBaseLine, polygons: &[Vec<Vec2>]) -> Vec<Line> {
-    hatch_geometry(baseline, polygons.iter().map(|p| intersect_polygon(baseline, p)))
+fn line_segments(vertices: &mut [Intersection], distance: f64) -> Vec<Line> {
+    let mut out = Vec::new();
+    if vertices.len() < 2 {
+        return out;
+    }
+    // process only REGULAR, START, END (filter COLLINEAR before sort)
+    let mut intersections: Vec<Intersection> = vertices
+        .iter()
+        .copied()
+        .filter(|p| p.kind != IntersectionType::None && p.kind != IntersectionType::Collinear)
+        .collect();
+    intersections.sort_by(|a, b| {
+        let ka = Vec2::from_xy(round_n(a.p0.x, SORT_NDIGITS), round_n(a.p0.y, SORT_NDIGITS));
+        let kb = Vec2::from_xy(round_n(b.p0.x, SORT_NDIGITS), round_n(b.p0.y, SORT_NDIGITS));
+        match ka.x.partial_cmp(&kb.x).unwrap_or(std::cmp::Ordering::Equal) {
+            std::cmp::Ordering::Equal => ka.y.partial_cmp(&kb.y).unwrap_or(std::cmp::Ordering::Equal),
+            o => o,
+        }
+    });
+    let mut inside = false;
+    let mut prev_point: Option<Vec2> = None;
+    for ip in intersections.iter() {
+        let point = ip.p0;
+        let Some(pp) = prev_point else {
+            inside = true;
+            prev_point = Some(point);
+            continue;
+        };
+        if inside {
+            out.push(Line { start: pp, end: point, distance });
+        }
+        inside = !inside;
+        prev_point = Some(point);
+    }
+    out
 }
 
-pub fn hatch_paths(baseline: &HatchBaseLine, paths: &[HPath]) -> Result<Vec<Line>, dxf_math::constructions::GeoError> {
-    let hits = paths.iter().map(|p| intersect_path(baseline, p)).collect::<Result<Vec<_>, _>>()?;
-    Ok(hatch_geometry(baseline, hits.into_iter()))
-}
-
-fn hatch_geometry(_baseline: &HatchBaseLine, hits: impl Iterator<Item = Hits>) -> Vec<Line> {
+fn hatch_geometry_collect<G, F>(
+    baseline: &HatchBaseLine,
+    geometries: &[G],
+    mut visit: F,
+    terminate: &mut Option<&mut dyn FnMut() -> bool>,
+    mut max_intersections: i64,
+    out: &mut Vec<Line>,
+) -> Result<i64, HatchError>
+where
+    F: FnMut(&HatchBaseLine, &G, &mut (dyn FnMut(Hit) -> Result<(), HatchError>)) -> Result<(), HatchError>,
+{
     let mut order: Vec<(f64, Vec<Intersection>)> = Vec::new();
     let mut index: HashMap<u64, usize> = HashMap::new();
-    for hs in hits {
-        for (ip, distance) in hs {
-            let key = round_n(distance, KEY_NDIGITS);
+    for geometry in geometries {
+        if let Some(t) = terminate.as_deref_mut() {
+            if t() {
+                return Ok(max_intersections);
+            }
+        }
+        let mut handle_hit = |(ip, distance): Hit| -> Result<(), HatchError> {
+            if max_intersections <= 0 {
+                return Err(HatchError::DenseHatchingLinesError);
+            }
+            max_intersections -= 1;
+            let key = round_key(distance);
             let bits = (key + 0.0).to_bits();
             let slot = *index.entry(bits).or_insert_with(|| {
                 order.push((key, Vec::new()));
                 order.len() - 1
             });
             order[slot].1.push(ip);
+            Ok(())
+        };
+        {
+            let emit: &mut dyn FnMut(Hit) -> Result<(), HatchError> = &mut handle_hit;
+            visit(baseline, geometry, emit)?;
         }
     }
 
-    let mut out = Vec::new();
     for (distance, vertices) in order.iter_mut() {
+        if let Some(t) = terminate.as_deref_mut() {
+            if t() {
+                return Ok(max_intersections);
+            }
+        }
         let distance = *distance;
         let mut cur: Option<(Vec2, Vec2)> = None;
         for line in line_segments(vertices, distance) {
@@ -549,47 +617,108 @@ fn hatch_geometry(_baseline: &HatchBaseLine, hits: impl Iterator<Item = Hits>) -
             out.push(Line { start: s, end: e, distance });
         }
     }
-    out
+    Ok(max_intersections)
 }
 
-fn line_segments(vertices: &mut [Intersection], distance: f64) -> Vec<Line> {
+pub fn hatch_polygons(
+    baseline: &HatchBaseLine,
+    polygons: &[Vec<Vec2>],
+    terminate: Option<&mut dyn FnMut() -> bool>,
+    max_intersections: i64,
+    out: &mut Vec<Line>,
+) -> Result<i64, HatchError> {
+    let mut term = terminate;
+    hatch_geometry_collect(
+        baseline,
+        polygons,
+        |b, poly, emit| visit_intersect_polygon(b, poly, emit),
+        &mut term,
+        max_intersections,
+        out,
+    )
+}
+
+pub fn hatch_paths(
+    baseline: &HatchBaseLine,
+    paths: &[HPath],
+    terminate: Option<&mut dyn FnMut() -> bool>,
+    max_intersections: i64,
+    out: &mut Vec<Line>,
+) -> Result<i64, HatchError> {
+    let mut term = terminate;
+    hatch_geometry_collect(
+        baseline,
+        paths,
+        |b, path, emit| visit_intersect_path(b, path, emit),
+        &mut term,
+        max_intersections,
+        out,
+    )
+}
+
+// Old-style wrappers for existing callers
+pub fn hatch_polygons_simple(baseline: &HatchBaseLine, polygons: &[Vec<Vec2>]) -> Vec<Line> {
     let mut out = Vec::new();
-    if vertices.len() < 2 {
-        return out;
-    }
-    let key = |p: &Intersection| Vec2::from_xy(round_n(p.p0.x, SORT_NDIGITS), round_n(p.p0.y, SORT_NDIGITS));
-    vertices.sort_by(|a, b| {
-        let (ka, kb) = (key(a), key(b));
-        if lt(ka, kb) {
-            std::cmp::Ordering::Less
-        } else if lt(kb, ka) {
-            std::cmp::Ordering::Greater
-        } else {
-            std::cmp::Ordering::Equal
-        }
-    });
-    let mut inside = false;
-    let mut prev: Option<Vec2> = None;
-    for ip in vertices.iter() {
-        if ip.kind == IntersectionType::None || ip.kind == IntersectionType::Collinear {
-            continue;
-        }
-        let point = ip.p0;
-        let Some(pp) = prev else {
-            inside = true;
-            prev = Some(point);
-            continue;
-        };
-        if inside {
-            out.push(Line { start: pp, end: point, distance });
-        }
-        inside = !inside;
-        prev = Some(point);
-    }
+    let _ = hatch_polygons(baseline, polygons, None, i64::MAX, &mut out);
     out
 }
 
-/// Pattern line: angle (deg), base point, offset, dash items.
+pub fn hatch_paths_simple(baseline: &HatchBaseLine, paths: &[HPath]) -> Result<Vec<Line>, HatchError> {
+    let mut out = Vec::new();
+    hatch_paths(baseline, paths, None, i64::MAX, &mut out)?;
+    Ok(out)
+}
+
+pub fn hatch_pattern_lines(
+    baselines: &[HatchBaseLine],
+    paths: &[HPath],
+    terminate: Option<&mut dyn FnMut() -> bool>,
+    max_intersections: i64,
+) -> Result<Vec<Seg>, HatchError> {
+    let mut out = Vec::new();
+    hatch_pattern_lines_into(baselines, paths, terminate, max_intersections, &mut out)?;
+    Ok(out)
+}
+
+pub fn hatch_pattern_lines_into(
+    baselines: &[HatchBaseLine],
+    paths: &[HPath],
+    mut terminate: Option<&mut dyn FnMut() -> bool>,
+    mut max_intersections: i64,
+    out: &mut Vec<Seg>,
+) -> Result<(), HatchError> {
+    for baseline in baselines {
+        let mut lines = Vec::new();
+        let rem = hatch_geometry_collect(
+            baseline,
+            paths,
+            |b, path, emit| visit_intersect_path(b, path, emit),
+            &mut terminate,
+            max_intersections,
+            &mut lines,
+        );
+        match rem {
+            Ok(rem) => {
+                max_intersections = rem;
+                for line in lines {
+                    let renderer = baseline.pattern_renderer(line.distance)?;
+                    out.extend(renderer.render(line.start, line.end));
+                }
+            }
+            Err(e) => {
+                // lines before error are in `lines`; render them? Python yields lines from
+                // generator; if generator raises, already yielded lines were yielded.
+                for line in lines {
+                    let renderer = baseline.pattern_renderer(line.distance)?;
+                    out.extend(renderer.render(line.start, line.end));
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct PatternLine {
     pub angle: f64,
@@ -598,7 +727,91 @@ pub struct PatternLine {
     pub dash_length_items: Vec<f64>,
 }
 
-/// `pattern_baselines` without the random jiggle (`jiggle` is the given offset).
+fn python_random_seed_words_from_text(text: &str) -> Vec<u32> {
+    let mut data = text.as_bytes().to_vec();
+    let mut hasher = Sha512::new();
+    hasher.update(text.as_bytes());
+    let digest = hasher.finalize();
+    data.extend_from_slice(&digest);
+    // big-endian integer -> 32-bit words, lowest first
+    // take bytes as big-endian number, produce little-endian 32-bit words
+    let mut words: Vec<u32> = Vec::new();
+    // process from least significant byte (end of data) upward in 4-byte chunks
+    let len = data.len();
+    // number of 32-bit words
+    let nwords = (len + 3) / 4;
+    for i in 0..nwords {
+        // word i is bits 32*i .. 32*i+31, lowest first
+        // byte index from end: len-1 is least significant
+        let mut w: u32 = 0;
+        for j in 0..4 {
+            let bitpos = i * 4 + j; // byte offset from least significant
+            if bitpos < len {
+                let byte = data[len - 1 - bitpos];
+                w |= (byte as u32) << (8 * j);
+            }
+        }
+        words.push(w);
+    }
+    // trim trailing zeros? Python int has no trailing zero words, but keep as is; seed_words handles.
+    while words.len() > 1 && *words.last().unwrap() == 0 {
+        words.pop();
+    }
+    if words.is_empty() { words.push(0); }
+    words
+}
+
+fn jiggle_factor(seed_text: &str) -> f64 {
+    let words = python_random_seed_words_from_text(seed_text);
+    let mut rng = Mt19937::seed_words(&words);
+    // Python random.random() uses getrandbits(53) / 2**53
+    let a = rng.genrand_u32() >> 5; // 27 bits
+    let b = rng.genrand_u32() >> 6; // 26 bits
+    let val = ((a as f64) * 67108864.0 + (b as f64)) / 9007199254740992.0;
+    val * 0.0007 + 0.0003
+}
+
+pub fn pattern_baselines_from_entity(
+    lines: &[PatternLine],
+    min_hatch_line_distance: f64,
+    jiggle_origin: bool,
+    handle: Option<&str>,
+) -> Result<Vec<HatchBaseLine>, HatchError> {
+    if lines.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut jiggle_offset = Vec2::from_xy(0.0, 0.0);
+    if jiggle_origin {
+        let seed = handle.unwrap_or("42");
+        let seed = if seed.is_empty() { "42" } else { seed };
+        // note: Python uses `polygon.dxf.handle or "42"` so empty string would become "42"
+        let offsets: Vec<f64> = lines.iter().map(|l| l.offset.magnitude()).collect();
+        if !offsets.is_empty() {
+            let mean = offsets.iter().sum::<f64>() / offsets.len() as f64;
+            let x = jiggle_factor(seed) * mean;
+            // Python uses same rg for both x and y (two random() calls)
+            // but we need the same rng instance. So do it properly:
+            let words = python_random_seed_words_from_text(seed);
+            let mut rng = Mt19937::seed_words(&words);
+            let r1 = {
+                let a = rng.genrand_u32() >> 5;
+                let b = rng.genrand_u32() >> 6;
+                ((a as f64) * 67108864.0 + (b as f64)) / 9007199254740992.0
+            };
+            let r2 = {
+                let a = rng.genrand_u32() >> 5;
+                let b = rng.genrand_u32() >> 6;
+                ((a as f64) * 67108864.0 + (b as f64)) / 9007199254740992.0
+            };
+            let x = (r1 * 0.0007 + 0.0003) * mean;
+            let y = (r2 * 0.0007 + 0.0003) * mean;
+            jiggle_offset = Vec2::from_xy(x, y);
+        }
+    }
+    pattern_baselines(lines, min_hatch_line_distance, jiggle_offset)
+}
+
+/// Old name kept for callers; uses explicit jiggle offset.
 pub fn pattern_baselines(
     lines: &[PatternLine],
     min_hatch_line_distance: f64,
@@ -607,12 +820,10 @@ pub fn pattern_baselines(
     lines
         .iter()
         .map(|l| {
-            let direction = Vec2::from_xy(
-                (l.angle * (std::f64::consts::PI / 180.0)).cos(),
-                (l.angle * (std::f64::consts::PI / 180.0)).sin(),
-            );
+            let r = l.angle.to_radians();
+            let direction = Vec2::from_xy(r.cos(), r.sin());
             HatchBaseLine::new(
-                l.base_point.add(jiggle),
+                l.base_point + jiggle,
                 direction,
                 l.offset,
                 &l.dash_length_items,
@@ -622,28 +833,85 @@ pub fn pattern_baselines(
         .collect()
 }
 
-/// Tail of `hatch_entity` (paths are the OCS boundary paths); mirrors the
-/// oracle quirk of yielding the OCS line again after the WCS one.
+pub fn hatch_entity_lines_simple(
+    baselines: &[HatchBaseLine],
+    paths: &[HPath],
+    ocs: &Ocs,
+    elevation: f64,
+) -> Result<Vec<(Vec3, Vec3)>, HatchError> {
+    hatch_entity_lines(baselines, paths, ocs, elevation, Vec2::from_xy(0.0,0.0), None, i64::MAX)
+}
+
 pub fn hatch_entity_lines(
     baselines: &[HatchBaseLine],
     paths: &[HPath],
     ocs: &Ocs,
     elevation: f64,
-) -> Result<Vec<(Vec3, Vec3)>, dxf_math::constructions::GeoError> {
+    offset: Vec2,
+    terminate: Option<&mut dyn FnMut() -> bool>,
+    max_intersections: i64,
+) -> Result<Vec<(Vec3, Vec3)>, HatchError> {
     let mut out = Vec::new();
+    hatch_entity_lines_into(baselines, paths, ocs, elevation, offset, terminate, max_intersections, &mut out)?;
+    Ok(out)
+}
+
+pub fn hatch_entity_lines_into(
+    baselines: &[HatchBaseLine],
+    paths: &[HPath],
+    ocs: &Ocs,
+    elevation: f64,
+    offset: Vec2,
+    mut terminate: Option<&mut dyn FnMut() -> bool>,
+    mut max_intersections: i64,
+    out: &mut Vec<(Vec3, Vec3)>,
+) -> Result<(), HatchError> {
+    let apply_offset = offset.x != 0.0 || offset.y != 0.0;
     for baseline in baselines {
-        for line in hatch_paths(baseline, paths)? {
-            let renderer = baseline.pattern_renderer(line.distance)?;
-            for (s, e) in renderer.render(line.start, line.end) {
-                if ocs.transform {
-                    out.push((
-                        ocs.to_wcs(Vec3::from_xyz(s.x, s.y, elevation)),
-                        ocs.to_wcs(Vec3::from_xyz(e.x, e.y, elevation)),
-                    ));
+        let mut lines = Vec::new();
+        let rem = hatch_geometry_collect(
+            baseline,
+            paths,
+            |b, path, emit| visit_intersect_path(b, path, emit),
+            &mut terminate,
+            max_intersections,
+            &mut lines,
+        );
+        match rem {
+            Ok(rem) => {
+                max_intersections = rem;
+            }
+            Err(e) => {
+                // emit lines collected before error
+                for line in lines {
+                    let renderer = baseline.pattern_renderer(line.distance)?;
+                    for (s, ept) in renderer.render(line.start, line.end) {
+                        let mut s = s;
+                        let mut ept = ept;
+                        if apply_offset { s = s + offset; ept = ept + offset; }
+                        if ocs.transform {
+                            out.push((ocs.to_wcs(Vec3::from_xyz(s.x, s.y, elevation)), ocs.to_wcs(Vec3::from_xyz(ept.x, ept.y, elevation))));
+                        } else {
+                            out.push((Vec3::from_xyz(s.x, s.y, elevation), Vec3::from_xyz(ept.x, ept.y, elevation)));
+                        }
+                    }
                 }
-                out.push((Vec3::from_xyz(s.x, s.y, 0.0), Vec3::from_xyz(e.x, e.y, 0.0)));
+                return Err(e);
+            }
+        }
+        for line in lines {
+            let renderer = baseline.pattern_renderer(line.distance)?;
+            for (s, ept) in renderer.render(line.start, line.end) {
+                let mut s = s;
+                let mut ept = ept;
+                if apply_offset { s = s + offset; ept = ept + offset; }
+                if ocs.transform {
+                    out.push((ocs.to_wcs(Vec3::from_xyz(s.x, s.y, elevation)), ocs.to_wcs(Vec3::from_xyz(ept.x, ept.y, elevation))));
+                } else {
+                    out.push((Vec3::from_xyz(s.x, s.y, elevation), Vec3::from_xyz(ept.x, ept.y, elevation)));
+                }
             }
         }
     }
-    Ok(out)
+    Ok(())
 }

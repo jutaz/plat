@@ -343,6 +343,7 @@ dependencies = [
  "dxf-math",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]

@@ -382,8 +382,14 @@ fn fs_of(v: &Value) -> Vec<f64> {
     v.as_array().expect("floats").iter().map(f).collect()
 }
 
+fn jf(x: f64) -> Value {
+    if x.is_nan() { json!("nan") }
+    else if x.is_infinite() { if x.is_sign_positive() { json!("inf") } else { json!("-inf") } }
+    else { json!(x) }
+}
+
 fn j2(v: dxf_math::vec2::Vec2) -> Value {
-    json!([v.x, v.y])
+    json!([jf(v.x), jf(v.y)])
 }
 
 fn baseline_of(v: &Value) -> Result<hatching::HatchBaseLine, &'static str> {
@@ -392,7 +398,7 @@ fn baseline_of(v: &Value) -> Result<hatching::HatchBaseLine, &'static str> {
 }
 
 fn jlines(ls: &[hatching::Line]) -> Value {
-    Value::Array(ls.iter().map(|l| json!([j2(l.start), j2(l.end), l.distance])).collect())
+    Value::Array(ls.iter().map(|l| json!([j2(l.start), j2(l.end), jf(l.distance)])).collect())
 }
 
 fn jsegs(ls: &[hatching::Seg]) -> Value {
@@ -400,7 +406,7 @@ fn jsegs(ls: &[hatching::Seg]) -> Value {
 }
 
 fn jip(ip: &hatching::Intersection) -> Value {
-    json!([ip.kind as i32, if ip.kind == hatching::IntersectionType::None { Value::Null } else { j2(ip.p0) }])
+    json!([ip.kind as i32, j2(ip.p0), j2(ip.p1)])
 }
 
 fn hpath_of(v: &Value) -> hatching::HPath {
@@ -427,7 +433,7 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
     match name {
         "hatch_baseline" => {
             let b = baseline_of(&a[0])?;
-            Ok(json!([b.normal_distance, j2(b.direction)]))
+            Ok(json!([jf(b.normal_distance), j2(b.direction)]))
         }
         "hatch_intersect_line" => {
             let b = baseline_of(&a[0])?;
@@ -451,17 +457,53 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
         "hatch_polygons" => {
             let b = baseline_of(&a[0])?;
             let polys: Vec<Vec<_>> = a[1].as_array().unwrap().iter().map(|p| p.as_array().unwrap().iter().map(p2).collect()).collect();
-            Ok(jlines(&h::hatch_polygons(&b, &polys)))
+            let max_i = if a.len() > 2 && !a[2].is_null() { a[2].as_i64().unwrap_or(i64::MAX) } else { i64::MAX };
+            let term_after = if a.len() > 3 && !a[3].is_null() { a[3].as_i64() } else { None };
+            let mut term_count = term_after;
+            let mut term_fn = || -> bool {
+                match term_count.as_mut() {
+                    None => false,
+                    Some(n) => { if *n <= 0 { return true; } *n -= 1; false }
+                }
+            };
+            let mut term_opt: Option<&mut dyn FnMut() -> bool> = if term_after.is_some() { Some(&mut term_fn) } else { None };
+            let mut lines: Vec<h::Line> = Vec::new();
+            match h::hatch_polygons(&b, &polys, term_opt, max_i, &mut lines) {
+                Ok(_rem) => {
+                    if a.len() <= 2 { Ok(jlines(&lines)) } else { Ok(json!({"out": jlines(&lines)})) }
+                }
+                Err(e) => {
+                    if a.len() <= 2 { Ok(json!({"error": e.name()})) } else { Ok(json!({"out": jlines(&lines), "error": e.name()})) }
+                }
+            }
         }
         "hatch_paths" => {
             let b = baseline_of(&a[0])?;
             let paths: Vec<_> = a[1].as_array().unwrap().iter().map(hpath_of).collect();
-            Ok(jlines(&h::hatch_paths(&b, &paths).map_err(|e| e.name())?))
+            let max_i = if a.len() > 2 && !a[2].is_null() { a[2].as_i64().unwrap_or(i64::MAX) } else { i64::MAX };
+            let term_after = if a.len() > 3 && !a[3].is_null() { a[3].as_i64() } else { None };
+            let mut term_count = term_after;
+            let mut term_fn = || -> bool {
+                match term_count.as_mut() {
+                    None => false,
+                    Some(n) => { if *n <= 0 { return true; } *n -= 1; false }
+                }
+            };
+            let mut term_opt: Option<&mut dyn FnMut() -> bool> = if term_after.is_some() { Some(&mut term_fn) } else { None };
+            let mut lines: Vec<h::Line> = Vec::new();
+            match h::hatch_paths(&b, &paths, term_opt, max_i, &mut lines) {
+                Ok(_rem) => {
+                    if a.len() <= 2 { Ok(jlines(&lines)) } else { Ok(json!({"out": jlines(&lines)})) }
+                }
+                Err(e) => {
+                    if a.len() <= 2 { Ok(json!({"error": e.name()})) } else { Ok(json!({"out": jlines(&lines), "error": e.name()})) }
+                }
+            }
         }
         "hatch_render" => {
             let b = baseline_of(&a[0])?;
             let r = b.pattern_renderer(f(&a[1])).map_err(|e| e.name())?;
-            Ok(json!([r.pattern_length, jsegs(&r.render(p2(&a[2]), p2(&a[3])))]))
+            Ok(json!([jf(r.pattern_length), jsegs(&r.render(p2(&a[2]), p2(&a[3])))]))
         }
         "hatch_render_full" => {
             let b = baseline_of(&a[0])?;
@@ -479,13 +521,15 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
         }
         "signed_distance" => {
             let b = baseline_of(&a[0])?;
-            Ok(json!(b.signed_distance(p2(&a[1]))))
+            Ok(jf(b.signed_distance(p2(&a[1]))))
         }
         "hatch_line_distances" => {
             let dists = fs_of(&a[0]);
             let nd = f(&a[1]);
-            let out: Vec<f64> = hatching::hatch_line_distances(&dists, nd);
-            Ok(Value::Array(out.into_iter().map(|v| json!(v)).collect()))
+            match hatching::hatch_line_distances(&dists, nd) {
+                Ok(out) => Ok(Value::Array(out.into_iter().map(|v| json!(v)).collect())),
+                Err(e) => Ok(json!({"error": e.name()})),
+            }
         }
         "intersect_line" => {
             let b = baseline_of(&a[0])?;
@@ -511,7 +555,7 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
             let poly: Vec<_> = a[1].as_array().unwrap().iter().map(p2).collect();
             let items: Vec<Value> = hatching::intersect_polygon(&b, &poly)
                 .into_iter()
-                .map(|(ip, d)| json!([jip(&ip), d]))
+                .map(|(ip, d)| json!([jip(&ip), jf(d)]))
                 .collect();
             Ok(json!({"out": items}))
         }
@@ -526,7 +570,7 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
         "pattern_render" => {
             let b = baseline_of(&a[0])?;
             let r = b.pattern_renderer(f(&a[1])).map_err(|e| e.name())?;
-            Ok(json!([r.pattern_length, jsegs(&r.render(p2(&a[2]), p2(&a[3])))]))
+            Ok(json!([jf(r.pattern_length), jsegs(&r.render(p2(&a[2]), p2(&a[3])))]))
         }
         "pattern_render_offset" => {
             let b = baseline_of(&a[0])?;
@@ -546,9 +590,21 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
             // [baselines, paths, max_intersections?, terminate_after?]
             let baselines: Vec<h::HatchBaseLine> = a[0].as_array().unwrap().iter().map(|v| baseline_of(v)).collect::<Result<_,_>>()?;
             let paths: Vec<_> = a[1].as_array().unwrap().iter().map(hpath_of).collect();
-            // old API has no hatch_pattern_lines; return error placeholder
-            let _ = (baselines, paths);
-            Ok(json!({"out": [], "error": "NotImplementedError"}))
+            let max_i = if a.len() > 2 && !a[2].is_null() { a[2].as_i64().unwrap_or(i64::MAX) } else { i64::MAX };
+            let term_after = if a.len() > 3 && !a[3].is_null() { a[3].as_i64() } else { None };
+            let mut term_count = term_after;
+            let mut term_fn = || -> bool {
+                match term_count.as_mut() {
+                    None => false,
+                    Some(n) => { if *n <= 0 { return true; } *n -= 1; false }
+                }
+            };
+            let mut term_opt: Option<&mut dyn FnMut() -> bool> = if term_after.is_some() { Some(&mut term_fn) } else { None };
+            let mut out: Vec<h::Seg> = Vec::new();
+            match h::hatch_pattern_lines_into(&baselines, &paths, term_opt, max_i, &mut out) {
+                Ok(()) => Ok(json!({"out": jsegs(&out)})),
+                Err(e) => Ok(json!({"out": jsegs(&out), "error": e.name()})),
+            }
         }
         "pattern_baselines" => {
             let d = &a[0];
@@ -558,17 +614,15 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
             }).collect();
             let min_d = f(&d["min_hatch_line_distance"]);
             let jiggle = d["jiggle_origin"].as_bool().unwrap_or(false);
-            let _handle = d.get("handle").and_then(|v| if v.is_null(){None}else{v.as_str().map(|s|s.to_string())});
-            // jiggle not implemented properly yet; use zero
-            let jiggle_vec = if jiggle { dxf_math::vec2::Vec2::new() } else { dxf_math::vec2::Vec2::new() };
-            match h::pattern_baselines(&lines, min_d, jiggle_vec) {
+            let handle = d.get("handle").and_then(|v| if v.is_null() { None } else { v.as_str() });
+            match h::pattern_baselines_from_entity(&lines, min_d, jiggle, handle) {
                 Ok(bls) => {
                     let out: Vec<Value> = bls.iter().map(|b| json!({
                         "origin": j2(b.origin),
                         "direction": j2(b.direction),
                         "offset": j2(b.offset),
-                        "normal_distance": b.normal_distance,
-                        "line_pattern": b.line_pattern,
+                        "normal_distance": jf(b.normal_distance),
+                        "line_pattern": b.line_pattern.iter().map(|x| jf(*x)).collect::<Vec<_>>(),
                     })).collect();
                     Ok(json!({"out": out}))
                 }
@@ -637,13 +691,16 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
                         if let Some(s)=start { paths.push(h::HPath { start: s, cmds }); }
                     }
                 }
-                let jiggle = if d.get("jiggle_origin").and_then(|v| v.as_bool()).unwrap_or(false) { dxf_math::vec2::Vec2::new() } else { dxf_math::vec2::Vec2::new() };
-                let bl = match h::pattern_baselines(&lines, h::MIN_HATCH_LINE_DISTANCE, jiggle) {
+                let jiggle_origin = d.get("jiggle_origin").and_then(|v| v.as_bool()).unwrap_or(false);
+                let handle = d.get("handle").and_then(|v| if v.is_null() { None } else { v.as_str() });
+                let bl = match h::pattern_baselines_from_entity(&lines, h::MIN_HATCH_LINE_DISTANCE, jiggle_origin, handle) {
                     Ok(b) => b,
                     Err(e) => return Ok(json!({"out": [], "error": e.name()})),
                 };
+                let offset_vec = if let Some(ov) = d.get("offset_vector") { let p = p2(ov); dxf_math::vec2::Vec2::from_xy(p.x, p.y) } else { dxf_math::vec2::Vec2::new() };
+                let max_i = d.get("max_intersections").and_then(|v| v.as_i64()).unwrap_or(i64::MAX);
                 let ocs = dxf_math::ocs::Ocs::new(extrusion);
-                match h::hatch_entity_lines(&bl, &paths, &ocs, elevation) {
+                match h::hatch_entity_lines(&bl, &paths, &ocs, elevation, offset_vec, None, max_i) {
                     Ok(out) => Ok(json!({"out": out.iter().map(|(s,e)| json!([jv(s), jv(e)])).collect::<Vec<_>>()})),
                     Err(e) => return Ok(json!({"out": [], "error": e.name()})),
                 }
@@ -666,7 +723,7 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
                 let path = h::HPath { start: verts[0], cmds };
                 let bl = h::pattern_baselines(&lines, h::MIN_HATCH_LINE_DISTANCE, dxf_math::vec2::Vec2::new()).map_err(|e| e.name())?;
                 let ocs = dxf_math::ocs::Ocs::new(pv(&a[3]));
-                let out = h::hatch_entity_lines(&bl, &[path], &ocs, f(&a[2])).map_err(|e| e.name())?;
+                let out = h::hatch_entity_lines_simple(&bl, &[path], &ocs, f(&a[2])).map_err(|e| e.name())?;
                 Ok(Value::Array(out.iter().map(|(s, e)| json!([jv(s), jv(e)])).collect()))
             }
         }
