@@ -2759,10 +2759,11 @@ pub fn bezier_to_bspline(curves: &[crate::bezier::Bezier]) -> Result<BSpline, Ge
             return Err(GeoError::Value);
         }
         let (start, control, end) = (pts[0], pts[1], pts[2]);
+        let fraction = 2.0 / 3.0;
         all.push(vec![
             start,
-            start.add(control.sub(start).mul(2.0).div(3.0)),
-            end.add(control.sub(end).mul(2.0).div(3.0)),
+            start.add(control.sub(start).mul(fraction)),
+            end.add(control.sub(end).mul(fraction)),
             end,
         ]);
     }
