@@ -999,9 +999,7 @@ fn run_hatch_step(
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
-                let elevation_attr = entity.ns.attr("elevation").map_err(|e| e.to_string())?;
-                let elevation = json_vec(&elevation_attr).z;
-                if !elevation.is_finite() { return Err("ValueError".into()); }
+                let elevation: f64 = json_vec(&entity.ns.attr("elevation").unwrap_or(Value::Null)).z;
                 let extrusion = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
                 let out = graphic::transform_hatch(data, elevation, extrusion, &m)?;
                 data.paths = out.paths.clone();
@@ -1232,9 +1230,7 @@ fn run_mpolygon_step(
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
-                let elevation_attr = entity.ns.attr("elevation").map_err(|e| e.to_string())?;
-                let elevation = json_vec(&elevation_attr).z;
-                if !elevation.is_finite() { return Err("ValueError".into()); }
+                let elevation: f64 = json_vec(&entity.ns.attr("elevation").unwrap_or(Value::Null)).z;
                 let extrusion = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
                 let out = graphic::transform_hatch(data, elevation, extrusion, &m)?;
                 data.paths = out.paths.clone();
