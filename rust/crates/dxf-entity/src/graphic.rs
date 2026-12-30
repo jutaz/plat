@@ -954,6 +954,8 @@ pub enum HatchPath {
 pub enum HatchEdge {
     Line { start: (f64, f64), end: (f64, f64) },
     Arc { center: (f64, f64), radius: f64, start: f64, end: f64, ccw: bool },
+    Ellipse { center: (f64, f64), major_axis: (f64, f64), ratio: f64, start: f64, end: f64, ccw: bool },
+    Spline { data: serde_json::Value },
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -1336,6 +1338,7 @@ pub fn hatch_paths_to_tags(data: &HatchData) -> Vec<serde_json::Value> {
                             out.push(tag(51, TagValue::Float(e)));
                             out.push(tag(73, TagValue::Int(*ccw as i64)));
                         }
+                        _ => {}
                     }
                 }
                 out.push(tag(97, TagValue::Int(handles.len() as i64)));
@@ -1400,6 +1403,7 @@ pub fn mpolygon_paths_to_tags(data: &HatchData) -> Vec<serde_json::Value> {
                             out.push(tag(51, TagValue::Float(e)));
                             out.push(tag(73, TagValue::Int(*ccw as i64)));
                         }
+                        _ => {}
                     }
                 }
             }
@@ -1447,42 +1451,167 @@ pub fn transform_hatch(
     extrusion: Vec3,
     m: &Matrix44,
 ) -> Result<HatchTransform, String> {
-    // Delegate to the canonical explode::transform_entity implementation so
-    // there is a single upstream-correct transform for HATCH/MPOLYGON.
-    let mut e = serde_json::json!({
-        "type": "HATCH",
-        "attribs": {
-            "elevation": [0.0, 0.0, elevation],
-            "extrusion": [extrusion.x, extrusion.y, extrusion.z],
-        },
-        "paths": data.paths.iter().map(hatch_path_to_json).collect::<Vec<_>>(),
-        "seeds": data.seeds.iter().map(|(x, y)| serde_json::json!([x, y])).collect::<Vec<_>>(),
-    });
-    crate::explode::transform_entity(&mut e, m).map_err(|name| name)?;
-    // Convert back.
-    let paths_json = e.get("paths").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    let mut paths = Vec::with_capacity(paths_json.len());
-    for p in &paths_json {
-        paths.push(json_to_hatch_path(p)?);
+    use dxf_math::ocs::{arc_angle_span_deg, OcsTransform};
+    use dxf_math::Ocs;
+    // Finite checks: do not mask missing/nonfinite inputs.
+    if !elevation.is_finite() || !extrusion.x.is_finite() || !extrusion.y.is_finite() || !extrusion.z.is_finite() {
+        return Err("ValueError".into());
     }
-    let ev = e.get("attribs").and_then(|a| a.get("elevation")).cloned().unwrap_or(serde_json::json!([0.0,0.0,elevation]));
-    let new_elev = json_vec(&ev).z;
-    let new_ext = e.get("attribs").and_then(|a| a.get("extrusion")).cloned().unwrap_or(serde_json::json!([extrusion.x, extrusion.y, extrusion.z]));
-    let new_extrusion = json_vec(&new_ext);
-    let seeds = e.get("seeds").and_then(|v| v.as_array()).cloned().unwrap_or_default()
-        .iter().filter_map(|s| {
-            let arr = s.as_array()?;
-            Some((arr.first()?.as_f64()?, arr.get(1)?.as_f64()?))
-        }).collect();
+    let ocs = OcsTransform::from_extrusion(extrusion, m).map_err(|e| e.name().to_string())?;
+    // Convert bulged polylines to edges under non-uniform scaling, matching
+    // explode::tx_hatch.
+    let mut paths = data.paths.clone();
+    if !ocs.scale_uniform {
+        for p in paths.iter_mut() {
+            if let HatchPath::Polyline { vertices, .. } = p {
+                let has_bulge = vertices.iter().any(|v| v.2 != 0.0);
+                if has_bulge {
+                    let (flags, handles) = match p {
+                        HatchPath::Polyline { flags, handles, .. } => (*flags, handles.clone()),
+                        _ => (0, Vec::new()),
+                    };
+                    let j = hatch_path_to_json(p);
+                    let converted = crate::ops::polyline_to_edges(&j)?;
+                    let mut hp = json_to_hatch_path(&converted)?;
+                    if let HatchPath::Edge { flags: f, handles: h, .. } = &mut hp {
+                        *f = flags;
+                        *h = handles;
+                    }
+                    *p = hp;
+                }
+            }
+        }
+        for p in paths.iter_mut() {
+            if let HatchPath::Edge { edges, .. } = p {
+                for edge in edges.iter_mut() {
+                    if let HatchEdge::Arc { center, radius, start, end, ccw } = edge {
+                        *edge = HatchEdge::Ellipse {
+                            center: *center,
+                            major_axis: (*radius, 0.0),
+                            ratio: 1.0,
+                            start: *start,
+                            end: *end,
+                            ccw: *ccw,
+                        };
+                    }
+                }
+            }
+        }
+    }
+    for p in paths.iter_mut() {
+        match p {
+            HatchPath::Polyline { vertices, .. } => {
+                let mut out = Vec::new();
+                for v in vertices.iter() {
+                    let (x, y, bulge) = *v;
+                    if bulge != 0.0 && !ocs.scale_uniform {
+                        return Err("NonUniformScalingError".into());
+                    }
+                    let t = ocs.transform_vertex(Vec3::from_xyz(x, y, elevation));
+                    out.push((t.x, t.y, bulge));
+                }
+                if !vertices.is_empty() {
+                    *vertices = out;
+                }
+            }
+            HatchPath::Edge { edges, .. } => {
+                for edge in edges.iter_mut() {
+                    match edge {
+                        HatchEdge::Line { start, end } => {
+                            for pt in [start, end] {
+                                let v = ocs.transform_2d_vertex(Vec3::from_xyz(pt.0, pt.1, 0.0), elevation);
+                                *pt = (v.x, v.y);
+                            }
+                        }
+                        HatchEdge::Arc { center, radius, start, end, .. } => {
+                            let c = ocs.transform_2d_vertex(Vec3::from_xyz(center.0, center.1, 0.0), elevation);
+                            *center = (c.x, c.y);
+                            let r = *radius;
+                            *radius = ocs.transform_length(Vec3::from_xyz(r, 0.0, 0.0), 1.0);
+                            let s = *start;
+                            let e = *end;
+                            if (arc_angle_span_deg(s, e) - 360.0).abs() >= 1e-9 {
+                                *start = ocs.transform_deg_angle(s);
+                                *end = ocs.transform_deg_angle(e);
+                            } else {
+                                let ns = ocs.transform_deg_angle(s);
+                                *start = ns;
+                                *end = ns + 360.0;
+                            }
+                        }
+                        HatchEdge::Ellipse { center, major_axis, ratio, start, end, .. } => {
+                            // Mirror tx_edge ellipse transform.
+                            use dxf_math::ellipse::EllipseGeom;
+                            let (cx, cy) = *center;
+                            let (mx, my) = *major_axis;
+                            let r = *ratio;
+                            let sa = *start;
+                            let ea = *end;
+                            let sp = dxf_math::ellipse::angle_to_param(r, sa.to_radians()).unwrap_or(0.0);
+                            let ep = dxf_math::ellipse::angle_to_param(r, ea.to_radians()).unwrap_or(0.0);
+                            let c = ocs.old_ocs.to_wcs(Vec3::from_xyz(cx, cy, elevation));
+                            let major = ocs.old_ocs.to_wcs(Vec3::from_xyz(mx, my, 0.0));
+                            let mut eg = EllipseGeom::new(c, major, ocs.old_ocs.uz(), r, sp, ep, true).map_err(|e| e.name().to_string())?;
+                            eg.transform(&ocs.m).map_err(|e| e.name().to_string())?;
+                            let nc = ocs.new_ocs.from_wcs(eg.center);
+                            let nm = ocs.new_ocs.from_wcs(eg.major_axis);
+                            *center = (nc.x, nc.y);
+                            *major_axis = (nm.x, nm.y);
+                            *ratio = eg.ratio;
+                            let deg = |p: f64| (dxf_math::ellipse::param_to_angle(eg.ratio, p).to_degrees()).rem_euclid(360.0);
+                            let ns = deg(eg.start_param);
+                            let mut ne = deg(eg.end_param);
+                            if ne.abs() < 1e-12 { ne = 360.0; }
+                            *start = ns;
+                            *end = ne;
+                        }
+                        HatchEdge::Spline { data } => {
+                            for k in ["control_points", "fit_points"] {
+                                if let Some(list) = data.get(k).and_then(|v| v.as_array()).cloned() {
+                                    let mut out = Vec::new();
+                                    for pt in &list {
+                                        let arr = pt.as_array().ok_or("TypeError")?;
+                                        let x = arr.get(0).and_then(|v| v.as_f64()).ok_or("TypeError")?;
+                                        let y = arr.get(1).and_then(|v| v.as_f64()).ok_or("TypeError")?;
+                                        let v = ocs.transform_2d_vertex(Vec3::from_xyz(x, y, 0.0), elevation);
+                                        out.push(serde_json::json!([v.x, v.y]));
+                                    }
+                                    data[k] = serde_json::Value::Array(out);
+                                }
+                            }
+                            for k in ["start_tangent", "end_tangent"] {
+                                if data.get(k).map(|v| !v.is_null()).unwrap_or(false) {
+                                    let arr = data[k].as_array().ok_or("TypeError")?;
+                                    let x = arr.get(0).and_then(|v| v.as_f64()).ok_or("TypeError")?;
+                                    let y = arr.get(1).and_then(|v| v.as_f64()).ok_or("TypeError")?;
+                                    let v = ocs.transform_direction(Vec3::from_xyz(x, y, elevation));
+                                    data[k] = serde_json::json!([v.x, v.y]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let el = ocs.transform_vertex(Vec3::from_xyz(0.0, 0.0, elevation));
+    let new_elev = el.z;
+    let new_ext = ocs.new_extrusion();
+    // seeds use old elevation
+    let mut seeds = Vec::new();
+    for (sx, sy) in &data.seeds {
+        let t = ocs.transform_2d_vertex(Vec3::from_xyz(*sx, *sy, 0.0), elevation);
+        seeds.push((t.x, t.y));
+    }
     Ok(HatchTransform {
         paths,
         elevation: new_elev,
-        extrusion: new_extrusion,
+        extrusion: new_ext,
         seeds,
     })
 }
 
-fn hatch_path_to_json(path: &HatchPath) -> serde_json::Value {
+pub fn hatch_path_to_json(path: &HatchPath) -> serde_json::Value {
     match path {
         HatchPath::Polyline { flags, closed, vertices, handles } => serde_json::json!({
             "type": "polyline",
@@ -1508,13 +1637,23 @@ fn hatch_path_to_json(path: &HatchPath) -> serde_json::Value {
                     "end_angle": end,
                     "ccw": ccw,
                 }),
+                HatchEdge::Ellipse { center, major_axis, ratio, start, end, ccw } => serde_json::json!({
+                    "type": "ellipse",
+                    "center": [center.0, center.1],
+                    "major_axis": [major_axis.0, major_axis.1],
+                    "ratio": ratio,
+                    "start_angle": start,
+                    "end_angle": end,
+                    "ccw": ccw,
+                }),
+                HatchEdge::Spline { data } => data.clone(),
             }).collect::<Vec<_>>(),
             "handles": handles,
         }),
     }
 }
 
-fn json_to_hatch_path(v: &serde_json::Value) -> Result<HatchPath, String> {
+pub fn json_to_hatch_path(v: &serde_json::Value) -> Result<HatchPath, String> {
     match v.get("type").and_then(|t| t.as_str()) {
         Some("polyline") => {
             let flags = v.get("flags").and_then(|x| x.as_i64()).unwrap_or(0);
@@ -1552,6 +1691,20 @@ fn json_to_hatch_path(v: &serde_json::Value) -> Result<HatchPath, String> {
                         let end = ej.get("end_angle").or_else(|| ej.get("end")).and_then(|x| x.as_f64()).unwrap_or(0.0);
                         let ccw = ej.get("ccw").and_then(|x| x.as_bool()).unwrap_or(true);
                         edges.push(HatchEdge::Arc { center, radius, start, end, ccw });
+                    }
+                    "ellipse" => {
+                        let center = (ej.get("center").and_then(|a| a.get(0)).and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                       ej.get("center").and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(0.0));
+                        let major_axis = (ej.get("major_axis").and_then(|a| a.get(0)).and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                           ej.get("major_axis").and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(0.0));
+                        let ratio = ej.get("ratio").and_then(|x| x.as_f64()).unwrap_or(1.0);
+                        let start = ej.get("start_angle").or_else(|| ej.get("start")).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let end = ej.get("end_angle").or_else(|| ej.get("end")).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let ccw = ej.get("ccw").and_then(|x| x.as_bool()).unwrap_or(true);
+                        edges.push(HatchEdge::Ellipse { center, major_axis, ratio, start, end, ccw });
+                    }
+                    "spline" => {
+                        edges.push(HatchEdge::Spline { data: ej.clone() });
                     }
                     _ => return Err("TypeError".into()),
                 }

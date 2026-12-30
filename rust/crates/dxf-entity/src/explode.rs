@@ -706,60 +706,44 @@ fn arc_to_ellipse(e: &mut Value) -> Result<(), String> {
 }
 
 fn tx_hatch(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
-    let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
+    let extrusion = gvd(a, "extrusion", Z_AXIS)?;
     let elevation = gvd(a, "elevation", Vec3::new())?.z;
-    let mut paths = e["paths"].as_array().cloned().unwrap_or_default();
-    if !ocs.scale_uniform {
-        for p in paths.iter_mut() {
-            if p["type"].as_str() != Some("polyline") {
-                continue;
-            }
-            let has_bulge = p["vertices"]
-                .as_array()
-                .map(|vs| vs.iter().any(|v| v.get(2).and_then(|b| b.as_f64()).unwrap_or(0.0) != 0.0))
-                .unwrap_or(false);
-            if has_bulge {
-                *p = crate::ops::polyline_to_edges(p)?;
-            }
-        }
-        for p in paths.iter_mut().filter(|p| p["type"].as_str() == Some("edge")) {
-            for edge in p["edges"].as_array_mut().ok_or("TypeError")? {
-                if let Some(o) = edge.as_object_mut() {
-                    o.remove("tuple");
-                }
-                if edge["type"].as_str() == Some("arc") {
-                    arc_to_ellipse(edge)?;
-                }
-            }
-        }
+    // Shared typed path transform (no JSON roundtrip in transform_hatch).
+    let paths_json = e["paths"].as_array().cloned().unwrap_or_default();
+    let mut paths = Vec::with_capacity(paths_json.len());
+    for p in &paths_json {
+        paths.push(crate::graphic::json_to_hatch_path(p)?);
     }
-    for p in paths.iter_mut() {
-        if p["type"].as_str() == Some("polyline") {
-            let vs = p["vertices"].as_array().cloned().unwrap_or_default();
-            let mut out = Vec::new();
-            for v in &vs {
-                let arr = v.as_array().ok_or("TypeError")?;
-                let (x, y) = v2(v)?;
-                let bulge = arr.get(2).cloned().unwrap_or(json!(0.0));
-                if bulge.as_f64().unwrap_or(0.0) != 0.0 && !ocs.scale_uniform {
-                    return Err(NON_UNIFORM.into());
-                }
-                let t = ocs.transform_vertex(Vec3::from_xyz(x, y, elevation));
-                out.push(json!([t.x, t.y, bulge]));
-            }
-            if !vs.is_empty() {
-                p["vertices"] = Value::Array(out);
-            }
+    let seeds_in = e.get("seeds").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut seeds = Vec::new();
+    for s in &seeds_in {
+        let (sx, sy) = v2(s)?;
+        seeds.push((sx, sy));
+    }
+    let hd = crate::graphic::HatchData { paths, seeds };
+    let out = crate::graphic::transform_hatch(&hd, elevation, extrusion, m)?;
+    // Merge transformed geometry into the original path objects so that
+    // optional keys (flags, handles, closed, ...) keep their presence.
+    let mut merged: Vec<Value> = paths_json.clone();
+    for (orig, tp) in merged.iter_mut().zip(&out.paths) {
+        let mut tj = crate::graphic::hatch_path_to_json(tp);
+        if orig.get("type") == tj.get("type") {
+            if let Some(v) = tj.get("vertices") { orig["vertices"] = v.clone(); }
+            if let Some(v) = tj.get("edges") { orig["edges"] = v.clone(); }
         } else {
-            for edge in p["edges"].as_array_mut().ok_or("TypeError")? {
-                tx_edge(edge, &ocs, elevation)?;
-            }
+            // Preserve absence of optional keys from the original path.
+            if !orig.get("flags").is_some() { tj.as_object_mut().unwrap().remove("flags"); }
+            if !orig.get("handles").is_some() { tj.as_object_mut().unwrap().remove("handles"); }
+            *orig = tj;
         }
     }
-    e["paths"] = Value::Array(paths);
-    let el = ocs.transform_vertex(Vec3::from_xyz(0.0, 0.0, elevation));
-    sv(a, "elevation", Vec3::from_xyz(0.0, 0.0, el.z));
-    sv(a, "extrusion", ocs.new_extrusion());
+    e["paths"] = Value::Array(merged);
+    if e.get("seeds").is_some() {
+        e["seeds"] = Value::Array(out.seeds.iter().map(|(x,y)| json!([x,y])).collect());
+    }
+    sv(a, "elevation", Vec3::from_xyz(0.0, 0.0, out.elevation));
+    sv(a, "extrusion", out.extrusion);
+    let ocs = ocs_of(extrusion, m)?;
     // MPOLYGON offset vector
     if let Some(ov) = a.get("offset_vector").cloned() {
         let (ox, oy) = v2(&ov)?;
@@ -773,16 +757,6 @@ fn tx_hatch(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> 
             let new_angle = ocs.transform_deg_angle(color_line_angle) - 90.0;
             g["rotation"] = json!(new_angle.rem_euclid(360.0));
         }
-    }
-    // seeds (old elevation)
-    if let Some(seeds) = e.get("seeds").and_then(|v| v.as_array()).cloned() {
-        let mut out = Vec::new();
-        for s in &seeds {
-            let (sx, sy) = v2(s)?;
-            let t = ocs.transform_2d_vertex(Vec3::from_xyz(sx, sy, 0.0), elevation);
-            out.push(json!([t.x, t.y]));
-        }
-        e["seeds"] = Value::Array(out);
     }
     if let Some(lines) = e.get("pattern").and_then(|p| p.as_array()).cloned() {
         let factor = ocs.transform_length(X_AXIS, 1.0);
