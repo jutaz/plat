@@ -1,8 +1,38 @@
 //! Unicode bidirectional helpers ported from `ezdxf.tools._bidi`.
 //!
-//! Character classification uses Unicode 17.0.0 data (matching Python
-//! `unicodedata` used by the upstream contract). Bracket and mirroring tables
-//! are pinned to Unicode 16.0.0, same as upstream.
+//! ## Data provenance
+//!
+//! Bidi class ranges (`BIDI_RANGES`) are generated from Unicode 17.0.0
+//! `ucd/extracted/DerivedBidiClass.txt` (UAX #44 derived property, @missing
+//! defaults + explicit assignments, then merged; `L` omitted as default).
+//! Combining-mark ranges (`COMBINING_MARK_RANGES`) are generated from Unicode
+//! 17.0.0 `ucd/UnicodeData.txt` General_Category `Mn`/`Mc`/`Me`.
+//!
+//! Bracket and mirroring tables are copied from upstream `5e3dc6c95`
+//! `tools/_bidi.py` (`_BRACKET_PAIRS` + `_EXTRA_MIRROR_PAIRS`), which pins them
+//! to Unicode 16.0.0 `ucd/BidiBrackets.txt` and `ucd/BidiMirroring.txt`.
+//! The class/mark source version (17.0.0) differs from that bracket/mirror
+//! pin (16.0.0) and from Python 3.12 CI runtime Unicode (15.0.0); see
+//! `tools/build_textlayout_bidi_tables.py --check` and task notes for the
+//! classified 15.0.0-vs-17.0.0 differences.
+//!
+//! Pinned input checksums (SHA-256):
+//! - `UnicodeData.txt` (17.0.0): `2e1efc1dcb59c575eedf5ccae60f95229f706ee6d031835247d843c11d96470c`
+//! - `DerivedBidiClass.txt` (17.0.0): `4867b4b7f0731ed1bfcd34cc6251211ff1542541fce0734b6fbda139ee80b3a4`
+//! - `BidiBrackets.txt` (16.0.0): `b8f32554c6f658821fb0ee742d21c5b1f2086b9bf13071fed04894b022f93d67`
+//! - `BidiMirroring.txt` (16.0.0): `d7afdadd1bbd66f5a663ac0e8f7958f18fd9491fc0bc59ec5877cb82db71db7d`
+//!
+//! Regenerate/check offline (deterministic):
+//! `python tools/build_textlayout_bidi_tables.py --ucd-17 <dir-17.0.0/ucd> --ucd-16 <dir-16.0.0/ucd> --check`
+//!
+//! ## Unicode license notice
+//!
+//! Unicode Character Database data used to generate/verify these tables:
+//! Copyright © 1991-2025 Unicode, Inc. All rights reserved.
+//! Unicode and the Unicode Logo are registered trademarks of Unicode, Inc.
+//! in the U.S. and other countries.
+//! Distributed under the Unicode Terms of Use: <https://www.unicode.org/terms_of_use.html>
+//! SPDX-License-Identifier: Unicode-3.0
 
 use std::collections::HashMap;
 
