@@ -30,31 +30,31 @@ fn msp_lookup(unit: &str) -> Result<f64, ToolError> {
 }
 
 const METER_FACTOR: [Option<f64>; 25] = [
-    None,
-    Some(39.37007874),
-    Some(3.280839895),
-    Some(0.00062137119),
-    Some(1000.0),
-    Some(100.0),
-    Some(1.0),
-    Some(0.001),
-    None,
-    None,
-    Some(1.093613298),
-    Some(10000000000.0),
-    Some(1000000000.0),
-    Some(1000000.0),
-    Some(10.0),
-    Some(0.1),
-    Some(0.01),
-    Some(0.000000001),
-    Some(1.0 / 149597870700.0),
-    Some(1.0 / 9.46e15),
-    Some(1.0 / 3.09e16),
-    None,
-    None,
-    None,
-    None,
+    None, // 0 = Unitless - not supported
+    Some(1.0 / 0.0254), // 1 = Inches = 0.0254 m
+    Some(1.0 / 0.3048), // 2 = Feet = 0.3048 m
+    Some(1.0 / 1609.344), // 3 = Miles = 1609.344 m
+    Some(1000.0), // 4 = Millimeters
+    Some(100.0), // 5 = Centimeters
+    Some(1.0), // 6 = Meters
+    Some(0.001), // 7 = Kilometers
+    Some(1.0 / 0.0254e-6), // 8 = Microinches = 1e-6 in
+    Some(1.0 / 0.0254e-3), // 9 = Mils = 0.001 in
+    Some(1.0 / 0.9144), // 10 = Yards = 0.9144 m
+    Some(10_000_000_000.0), // 11 = Angstroms = 1e-10m
+    Some(1_000_000_000.0), // 12 = Nanometers = 1e-9m
+    Some(1_000_000.0), // 13 = Microns = 1e-6m
+    Some(10.0), // 14 = Decimeters = 0.1m
+    Some(0.1), // 15 = Decameters = 10m
+    Some(0.01), // 16 = Hectometers = 100m
+    Some(0.000000001), // 17 = Gigameters = 1e+9 m
+    Some(1.0 / 149_597_870_700.0), // 18 = Astronomical units = 149597870700m
+    Some(1.0 / 9_460_730_472_580_800.0), // 19 = Light years = 9460730472580800 m (IAU)
+    Some(std::f64::consts::PI / (648_000.0 * 149_597_870_700.0)), // 20 = Parsecs = 648000/pi au (IAU)
+    Some(3937.0 / 1200.0), // 21 = US Survey Feet = 1200/3937 m
+    Some(3937.0 / 100.0), // 22 = US Survey Inch = 1/12 US survey foot
+    Some(3937.0 / 3600.0), // 23 = US Survey Yard = 3 US survey feet
+    Some(3937.0 / 6_336_000.0), // 24 = US Survey Mile = 5280 US survey feet
 ];
 
 fn meter_at(index: i64) -> Result<Option<f64>, ToolError> {
@@ -112,14 +112,14 @@ const UNIT_SPEC: [Option<&str>; 25] = [
     Some("dm"),
     Some("dam"),
     Some("hm"),
-    Some("gm"),
+    Some("Gm"),
     Some("au"),
     Some("ly"),
     Some("pc"),
-    None,
-    None,
-    None,
-    None,
+    Some("us-ft"), // US survey units use the PROJ unit names
+    Some("us-in"),
+    Some("us-yd"),
+    Some("us-mi"),
 ];
 
 #[derive(Debug, Clone)]
@@ -197,5 +197,103 @@ pub fn angle_unit_name(index: i64) -> String {
         2 => "Grad".to_string(),
         3 => "Radians".to_string(),
         e => format!("unknown unit <{e}>"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn meter_factor_matches_upstream_definitions() {
+        let expected: [(usize, f64); 24] = [
+            (1, 1.0 / 0.0254),
+            (2, 1.0 / 0.3048),
+            (3, 1.0 / 1609.344),
+            (4, 1000.0),
+            (5, 100.0),
+            (6, 1.0),
+            (7, 0.001),
+            (8, 1.0 / 0.0254e-6),
+            (9, 1.0 / 0.0254e-3),
+            (10, 1.0 / 0.9144),
+            (11, 10_000_000_000.0),
+            (12, 1_000_000_000.0),
+            (13, 1_000_000.0),
+            (14, 10.0),
+            (15, 0.1),
+            (16, 0.01),
+            (17, 0.000000001),
+            (18, 1.0 / 149_597_870_700.0),
+            (19, 1.0 / 9_460_730_472_580_800.0),
+            (20, std::f64::consts::PI / (648_000.0 * 149_597_870_700.0)),
+            (21, 3937.0 / 1200.0),
+            (22, 3937.0 / 100.0),
+            (23, 3937.0 / 3600.0),
+            (24, 3937.0 / 6_336_000.0),
+        ];
+        assert_eq!(METER_FACTOR[0], None);
+        for (idx, value) in expected {
+            assert_eq!(METER_FACTOR[idx], Some(value));
+        }
+    }
+
+    #[test]
+    fn unit_spec_matches_upstream_names() {
+        let expected = [
+            (0, None),
+            (1, Some("in")),
+            (2, Some("ft")),
+            (3, Some("mi")),
+            (4, Some("mm")),
+            (5, Some("cm")),
+            (6, Some("m")),
+            (7, Some("km")),
+            (8, Some("µin")),
+            (9, Some("mil")),
+            (10, Some("yd")),
+            (11, Some("Å")),
+            (12, Some("nm")),
+            (13, Some("µm")),
+            (14, Some("dm")),
+            (15, Some("dam")),
+            (16, Some("hm")),
+            (17, Some("Gm")),
+            (18, Some("au")),
+            (19, Some("ly")),
+            (20, Some("pc")),
+            (21, Some("us-ft")),
+            (22, Some("us-in")),
+            (23, Some("us-yd")),
+            (24, Some("us-mi")),
+        ];
+        for (idx, name) in expected {
+            assert_eq!(UNIT_SPEC[idx], name);
+        }
+    }
+
+    #[test]
+    fn conversion_factor_accepts_negative_index_and_us_survey_units() {
+        assert_eq!(conversion_factor(1, 6).unwrap(), 0.0254);
+        assert_eq!(conversion_factor(6, 1).unwrap(), 1.0 / 0.0254);
+        assert_eq!(conversion_factor(8, 6).unwrap(), 1.0 / (1.0 / 0.0254e-6));
+        assert_eq!(conversion_factor(21, 6).unwrap(), 1.0 / (3937.0 / 1200.0));
+        assert_eq!(conversion_factor(-1, 6).unwrap(), 1.0 / (3937.0 / 6_336_000.0));
+        assert_eq!(conversion_factor(6, 25), Err(ToolError::Value));
+        assert_eq!(conversion_factor(-26, 6), Err(ToolError::Value));
+        assert_eq!(conversion_factor(0, 6), Err(ToolError::Type));
+    }
+
+    #[test]
+    fn decode_and_unit_name_match_python_negative_indexing() {
+        assert_eq!(decode(-1).unwrap(), Some("us-mi".to_string()));
+        assert_eq!(decode(24).unwrap(), Some("us-mi".to_string()));
+        assert_eq!(decode(-25).unwrap(), None);
+        assert_eq!(decode(25), Err(ToolError::Index));
+        assert_eq!(decode(-26), Err(ToolError::Index));
+        assert_eq!(unit_name(-1), "unitless");
+        assert_eq!(unit_name(25), "unitless");
+        assert_eq!(unit_name(24), "USSurveyMile");
+        assert_eq!(unit_name(8), "Microinches");
     }
 }
