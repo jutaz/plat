@@ -5980,12 +5980,37 @@ fn run_lwpolyline_step(
     }
 }
 
+fn parse_f64_value(v: &Value) -> Result<f64, String> {
+    if let Some(n) = v.as_f64() {
+        return Ok(n);
+    }
+    if let Some(s) = v.as_str() {
+        match s {
+            "inf" => return Ok(f64::INFINITY),
+            "-inf" => return Ok(f64::NEG_INFINITY),
+            "nan" => return Ok(f64::NAN),
+            _ => match s.parse::<f64>() {
+                Ok(x) => return Ok(x),
+                Err(_) => return Err("TypeError".to_string()),
+            },
+        }
+    }
+    Err("TypeError".to_string())
+}
+
 fn json_vec(v: &Value) -> Vec3 {
-    let n: Vec<f64> = v
-        .as_array()
-        .expect("vec")
+    // Absent/null elevation stays the default zero vector; only explicit
+    // string-encoded nonfinite values (wire convention) are preserved.
+    let arr = match v.as_array() {
+        Some(a) if !v.is_null() => a,
+        _ => return Vec3::new(),
+    };
+    if arr.is_empty() {
+        return Vec3::new();
+    }
+    let n: Vec<f64> = arr
         .iter()
-        .map(|x| x.as_f64().expect("number"))
+        .map(|x| parse_f64_value(x).expect("number"))
         .collect();
     match n.len() {
         2 => Vec3::from_xy(n[0], n[1]),
@@ -5994,7 +6019,18 @@ fn json_vec(v: &Value) -> Vec3 {
 }
 
 fn opt_f64(v: &Value) -> Option<f64> {
-    v.as_f64()
+    if let Some(n) = v.as_f64() {
+        return Some(n);
+    }
+    if let Some(s) = v.as_str() {
+        match s {
+            "inf" => return Some(f64::INFINITY),
+            "-inf" => return Some(f64::NEG_INFINITY),
+            "nan" => return Some(f64::NAN),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn run_line_case(

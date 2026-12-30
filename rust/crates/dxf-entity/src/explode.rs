@@ -24,7 +24,23 @@ fn ge(e: dxf_math::constructions::GeoError) -> String {
 }
 
 fn num(v: &Value) -> Result<f64, String> {
-    v.as_f64().ok_or_else(|| "TypeError".to_string())
+    if let Some(n) = v.as_f64() {
+        return Ok(n);
+    }
+    if let Some(s) = v.as_str() {
+        match s {
+            "inf" => return Ok(f64::INFINITY),
+            "-inf" => return Ok(f64::NEG_INFINITY),
+            "nan" => return Ok(f64::NAN),
+            _ => {
+                match s.parse::<f64>() {
+                    Ok(x) => return Ok(x),
+                    Err(_) => return Err("TypeError".to_string()),
+                }
+            }
+        }
+    }
+    Err("TypeError".to_string())
 }
 
 fn vec3(v: &Value) -> Result<Vec3, String> {
