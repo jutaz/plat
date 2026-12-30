@@ -23,6 +23,7 @@ pub enum HatchError {
     OverflowError,
     AssertionError,
     DXFAttributeError,
+    DXFValueError,
 }
 
 impl HatchError {
@@ -35,6 +36,7 @@ impl HatchError {
             Self::OverflowError => "OverflowError",
             Self::AssertionError => "AssertionError",
             Self::DXFAttributeError => "DXFAttributeError",
+            Self::DXFValueError => "DXFValueError",
         }
     }
 }
@@ -1122,6 +1124,22 @@ fn arc_edge_to_hpath(
     )
 }
 
+fn validate_boundary_specs(paths: &[BoundaryPathSpec]) -> Result<(), HatchError> {
+    for path in paths {
+        if let BoundaryPathSpec::EdgePath { edges } = path {
+            for edge in edges {
+                if let EdgeSpec::Ellipse { ratio, .. } = edge {
+                    if *ratio > 1.0 {
+                        // Upstream EdgePath.add_ellipse() rejects ratio > 1.0.
+                        return Err(HatchError::DXFValueError);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Option<HPath>, HatchError> {
     match spec {
         BoundaryPathSpec::Prebuilt(p) => Ok(Some(p.clone())),
@@ -1198,6 +1216,11 @@ fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Option<HPath>, Hatc
                         end_deg,
                         ccw,
                     } => {
+                        // Upstream from_hatch_edge_path() skips ellipse edges when
+                        // the major axis is null.
+                        if major_axis.is_null() {
+                            continue;
+                        }
                         let hp = ellipse_edge_to_hpath(
                             *center,
                             *major_axis,
@@ -1280,6 +1303,15 @@ pub fn hatch_entity(spec: &HatchEntitySpec<'_>) -> HatchEntityOutcome {
         }
         HatchEntityKind::MPolygon => spec.offset.unwrap_or_else(Vec2::new),
     };
+    if let Err(e) = validate_boundary_specs(spec.boundary_paths) {
+        return HatchEntityOutcome {
+            segments: Vec::new(),
+            failure: Some(HatchEntityFailure {
+                phase: HatchPhase::Construction,
+                error: e,
+            }),
+        };
+    }
     if spec.solid_fill || (!spec.has_pattern && spec.pattern_lines.is_empty()) {
         return HatchEntityOutcome {
             segments: Vec::new(),
@@ -1702,5 +1734,181 @@ mod tests {
         assert_eq!(failure.phase, HatchPhase::Iteration);
         assert_eq!(failure.error, HatchError::ZeroDivisionError);
         assert!(outcome.segments.is_empty());
+    }
+
+    #[test]
+    fn ellipse_edge_ratio_gt_one_is_construction_dxf_value_error() {
+        // inv4 (ratio=2.0): upstream EdgePath.add_ellipse() rejects ratio>1.0
+        // as DXFValueError before hatch_entity() runs.
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &base_pattern(),
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Ellipse {
+                    center: Vec2::from_xy(0.0, 0.0),
+                    major_axis: Vec2::from_xy(2.0, 0.0),
+                    ratio: 2.0,
+                    start_deg: 0.0,
+                    end_deg: 360.0,
+                    ccw: true,
+                }],
+            }],
+            max_intersections: i64::MAX,
+        });
+        let failure = outcome.failure.expect("ratio>1 must fail");
+        assert_eq!(failure.phase, HatchPhase::Construction);
+        assert_eq!(failure.error, HatchError::DXFValueError);
+        assert!(outcome.segments.is_empty());
+    }
+
+    #[test]
+    fn ellipse_edge_ratio_inf_is_construction_dxf_value_error() {
+        // inv8 (ratio=+inf): same EdgePath.add_ellipse() ratio>1.0 check.
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &base_pattern(),
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Ellipse {
+                    center: Vec2::from_xy(0.0, 0.0),
+                    major_axis: Vec2::from_xy(2.0, 0.0),
+                    ratio: f64::INFINITY,
+                    start_deg: 0.0,
+                    end_deg: 360.0,
+                    ccw: true,
+                }],
+            }],
+            max_intersections: i64::MAX,
+        });
+        let failure = outcome.failure.expect("ratio=inf must fail");
+        assert_eq!(failure.phase, HatchPhase::Construction);
+        assert_eq!(failure.error, HatchError::DXFValueError);
+        assert!(outcome.segments.is_empty());
+    }
+
+    #[test]
+    fn ellipse_edge_null_major_axis_is_skipped() {
+        // inv21: upstream from_hatch_edge_path() skips ellipse edges when
+        // major axis is null; hatch_entity yields no segments.
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &base_pattern(),
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Ellipse {
+                    center: Vec2::from_xy(0.0, 0.0),
+                    major_axis: Vec2::from_xy(0.0, 0.0),
+                    ratio: 0.5,
+                    start_deg: 0.0,
+                    end_deg: 360.0,
+                    ccw: true,
+                }],
+            }],
+            max_intersections: i64::MAX,
+        });
+        assert!(outcome.failure.is_none(), "null major axis must be skipped, not an error: {:?}", outcome.failure);
+        assert!(outcome.segments.is_empty());
+    }
+
+    #[test]
+    fn ellipse_edge_null_major_axis_skipped_in_mixed_edges() {
+        // Mixed edge path: null-major ellipse is skipped but line edges remain.
+        let lines_only = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &base_pattern(),
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![
+                    EdgeSpec::Line { start: Vec2::from_xy(0.0, 0.0), end: Vec2::from_xy(2.0, 0.0) },
+                    EdgeSpec::Line { start: Vec2::from_xy(2.0, 0.0), end: Vec2::from_xy(2.0, 2.0) },
+                    EdgeSpec::Line { start: Vec2::from_xy(2.0, 2.0), end: Vec2::from_xy(0.0, 2.0) },
+                    EdgeSpec::Line { start: Vec2::from_xy(0.0, 2.0), end: Vec2::from_xy(0.0, 0.0) },
+                ],
+            }],
+            max_intersections: i64::MAX,
+        });
+        let mixed = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &base_pattern(),
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![
+                    EdgeSpec::Ellipse {
+                        center: Vec2::from_xy(0.0, 0.0),
+                        major_axis: Vec2::from_xy(0.0, 0.0),
+                        ratio: 0.5,
+                        start_deg: 0.0,
+                        end_deg: 360.0,
+                        ccw: true,
+                    },
+                    EdgeSpec::Line { start: Vec2::from_xy(0.0, 0.0), end: Vec2::from_xy(2.0, 0.0) },
+                    EdgeSpec::Line { start: Vec2::from_xy(2.0, 0.0), end: Vec2::from_xy(2.0, 2.0) },
+                    EdgeSpec::Line { start: Vec2::from_xy(2.0, 2.0), end: Vec2::from_xy(0.0, 2.0) },
+                    EdgeSpec::Line { start: Vec2::from_xy(0.0, 2.0), end: Vec2::from_xy(0.0, 0.0) },
+                ],
+            }],
+            max_intersections: i64::MAX,
+        });
+        assert!(mixed.failure.is_none(), "mixed edge path must not fail: {:?}", mixed.failure);
+        assert_eq!(mixed.segments, lines_only.segments);
+    }
+
+    #[test]
+    fn ellipse_edge_ratio_one_is_not_rejected_by_ratio_check() {
+        // Threshold: ratio==1.0 is valid for add_ellipse (not > 1.0).
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &base_pattern(),
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Ellipse {
+                    center: Vec2::from_xy(0.0, 0.0),
+                    major_axis: Vec2::from_xy(2.0, 0.0),
+                    ratio: 1.0,
+                    start_deg: 0.0,
+                    end_deg: 360.0,
+                    ccw: true,
+                }],
+            }],
+            max_intersections: i64::MAX,
+        });
+        assert!(outcome.failure.is_none(), "ratio==1.0 must not trigger ratio>1 rejection: {:?}", outcome.failure);
     }
 }
