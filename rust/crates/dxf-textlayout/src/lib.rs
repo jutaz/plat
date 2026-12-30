@@ -1069,12 +1069,20 @@ impl World {
                 self.render_text_strokes(&cells, m, None)
             }
             Kind::Line => {
-                let Node::Line { cells, .. } = &self.nodes[id] else {
-                    unreachable!()
-                };
-                let cells: Vec<Id> = cells.iter().map(|c| c.cell).collect();
-                self.render_cells(&cells, m)?;
-                self.render_text_strokes(&cells, m, None)
+                if self.line_has_bidi(id) {
+                    let visual = self.line_visual_layout(id)?;
+                    let visual_cells: Vec<Id> = visual.iter().map(|(c, _)| *c).collect();
+                    let logical_cells = self.flatten(id);
+                    self.render_cells(&visual_cells, m)?;
+                    self.render_text_strokes(&visual_cells, m, Some(&logical_cells))
+                } else {
+                    let Node::Line { cells, .. } = &self.nodes[id] else {
+                        unreachable!()
+                    };
+                    let cells: Vec<Id> = cells.iter().map(|c| c.cell).collect();
+                    self.render_cells(&cells, m)?;
+                    self.render_text_strokes(&cells, m, None)
+                }
             }
             Kind::Para | Kind::Col | Kind::Lay => {
                 if !self.is_placed(id) {
@@ -1348,13 +1356,20 @@ impl World {
         }
     }
 
+    fn collect_leaf_ids(&self, id: Id, out: &mut Vec<Id>) {
+        if let Node::Rigid { cells, .. } = &self.nodes[id] {
+            for c in cells.clone() {
+                self.collect_leaf_ids(c, out);
+            }
+        } else {
+            out.push(id);
+        }
+    }
+
     fn flatten(&self, line: Id) -> Vec<Id> {
         let mut out = Vec::new();
         for lc in self.line_cells(line) {
-            match &self.nodes[lc.cell] {
-                Node::Rigid { cells, .. } => out.extend(cells.iter().copied()),
-                _ => out.push(lc.cell),
-            }
+            self.collect_leaf_ids(lc.cell, &mut out);
         }
         out
     }
@@ -2116,5 +2131,189 @@ mod tests {
         assert!(rtly < 0.0);
         assert_eq!(rtly, ltry);
         assert_eq!(ltry, taily);
+    }
+
+    fn bidi_text(w: &mut World, r: &Renderer, width: f64, level: i32) -> Id {
+        let id = w.push(Node::Text {
+            cc: Cc { fx: None, fy: None, width, height: 1.0, valign: 0, renderer: Some(r.clone()) },
+            stroke: 0,
+        });
+        w.set_cell_bidi(id, level, false);
+        id
+    }
+
+    #[test]
+    fn bidi_line_render_emits_visual_order_and_coords() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let renderer: Renderer = Rc::new(RefCell::new(Rec(events.clone())));
+        let mut w = World::default();
+        let a = bidi_text(&mut w, &renderer, 2.0, 0);
+        let b = bidi_text(&mut w, &renderer, 3.0, 1);
+        let c = bidi_text(&mut w, &renderer, 4.0, 1);
+        let line = w.push(Node::Line {
+            cc: Cc::new(20.0, 0.0, 0, None),
+            kind: LK::Left,
+            cells: vec![
+                LineCell { cell: a, offset: 0.0, locked: false },
+                LineCell { cell: b, offset: 2.0, locked: false },
+                LineCell { cell: c, offset: 5.0, locked: false },
+            ],
+            offset: 9.0,
+            tabs: vec![],
+        });
+        w.line_has_bidi_cells.insert(line, true);
+        w.place(line, 0.0, 0.0).unwrap();
+        w.render(line, None).unwrap();
+        let got = events.borrow().clone();
+        // levels [0,1,1], base 0 => visual [A,C,B] at offsets 0,2,6
+        assert_eq!(got, vec!["R(0,-1,2,0)", "R(2,-1,6,0)", "R(6,-1,9,0)"]);
+    }
+
+    #[test]
+    fn bidi_line_render_nested_rigid_leaves_visual_order() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let renderer: Renderer = Rc::new(RefCell::new(Rec(events.clone())));
+        let mut w = World::default();
+        let a = bidi_text(&mut w, &renderer, 2.0, 0);
+        let b = bidi_text(&mut w, &renderer, 2.0, 1);
+        let c = bidi_text(&mut w, &renderer, 3.0, 1);
+        let rigid = w.push(Node::Rigid { cc: Cc::new(5.0, 1.0, 0, None), cells: vec![b, c] });
+        let d = bidi_text(&mut w, &renderer, 1.0, 0);
+        let line = w.push(Node::Line {
+            cc: Cc::new(20.0, 0.0, 0, None),
+            kind: LK::Left,
+            cells: vec![
+                LineCell { cell: a, offset: 0.0, locked: false },
+                LineCell { cell: rigid, offset: 2.0, locked: false },
+                LineCell { cell: d, offset: 7.0, locked: false },
+            ],
+            offset: 8.0,
+            tabs: vec![],
+        });
+        w.line_has_bidi_cells.insert(line, true);
+        w.place(line, 0.0, 0.0).unwrap();
+        w.render(line, None).unwrap();
+        let got = events.borrow().clone();
+        // logical leaves A,B,C,D levels 0,1,1,0 => visual A,C,B,D offsets 0,2,5,7
+        assert_eq!(got, vec!["R(0,-1,2,0)", "R(2,-1,5,0)", "R(5,-1,7,0)", "R(7,-1,8,0)"]);
+    }
+
+    #[test]
+    fn bidi_line_render_stroke_continuity_uses_logical_cells() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let renderer: Renderer = Rc::new(RefCell::new(Rec(events.clone())));
+        let mut w = World::default();
+        let t1 = w.push(Node::Text {
+            cc: Cc { fx: None, fy: None, width: 2.0, height: 5.0, valign: 0, renderer: Some(renderer.clone()) },
+            stroke: STROKE_UNDERLINE | STROKE_CONTINUE,
+        });
+        w.set_cell_bidi(t1, 0, false);
+        let sp = w.new_glue(GK::Space, 1.0, None, None);
+        w.set_cell_bidi(sp, 0, true);
+        let t2 = w.push(Node::Text {
+            cc: Cc { fx: None, fy: None, width: 3.0, height: 5.0, valign: 0, renderer: Some(renderer.clone()) },
+            stroke: STROKE_UNDERLINE,
+        });
+        w.set_cell_bidi(t2, 1, false);
+        let t3 = w.push(Node::Text {
+            cc: Cc { fx: None, fy: None, width: 2.0, height: 5.0, valign: 0, renderer: Some(renderer.clone()) },
+            stroke: STROKE_UNDERLINE,
+        });
+        w.set_cell_bidi(t3, 1, false);
+        let line = w.push(Node::Line {
+            cc: Cc::new(20.0, 0.0, 0, None),
+            kind: LK::Left,
+            cells: vec![
+                LineCell { cell: t1, offset: 0.0, locked: false },
+                LineCell { cell: sp, offset: 2.0, locked: false },
+                LineCell { cell: t2, offset: 3.0, locked: false },
+                LineCell { cell: t3, offset: 6.0, locked: false },
+            ],
+            offset: 8.0,
+            tabs: vec![],
+        });
+        w.line_has_bidi_cells.insert(line, true);
+        w.place(line, 0.0, 0.0).unwrap();
+        w.render(line, None).unwrap();
+        let got = events.borrow().clone();
+        // logical [t1,sp,t2,t3] levels [0,0,1,1] => visual [t1,sp,t3,t2] offsets 0,2,3,5
+        // logical continuation: t1 CONTINUE extends across sp (logical next) to nothing after sp in logical? t2 is next after sp.
+        // so sp gets mask from t1; t1 underline extends right by sp width. t3/t2 underlines normal.
+        assert_eq!(
+            got,
+            vec![
+                "R(0,-5,2,0)",
+                "R(3,-5,5,0)",
+                "R(5,-5,8,0)",
+                "L(0,-6,3,-6)",
+                "L(3,-6,5,-6)",
+                "L(5,-6,8,-6)",
+            ]
+        );
+    }
+
+    #[test]
+    fn bidi_wrapped_paragraph_render_emits_visual_order_per_line() {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let renderer: Renderer = Rc::new(RefCell::new(Rec(events.clone())));
+        let mut w = World::default();
+        // line 1: logical A(l0,2), B(rtl1,2), C(rtl1,3) => visual A,C,B
+        let a = bidi_text(&mut w, &renderer, 2.0, 0);
+        let b = bidi_text(&mut w, &renderer, 2.0, 1);
+        let c = bidi_text(&mut w, &renderer, 3.0, 1);
+        let line1 = w.push(Node::Line {
+            cc: Cc::new(10.0, 1.0, 0, None),
+            kind: LK::Left,
+            cells: vec![
+                LineCell { cell: a, offset: 0.0, locked: false },
+                LineCell { cell: b, offset: 2.0, locked: false },
+                LineCell { cell: c, offset: 4.0, locked: false },
+            ],
+            offset: 7.0,
+            tabs: vec![],
+        });
+        w.line_has_bidi_cells.insert(line1, true);
+        // line 2: logical D(l0,1), E(rtl1,2), F(rtl1,1) => visual D,F,E
+        let d = bidi_text(&mut w, &renderer, 1.0, 0);
+        let e = bidi_text(&mut w, &renderer, 2.0, 1);
+        let f = bidi_text(&mut w, &renderer, 1.0, 1);
+        let line2 = w.push(Node::Line {
+            cc: Cc::new(10.0, 1.0, 0, None),
+            kind: LK::Left,
+            cells: vec![
+                LineCell { cell: d, offset: 0.0, locked: false },
+                LineCell { cell: e, offset: 1.0, locked: false },
+                LineCell { cell: f, offset: 3.0, locked: false },
+            ],
+            offset: 4.0,
+            tabs: vec![],
+        });
+        w.line_has_bidi_cells.insert(line2, true);
+        let p = w.push(Node::Para(Para {
+            c: Cont { fx: None, fy: None, cw: Some(10.0), ch: None, margins: [0.0; 4], renderer: None },
+            align: 1,
+            indent: [0.0, 0.0, 0.0],
+            ls: 1.0,
+            tabs: vec![],
+            cells: vec![],
+            lines: vec![line1, line2],
+            last: 0.0,
+        }));
+        w.place(p, 0.0, 0.0).unwrap();
+        w.render(p, None).unwrap();
+        let got = events.borrow().clone();
+        // line1 y=0: visual A,C,B => x 0,2,5
+        // line2 y = -(1*1.667*1.0) = -1.667
+        assert_eq!(
+            got,
+            vec![
+                "R(0,-1,2,0)",
+                "R(2,-1,5,0)",
+                "R(5,-1,7,0)",
+                "R(0,-2.667,1,-1.667)",
+                "R(1,-2.667,2,-1.667)",
+                "R(2,-2.667,4,-1.667)",
+            ]
+        );
     }
 }
