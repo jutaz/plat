@@ -6656,14 +6656,18 @@ fn run_textent_step(
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
-                let had_oblique = entity.ns.hasattr("oblique");
-                let ext_vec = json_vec(&entity.ns.attr("extrusion").unwrap_or(json!([0.0, 0.0, 1.0])));
-                let non_uniform = dxf_math::OcsTransform::from_extrusion(ext_vec, &m)
-                    .map(|o| !o.scale_uniform)
-                    .unwrap_or(false);
-                let out = graphic::transform_text(text_state(entity)?, &m).map_err(|e| e.name().to_string())?;
-                apply_text_state(entity, out, had_oblique || non_uniform);
-                Ok(graphic::text_state_json(&out))
+                let mut __attribs = entity.ns.values_clone();
+                let mut e_json = json!({
+                    "type": "TEXT",
+                    "attribs": __attribs,
+                });
+                dxf_entity::explode::transform_entity(&mut e_json, &m).map_err(|e| e.to_string())?;
+                if let Some(attribs) = e_json.get("attribs").and_then(|v| v.as_object()) {
+                    for (k, v) in attribs {
+                        entity.ns.unprotected_set(k, v.clone());
+                    }
+                }
+                Ok(graphic::text_state_json(&text_state(entity)?))
             }
             "translate" => {
                 let args = step.get("args").and_then(|v| v.as_array()).expect("args");
@@ -8952,13 +8956,18 @@ fn run_attrib_step(
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
-                let had_oblique = entity.ns.hasattr("oblique");
-                let ext_vec = json_vec(&entity.ns.attr("extrusion").unwrap_or(json!([0.0, 0.0, 1.0])));
-                let non_uniform = dxf_math::OcsTransform::from_extrusion(ext_vec, &m)
-                    .map(|o| !o.scale_uniform)
-                    .unwrap_or(false);
-                let out = graphic::transform_text(text_state(entity)?, &m).map_err(|e| e.name().to_string())?;
-                apply_text_state(entity, out, had_oblique || non_uniform);
+                let mut __attribs = entity.ns.values_clone();
+                let mut e_json = json!({
+                    "type": "ATTRIB",
+                    "attribs": __attribs,
+                });
+                dxf_entity::explode::transform_entity(&mut e_json, &m).map_err(|e| e.to_string())?;
+                if let Some(attribs) = e_json.get("attribs").and_then(|v| v.as_object()) {
+                    for (k, v) in attribs {
+                        entity.ns.unprotected_set(k, v.clone());
+                    }
+                }
+                let out = text_state(entity)?;
                 Ok(json!({
                     "insert": [out.insert.x, out.insert.y, out.insert.z],
                     "rotation": out.rotation,
