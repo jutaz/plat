@@ -430,6 +430,59 @@ fn hpath_of(v: &Value) -> hatching::HPath {
     hatching::HPath { start: pv(&a[0]), cmds }
 }
 
+fn cmd_end(cmd: &hatching::PathCmd) -> Vec3 {
+    match *cmd {
+        hatching::PathCmd::Line(e) => e,
+        hatching::PathCmd::Curve3 { end, .. } => end,
+        hatching::PathCmd::Curve4 { end, .. } => end,
+        hatching::PathCmd::Move(e) => e,
+    }
+}
+
+fn arc_edge_to_cmds(center: (f64,f64), radius: f64, start_deg: f64, end_deg: f64, ccw: bool) -> (Vec3, Vec<hatching::PathCmd>) {
+    ellipse_edge_to_cmds(center, (radius, 0.0), 1.0, start_deg, end_deg, ccw)
+}
+
+fn ellipse_edge_to_cmds(center: (f64,f64), major: (f64,f64), ratio: f64, start_deg: f64, end_deg: f64, ccw: bool) -> (Vec3, Vec<hatching::PathCmd>) {
+    let mut s = start_deg.to_radians();
+    let mut e = end_deg.to_radians();
+    let tau = std::f64::consts::TAU;
+    let mut params: Vec<f64> = Vec::new();
+    if ccw {
+        while e <= s + 1e-12 { e += tau; }
+        let mut t = s;
+        params.push(t);
+        while (e - t) > std::f64::consts::FRAC_PI_2 + 1e-9 { t += std::f64::consts::FRAC_PI_2; params.push(t); }
+        params.push(e);
+    } else {
+        while e >= s - 1e-12 { e -= tau; }
+        let mut t = s;
+        params.push(t);
+        while (t - e) > std::f64::consts::FRAC_PI_2 + 1e-9 { t -= std::f64::consts::FRAC_PI_2; params.push(t); }
+        params.push(e);
+    }
+    let (cx, cy) = center;
+    let (mx, my) = major;
+    let minx = -my * ratio;
+    let miny = mx * ratio;
+    let pt = |ang: f64| -> Vec3 { Vec3::from_xyz(cx + mx*ang.cos() + minx*ang.sin(), cy + my*ang.cos() + miny*ang.sin(), 0.0) };
+    let tanv = |ang: f64| -> (f64,f64) { (-mx*ang.sin() + minx*ang.cos(), -my*ang.sin() + miny*ang.cos()) };
+    let p0 = pt(params[0]);
+    let mut cmds = Vec::new();
+    for w in params.windows(2) {
+        let a0=w[0]; let a1=w[1];
+        let dt = a1-a0;
+        if dt.abs() < 1e-12 { continue; }
+        let k = 4.0/3.0 * (dt/4.0).tan();
+        let ps = pt(a0); let pe = pt(a1);
+        let (t0x,t0y)=tanv(a0); let (t1x,t1y)=tanv(a1);
+        let c1 = Vec3::from_xyz(ps.x + t0x*k, ps.y + t0y*k, 0.0);
+        let c2 = Vec3::from_xyz(pe.x - t1x*k, pe.y - t1y*k, 0.0);
+        cmds.push(hatching::PathCmd::Curve4 { end: pe, ctrl1: c1, ctrl2: c2 });
+    }
+    (p0, cmds)
+}
+
 fn hatch_dispatch(name: &str, a: &[Value]) -> R {
     use hatching as h;
     match name {
@@ -459,8 +512,8 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
         "hatch_polygons" => {
             let b = baseline_of(&a[0])?;
             let polys: Vec<Vec<_>> = a[1].as_array().unwrap().iter().map(|p| p.as_array().unwrap().iter().map(p2).collect()).collect();
-            let max_i = if a.len() > 2 && !a[2].is_null() { a[2].as_i64().unwrap_or(i64::MAX) } else { i64::MAX };
-            let term_after = if a.len() > 3 && !a[3].is_null() { a[3].as_i64() } else { None };
+            let max_i = if a.len() > 2 && !a[2].is_null() { a[2].as_i64().or_else(|| a[2].as_f64().map(|v| v as i64)).unwrap_or(i64::MAX) } else { i64::MAX };
+            let term_after = if a.len() > 3 && !a[3].is_null() { a[3].as_i64().or_else(|| a[3].as_f64().map(|v| v as i64)) } else { None };
             let mut term_count = term_after;
             let mut term_fn = || -> bool {
                 match term_count.as_mut() {
@@ -482,8 +535,8 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
         "hatch_paths" => {
             let b = baseline_of(&a[0])?;
             let paths: Vec<_> = a[1].as_array().unwrap().iter().map(hpath_of).collect();
-            let max_i = if a.len() > 2 && !a[2].is_null() { a[2].as_i64().unwrap_or(i64::MAX) } else { i64::MAX };
-            let term_after = if a.len() > 3 && !a[3].is_null() { a[3].as_i64() } else { None };
+            let max_i = if a.len() > 2 && !a[2].is_null() { a[2].as_i64().or_else(|| a[2].as_f64().map(|v| v as i64)).unwrap_or(i64::MAX) } else { i64::MAX };
+            let term_after = if a.len() > 3 && !a[3].is_null() { a[3].as_i64().or_else(|| a[3].as_f64().map(|v| v as i64)) } else { None };
             let mut term_count = term_after;
             let mut term_fn = || -> bool {
                 match term_count.as_mut() {
@@ -597,8 +650,8 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
             // [baselines, paths, max_intersections?, terminate_after?]
             let baselines: Vec<h::HatchBaseLine> = a[0].as_array().unwrap().iter().map(|v| baseline_of(v)).collect::<Result<_,_>>()?;
             let paths: Vec<_> = a[1].as_array().unwrap().iter().map(hpath_of).collect();
-            let max_i = if a.len() > 2 && !a[2].is_null() { a[2].as_i64().unwrap_or(i64::MAX) } else { i64::MAX };
-            let term_after = if a.len() > 3 && !a[3].is_null() { a[3].as_i64() } else { None };
+            let max_i = if a.len() > 2 && !a[2].is_null() { a[2].as_i64().or_else(|| a[2].as_f64().map(|v| v as i64)).unwrap_or(i64::MAX) } else { i64::MAX };
+            let term_after = if a.len() > 3 && !a[3].is_null() { a[3].as_i64().or_else(|| a[3].as_f64().map(|v| v as i64)) } else { None };
             let mut term_count = term_after;
             let mut term_fn = || -> bool {
                 match term_count.as_mut() {
@@ -622,18 +675,17 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
             let min_d = f(&d["min_hatch_line_distance"]);
             let jiggle = d["jiggle_origin"].as_bool().unwrap_or(false);
             let handle = d.get("handle").and_then(|v| if v.is_null() { None } else { v.as_str() });
-            match h::pattern_baselines_from_entity(&lines, min_d, jiggle, handle) {
-                Ok(bls) => {
-                    let out: Vec<Value> = bls.iter().map(|b| json!({
-                        "origin": j2(b.origin),
-                        "direction": j2(b.direction),
-                        "offset": j2(b.offset),
-                        "normal_distance": jf(b.normal_distance),
-                        "line_pattern": b.line_pattern.iter().map(|x| jf(*x)).collect::<Vec<_>>(),
-                    })).collect();
-                    Ok(json!({"out": out}))
-                }
-                Err(e) => Ok(json!({"out": [], "error": e.name()})),
+            let (bls, res) = h::pattern_baselines_from_entity_partial(&lines, min_d, jiggle, handle);
+            let out: Vec<Value> = bls.iter().map(|b| json!({
+                "origin": j2(b.origin),
+                "direction": j2(b.direction),
+                "offset": j2(b.offset),
+                "normal_distance": jf(b.normal_distance),
+                "line_pattern": b.line_pattern.iter().map(|x| jf(*x)).collect::<Vec<_>>(),
+            })).collect();
+            match res {
+                Ok(()) => Ok(json!({"out": out})),
+                Err(e) => Ok(json!({"out": out, "error": e.name()})),
             }
         }
         "hatch_entity" => {
@@ -646,8 +698,16 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
                 }).collect();
                 let elevation = f(d.get("elevation_z").unwrap_or(&json!(0.0)));
                 let extrusion = pv(d.get("extrusion").unwrap_or(&json!([0.0,0.0,1.0])));
+                if !extrusion.x.is_finite() || !extrusion.y.is_finite() || !extrusion.z.is_finite() {
+                    return Ok(json!({"out": [], "error": "ValueError"}));
+                }
                 let solid = d.get("solid_fill").and_then(|v| v.as_i64()).unwrap_or(0);
                 let has_pattern = d.get("has_pattern").and_then(|v| v.as_bool()).unwrap_or(true);
+                // HATCH does not have offset_vector (MPOLYGON does). Mirror Python's
+                // DXFAttributeError when the attribute is set on a HATCH entity.
+                if d.get("offset_vector").is_some() {
+                    return Ok(json!({"error": "DXFAttributeError"}));
+                }
                 if solid != 0 || (!has_pattern && lines.is_empty()) {
                     return Ok(json!({"out": []}));
                 }
@@ -688,11 +748,49 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
                                     let s = { let a=ea[1].as_array().unwrap(); Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0) };
                                     let en = { let a=ea[2].as_array().unwrap(); Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0) };
                                     if start.is_none() { start = Some(s); cur = Some(s); }
-                                    if let Some(c)=cur { if (c.x-s.x).abs()>1e-9 || (c.y-s.y).abs()>1e-9 { /*gap*/ start=None; cur=None; cmds.clear(); start=Some(s); cur=Some(s);} }
+                                    if let Some(c)=cur { if (c.x-s.x).abs()>1e-9 || (c.y-s.y).abs()>1e-9 { start=Some(s); cur=Some(s); cmds.clear(); } }
                                     cmds.push(h::PathCmd::Line(en));
                                     cur = Some(en);
                                 }
-                                _ => { /* unsupported edge type for now */ }
+                                "arc" => {
+                                    let ca = ea[1].as_array().unwrap();
+                                    let center = (f(&ca[0]), f(&ca[1]));
+                                    let radius = f(&ea[2]);
+                                    let start_deg = f(&ea[3]);
+                                    let end_deg = f(&ea[4]);
+                                    let ccw = ea.get(5).and_then(|v| v.as_bool()).unwrap_or(true);
+                                    let (p0, arc_cmds) = arc_edge_to_cmds(center, radius, start_deg, end_deg, ccw);
+                                    if start.is_none() { start = Some(p0); cur = Some(p0); }
+                                    if let Some(c)=cur { if (c.x-p0.x).abs()>1e-9 || (c.y-p0.y).abs()>1e-9 { start=Some(p0); cur=Some(p0); cmds.clear(); } }
+                                    for cmd in arc_cmds { cur = Some(cmd_end(&cmd)); cmds.push(cmd); }
+                                }
+                                "ellipse" => {
+                                    let ca = ea[1].as_array().unwrap();
+                                    let center = (f(&ca[0]), f(&ca[1]));
+                                    let ma = ea[2].as_array().unwrap();
+                                    let major = (f(&ma[0]), f(&ma[1]));
+                                    let ratio = f(&ea[3]);
+                                    let start_deg = f(&ea[4]);
+                                    let end_deg = f(&ea[5]);
+                                    let ccw = ea.get(6).and_then(|v| v.as_bool()).unwrap_or(true);
+                                    let (p0, ecmds) = ellipse_edge_to_cmds(center, major, ratio, start_deg, end_deg, ccw);
+                                    if start.is_none() { start = Some(p0); cur = Some(p0); }
+                                    if let Some(c)=cur { if (c.x-p0.x).abs()>1e-9 || (c.y-p0.y).abs()>1e-9 { start=Some(p0); cur=Some(p0); cmds.clear(); } }
+                                    for cmd in ecmds { cur = Some(cmd_end(&cmd)); cmds.push(cmd); }
+                                }
+                                "spline" => {
+                                    let cps: Vec<Vec3> = ea[1].as_array().unwrap().iter().map(|p| { let a=p.as_array().unwrap(); Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0) }).collect();
+                                    let degree = ea[2].as_i64().unwrap_or(3) as usize;
+                                    let knots: Vec<f64> = ea[3].as_array().unwrap().iter().map(|v| f(v)).collect();
+                                    // approximate spline as lines through evaluated points
+                                    if cps.is_empty() { continue; }
+                                    let p0 = cps[0];
+                                    if start.is_none() { start = Some(p0); cur = Some(p0); }
+                                    if let Some(c)=cur { if (c.x-p0.x).abs()>1e-9 || (c.y-p0.y).abs()>1e-9 { start=Some(p0); cur=Some(p0); cmds.clear(); } }
+                                    // simple: line through control points as fallback (not exact) - but better than dropping
+                                    for p in cps.iter().skip(1) { cmds.push(h::PathCmd::Line(*p)); cur = Some(*p); }
+                                }
+                                _ => { /* unsupported */ }
                             }
                         }
                         if let Some(s)=start { paths.push(h::HPath { start: s, cmds }); }
@@ -704,7 +802,7 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
                     Ok(b) => b,
                     Err(e) => return Ok(json!({"out": [], "error": e.name()})),
                 };
-                let offset_vec = if let Some(ov) = d.get("offset_vector") { let p = p2(ov); dxf_math::vec2::Vec2::from_xy(p.x, p.y) } else { dxf_math::vec2::Vec2::new() };
+                let offset_vec = dxf_math::vec2::Vec2::new();
                 let max_i = d.get("max_intersections").and_then(|v| v.as_i64()).unwrap_or(i64::MAX);
                 let ocs = dxf_math::ocs::Ocs::new(extrusion);
                 match h::hatch_entity_lines(&bl, &paths, &ocs, elevation, offset_vec, None, max_i) {

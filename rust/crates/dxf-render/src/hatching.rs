@@ -194,10 +194,18 @@ pub struct PatternRenderer {
 impl PatternRenderer {
     pub fn new(hatch_line: &HatchLine, pattern: &[f64]) -> Result<Self, HatchError> {
         let abs: Vec<f64> = pattern.iter().map(|e| e.abs()).collect();
-        let pattern_length = fsum(&abs).map_err(|e| match e.name() {
-            "OverflowError" => HatchError::OverflowError,
-            _ => HatchError::ValueError,
-        })?;
+        let pattern_length = if abs.iter().any(|v| v.is_infinite()) {
+            if abs.iter().any(|v| v.is_nan()) {
+                fsum(&abs).map_err(|e| match e.name() { "OverflowError" => HatchError::OverflowError, _ => HatchError::ValueError })?
+            } else {
+                f64::INFINITY
+            }
+        } else {
+            fsum(&abs).map_err(|e| match e.name() {
+                "OverflowError" => HatchError::OverflowError,
+                _ => HatchError::ValueError,
+            })?
+        };
         Ok(Self {
             origin: hatch_line.origin,
             direction: hatch_line.direction,
@@ -236,19 +244,20 @@ impl PatternRenderer {
             return Ok(out);
         }
         if s_offset > 0.0 {
-            // Proven nonprogress or nonfinite index: upstream Python would hang here
-            // when the integer index cannot advance. A representable advance larger
-            // than 1 (ties at 2^53 magnitude) is real progress and terminates upstream.
+            // Proven nonprogress: upstream Python would hang here when the integer
+            // index cannot advance. Non-finite index is unbounded/nonprogressing.
             // This is a deliberate termination safeguard, not parity with a terminating
             // result.
-            if !s_index.is_finite() || !s_offset.is_finite() {
+            if !s_index.is_finite() {
                 return Err(HatchError::OverflowError);
             }
             let next = s_index + 1.0;
             if !(next > s_index) {
                 return Err(HatchError::OverflowError);
             }
-            self.render_offset_to_offset(s_index, s_offset, length, &mut out);
+            if s_offset.is_finite() {
+                self.render_offset_to_offset(s_index, s_offset, length, &mut out);
+            }
             s_index = next;
         }
         if s_index < e_index && (!s_index.is_finite() || !e_index.is_finite()) {
@@ -835,24 +844,22 @@ fn jiggle_factor(seed_text: &str) -> f64 {
     val * 0.0007 + 0.0003
 }
 
-pub fn pattern_baselines_from_entity(
+pub fn pattern_baselines_from_entity_partial(
     lines: &[PatternLine],
     min_hatch_line_distance: f64,
     jiggle_origin: bool,
     handle: Option<&str>,
-) -> Result<Vec<HatchBaseLine>, HatchError> {
+) -> (Vec<HatchBaseLine>, Result<(), HatchError>) {
     if lines.is_empty() {
-        return Ok(Vec::new());
+        return (Vec::new(), Ok(()));
     }
     let mut jiggle_offset = Vec2::from_xy(0.0, 0.0);
     if jiggle_origin {
         let seed = handle.unwrap_or("42");
         let seed = if seed.is_empty() { "42" } else { seed };
-        // note: Python uses `polygon.dxf.handle or "42"` so empty string would become "42"
         let offsets: Vec<f64> = lines.iter().map(|l| l.offset.magnitude()).collect();
         if !offsets.is_empty() {
             let mean = offsets.iter().sum::<f64>() / offsets.len() as f64;
-            // Python uses same rg for both x and y (two random() calls)
             let words = python_random_seed_words_from_text(seed);
             let mut rng = Mt19937::seed_words(&words);
             let r1 = {
@@ -870,29 +877,50 @@ pub fn pattern_baselines_from_entity(
             jiggle_offset = Vec2::from_xy(x, y);
         }
     }
-    pattern_baselines(lines, min_hatch_line_distance, jiggle_offset)
+    pattern_baselines_partial(lines, min_hatch_line_distance, jiggle_offset)
+}
+
+pub fn pattern_baselines_from_entity(
+    lines: &[PatternLine],
+    min_hatch_line_distance: f64,
+    jiggle_origin: bool,
+    handle: Option<&str>,
+) -> Result<Vec<HatchBaseLine>, HatchError> {
+    let (out, r) = pattern_baselines_from_entity_partial(lines, min_hatch_line_distance, jiggle_origin, handle);
+    r.map(|_| out)
 }
 
 /// Old name kept for callers; uses explicit jiggle offset.
+pub fn pattern_baselines_partial(
+    lines: &[PatternLine],
+    min_hatch_line_distance: f64,
+    jiggle: Vec2,
+) -> (Vec<HatchBaseLine>, Result<(), HatchError>) {
+    let mut out = Vec::new();
+    for l in lines {
+        let r = l.angle.to_radians();
+        let direction = Vec2::from_xy(r.cos(), r.sin());
+        match HatchBaseLine::new(
+            l.base_point + jiggle,
+            direction,
+            l.offset,
+            &l.dash_length_items,
+            min_hatch_line_distance,
+        ) {
+            Ok(b) => out.push(b),
+            Err(e) => return (out, Err(e)),
+        }
+    }
+    (out, Ok(()))
+}
+
 pub fn pattern_baselines(
     lines: &[PatternLine],
     min_hatch_line_distance: f64,
     jiggle: Vec2,
 ) -> Result<Vec<HatchBaseLine>, HatchError> {
-    lines
-        .iter()
-        .map(|l| {
-            let r = l.angle.to_radians();
-            let direction = Vec2::from_xy(r.cos(), r.sin());
-            HatchBaseLine::new(
-                l.base_point + jiggle,
-                direction,
-                l.offset,
-                &l.dash_length_items,
-                min_hatch_line_distance,
-            )
-        })
-        .collect()
+    let (out, r) = pattern_baselines_partial(lines, min_hatch_line_distance, jiggle);
+    r.map(|_| out)
 }
 
 pub fn hatch_entity_lines_simple(
@@ -952,7 +980,12 @@ pub fn hatch_entity_lines_into(
                         let mut ept = ept;
                         if apply_offset { s = s + offset; ept = ept + offset; }
                         if ocs.transform {
-                            out.push((ocs.to_wcs(Vec3::from_xyz(s.x, s.y, elevation)), ocs.to_wcs(Vec3::from_xyz(ept.x, ept.y, elevation))));
+                            let wa = ocs.to_wcs(Vec3::from_xyz(s.x, s.y, elevation));
+                            let wb = ocs.to_wcs(Vec3::from_xyz(ept.x, ept.y, elevation));
+                            if !wa.x.is_finite() || !wa.y.is_finite() || !wa.z.is_finite() || !wb.x.is_finite() || !wb.y.is_finite() || !wb.z.is_finite() {
+                                return Err(HatchError::ValueError);
+                            }
+                            out.push((wa, wb));
                         } else {
                             out.push((Vec3::from_xyz(s.x, s.y, elevation), Vec3::from_xyz(ept.x, ept.y, elevation)));
                         }
@@ -968,7 +1001,12 @@ pub fn hatch_entity_lines_into(
                 let mut ept = ept;
                 if apply_offset { s = s + offset; ept = ept + offset; }
                 if ocs.transform {
-                    out.push((ocs.to_wcs(Vec3::from_xyz(s.x, s.y, elevation)), ocs.to_wcs(Vec3::from_xyz(ept.x, ept.y, elevation))));
+                    let wa = ocs.to_wcs(Vec3::from_xyz(s.x, s.y, elevation));
+                    let wb = ocs.to_wcs(Vec3::from_xyz(ept.x, ept.y, elevation));
+                    if !wa.x.is_finite() || !wa.y.is_finite() || !wa.z.is_finite() || !wb.x.is_finite() || !wb.y.is_finite() || !wb.z.is_finite() {
+                        return Err(HatchError::ValueError);
+                    }
+                    out.push((wa, wb));
                 } else {
                     out.push((Vec3::from_xyz(s.x, s.y, elevation), Vec3::from_xyz(ept.x, ept.y, elevation)));
                 }
