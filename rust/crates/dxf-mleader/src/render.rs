@@ -432,7 +432,8 @@ fn mtext_entity(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Context, 
     let layer = match str_attr(db, mleader_id, "layer")? { Some(v) => v, None => "0".to_string() };
     let mut a = Map::new();
     a.insert("layer".into(), json!(layer));
-    a.insert("char_height".into(), json!(ctx.char_height));
+    let char_height = if ctx.char_height > 0.0 { ctx.char_height } else { 2.5 };
+    a.insert("char_height".into(), json!(char_height));
     let (aci, true_color) = decode_raw_color(mtext.color)?;
     a.insert("color".into(), json!(aci));
     a.insert("insert".into(), jv(mtext.insert));
