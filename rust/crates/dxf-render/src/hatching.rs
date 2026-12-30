@@ -236,14 +236,16 @@ impl PatternRenderer {
             return Ok(out);
         }
         if s_offset > 0.0 {
-            // Proven nonprogress or nonfinite index: the index must advance to the
-            // next pattern period. Upstream Python would hang here; this is a
-            // deliberate termination safeguard, not parity with a terminating result.
+            // Proven nonprogress or nonfinite index: upstream Python would hang here
+            // when the integer index cannot advance. A representable advance larger
+            // than 1 (ties at 2^53 magnitude) is real progress and terminates upstream.
+            // This is a deliberate termination safeguard, not parity with a terminating
+            // result.
             if !s_index.is_finite() || !s_offset.is_finite() {
                 return Err(HatchError::OverflowError);
             }
             let next = s_index + 1.0;
-            if !(next > s_index) || (next - s_index) != 1.0 {
+            if !(next > s_index) {
                 return Err(HatchError::OverflowError);
             }
             self.render_offset_to_offset(s_index, s_offset, length, &mut out);
@@ -255,12 +257,12 @@ impl PatternRenderer {
             return Err(HatchError::OverflowError);
         }
         while s_index < e_index {
-            // Proven nonprogress: at magnitudes where +1.0 rounds to 0 or rounds to
-            // a step larger than 1, upstream Python cannot make valid integer-index
-            // progress and would hang or skip pattern periods. Deliberate termination
-            // safeguard, not parity with a terminating result.
+            // Proven nonprogress: when +1.0 rounds to 0, upstream Python cannot make
+            // progress and would hang. A representable advance larger than 1 (ties at
+            // 2^53 magnitude) is real progress and terminates upstream. Deliberate
+            // termination safeguard, not parity with a terminating result.
             let next = s_index + 1.0;
-            if !(next > s_index) || (next - s_index) != 1.0 {
+            if !(next > s_index) {
                 return Err(HatchError::OverflowError);
             }
             self.render_full_pattern(s_index, &mut out);

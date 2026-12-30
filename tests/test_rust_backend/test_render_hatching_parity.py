@@ -343,21 +343,53 @@ def test_pattern_render_nonprogress_large_offset_positive(tmp_path):
 
 
 def test_pattern_render_nonprogress_large_offset_negative(tmp_path):
-    """Tiny span at -2^53 with perpendicular separation must fail safely, not emit bogus geometry."""
+    """Tiny span at a true negative stall index must fail safely, not emit bogus geometry."""
     payload = _run_render_case(
         tmp_path,
-        "np_neg",
+        "np_neg_stall",
         [
             [[0, 0], [1, 0], [0, 1], [1.0], 1e-4],
             0.0,
+            [-9007199254740996.0, 0.0],
             [-9007199254740994.0, 10000000.0],
-            [-9007199254740992.0, 0.0],
         ],
     )
-    # Upstream Python never returns (index increment stalls at -2^53).
+    # Upstream Python never returns (index increment stalls at -2^53-4).
     # Deliberate termination safeguard: explicit safe failure, no fabricated geometry.
     assert "error" in payload["value"]
     assert payload["value"]["error"] in ("OverflowError", "ValueError")
+
+
+def test_pattern_render_advance_of_two_positive(tmp_path):
+    """Representable +2 advance at 2^53 magnitude: upstream terminates with one segment."""
+    payload = _run_render_case(
+        tmp_path,
+        "adv2_pos",
+        [
+            [[0, 0], [1, 0], [0, 1], [1.0], 1e-4],
+            0.0,
+            [9007199254740994.0, 0.0],
+            [9007199254740996.0, 10000000.0],
+        ],
+    )
+    value = payload["value"]
+    assert value == [1.0, [[[9007199254740994.0, 0.0], [9007199254740996.0, 0.0]]]]
+
+
+def test_pattern_render_advance_of_two_negative(tmp_path):
+    """Representable +2 advance at -2^53 magnitude: upstream terminates with one segment."""
+    payload = _run_render_case(
+        tmp_path,
+        "adv2_neg",
+        [
+            [[0, 0], [1, 0], [0, 1], [1.0], 1e-4],
+            0.0,
+            [-9007199254740994.0, 0.0],
+            [-9007199254740992.0, 10000000.0],
+        ],
+    )
+    value = payload["value"]
+    assert value == [1.0, [[[-9007199254740994.0, 0.0], [-9007199254740992.0, 0.0]]]]
 
 
 def test_pattern_render_ordinary_neighbors(tmp_path):
