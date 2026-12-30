@@ -2726,7 +2726,14 @@ pub fn fit_points_to_cad_cv(
     if start_direction.magnitude() == 0.0 || end_direction.magnitude() == 0.0 {
         return Err(GeoError::Value);
     }
-    let (m1, m2) = crate::parametrize::estimate_end_tangent_magnitude(&points, "chord")?;
+    let (local_points, mapping) = localize_points(&points);
+    let (m1_local, m2_local) =
+        crate::parametrize::estimate_end_tangent_magnitude(&local_points, "chord")?;
+    if m1_local == 0.0 || m2_local == 0.0 {
+        return Err(GeoError::Value);
+    }
+    let m1 = mapping.scalar_to_world(m1_local);
+    let m2 = mapping.scalar_to_world(m2_local);
     if m1 == 0.0 || m2 == 0.0 {
         return Err(GeoError::Value);
     }
