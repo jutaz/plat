@@ -17,8 +17,22 @@ const MIN_MITER_RATIO: f64 = 0.7071067811865476; // cos(pi/4)
 
 fn fclose(a: f64, b: f64, abs_tol: f64) -> bool {
     // mirrors math.isclose default rel_tol=1e-09
+    if a == b {
+        return true;
+    }
+    if !a.is_finite() || !b.is_finite() {
+        return false;
+    }
     let diff = (b - a).abs();
     diff <= (1e-9 * b).abs() || diff <= (1e-9 * a).abs() || diff <= abs_tol
+}
+
+fn py_min(a: f64, b: f64) -> f64 {
+    if b < a { b } else { a }
+}
+
+fn py_max(a: f64, b: f64) -> f64 {
+    if b > a { b } else { a }
 }
 
 fn visclose(a: V, b: V, abs_tol: f64) -> bool {
@@ -115,7 +129,7 @@ impl LinearTrace {
             if end_width == 0.0 || start_width == 0.0 {
                 return Ok(false);
             }
-            if end_width.min(start_width) > MIN_MITER_RATIO * end_width.max(start_width) {
+            if py_min(end_width, start_width) > MIN_MITER_RATIO * py_max(end_width, start_width) {
                 return Ok(true);
             }
             let direction = stations[segment + 1].vertex - stations[segment].vertex;
@@ -196,7 +210,7 @@ impl LinearTrace {
         for i in 0..self.stations.len().saturating_sub(1) {
             let s = &self.stations[i];
             let ns = &self.stations[i + 1];
-            let width = s.start_width.abs().max(s.end_width.abs());
+            let width = py_max(s.start_width.abs(), s.end_width.abs());
             centerline.push((s.vertex, ns.vertex, width <= self.abs_tol));
         }
         aggregate_hairlines(&centerline)

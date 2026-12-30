@@ -221,7 +221,7 @@ fn trace_builder(a: &[Value]) -> Value {
             })
             .collect();
         let tb = TraceBuilder::from_points(pts, a[1].as_bool().expect("closed"), int(&a[2]))?;
-        let ocs = Ocs::try_new(v3(&a[3])).map_err(|e| match e { dxf_math::constructions::GeoError::ZeroDivision => dxf_math::constructions::GeoError::Value, other => other })?;
+        let ocs = Ocs::try_new(v3(&a[3]))?;
         let elev = num(&a[4]);
         let w = |vs: Vec<Vec<Vec3>>| json!(vs.into_iter().map(|f| f.into_iter().map(j3).collect::<Vec<_>>()).collect::<Vec<_>>());
         Ok(json!({
@@ -275,9 +275,9 @@ fn polyline_from_args(a: &[Value]) -> Result<(TraceBuilder, Ocs, f64), GeoError>
         .collect();
     let closed = a[2].as_bool().expect("closed");
     let segments = int(&a[3]);
-    let ocs = Ocs::try_new(v3(&a[4])).map_err(|e| match e { dxf_math::constructions::GeoError::ZeroDivision => dxf_math::constructions::GeoError::Value, other => other })?;
     let elev = num(&a[5]);
     let tb = TraceBuilder::from_polyline_points(kind, pts, closed, segments)?;
+    let ocs = Ocs::try_new(v3(&a[4]))?;
     Ok((tb, ocs, elev))
 }
 
