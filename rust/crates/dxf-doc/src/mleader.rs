@@ -284,7 +284,11 @@ impl BlockData {
         let rot = self.rotation.unwrap_or(0.0);
         self.rotation = Some(ocs.transform_angle(rot));
         let base = if self.matrix.len() == 16 {
-            let mut bm = dxf_math::Matrix44::from_slice(&self.matrix).map_err(|_| PyErr::DxfValueError)?;
+            let mut bm = match dxf_math::Matrix44::from_slice(&self.matrix) {
+                Ok(v) => v,
+                Err(dxf_math::mat4::Mat4Error::ValueError) => return Err(PyErr::ValueError),
+                Err(dxf_math::mat4::Mat4Error::IndexError) => return Err(PyErr::IndexError),
+            };
             bm.transpose()
         } else {
             dxf_math::Matrix44::identity()
