@@ -999,8 +999,8 @@ fn run_hatch_step(
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
-                let elevation: f64 = json_vec(&entity.ns.attr("elevation").unwrap_or(Value::Null)).z;
-                let extrusion = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
+                let elevation: f64 = json_vec_result(&entity.ns.attr("elevation").unwrap_or(Value::Null))?.z;
+                let extrusion = json_vec_result(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?)?;
                 let out = graphic::transform_hatch(data, elevation, extrusion, &m)?;
                 data.paths = out.paths.clone();
                 data.seeds = out.seeds.clone();
@@ -1230,8 +1230,8 @@ fn run_mpolygon_step(
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
-                let elevation: f64 = json_vec(&entity.ns.attr("elevation").unwrap_or(Value::Null)).z;
-                let extrusion = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
+                let elevation: f64 = json_vec_result(&entity.ns.attr("elevation").unwrap_or(Value::Null))?.z;
+                let extrusion = json_vec_result(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?)?;
                 let out = graphic::transform_hatch(data, elevation, extrusion, &m)?;
                 data.paths = out.paths.clone();
                 data.seeds = out.seeds.clone();
@@ -5989,10 +5989,7 @@ fn parse_f64_value(v: &Value) -> Result<f64, String> {
             "inf" => return Ok(f64::INFINITY),
             "-inf" => return Ok(f64::NEG_INFINITY),
             "nan" => return Ok(f64::NAN),
-            _ => match s.parse::<f64>() {
-                Ok(x) => return Ok(x),
-                Err(_) => return Err("TypeError".to_string()),
-            },
+            _ => return Err("TypeError".to_string()),
         }
     }
     Err("TypeError".to_string())
@@ -6015,6 +6012,25 @@ fn json_vec(v: &Value) -> Vec3 {
     match n.len() {
         2 => Vec3::from_xy(n[0], n[1]),
         _ => Vec3::from_xyz(n[0], n[1], n[2]),
+    }
+}
+
+fn json_vec_result(v: &Value) -> Result<Vec3, String> {
+    let arr = match v.as_array() {
+        Some(a) if !v.is_null() => a,
+        _ => return Ok(Vec3::new()),
+    };
+    if arr.is_empty() {
+        return Ok(Vec3::new());
+    }
+    let mut n = Vec::with_capacity(arr.len());
+    for x in arr {
+        n.push(parse_f64_value(x)?);
+    }
+    match n.len() {
+        2 => Ok(Vec3::from_xy(n[0], n[1])),
+        3 => Ok(Vec3::from_xyz(n[0], n[1], n[2])),
+        _ => Err("ValueError".to_string()),
     }
 }
 

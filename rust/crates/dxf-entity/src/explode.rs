@@ -32,12 +32,7 @@ fn num(v: &Value) -> Result<f64, String> {
             "inf" => return Ok(f64::INFINITY),
             "-inf" => return Ok(f64::NEG_INFINITY),
             "nan" => return Ok(f64::NAN),
-            _ => {
-                match s.parse::<f64>() {
-                    Ok(x) => return Ok(x),
-                    Err(_) => return Err("TypeError".to_string()),
-                }
-            }
+            _ => return Err("TypeError".to_string()),
         }
     }
     Err("TypeError".to_string())
