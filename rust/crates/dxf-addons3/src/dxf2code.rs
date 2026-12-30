@@ -100,10 +100,6 @@ fn vec2(p: [f64; 2]) -> String {
     format!("({}, {})", flt(p[0]), flt(p[1]))
 }
 
-fn vec2_repr(p: [f64; 2]) -> String {
-    format!("Vec2({}, {})", flt(p[0]), flt(p[1]))
-}
-
 fn vec3(p: [f64; 3]) -> String {
     format!("({}, {}, {})", flt(p[0]), flt(p[1]), flt(p[2]))
 }
@@ -324,9 +320,9 @@ impl<'a> Generator<'a> {
         let mut attribs = purge_handles(&self.attribs(id));
         let name = py_str(&pop(&mut attribs, "name")?);
         let mut out = vec![
-            format!("if '{name}' not in {table}:"),
+            format!("if \"{name}\" not in {table}:"),
             format!("    t = {table}.new("),
-            format!("        '{name}',"),
+            format!("        \"{name}\","),
             "        dxfattribs={".to_string(),
         ];
         out.extend(fmt_mapping(&attribs, 12));
@@ -375,10 +371,18 @@ impl<'a> Generator<'a> {
         self.code.blocks.insert(name);
         self.specialised(id, "add_blockref(", &["name", "insert"]);
         for attrib in subs {
-            let attribs = self.attribs(attrib);
-            let lines = self.generic_api_call("ATTRIB", &attribs, "a = ");
+            // add_attrib() attaches the ATTRIB to the INSERT only,
+            // new_entity() would also add it to the layout
+            let mut attribs = purge_handles(&self.attribs(attrib));
+            if !attribs.iter().any(|(k, _)| k == "tag") {
+                attribs.push(("tag".to_string(), Value::String(String::new())));
+            }
+            if !attribs.iter().any(|(k, _)| k == "text") {
+                attribs.push(("text".to_string(), Value::String(String::new())));
+            }
+            self.add_used_resources(&attribs);
+            let lines = fmt_api_call("e.add_attrib(", &["tag", "text", "insert"], &attribs);
             self.lines(lines);
-            self.line("e.attribs.append(a)");
         }
     }
 
@@ -450,7 +454,7 @@ impl<'a> Generator<'a> {
     }
 
     fn dimension(&mut self, id: Id) {
-        self.code.imports.insert("from ezdxf.dimstyleoverride import DimStyleOverride".to_string());
+        self.code.imports.insert("from ezdxf.entities import DimStyleOverride".to_string());
         self.line("# Dimension style attribute overriding is not supported!");
         self.generic(id, "DIMENSION");
         self.lines(
@@ -512,7 +516,8 @@ impl<'a> Generator<'a> {
     fn hatch(&mut self, id: Id) {
         let mut attribs = self.attribs(id);
         upsert(&mut attribs, "associative", json!(0));
-        let lines = self.api_call("add_hatch(", &["color"], &attribs);
+        // add_hatch() would overwrite "color", "solid_fill" and "pattern_name"
+        let lines = self.generic_api_call("HATCH", &attribs, "e = ");
         self.lines(lines);
         if let Some(hatch) = self.db.records[id].extra.hatch.clone() {
             self.polygon(&hatch);
@@ -533,7 +538,7 @@ impl<'a> Generator<'a> {
             self.line("e.dxf.solid_fill = 0");
         }
         if let Some(g) = &hatch.gradient {
-            let rgb = |c: [i64; 3]| format!("RGB(r={}, g={}, b={})", c[0], c[1], c[2]);
+            let rgb = |c: [i64; 3]| format!("({}, {}, {})", c[0], c[1], c[2]);
             self.line("e.set_gradient(");
             self.line(format!("    color1={},", rgb(g.color1)));
             self.line(format!("    color2={},", rgb(g.color2)));
@@ -589,13 +594,15 @@ impl<'a> Generator<'a> {
                 self.line(")");
             }
             Edge::Spline(s) => {
-                let repr_list = |points: &[[f64; 2]]| format!("[{}]", points.iter().map(|p| vec2_repr(*p)).collect::<Vec<_>>().join(", "));
+                let point_list = |points: &[[f64; 2]]| {
+                    format!("[{}]", points.iter().map(|p| vec2(*p)).collect::<Vec<_>>().join(", "))
+                };
                 self.line("ep.add_spline(");
                 if !s.fit_points.is_empty() {
-                    self.line(format!("    fit_points={},", repr_list(&s.fit_points)));
+                    self.line(format!("    fit_points={},", point_list(&s.fit_points)));
                 }
                 if !s.control_points.is_empty() {
-                    self.line(format!("    control_points={},", repr_list(&s.control_points)));
+                    self.line(format!("    control_points={},", point_list(&s.control_points)));
                 }
                 if !s.knots.is_empty() {
                     self.line(format!("    knot_values={},", float_list(&s.knots)));
