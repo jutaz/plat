@@ -728,5 +728,62 @@ case("orient_paths", [OPEN_PATH, P_A])
 case("orient_paths", [MULTI_PATH])
 
 
+# ---- part 9: seeded random paths, one call per case ----
+_rng = random.Random(20261229)
+
+
+def _rpt(_rng):
+    return [round(_rng.uniform(-20, 20), 6), round(_rng.uniform(-20, 20), 6)]
+
+
+def _rpath(_rng, n=None):
+    n = n if n is not None else _rng.randint(0, 6)
+    if n == 0:
+        return mkpath(_rpt(_rng), [])
+    ops = []
+    for _ in range(n):
+        t = _rng.choice(["line", "curve3", "curve4", "move"])
+        if t == "line":
+            ops.append(["line", _rpt(_rng)])
+        elif t == "curve3":
+            ops.append(["c3", _rpt(_rng), _rpt(_rng)])
+        elif t == "curve4":
+            ops.append(["c4", _rpt(_rng), _rpt(_rng), _rpt(_rng)])
+        else:
+            ops.append(["move", _rpt(_rng)])
+    return mkpath(_rpt(_rng), ops)
+
+
+_RPATHS = [_rpath(_rng, n) for n in range(0, 7)] + [_rpath(_rng) for _ in range(25)]
+# include explicit multi-path and closed-ish paths
+_RPATHS.append(mkpath([0.0, 0.0], [["line", [1.0, 0.0]], ["line", [1.0, 1.0]], ["line", [0.0, 0.0]]]))
+_RPATHS.append(mkpath([0.0, 0.0], [["line", [2.0, 0.0]], ["move", [5.0, 5.0]], ["line", [6.0, 5.0]]]))
+_RPATHS.append(None)
+
+for _spec in _RPATHS:
+    for _op in (["len"], ["start"], ["end"], ["cv"], ["codes"], ["commands"], ["to_path"], ["flags"], ["sub_paths"], ["has_cw"], ["reverse"], ["clockwise"], ["counter_clockwise"], ["extents"], ["bbox"], ["to_tuples"], ["to_list"], ["vertices"]):
+        case("path", _spec, [_op])
+    case("path", _spec, [["flatten", 0.1, 4]])
+    case("path", _spec, [["flatten", 0.01, 8]])
+    case("path", _spec, [["transform", mat16("translate")]])
+    case("path", _spec, [["transform", mat16("scale_translate")]])
+
+# extend / concatenate / single_paths / orient_paths with random paths (one call per case)
+for _ in range(20):
+    a = _rpath(_rng)
+    b = _rpath(_rng)
+    c = _rpath(_rng)
+    case("path", a, [["extend", [b, c]]])
+    case("concat", [a, b, c])
+    case("single_paths", [a, b])
+    case("orient_paths", [a, b])
+
+for _ in range(10):
+    a = _rpath(_rng)
+    case("concat", [a])
+    case("single_paths", [a])
+    case("orient_paths", [a])
+
+
 def test_npshapes_upstream_matches_python(tmp_path):
     assert_parity(CASES, expected, tmp_path, PKG, BIN)

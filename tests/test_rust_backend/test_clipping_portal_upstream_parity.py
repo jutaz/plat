@@ -583,6 +583,41 @@ def expected(case):
         return {"error": type(e).__name__}
 
 
+# ---- part 4: every shape, nan and inf, with and without area ----
+_NANINF = ["nan", "inf", "-inf"]
+_SHAPES = [
+    ("rect", rect_spec([[-5, -5], [5, 5]]), rect_spec([[0, 0], [0, 0]])),
+    ("convex", convex_spec([[-2, -2], [2, -2], [0, 3]]), convex_spec([[0, 0], [1, 0], [2, 0]])),
+    ("concave", concave_spec([[-2, -2], [2, -2], [2, 2], [0, 0], [-2, 2]]), concave_spec([[0, 0], [1, 0], [2, 0], [1, 0], [0, 0]])),
+    ("inverted", inv_spec([[-1, -1], [1, -1], [1, 1], [-1, 1]], [[-6, -6], [6, 6]]), inv_spec([[0, 0], [0, 0], [0, 0]], [[-6, -6], [6, 6]])),
+]
+for _name, _shape, _shape_noarea in _SHAPES:
+    for _bad in _NANINF:
+        # nan/inf in point/line/polyline/polygon/path inputs, with area
+        case(_name, "clip_point", spec=_shape, point=vt([_bad, 0.0]))
+        case(_name, "clip_point", spec=_shape, point=vt([0.0, _bad]))
+        case(_name, "clip_line", spec=_shape, a=vt([_bad, 0.0]), b=vt([1.0, 1.0]))
+        case(_name, "clip_line", spec=_shape, a=vt([0.0, 0.0]), b=vt([1.0, _bad]))
+        case(_name, "clip_polyline", spec=_shape, points=vts([[_bad, 0.0], [1.0, 1.0]]))
+        case(_name, "clip_polyline", spec=_shape, points=vts([[0.0, 0.0], [1.0, _bad]]))
+        case(_name, "clip_polygon", spec=_shape, points=vts([[_bad, 0.0], [1.0, 0.0], [0.0, 1.0]]))
+        case(_name, "clip_polygon", spec=_shape, points=vts([[0.0, 0.0], [1.0, _bad], [0.0, 1.0]]))
+        # nan/inf in point inputs, without area
+        case(_name, "clip_point", spec=_shape_noarea, point=vt([_bad, 0.0]))
+        case(_name, "clip_polyline", spec=_shape_noarea, points=vts([[_bad, 0.0], [1.0, 1.0]]))
+        case(_name, "clip_polygon", spec=_shape_noarea, points=vts([[0.0, 0.0], [1.0, _bad], [0.0, 1.0]]))
+
+# ---- part 5: inverted2d abs_tol from 0.1 to 10 ----
+for _tol in [0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 7.58, 10.0]:
+    _pts = [[-1, -1], [1, -1], [1, 1], [-1, 1]]
+    _outer = [[-5, -5], [5, 5]]
+    case("inverted2d", "new", points=vts(_pts), outer=vts(_outer), abs_tol=tok(_tol))
+    case("inverted2d", "is_inside", points=vts(_pts), outer=vts(_outer), abs_tol=tok(_tol), point=vt([0, 0]))
+    case("inverted2d", "is_inside", points=vts(_pts), outer=vts(_outer), abs_tol=tok(_tol), point=vt([1.0 + _tol * 0.5, 0.0]))
+    case("inverted2d", "clip_line", points=vts(_pts), outer=vts(_outer), abs_tol=tok(_tol), a=vt([-3, 0]), b=vt([3, 0]))
+    case("inverted2d", "clip_polyline", points=vts(_pts), outer=vts(_outer), abs_tol=tok(_tol), polyline=vts([[-3, 0], [0, 0], [3, 0]]))
+    case("inverted2d", "clip_polygon", points=vts(_pts), outer=vts(_outer), abs_tol=tok(_tol), polygon=vts([[-3, -3], [3, -3], [3, 3], [-3, 3]]))
+
 def test_clipping_portal_upstream_parity(tmp_path):
     assert_parity(CASES, expected, tmp_path, PKG, BIN)
 
