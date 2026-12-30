@@ -175,7 +175,7 @@ fn py_float_bytes(b: &[u8]) -> Option<f64> {
     py_float_parse(bytes_number_text(b)?)
 }
 
-fn digit_val(c: char, ascii: bool) -> Option<u32> {
+pub fn digit_val(c: char, ascii: bool) -> Option<u32> {
     if c.is_ascii_digit() {
         return Some(c as u32 - '0' as u32);
     }

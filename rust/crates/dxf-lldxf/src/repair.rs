@@ -135,7 +135,7 @@ fn tag_reorder_layer(v: &Value) -> R {
 }
 
 /// Common non-ASCII decimal digit blocks (Unicode Nd) that `int()` accepts.
-fn is_nd_digit(c: char) -> bool {
+pub fn is_nd_digit(c: char) -> bool {
     matches!(c, '\u{660}'..='\u{669}' | '\u{6f0}'..='\u{6f9}' | '\u{966}'..='\u{96f}' | '\u{ff10}'..='\u{ff19}')
 }
 

@@ -343,13 +343,13 @@ pub fn scale_mtext_inline_commands(content: &str, factor: f64) -> String {
                 j += 1;
             }
             let mut has_digit = false;
-            while j < n && chars[j].is_ascii_digit() {
+            while j < n && dxf_lldxf::recover::digit_val(chars[j], false).is_some() {
                 j += 1;
                 has_digit = true;
             }
             if j < n && chars[j] == '.' {
                 j += 1;
-                while j < n && chars[j].is_ascii_digit() {
+                while j < n && dxf_lldxf::recover::digit_val(chars[j], false).is_some() {
                     j += 1;
                     has_digit = true;
                 }
@@ -362,7 +362,7 @@ pub fn scale_mtext_inline_commands(content: &str, factor: f64) -> String {
                         k += 1;
                     }
                     let mut exp_digits = false;
-                    while k < n && chars[k].is_ascii_digit() {
+                    while k < n && dxf_lldxf::recover::digit_val(chars[k], false).is_some() {
                         k += 1;
                         exp_digits = true;
                     }

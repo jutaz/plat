@@ -552,21 +552,21 @@ fn match_float_prefix(chars: &[char], allow_x: bool) -> usize {
         i += 1;
     }
     let mut j = i;
-    while j < chars.len() && chars[j].is_ascii_digit() {
+    while j < chars.len() && dxf_lldxf::recover::digit_val(chars[j], false).is_some() {
         j += 1;
     }
     if j > i {
         i = j;
         if chars.get(i) == Some(&'.') {
             i += 1;
-            while i < chars.len() && chars[i].is_ascii_digit() {
+            while i < chars.len() && dxf_lldxf::recover::digit_val(chars[i], false).is_some() {
                 i += 1;
             }
         }
     } else if chars.get(i) == Some(&'.') {
         i += 1;
         let k = i;
-        while i < chars.len() && chars[i].is_ascii_digit() {
+        while i < chars.len() && dxf_lldxf::recover::digit_val(chars[i], false).is_some() {
             i += 1;
         }
         if i == k {
@@ -581,7 +581,7 @@ fn match_float_prefix(chars: &[char], allow_x: bool) -> usize {
             k += 1;
         }
         let m = k;
-        while k < chars.len() && chars[k].is_ascii_digit() {
+        while k < chars.len() && dxf_lldxf::recover::digit_val(chars[k], false).is_some() {
             k += 1;
         }
         if k > m {
@@ -596,7 +596,7 @@ fn match_float_prefix(chars: &[char], allow_x: bool) -> usize {
 
 fn match_int_prefix(chars: &[char]) -> usize {
     let mut i = 0;
-    while i < chars.len() && chars[i].is_ascii_digit() {
+    while i < chars.len() && dxf_lldxf::recover::digit_val(chars[i], false).is_some() {
         i += 1;
     }
     i

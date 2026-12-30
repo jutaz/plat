@@ -760,6 +760,30 @@ fn tx_hatch(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> 
     let el = ocs.transform_vertex(Vec3::from_xyz(0.0, 0.0, elevation));
     sv(a, "elevation", Vec3::from_xyz(0.0, 0.0, el.z));
     sv(a, "extrusion", ocs.new_extrusion());
+    // MPOLYGON offset vector
+    if let Some(ov) = a.get("offset_vector").cloned() {
+        let (ox, oy) = v2(&ov)?;
+        let toff = ocs.transform_direction(Vec3::from_xyz(ox, oy, 0.0));
+        a.insert("offset_vector".into(), json!([toff.x, toff.y]));
+    }
+    // gradient rotation
+    if let Some(g) = e.get_mut("gradient") {
+        if let Some(rot) = g.get("rotation").and_then(|v| v.as_f64()) {
+            let color_line_angle = rot + 90.0;
+            let new_angle = ocs.transform_deg_angle(color_line_angle) - 90.0;
+            g["rotation"] = json!(new_angle.rem_euclid(360.0));
+        }
+    }
+    // seeds (old elevation)
+    if let Some(seeds) = e.get("seeds").and_then(|v| v.as_array()).cloned() {
+        let mut out = Vec::new();
+        for s in &seeds {
+            let (sx, sy) = v2(s)?;
+            let t = ocs.transform_2d_vertex(Vec3::from_xyz(sx, sy, 0.0), elevation);
+            out.push(json!([t.x, t.y]));
+        }
+        e["seeds"] = Value::Array(out);
+    }
     if let Some(lines) = e.get("pattern").and_then(|p| p.as_array()).cloned() {
         let factor = ocs.transform_length(X_AXIS, 1.0);
         let rotation = ocs.transform_deg_angle(0.0);
@@ -874,6 +898,12 @@ pub fn transform_entity_with(e: &mut Value, m: &Matrix44, mleader_tx: &mut Optio
         _ => return Err("NotImplementedError".into()),
     }
     e["attribs"] = Value::Object(a);
+    // post_transform: drop proxy_graphic unless identity matrix; xdata handled by key presence.
+    if m != &Matrix44::default() {
+        if let Some(obj) = e.as_object_mut() {
+            obj.remove("proxy_graphic");
+        }
+    }
     Ok(())
 }
 
