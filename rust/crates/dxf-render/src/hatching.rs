@@ -18,6 +18,7 @@ const ABS_TOL: f64 = 1e-12;
 pub enum HatchError {
     HatchLineDirectionError,
     DenseHatchingLinesError,
+    ZeroDivisionError,
     ValueError,
     OverflowError,
     AssertionError,
@@ -29,6 +30,7 @@ impl HatchError {
         match self {
             Self::HatchLineDirectionError => "HatchLineDirectionError",
             Self::DenseHatchingLinesError => "DenseHatchingLinesError",
+            Self::ZeroDivisionError => "ZeroDivisionError",
             Self::ValueError => "ValueError",
             Self::OverflowError => "OverflowError",
             Self::AssertionError => "AssertionError",
@@ -522,6 +524,82 @@ fn v2(p: Vec3) -> Vec2 {
 
 fn isclose3(a: Vec3, b: Vec3) -> bool {
     a.isclose(b, 1e-9, ABS_TOL)
+}
+
+/// Convert an ellipse edge (explicit hatch boundary edge inputs) into an `HPath`.
+///
+/// Mirrors Python `from_hatch_edge_path` ellipse handling:
+/// angles are in degrees in ccw orientation; params come from `angle_to_param`.
+/// Curves are reversed when the path end matches the curve end, as
+/// `tools.add_bezier4p` does.
+pub fn ellipse_edge_to_hpath(
+    center: Vec2,
+    major: Vec2,
+    ratio: f64,
+    start_angle: f64,
+    end_angle: f64,
+    _ccw: bool,
+) -> Result<HPath, HatchError> {
+    let start_param =
+        dxf_math::ellipse::angle_to_param(ratio, start_angle.to_radians())
+            .map_err(|_| HatchError::ZeroDivisionError)?;
+    let end_param = if end_angle != 0.0 && (end_angle % 360.0).abs() < 1e-12 {
+        std::f64::consts::TAU
+    } else {
+        dxf_math::ellipse::angle_to_param(ratio, end_angle.to_radians())
+            .map_err(|_| HatchError::ZeroDivisionError)?
+    };
+    let center3 = Vec3::from_xyz(center.x, center.y, 0.0);
+    let major3 = Vec3::from_xyz(major.x, major.y, 0.0);
+    let extrusion = Vec3::from_xyz(0.0, 0.0, 1.0);
+    let curves = dxf_math::bezier::cubic_bezier_from_ellipse(
+        center3,
+        major3,
+        extrusion,
+        ratio,
+        start_param,
+        end_param,
+        1,
+    )
+    .map_err(|e| match e.name() {
+        "OverflowError" => HatchError::OverflowError,
+        "ZeroDivisionError" => HatchError::ZeroDivisionError,
+        _ => HatchError::ValueError,
+    })?;
+    if curves.is_empty() {
+        // Degenerate ellipse edge (e.g. start_param ~= end_param). Python's
+        // add_ellipse produces no commands and hatch_entity yields no segments.
+        let minor = Vec2::from_xy(-major.y * ratio, major.x * ratio);
+        let start = Vec3::from_xyz(
+            center.x + major.x * start_param.cos() + minor.x * start_param.sin(),
+            center.y + major.y * start_param.cos() + minor.y * start_param.sin(),
+            0.0,
+        );
+        return Ok(HPath { start, cmds: Vec::new() });
+    }
+    let start = curves[0][0];
+    let end = curves.last().unwrap()[3];
+    let cmds: Vec<PathCmd> = if isclose3(start, end) {
+        curves
+            .iter()
+            .rev()
+            .map(|c| PathCmd::Curve4 {
+                end: c[0],
+                ctrl1: c[2],
+                ctrl2: c[1],
+            })
+            .collect()
+    } else {
+        curves
+            .iter()
+            .map(|c| PathCmd::Curve4 {
+                end: c[3],
+                ctrl1: c[1],
+                ctrl2: c[2],
+            })
+            .collect()
+    };
+    Ok(HPath { start, cmds })
 }
 
 fn quadratic_to_cubic(start: Vec3, control: Vec3, end: Vec3) -> Result<[Vec3; 4], HatchError> {
@@ -1131,5 +1209,33 @@ mod tests {
         .unwrap();
         assert!(!out.is_empty());
         assert!(out[0].0.y > 19.0);
+    }
+
+    #[test]
+    fn ellipse_edge_full_ccw_matches_python_winding() {
+        // hatch_entity:662 case - full ellipse edge, ccw=true.
+        // Python add_bezier4p reverses when path.end == curve end (closed ellipse),
+        // so the emitted path goes to y=-1 first, not y=+1.
+        let hp = ellipse_edge_to_hpath(
+            Vec2::from_xy(0.0, 0.0),
+            Vec2::from_xy(2.0, 0.0),
+            0.5,
+            0.0,
+            360.0,
+            true,
+        )
+        .unwrap();
+        assert_eq!(hp.cmds.len(), 4);
+        let end0 = match hp.cmds[0] {
+            PathCmd::Curve4 { end, .. } => end,
+            _ => panic!("expected Curve4"),
+        };
+        assert!(end0.y < -0.9, "first curve should go to y=-1, got {end0:?}");
+        let end_last = match hp.cmds[3] {
+            PathCmd::Curve4 { end, .. } => end,
+            _ => panic!("expected Curve4"),
+        };
+        assert!((end_last.x - 2.0).abs() < 1e-9);
+        assert!(end_last.y.abs() < 1e-9);
     }
 }

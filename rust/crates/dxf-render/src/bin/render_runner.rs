@@ -439,48 +439,17 @@ fn cmd_end(cmd: &hatching::PathCmd) -> Vec3 {
     }
 }
 
-fn arc_edge_to_cmds(center: (f64,f64), radius: f64, start_deg: f64, end_deg: f64, ccw: bool) -> (Vec3, Vec<hatching::PathCmd>) {
-    ellipse_edge_to_cmds(center, (radius, 0.0), 1.0, start_deg, end_deg, ccw)
-}
-
-fn ellipse_edge_to_cmds(center: (f64,f64), major: (f64,f64), ratio: f64, start_deg: f64, end_deg: f64, ccw: bool) -> (Vec3, Vec<hatching::PathCmd>) {
-    let mut s = start_deg.to_radians();
-    let mut e = end_deg.to_radians();
-    let tau = std::f64::consts::TAU;
-    let mut params: Vec<f64> = Vec::new();
-    if ccw {
-        while e <= s + 1e-12 { e += tau; }
-        let mut t = s;
-        params.push(t);
-        while (e - t) > std::f64::consts::FRAC_PI_2 + 1e-9 { t += std::f64::consts::FRAC_PI_2; params.push(t); }
-        params.push(e);
-    } else {
-        while e >= s - 1e-12 { e -= tau; }
-        let mut t = s;
-        params.push(t);
-        while (t - e) > std::f64::consts::FRAC_PI_2 + 1e-9 { t -= std::f64::consts::FRAC_PI_2; params.push(t); }
-        params.push(e);
-    }
-    let (cx, cy) = center;
-    let (mx, my) = major;
-    let minx = -my * ratio;
-    let miny = mx * ratio;
-    let pt = |ang: f64| -> Vec3 { Vec3::from_xyz(cx + mx*ang.cos() + minx*ang.sin(), cy + my*ang.cos() + miny*ang.sin(), 0.0) };
-    let tanv = |ang: f64| -> (f64,f64) { (-mx*ang.sin() + minx*ang.cos(), -my*ang.sin() + miny*ang.cos()) };
-    let p0 = pt(params[0]);
-    let mut cmds = Vec::new();
-    for w in params.windows(2) {
-        let a0=w[0]; let a1=w[1];
-        let dt = a1-a0;
-        if dt.abs() < 1e-12 { continue; }
-        let k = 4.0/3.0 * (dt/4.0).tan();
-        let ps = pt(a0); let pe = pt(a1);
-        let (t0x,t0y)=tanv(a0); let (t1x,t1y)=tanv(a1);
-        let c1 = Vec3::from_xyz(ps.x + t0x*k, ps.y + t0y*k, 0.0);
-        let c2 = Vec3::from_xyz(pe.x - t1x*k, pe.y - t1y*k, 0.0);
-        cmds.push(hatching::PathCmd::Curve4 { end: pe, ctrl1: c1, ctrl2: c2 });
-    }
-    (p0, cmds)
+fn arc_edge_to_cmds(center: (f64,f64), radius: f64, start_deg: f64, end_deg: f64, ccw: bool) -> Result<(Vec3, Vec<hatching::PathCmd>), &'static str> {
+    let hp = hatching::ellipse_edge_to_hpath(
+        dxf_math::vec2::Vec2::from_xy(center.0, center.1),
+        dxf_math::vec2::Vec2::from_xy(radius, 0.0),
+        1.0,
+        start_deg,
+        end_deg,
+        ccw,
+    )
+    .map_err(|e| e.name())?;
+    Ok((hp.start, hp.cmds))
 }
 
 fn hatch_dispatch(name: &str, a: &[Value]) -> R {
@@ -755,24 +724,25 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
                                     let start_deg = f(&ea[3]);
                                     let end_deg = f(&ea[4]);
                                     let ccw = ea.get(5).and_then(|v| v.as_bool()).unwrap_or(true);
-                                    let (p0, arc_cmds) = arc_edge_to_cmds(center, radius, start_deg, end_deg, ccw);
+                                    let (p0, arc_cmds) = arc_edge_to_cmds(center, radius, start_deg, end_deg, ccw)?;
                                     if start.is_none() { start = Some(p0); cur = Some(p0); }
                                     if let Some(c)=cur { if (c.x-p0.x).abs()>1e-9 || (c.y-p0.y).abs()>1e-9 { start=Some(p0); cur=Some(p0); cmds.clear(); } }
                                     for cmd in arc_cmds { cur = Some(cmd_end(&cmd)); cmds.push(cmd); }
                                 }
                                 "ellipse" => {
                                     let ca = ea[1].as_array().unwrap();
-                                    let center = (f(&ca[0]), f(&ca[1]));
+                                    let center = dxf_math::vec2::Vec2::from_xy(f(&ca[0]), f(&ca[1]));
                                     let ma = ea[2].as_array().unwrap();
-                                    let major = (f(&ma[0]), f(&ma[1]));
+                                    let major = dxf_math::vec2::Vec2::from_xy(f(&ma[0]), f(&ma[1]));
                                     let ratio = f(&ea[3]);
                                     let start_deg = f(&ea[4]);
                                     let end_deg = f(&ea[5]);
                                     let ccw = ea.get(6).and_then(|v| v.as_bool()).unwrap_or(true);
-                                    let (p0, ecmds) = ellipse_edge_to_cmds(center, major, ratio, start_deg, end_deg, ccw);
+                                    let ep = h::ellipse_edge_to_hpath(center, major, ratio, start_deg, end_deg, ccw).map_err(|e| e.name())?;
+                                    let p0 = ep.start;
                                     if start.is_none() { start = Some(p0); cur = Some(p0); }
                                     if let Some(c)=cur { if (c.x-p0.x).abs()>1e-9 || (c.y-p0.y).abs()>1e-9 { start=Some(p0); cur=Some(p0); cmds.clear(); } }
-                                    for cmd in ecmds { cur = Some(cmd_end(&cmd)); cmds.push(cmd); }
+                                    for cmd in ep.cmds { cur = Some(cmd_end(&cmd)); cmds.push(cmd); }
                                 }
                                 "spline" => {
                                     let cps: Vec<Vec3> = ea[1].as_array().unwrap().iter().map(|p| { let a=p.as_array().unwrap(); Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0) }).collect();
