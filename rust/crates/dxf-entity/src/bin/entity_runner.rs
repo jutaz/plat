@@ -1130,6 +1130,7 @@ fn run_mpolygon_case(case: &Value) -> Value {
         if let Some(v) = case.get("pattern") { entity.ns.unprotected_set("pattern", v.clone()); }
         if let Some(v) = case.get("gradient") { entity.ns.unprotected_set("gradient", v.clone()); }
         if let Some(v) = case.get("proxy_graphic") { entity.ns.unprotected_set("proxy_graphic", v.clone()); }
+        if let Some(v) = case.get("offset_vector") { entity.ns.unprotected_set("offset_vector", v.clone()); }
         if let Some(v) = case.get("xdata") { entity.ns.unprotected_set("xdata", v.clone()); }
         entity
     };
@@ -1342,7 +1343,7 @@ fn run_mpolygon_step(
                         entity.ns.unprotected_set(k, v.clone());
                     }
                 }
-                for key in ["gradient", "proxy_graphic", "xdata"] {
+                for key in ["pattern", "gradient", "proxy_graphic", "xdata"] {
                     if let Some(v) = e_json.get(key) {
                         entity.ns.unprotected_set(key, v.clone());
                     }
@@ -9597,6 +9598,95 @@ mod native_metadata_tests {
         // proxy dropped under non-identity
         assert_eq!(find_tag(export, 999), None);
         // pattern transformed (not equal original)
+        assert_ne!(find_tag(export, 997), Some(json!([[0.0, [0.0, 0.0], [1.0, 0.0], [1.0]]])));
+        // gradient transformed
+        assert_ne!(find_tag(export, 996), Some(json!({"rotation": 10.0})));
+        // xdata transformed
+        assert_ne!(find_tag(export, 998), Some(json!([[1041, 5.0]])));
+    }
+
+    fn mp_schema() -> Value {
+        json!({
+            "handle": {"code": 5, "default": null, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "owner": {"code": 330, "default": null, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "layer": {"code": 8, "default": "0", "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "elevation": {"code": 10, "default": [0.0, 0.0, 0.0], "optional": false, "xtype": "point3d", "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "extrusion": {"code": 210, "default": [0.0, 0.0, 1.0], "optional": false, "xtype": "point3d", "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "proxy_graphic": {"code": 999, "default": null, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "xdata": {"code": 998, "default": null, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "pattern": {"code": 997, "default": null, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "gradient": {"code": 996, "default": null, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "offset_vector": {"code": 11, "default": [0.0, 0.0], "optional": true, "xtype": "point2d", "validator": null, "fixer": null, "dxfversion": "AC1009"}
+        })
+    }
+
+    fn mp_mapping() -> Value {
+        json!({"0": "dxftype", "5": "handle", "330": "owner", "8": "layer", "10": "elevation", "210": "extrusion", "999": "proxy_graphic", "998": "xdata", "997": "pattern", "996": "gradient", "11": "offset_vector"})
+    }
+
+    fn mp_subclasses() -> Value {
+        json!([
+            {"marker": null, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": ["layer"]},
+            {"marker": "AcDbMPolygon", "attrs": ["elevation", "extrusion", "proxy_graphic", "xdata", "pattern", "gradient", "offset_vector"]}
+        ])
+    }
+
+    fn mp_base_case(matrix: Vec<f64>) -> Value {
+        json!({
+            "id": "meta",
+            "ty": "mpolygon",
+            "dxftype": "MPOLYGON",
+            "schema": mp_schema(),
+            "mapping": mp_mapping(),
+            "subclasses": mp_subclasses(),
+            "dxfattribs": {},
+            "paths": [{"kind": "polyline", "flags": 1, "closed": true, "vertices": [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]]}],
+            "pattern": [[0.0, [0.0, 0.0], [1.0, 0.0], [1.0]]],
+            "gradient": {"rotation": 10.0},
+            "offset_vector": [3.0, 4.0],
+            "proxy_graphic": "PG",
+            "xdata": [[1041, 5.0]],
+            "steps": [
+                {"op": "transform", "matrix": matrix},
+                {"op": "export", "writer_version": "R2010"}
+            ]
+        })
+    }
+
+    #[test]
+    fn mpolygon_metadata_identity_retains_proxy_offset_and_values() {
+        let m = vec![1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0];
+        let case = mp_base_case(m);
+        let res = run_mpolygon_case(&case);
+        let steps = res.as_array().expect("steps");
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        // proxy retained under identity
+        assert_eq!(find_tag(export, 999), Some(json!("PG")));
+        // offset retained
+        assert_eq!(find_tag(export, 11), Some(json!(3.0)));
+        // pattern retained
+        assert_eq!(find_tag(export, 997), Some(json!([[0.0, [0.0, 0.0], [1.0, 0.0], [1.0]]])));
+        // gradient retained
+        assert_eq!(find_tag(export, 996), Some(json!({"rotation": 10.0})));
+        // xdata retained
+        assert_eq!(find_tag(export, 998), Some(json!([[1041, 5.0]])));
+    }
+
+    #[test]
+    fn mpolygon_metadata_nonidentity_drops_proxy_and_transforms() {
+        let m = vec![2.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0];
+        let case = mp_base_case(m);
+        let res = run_mpolygon_case(&case);
+        let steps = res.as_array().expect("steps");
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        // proxy dropped under non-identity
+        assert_eq!(find_tag(export, 999), None);
+        // offset transformed (nontrivial)
+        assert_ne!(find_tag(export, 11), Some(json!(3.0)));
+        // pattern transformed
         assert_ne!(find_tag(export, 997), Some(json!([[0.0, [0.0, 0.0], [1.0, 0.0], [1.0]]])));
         // gradient transformed
         assert_ne!(find_tag(export, 996), Some(json!({"rotation": 10.0})));
