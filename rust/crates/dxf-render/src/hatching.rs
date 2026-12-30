@@ -1036,6 +1036,38 @@ pub fn hatch_entity_from_spec(
     paths: &[HPath],
     max_intersections: i64,
 ) -> Result<Vec<(Vec3, Vec3)>, HatchError> {
+    let mut out = Vec::new();
+    hatch_entity_from_spec_into(
+        pattern_lines,
+        elevation,
+        extrusion,
+        solid_fill,
+        has_pattern,
+        jiggle_origin,
+        handle,
+        entity_kind,
+        offset,
+        paths,
+        max_intersections,
+        &mut out,
+    )?;
+    Ok(out)
+}
+
+pub fn hatch_entity_from_spec_into(
+    pattern_lines: &[PatternLine],
+    elevation: f64,
+    extrusion: Vec3,
+    solid_fill: bool,
+    has_pattern: bool,
+    jiggle_origin: bool,
+    handle: Option<&str>,
+    entity_kind: HatchEntityKind,
+    offset: Option<Vec2>,
+    paths: &[HPath],
+    max_intersections: i64,
+    out: &mut Vec<(Vec3, Vec3)>,
+) -> Result<(), HatchError> {
     let offset = match entity_kind {
         HatchEntityKind::Hatch => {
             if offset.is_some() {
@@ -1046,18 +1078,38 @@ pub fn hatch_entity_from_spec(
         HatchEntityKind::MPolygon => offset.unwrap_or_else(Vec2::new),
     };
     if solid_fill || (!has_pattern && pattern_lines.is_empty()) {
-        return Ok(Vec::new());
+        return Ok(());
     }
     if pattern_lines.is_empty() {
-        return Ok(Vec::new());
+        return Ok(());
     }
     if !extrusion.x.is_finite() || !extrusion.y.is_finite() || !extrusion.z.is_finite() {
         return Err(HatchError::ValueError);
     }
     let ocs = Ocs::new(extrusion);
-    let baselines =
-        pattern_baselines_from_entity(pattern_lines, MIN_HATCH_LINE_DISTANCE, jiggle_origin, handle)?;
-    hatch_entity_lines(
+    let (baselines, bl_res) = pattern_baselines_from_entity_partial(
+        pattern_lines,
+        MIN_HATCH_LINE_DISTANCE,
+        jiggle_origin,
+        handle,
+    );
+    if let Err(e) = bl_res {
+        // Preserve segments from baselines constructed before the error.
+        // Python yields baselines lazily, so hatching errors from earlier
+        // baselines happen before a later baseline construction error.
+        hatch_entity_lines_into(
+            &baselines,
+            paths,
+            &ocs,
+            elevation,
+            offset,
+            None,
+            max_intersections,
+            out,
+        )?;
+        return Err(e);
+    }
+    hatch_entity_lines_into(
         &baselines,
         paths,
         &ocs,
@@ -1065,6 +1117,7 @@ pub fn hatch_entity_from_spec(
         offset,
         None,
         max_intersections,
+        out,
     )
 }
 
@@ -1290,5 +1343,45 @@ mod tests {
         };
         assert!((end_last.x - 2.0).abs() < 1e-9);
         assert!(end_last.y.abs() < 1e-9);
+    }
+
+    #[test]
+    fn dense_hatching_error_preserves_partial_output() {
+        // two baselines: first completes, second exceeds max_intersections
+        let lines = vec![
+            PatternLine {
+                angle: 0.0,
+                base_point: Vec2::new(),
+                offset: Vec2::from_xy(0.0, 1.0),
+                dash_length_items: vec![0.5, -0.5],
+            },
+            PatternLine {
+                angle: 90.0,
+                base_point: Vec2::new(),
+                offset: Vec2::from_xy(1.0, 0.0),
+                dash_length_items: vec![0.5, -0.5],
+            },
+        ];
+        let mut out = Vec::new();
+        let err = hatch_entity_from_spec_into(
+            &lines,
+            0.0,
+            Vec3::from_xyz(0.0, 0.0, 1.0),
+            false,
+            true,
+            false,
+            Some("42"),
+            HatchEntityKind::Hatch,
+            None,
+            &[square_path()],
+            6,
+            &mut out,
+        )
+        .unwrap_err();
+        assert_eq!(err, HatchError::DenseHatchingLinesError);
+        assert!(
+            !out.is_empty(),
+            "partial output from completed baselines must be preserved"
+        );
     }
 }

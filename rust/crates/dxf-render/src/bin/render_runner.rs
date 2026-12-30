@@ -765,7 +765,8 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
                 let jiggle_origin = d.get("jiggle_origin").and_then(|v| v.as_bool()).unwrap_or(false);
                 let handle = d.get("handle").and_then(|v| if v.is_null() { None } else { v.as_str() });
                 let max_i = d.get("max_intersections").and_then(|v| v.as_i64()).unwrap_or(i64::MAX);
-                match h::hatch_entity_from_spec(
+                let mut out: Vec<(dxf_math::vec3::Vec3, dxf_math::vec3::Vec3)> = Vec::new();
+                match h::hatch_entity_from_spec_into(
                     &lines,
                     elevation,
                     extrusion,
@@ -777,14 +778,15 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
                     offset_vec,
                     &paths,
                     max_i,
+                    &mut out,
                 ) {
-                    Ok(out) => Ok(json!({"out": out.iter().map(|(s,e)| json!([jv(s), jv(e)])).collect::<Vec<_>>()})),
+                    Ok(()) => Ok(json!({"out": out.iter().map(|(s,e)| json!([jv(s), jv(e)])).collect::<Vec<_>>()})),
                     Err(e) => {
                         let name = e.name();
                         if name == "DXFAttributeError" {
                             Ok(json!({"error": name}))
                         } else {
-                            Ok(json!({"out": [], "error": name}))
+                            Ok(json!({"out": out.iter().map(|(s,e)| json!([jv(s), jv(e)])).collect::<Vec<_>>(), "error": name}))
                         }
                     }
                 }
