@@ -764,7 +764,7 @@ fn tx_hatch(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> 
     if let Some(ov) = a.get("offset_vector").cloned() {
         let (ox, oy) = v2(&ov)?;
         let toff = ocs.transform_direction(Vec3::from_xyz(ox, oy, 0.0));
-        a.insert("offset_vector".into(), json!([toff.x, toff.y]));
+        a.insert("offset_vector".into(), json!([toff.x, toff.y, 0.0]));
     }
     // gradient rotation
     if let Some(g) = e.get_mut("gradient") {
@@ -867,7 +867,7 @@ pub fn transform_entity_with(e: &mut Value, m: &Matrix44, mleader_tx: &mut Optio
                 sv(&mut a, k, mt(m, v));
             }
         }
-        "HATCH" => tx_hatch(e, &mut a, m)?,
+        "HATCH" | "MPOLYGON" => tx_hatch(e, &mut a, m)?,
         "MESH" => tx_point_list(e, "vertices", m)?,
         "LEADER" => {
             tx_point_list(e, "vertices", m)?;
@@ -901,7 +901,9 @@ pub fn transform_entity_with(e: &mut Value, m: &Matrix44, mleader_tx: &mut Optio
     // post_transform: drop proxy_graphic unless identity matrix; xdata handled by key presence.
     if m != &Matrix44::default() {
         if let Some(obj) = e.as_object_mut() {
-            obj.remove("proxy_graphic");
+            if obj.contains_key("proxy_graphic") {
+                obj.insert("proxy_graphic".into(), Value::Null);
+            }
         }
     }
     Ok(())
