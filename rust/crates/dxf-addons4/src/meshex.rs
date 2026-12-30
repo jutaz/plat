@@ -26,7 +26,7 @@ pub fn stl_loads(content: &str) -> Result<MeshBuilder, Err> {
     let mut mesh = MeshBuilder::new(Kind::Merger, 6);
     let mut face: Vec<Vec3> = vec![];
     for line in content.split('\n') {
-        let line = strip_chars(line, &[' ', '\r']);
+        let line = line.trim();
         if line.starts_with("vertex") {
             let d = py_split(line);
             let get = |i: usize| -> Option<f64> { d.get(i).and_then(|s| float(s)) };
@@ -38,7 +38,7 @@ pub fn stl_loads(content: &str) -> Result<MeshBuilder, Err> {
             if face.len() == 3 {
                 mesh.add_face(&face);
             }
-            face.clear();
+            face.clear()
         }
     }
     Ok(finish(mesh))
@@ -47,7 +47,7 @@ pub fn stl_loads(content: &str) -> Result<MeshBuilder, Err> {
 pub fn stl_loadb(buf: &[u8]) -> Result<MeshBuilder, Err> {
     let mut index = 80;
     if buf.len() < index + 4 {
-        return Err(STRUCT_ERROR);
+        return Err(PARSING_ERROR);
     }
     let n_faces = u32::from_le_bytes(buf[index..index + 4].try_into().unwrap());
     index += 4;
@@ -131,15 +131,18 @@ pub fn obj_loads(content: &str) -> Result<Vec<MeshBuilder>, Err> {
     let mut mesh = MeshBuilder::new(Kind::Merger, 6);
     for line in content.split('\n') {
         let line = strip_chars(line, &[' ', '\r']);
-        let rest: String = line.chars().skip(2).collect();
-        if line.starts_with('v') {
+        let tokens = py_split(line);
+        let tag = tokens.first().copied().unwrap_or("");
+        if tag == "v" {
+            let rest: String = line.chars().skip(2).collect();
             let v = py_split(&rest);
             let g = |i: usize| v.get(i).and_then(|s| float(s));
             match (g(0), g(1), g(2)) {
                 (Some(x), Some(y), Some(z)) => vertices.push(v3(x, y, z)),
                 _ => return Err(PARSING_ERROR),
             }
-        } else if line.starts_with('f') {
+        } else if tag == "f" {
+            let rest: String = line.chars().skip(2).collect();
             let mut face = vec![];
             for tok in py_split(&rest) {
                 let first = tok.split('/').next().unwrap();
@@ -152,7 +155,7 @@ pub fn obj_loads(content: &str) -> Result<Vec<MeshBuilder>, Err> {
                 fv.push(vertices[j]);
             }
             mesh.add_face(&fv);
-        } else if line.starts_with('g') && !mesh.vertices.is_empty() {
+        } else if tag == "g" && !mesh.vertices.is_empty() {
             meshes.push(finish(mesh));
             mesh = MeshBuilder::new(Kind::Merger, 6);
         }
@@ -445,6 +448,72 @@ fn now_iso() -> String {
     format!("{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}", sod / 3600, sod % 3600 / 60, sod % 60)
 }
 
+fn ifc_string(s: &str) -> String {
+    // Encoding of strings in STEP files, see ISO 10303-21.
+    let s = s.replace('\\', "\\\\").replace('\'', "''");
+    let mut out = String::with_capacity(s.len());
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        let cp = c as u32;
+        let printable_ascii = (' '..='~').contains(&c);
+        let supplementary = (0x10000..=0x10ffff).contains(&cp);
+        if printable_ascii {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        // collect a run of non-printable-ascii (excluding supplementary handled separately)
+        // Python pattern: [^ -~\U00010000-\U0010ffff]+|[\U00010000-\U0010ffff]+
+        if supplementary {
+            let mut run = String::new();
+            while i < chars.len() {
+                let cp2 = chars[i] as u32;
+                if (0x10000..=0x10ffff).contains(&cp2) {
+                    run.push(chars[i]);
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let mut bytes: Vec<u8> = vec![];
+            for ch in run.chars() {
+                bytes.extend_from_slice(&(ch as u32).to_be_bytes());
+            }
+            out.push_str("\\X4\\");
+            for b in bytes {
+                out.push_str(&format!("{b:02X}"));
+            }
+            out.push_str("\\X0\\");
+        } else {
+            let mut run = String::new();
+            while i < chars.len() {
+                let c2 = chars[i];
+                let cp2 = c2 as u32;
+                let printable = (' '..='~').contains(&c2);
+                let supp = (0x10000..=0x10ffff).contains(&cp2);
+                if !printable && !supp {
+                    run.push(c2);
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            let mut bytes: Vec<u8> = vec![];
+            for ch in run.encode_utf16() {
+                bytes.extend_from_slice(&ch.to_be_bytes());
+            }
+            out.push_str("\\X2\\");
+            for b in bytes {
+                out.push_str(&format!("{b:02X}"));
+            }
+            out.push_str("\\X0\\");
+        }
+    }
+    out
+}
+
 pub fn ifc4_dumps(mesh: &MeshBuilder, kind_: IfcEntityType, layer: &str, color: [f64; 3]) -> Result<String, Err> {
     if mesh.vertices.is_empty() {
         return Ok(String::new());
@@ -545,7 +614,7 @@ pub fn ifc4_dumps(mesh: &MeshBuilder, kind_: IfcEntityType, layer: &str, color: 
     r.add(&format!("IFCPRESENTATIONSTYLEASSIGNMENT((#{}));", r.prev_num() + 1), 0)?;
     r.add(&format!("IFCSTYLEDITEM($ENTITY$,(#{}),$);", r.prev_num() + 1), 0)?;
     r.add(
-        &format!("IFCPRESENTATIONLAYERWITHSTYLE('{layer}',$,({shape}),$,.T.,.F.,.F.,(#{}));", r.next_num() + 1),
+        &format!("IFCPRESENTATIONLAYERWITHSTYLE('{}',$,({shape}),$,.T.,.F.,.F.,(#{}));", ifc_string(layer), r.next_num() + 1),
         0,
     )?;
     r.add(&format!("IFCSURFACESTYLE($,.POSITIVE.,(#{}));", r.next_num() + 1), 0)?;
@@ -559,4 +628,16 @@ pub fn ifc4_dumps(mesh: &MeshBuilder, kind_: IfcEntityType, layer: &str, color: 
 
 pub fn faces_of(m: &MeshBuilder) -> Vec<Face> {
     open_faces(&m.faces)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stl_loadb_short_header_returns_parsing_error() {
+        assert_eq!(stl_loadb(&[]).unwrap_err(), PARSING_ERROR);
+        assert_eq!(stl_loadb(&[0u8; 60]).unwrap_err(), PARSING_ERROR);
+        assert_eq!(stl_loadb(&[0u8; 83]).unwrap_err(), PARSING_ERROR);
+    }
 }
