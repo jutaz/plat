@@ -1248,12 +1248,20 @@ fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Option<HPath>, Hatc
                     }
                     EdgeSpec::Spline {
                         control_points,
-                        ..
+                        degree,
+                        knots,
                     } => {
                         if control_points.is_empty() {
                             continue;
                         }
-                        let p0 = control_points[0];
+                        let spline = dxf_math::bspline::BSpline::new(
+                            control_points.clone(),
+                            (*degree as i64) + 1,
+                            Some(knots.clone()),
+                            None,
+                        )
+                        .map_err(|_| HatchError::ValueError)?;
+                        let p0 = spline.point(0.0).map_err(|_| HatchError::ValueError)?;
                         if start.is_none() {
                             start = Some(p0);
                             cur = Some(p0);
@@ -1265,9 +1273,39 @@ fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Option<HPath>, Hatc
                                 cmds.clear();
                             }
                         }
-                        for p in control_points.iter().skip(1) {
-                            cmds.push(PathCmd::Line(*p));
-                            cur = Some(*p);
+                        let curves: Vec<Vec<Vec3>> = if spline.degree() == 3
+                            && !spline.is_rational()
+                            && spline.is_clamped()
+                        {
+                            spline
+                                .bezier_decomposition()
+                                .map_err(|_| HatchError::ValueError)?
+                        } else {
+                            spline
+                                .cubic_bezier_approximation(4, None)
+                                .map_err(|_| HatchError::ValueError)?
+                                .into_iter()
+                                .map(|b| b.control_points())
+                                .collect()
+                        };
+                        for curve in curves {
+                            if curve.len() == 4 {
+                                cmds.push(PathCmd::Curve4 {
+                                    end: curve[3],
+                                    ctrl1: curve[1],
+                                    ctrl2: curve[2],
+                                });
+                                cur = Some(curve[3]);
+                            } else if curve.len() == 3 {
+                                cmds.push(PathCmd::Curve3 {
+                                    end: curve[2],
+                                    ctrl: curve[1],
+                                });
+                                cur = Some(curve[2]);
+                            } else if let Some(end) = curve.last().copied() {
+                                cmds.push(PathCmd::Line(end));
+                                cur = Some(end);
+                            }
                         }
                     }
                 }

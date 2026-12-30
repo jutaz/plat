@@ -306,7 +306,7 @@ def _build_hatch_for_entity(d):
                     cp = [_nums(p)[:2] for p in e[1]]
                     degree = int(e[2])
                     knots = list(_nums(e[3]))
-                    edge_path.add_spline(control_points=cp, degree=degree, knots=knots)
+                    edge_path.add_spline(control_points=cp, degree=degree, knot_values=knots)
     return hatch
 
 def expected(case: dict):
@@ -1179,6 +1179,10 @@ he_case({"handle":"A1","solid_fill":0,"elevation_z":0,"extrusion":[0,0,1],"patte
 he_case({"handle":"A1","solid_fill":0,"elevation_z":0,"extrusion":[0,0,1],"pattern_lines":[_pattern_line_json(0,(0,0),(0,0.5),(0.2,-0.2))],"boundary_paths":[{"kind":"edge","edges":[["ellipse",[0,0],[2,0],0.5,0,360,True]]}],"jiggle_origin":False})
 # spline edge
 he_case({"handle":"A1","solid_fill":0,"elevation_z":0,"extrusion":[0,0,1],"pattern_lines":[_pattern_line_json(0,(0,0),(0,0.5),(0.2,-0.2))],"boundary_paths":[{"kind":"edge","edges":[["spline",[[0,0],[1,2],[2,0],[0,0]],3,[0,0,0,0,1,1,1,1]]]}],"jiggle_origin":False})
+# spline edge invalid knots (regressions)
+he_case({"handle":"A1","solid_fill":0,"elevation_z":0,"extrusion":[0,0,1],"pattern_lines":[_pattern_line_json(0,(0,0),(0,0.5),(0.2,-0.2))],"boundary_paths":[{"kind":"edge","edges":[["spline",[[0,0],[1,2],[2,0],[0,0]],3,[0,0,1,1]]]}],"jiggle_origin":False})
+he_case({"handle":"A1","solid_fill":0,"elevation_z":0,"extrusion":[0,0,1],"pattern_lines":[_pattern_line_json(0,(0,0),(0,0.5),(0.2,-0.2))],"boundary_paths":[{"kind":"edge","edges":[["spline",[[0,0],[1,2],[2,0],[0,0]],3,[0,0,0,0,1,0.5,1,1]]]}],"jiggle_origin":False})
+he_case({"handle":"A1","solid_fill":0,"elevation_z":0,"extrusion":[0,0,1],"pattern_lines":[_pattern_line_json(0,(0,0),(0,0.5),(0.2,-0.2))],"boundary_paths":[{"kind":"edge","edges":[["spline",[[0,0],[1,2],[2,0],[0,0]],3,[0,0,0,"nan",1,1,1,1]]]}],"jiggle_origin":False})
 # large coords
 he_case({"handle":"A1","solid_fill":0,"elevation_z":0,"extrusion":[0,0,1],"pattern_lines":[_pattern_line_json(0,(0,0),(0,1000),(500,-500))],"boundary_paths":[{"kind":"poly","points":[[0,0],[1e6,0],[1e6,2000],[0,2000]],"closed":True}],"jiggle_origin":False})
 he_case({"handle":"A1","solid_fill":0,"elevation_z":0,"extrusion":[0,0,1],"pattern_lines":[_pattern_line_json(0,(0,0),(0,500000),(250000,-250000))],"boundary_paths":[{"kind":"poly","points":[[0,0],[1e9,0],[1e9,1000000],[0,1000000]],"closed":True}],"jiggle_origin":False})
