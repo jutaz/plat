@@ -3,6 +3,7 @@
 //! entity dumps `{"type", "attribs", ...}` with vectors as `[x, y, z]`.
 //! Errors are Python exception names.
 
+use crate::graphic;
 use crate::graphic::transform_thickness_and_extrusion;
 use crate::xdata_api;
 use dxf_codec::tag::{cast_tag_value, is_binary_data, is_point_code, DxfBinaryTag, DxfTag, DxfVertex, TagValue};
@@ -254,31 +255,46 @@ fn write_ellipse(a: &mut Attribs, e: &EllipseGeom) {
 }
 
 fn tx_text(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
+    // Canonical TEXT transform lives in graphic::transform_text (mirrors
+    // upstream Text.transform line by line). This runner only translates
+    // between the JSON attribute map and TextState.
     let insert = gvd(a, "insert", Vec3::new())?;
-    let align = gv(a, "align_point")?.unwrap_or(insert);
-    let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
-    sv(a, "insert", ocs.transform_vertex(insert));
-    sv(a, "align_point", ocs.transform_vertex(align));
-    let old_rot = gfd(a, "rotation", 0.0)?;
-    let new_rot = ocs.transform_deg_angle(old_rot);
-    let x_scale = ocs.transform_length(from_deg(old_rot), 1.0);
-    let mut y_scale = ocs.transform_length(from_deg(old_rot + 90.0), 1.0);
-    if !ocs.scale_uniform {
-        let oblique = gfd(a, "oblique", 0.0)?;
-        let vec = from_deg(old_rot + 90.0 - oblique);
-        let new_oblique = new_rot + 90.0 - ocs.transform_direction(vec).angle_deg();
-        y_scale = ocs.transform_length(vec, 1.0) * new_oblique.to_radians().cos() / oblique.to_radians().cos();
-        sf(a, "oblique", new_oblique);
-    }
+    let align_point = gv(a, "align_point")?;
+    let rotation = gfd(a, "rotation", 0.0)?;
+    let had_oblique = a.contains_key("oblique");
+    let extrusion_for_ocs = gvd(a, "extrusion", Z_AXIS)?;
+    let ocs = ocs_of(extrusion_for_ocs, m)?;
+    let non_uniform = !ocs.scale_uniform;
+    let oblique = gfd(a, "oblique", 0.0)?;
     let width = gfd(a, "width", 1.0)?;
-    sf(a, "width", width * (x_scale / y_scale));
     let height = gfd(a, "height", 2.5)?;
-    sf(a, "height", height * y_scale);
-    sf(a, "rotation", new_rot);
-    if let Some(t) = gf(a, "thickness")? {
-        sf(a, "thickness", ocs.transform_thickness(t));
+    let extrusion = gvd(a, "extrusion", Z_AXIS)?;
+    let thickness = gf(a, "thickness")?;
+    let state = graphic::TextState {
+        insert,
+        align_point,
+        rotation,
+        oblique,
+        width,
+        height,
+        extrusion,
+        thickness,
+    };
+    let out = graphic::transform_text(state, m).map_err(|e| e.name().to_string())?;
+    sv(a, "insert", out.insert);
+    if let Some(p) = out.align_point {
+        sv(a, "align_point", p);
     }
-    sv(a, "extrusion", ocs.new_extrusion());
+    sf(a, "rotation", out.rotation);
+    if had_oblique || non_uniform {
+        sf(a, "oblique", out.oblique);
+    }
+    sf(a, "width", out.width);
+    sf(a, "height", out.height);
+    if let Some(t) = out.thickness {
+        sf(a, "thickness", t);
+    }
+    sv(a, "extrusion", out.extrusion);
     Ok(())
 }
 
