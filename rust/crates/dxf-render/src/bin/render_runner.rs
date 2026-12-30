@@ -366,7 +366,9 @@ fn run_inner(fn_: &str, a: &[Value]) -> R {
         "connection_faces" => forms::connection_faces(&pvs(&a[0]), &pvs(&a[1]), b(&a[2]))
             .map(|fs| Value::Array(fs.iter().map(|f| jvs(f)).collect())),
         name if name.starts_with("mesh_") => mesh_dispatch(name, a),
-        name if name.starts_with("hatch_") => hatch_dispatch(name, a),
+        name if name.starts_with("hatch_")
+            || matches!(name, "signed_distance" | "intersect_line" | "intersect_cubic_bezier_curve" | "intersect_polygon" | "intersect_path" | "pattern_render" | "pattern_render_full" | "pattern_render_offset" | "pattern_baselines")
+            => hatch_dispatch(name, a),
         other => panic!("unknown fn {other}"),
     }
 }
@@ -475,27 +477,198 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
             r.render_offset_to_offset(f(&a[2]), f(&a[3]), f(&a[4]), &mut out);
             Ok(jsegs(&out))
         }
+        "signed_distance" => {
+            let b = baseline_of(&a[0])?;
+            Ok(json!(b.signed_distance(p2(&a[1]))))
+        }
+        "hatch_line_distances" => {
+            let dists = fs_of(&a[0]);
+            let nd = f(&a[1]);
+            let out: Vec<f64> = hatching::hatch_line_distances(&dists, nd);
+            Ok(Value::Array(out.into_iter().map(|v| json!(v)).collect()))
+        }
+        "intersect_line" => {
+            let b = baseline_of(&a[0])?;
+            let hl = b.hatch_line(f(&a[1]));
+            let (pa, pb) = (p2(&a[2]), p2(&a[3]));
+            let (da, db) = match (opt_f(&a[4]), opt_f(&a[5])) {
+                (Some(x), Some(y)) => (x, y),
+                _ => (b.signed_distance(pa), b.signed_distance(pb)),
+            };
+            Ok(jip(&hl.intersect_line(pa, pb, da, db)))
+        }
+        "intersect_cubic_bezier_curve" => {
+            let b = baseline_of(&a[0])?;
+            let cp: Vec<Vec3> = pvs(&a[2]);
+            let cp: [Vec3; 4] = [cp[0], cp[1], cp[2], cp[3]];
+            Ok(Value::Array(match b.hatch_line(f(&a[1])).intersect_cubic_bezier_curve(&cp) {
+                Ok(v) => v.iter().map(jip).collect(),
+                Err(e) => return Ok(json!({"error": e.name()})),
+            }))
+        }
+        "intersect_polygon" => {
+            let b = baseline_of(&a[0])?;
+            let poly: Vec<_> = a[1].as_array().unwrap().iter().map(p2).collect();
+            let items: Vec<Value> = hatching::intersect_polygon(&b, &poly)
+                .into_iter()
+                .map(|(ip, d)| json!([jip(&ip), d]))
+                .collect();
+            Ok(json!({"out": items}))
+        }
+        "intersect_path" => {
+            let b = baseline_of(&a[0])?;
+            let path = hpath_of(&a[1]);
+            match hatching::intersect_path(&b, &path) {
+                Ok(items) => Ok(json!({"out": items.into_iter().map(|(ip,d)| json!([jip(&ip), d])).collect::<Vec<_>>()})),
+                Err(e) => Ok(json!({"out": [], "error": e.name()})),
+            }
+        }
+        "pattern_render" => {
+            let b = baseline_of(&a[0])?;
+            let r = b.pattern_renderer(f(&a[1])).map_err(|e| e.name())?;
+            Ok(json!([r.pattern_length, jsegs(&r.render(p2(&a[2]), p2(&a[3])))]))
+        }
+        "pattern_render_offset" => {
+            let b = baseline_of(&a[0])?;
+            let r = b.pattern_renderer(f(&a[1])).map_err(|e| e.name())?;
+            let mut out = Vec::new();
+            r.render_offset_to_offset(f(&a[2]), f(&a[3]), f(&a[4]), &mut out);
+            Ok(jsegs(&out))
+        }
+        "pattern_render_full" => {
+            let b = baseline_of(&a[0])?;
+            let r = b.pattern_renderer(f(&a[1])).map_err(|e| e.name())?;
+            let mut out = Vec::new();
+            r.render_full_pattern(f(&a[2]), &mut out);
+            Ok(jsegs(&out))
+        }
+        "hatch_pattern_lines" => {
+            // [baselines, paths, max_intersections?, terminate_after?]
+            let baselines: Vec<h::HatchBaseLine> = a[0].as_array().unwrap().iter().map(|v| baseline_of(v)).collect::<Result<_,_>>()?;
+            let paths: Vec<_> = a[1].as_array().unwrap().iter().map(hpath_of).collect();
+            // old API has no hatch_pattern_lines; return error placeholder
+            let _ = (baselines, paths);
+            Ok(json!({"out": [], "error": "NotImplementedError"}))
+        }
+        "pattern_baselines" => {
+            let d = &a[0];
+            let lines: Vec<h::PatternLine> = d["pattern_lines"].as_array().unwrap().iter().map(|l| {
+                let l = l.as_array().unwrap();
+                h::PatternLine { angle: f(&l[0]), base_point: p2(&l[1]), offset: p2(&l[2]), dash_length_items: fs_of(&l[3]) }
+            }).collect();
+            let min_d = f(&d["min_hatch_line_distance"]);
+            let jiggle = d["jiggle_origin"].as_bool().unwrap_or(false);
+            let _handle = d.get("handle").and_then(|v| if v.is_null(){None}else{v.as_str().map(|s|s.to_string())});
+            // jiggle not implemented properly yet; use zero
+            let jiggle_vec = if jiggle { dxf_math::vec2::Vec2::new() } else { dxf_math::vec2::Vec2::new() };
+            match h::pattern_baselines(&lines, min_d, jiggle_vec) {
+                Ok(bls) => {
+                    let out: Vec<Value> = bls.iter().map(|b| json!({
+                        "origin": j2(b.origin),
+                        "direction": j2(b.direction),
+                        "offset": j2(b.offset),
+                        "normal_distance": b.normal_distance,
+                        "line_pattern": b.line_pattern,
+                    })).collect();
+                    Ok(json!({"out": out}))
+                }
+                Err(e) => Ok(json!({"out": [], "error": e.name()})),
+            }
+        }
         "hatch_entity" => {
-            // [pattern_lines, polyline vertices, elevation, extrusion]
-            let lines: Vec<h::PatternLine> = a[0]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|l| {
+            if a.len() == 1 && a[0].is_object() {
+                // new upstream format: dict
+                let d = &a[0];
+                let lines: Vec<h::PatternLine> = d.get("pattern_lines").and_then(|v| v.as_array()).unwrap_or(&vec![]).iter().map(|l| {
                     let l = l.as_array().unwrap();
                     h::PatternLine { angle: f(&l[0]), base_point: p2(&l[1]), offset: p2(&l[2]), dash_length_items: fs_of(&l[3]) }
-                })
-                .collect();
-            let verts: Vec<Vec3> = a[1].as_array().unwrap().iter().map(|p| { let p = p2(p); Vec3::from_xyz(p.x, p.y, 0.0) }).collect();
-            let mut cmds: Vec<h::PathCmd> = verts.iter().skip(1).map(|p| h::PathCmd::Line(*p)).collect();
-            if !verts.is_empty() && !h::isclose3_pub(verts[0], *verts.last().unwrap()) {
-                cmds.push(h::PathCmd::Line(verts[0]));
+                }).collect();
+                let elevation = f(d.get("elevation_z").unwrap_or(&json!(0.0)));
+                let extrusion = pv(d.get("extrusion").unwrap_or(&json!([0.0,0.0,1.0])));
+                let solid = d.get("solid_fill").and_then(|v| v.as_i64()).unwrap_or(0);
+                let has_pattern = d.get("has_pattern").and_then(|v| v.as_bool()).unwrap_or(true);
+                if solid != 0 || (!has_pattern && lines.is_empty()) {
+                    return Ok(json!({"out": []}));
+                }
+                if lines.is_empty() {
+                    return Ok(json!({"out": []}));
+                }
+                // boundary paths
+                let mut paths: Vec<h::HPath> = Vec::new();
+                for bp in d.get("boundary_paths").and_then(|v| v.as_array()).unwrap_or(&vec![]) {
+                    let kind = bp.get("kind").and_then(|v| v.as_str()).unwrap_or("poly");
+                    if kind == "poly" {
+                        let pts: Vec<Vec3> = bp.get("points").and_then(|v| v.as_array()).unwrap_or(&vec![]).iter().map(|p| {
+                            let a=p.as_array().unwrap();
+                            Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0)
+                        }).collect();
+                        if pts.len() >= 2 {
+                            let mut cmds: Vec<h::PathCmd> = pts.iter().skip(1).map(|p| h::PathCmd::Line(*p)).collect();
+                            let closed = bp.get("closed").and_then(|v| v.as_bool()).unwrap_or(true);
+                            if closed {
+                                let last = *pts.last().unwrap();
+                                let first = pts[0];
+                                if (last.x-first.x).abs() > 1e-12 || (last.y-first.y).abs() > 1e-12 {
+                                    cmds.push(h::PathCmd::Line(first));
+                                }
+                            }
+                            paths.push(h::HPath { start: pts[0], cmds });
+                        }
+                    } else if kind == "edge" {
+                        // minimal edge support: lines only for now
+                        let mut cmds: Vec<h::PathCmd> = Vec::new();
+                        let mut start: Option<Vec3> = None;
+                        let mut cur: Option<Vec3> = None;
+                        for e in bp.get("edges").and_then(|v| v.as_array()).unwrap_or(&vec![]) {
+                            let ea = e.as_array().unwrap();
+                            let et = ea[0].as_str().unwrap_or("");
+                            match et {
+                                "line" => {
+                                    let s = { let a=ea[1].as_array().unwrap(); Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0) };
+                                    let en = { let a=ea[2].as_array().unwrap(); Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0) };
+                                    if start.is_none() { start = Some(s); cur = Some(s); }
+                                    if let Some(c)=cur { if (c.x-s.x).abs()>1e-9 || (c.y-s.y).abs()>1e-9 { /*gap*/ start=None; cur=None; cmds.clear(); start=Some(s); cur=Some(s);} }
+                                    cmds.push(h::PathCmd::Line(en));
+                                    cur = Some(en);
+                                }
+                                _ => { /* unsupported edge type for now */ }
+                            }
+                        }
+                        if let Some(s)=start { paths.push(h::HPath { start: s, cmds }); }
+                    }
+                }
+                let jiggle = if d.get("jiggle_origin").and_then(|v| v.as_bool()).unwrap_or(false) { dxf_math::vec2::Vec2::new() } else { dxf_math::vec2::Vec2::new() };
+                let bl = match h::pattern_baselines(&lines, h::MIN_HATCH_LINE_DISTANCE, jiggle) {
+                    Ok(b) => b,
+                    Err(e) => return Ok(json!({"out": [], "error": e.name()})),
+                };
+                let ocs = dxf_math::ocs::Ocs::new(extrusion);
+                match h::hatch_entity_lines(&bl, &paths, &ocs, elevation) {
+                    Ok(out) => Ok(json!({"out": out.iter().map(|(s,e)| json!([jv(s), jv(e)])).collect::<Vec<_>>()})),
+                    Err(e) => return Ok(json!({"out": [], "error": e.name()})),
+                }
+            } else {
+                // old format [pattern_lines, polyline vertices, elevation, extrusion]
+                let lines: Vec<h::PatternLine> = a[0]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|l| {
+                        let l = l.as_array().unwrap();
+                        h::PatternLine { angle: f(&l[0]), base_point: p2(&l[1]), offset: p2(&l[2]), dash_length_items: fs_of(&l[3]) }
+                    })
+                    .collect();
+                let verts: Vec<Vec3> = a[1].as_array().unwrap().iter().map(|p| { let p = p2(p); Vec3::from_xyz(p.x, p.y, 0.0) }).collect();
+                let mut cmds: Vec<h::PathCmd> = verts.iter().skip(1).map(|p| h::PathCmd::Line(*p)).collect();
+                if !verts.is_empty() && !h::isclose3_pub(verts[0], *verts.last().unwrap()) {
+                    cmds.push(h::PathCmd::Line(verts[0]));
+                }
+                let path = h::HPath { start: verts[0], cmds };
+                let bl = h::pattern_baselines(&lines, h::MIN_HATCH_LINE_DISTANCE, dxf_math::vec2::Vec2::new()).map_err(|e| e.name())?;
+                let ocs = dxf_math::ocs::Ocs::new(pv(&a[3]));
+                let out = h::hatch_entity_lines(&bl, &[path], &ocs, f(&a[2])).map_err(|e| e.name())?;
+                Ok(Value::Array(out.iter().map(|(s, e)| json!([jv(s), jv(e)])).collect()))
             }
-            let path = h::HPath { start: verts[0], cmds };
-            let bl = h::pattern_baselines(&lines, h::MIN_HATCH_LINE_DISTANCE, dxf_math::vec2::Vec2::new()).map_err(|e| e.name())?;
-            let ocs = dxf_math::ocs::Ocs::new(pv(&a[3]));
-            let out = h::hatch_entity_lines(&bl, &[path], &ocs, f(&a[2])).map_err(|e| e.name())?;
-            Ok(Value::Array(out.iter().map(|(s, e)| json!([jv(s), jv(e)])).collect()))
         }
         other => panic!("unknown fn {other}"),
     }

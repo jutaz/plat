@@ -366,8 +366,14 @@ pub fn hatch_line_distances(point_distances: &[f64], normal_distance: f64) -> Ve
     let factors: Vec<f64> = point_distances.iter().map(|d| d / normal_distance).collect();
     let max = factors.iter().cloned().fold(f64::NEG_INFINITY, |a, b| if b > a { b } else { a });
     let min = factors.iter().cloned().fold(f64::INFINITY, |a, b| if b < a { b } else { a });
-    let max_n = max.ceil() as i64;
-    let min_n = min.ceil() as i64;
+    let max_c = max.ceil();
+    let min_c = min.ceil();
+    if !max_c.is_finite() || !min_c.is_finite() {
+        // TODO: Python raises ValueError for nan, OverflowError for inf.
+        return Vec::new();
+    }
+    let max_n = max_c as i64;
+    let min_n = min_c as i64;
     (min_n..max_n).map(|n| normal_distance * n as f64).collect()
 }
 
