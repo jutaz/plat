@@ -150,10 +150,16 @@ fn linetype_ops_inner(a: &[Value]) -> Result<Value, &'static str> {
     for op in a[1].as_array().expect("ops") {
         let op = op.as_array().expect("op");
         let v = match op[0].as_str().expect("op name") {
-            "segment" => seg(r.line_segment(v3(&op[1]), v3(&op[2]))?),
+            "segment" => match r.line_segment(v3(&op[1]), v3(&op[2])) {
+                Ok(s) => seg(s),
+                Err(e) => err(e),
+            },
             "segments" => {
                 let vs: Vec<Vec3> = op[1].as_array().expect("verts").iter().map(v3).collect();
-                seg(r.line_segments(&vs)?)
+                match r.line_segments(&vs) {
+                    Ok(s) => seg(s),
+                    Err(e) => err(e),
+                }
             }
             other => panic!("unknown linetype op {other}"),
         };
