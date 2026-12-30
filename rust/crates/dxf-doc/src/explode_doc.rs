@@ -502,7 +502,7 @@ fn dump(doc: &Drawing, id: Id) -> Res<Value> {
     Ok(out)
 }
 
-fn materialize_new_entity_from_json(db: &mut crate::entitydb::EntityDb, entity: &Value) -> Res<Id> {
+pub(crate) fn materialize_new_entity_from_json(db: &mut crate::entitydb::EntityDb, entity: &Value) -> Res<Id> {
     let ty = entity["type"].as_str().unwrap_or("");
     let attribs: Attribs = entity["attribs"]
         .as_object()

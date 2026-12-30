@@ -295,6 +295,9 @@ fn dim_ocs_to_wcs(db: &mut crate::entitydb::EntityDb, copy: Id, ocs: &dxf_math::
             let p = ocs.to_wcs(flat(required(db, "location")?, elevation));
             db.set_ns(copy, "location", vec3_json(p))?;
         }
+        "HATCH" | "MPOLYGON" => {
+            crate::entity_json::transform_entity(db, copy, &ocs.matrix)?;
+        }
         _ => {
             db.set_ns(copy, "extrusion", vec3_json(ocs.uz()))?;
             let has = |db: &crate::entitydb::EntityDb, key: &str| db.alive(copy).map(|r| r.entity.ns.hasattr(key)).unwrap_or(false);
@@ -345,4 +348,33 @@ pub(crate) fn dimension_virtual_content(sdb: &crate::entitydb::EntityDb, tdb: &m
         out.push(copy);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod hatch_dim_block_tests {
+    use super::*;
+    use crate::entity_json;
+    use serde_json::json;
+
+    #[test]
+    fn hatch_in_dimension_block_transforms() {
+        let mut db = crate::entitydb::EntityDb::new("1").unwrap();
+        let entity = json!({
+            "type": "HATCH",
+            "attribs": {"elevation": [0.0, 0.0, 2.5], "extrusion": [1.0, 2.0, 3.0], "pattern_scale": 2.0, "pattern_angle": 10.0, "solid_fill": 0, "pattern_name": "ANSI31"},
+            "paths": [{"type": "polyline", "vertices": [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 3.0, 0.0], [0.0, 3.0, 0.0]], "closed": true}],
+            "pattern": [[45, [0.5, 0.25], [-0.25, 0.1767766953], [0.5, -0.25, 0.0]]],
+            "gradient": {"kind": 1, "number_of_colors": 2, "color1": [0, 0, 0], "aci1": 7, "color2": [255, 255, 255], "aci2": 1, "one_color": 0, "rotation": 15.0, "centered": 0.0, "tint": 0.0, "name": "LINEAR"},
+            "seeds": [[0.5, 0.5], [1.5, 1.5]]
+        });
+        let id = crate::explode_doc::materialize_new_entity_from_json(&mut db, &entity).unwrap();
+        let ocs = dxf_math::Ocs::try_new(dxf_math::Vec3::from_xyz(0.0, 1.0, 0.0)).unwrap();
+        dim_ocs_to_wcs(&mut db, id, &ocs, 5.0).unwrap();
+        let out = entity_json::dump_entity(&db, id).unwrap();
+        // geometry must actually change (non-identity transform)
+        assert_ne!(out["paths"], entity["paths"]);
+        let rot = out["gradient"].get("rotation").and_then(|v| v.as_f64()).unwrap();
+        assert!((rot - 10.0).abs() > 1e-9);
+        assert_ne!(out["seeds"], entity["seeds"]);
+    }
 }
