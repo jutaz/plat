@@ -1474,7 +1474,7 @@ fn build_mirror_map() -> HashMap<char, char> {
 }
 
 /// Returns `true` when `text` should enter the bidirectional layout path.
-fn has_rtl(text: &str) -> bool {
+pub(super) fn has_rtl(text: &str) -> bool {
     if is_ascii(text) {
         return false;
     }
@@ -1490,7 +1490,7 @@ fn has_rtl(text: &str) -> bool {
 }
 
 /// Returns `true` when `text` contains a strong RTL character.
-fn has_strong_rtl(text: &str) -> bool {
+pub(super) fn has_strong_rtl(text: &str) -> bool {
     if is_ascii(text) {
         return false;
     }
@@ -1506,7 +1506,7 @@ fn has_strong_rtl(text: &str) -> bool {
 }
 
 /// Removes explicit Unicode bidirectional formatting controls from `text`.
-fn strip_bidi_controls(text: &str) -> String {
+pub(super) fn strip_bidi_controls(text: &str) -> String {
     if is_ascii(text) {
         return text.to_string();
     }
@@ -1525,7 +1525,7 @@ fn is_combining_or_variation(ch: char) -> bool {
 }
 
 /// Reverses neutral clusters and mirrors glyphs for standalone odd-level cells.
-fn mirror_neutral_rtl(text: &str) -> String {
+pub(super) fn mirror_neutral_rtl(text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
@@ -1607,7 +1607,7 @@ fn first_strong_level(
 }
 
 /// Resolves per-character bidirectional embedding levels for one paragraph.
-fn resolve_levels(text: &str, base_level: Option<i32>) -> (i32, Vec<i32>) {
+pub(super) fn resolve_levels(text: &str, base_level: Option<i32>) -> (i32, Vec<i32>) {
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
     if n == 0 {
@@ -2096,7 +2096,7 @@ fn resolve_paired_brackets(
 }
 
 /// Applies UAX #9 rule L1 level resets for one line.
-fn apply_l1_levels(
+pub(super) fn apply_l1_levels(
     levels: &[i32],
     is_whitespace: &[bool],
     base_level: i32,
@@ -2145,7 +2145,7 @@ fn apply_l1_levels(
 }
 
 /// Returns visual left-to-right item indices for one line (UAX #9 L1 and L2).
-fn reorder_visual_indices(
+pub(super) fn reorder_visual_indices(
     levels: &[i32],
     is_whitespace: &[bool],
     base_level: i32,

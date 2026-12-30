@@ -218,6 +218,11 @@ pub struct World {
     nodes: Vec<Node>,
     pub(crate) names: HashMap<String, Id>,
     pub(crate) log: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
+    cell_bidi_level: HashMap<Id, i32>,
+    cell_bidi_ws: HashMap<Id, bool>,
+    para_base_bidi: HashMap<Id, i32>,
+    line_base_bidi: HashMap<Id, i32>,
+    line_has_bidi_cells: HashMap<Id, bool>,
 }
 
 impl World {
@@ -335,7 +340,120 @@ impl World {
         let Node::Glue { width, min_width, max_width, .. } = self.nodes[id] else {
             return fail("AttributeError");
         };
-        Ok(self.new_glue(GK::Space, width, Some(min_width), max_width))
+        let nid = self.new_glue(GK::Space, width, Some(min_width), max_width);
+        if let Some(level) = self.cell_bidi_level.get(&id).copied() {
+            self.cell_bidi_level.insert(nid, level);
+        }
+        if let Some(ws) = self.cell_bidi_ws.get(&id).copied() {
+            self.cell_bidi_ws.insert(nid, ws);
+        } else {
+            // spaces are bidi whitespace by default
+            self.cell_bidi_ws.insert(nid, true);
+        }
+        Ok(nid)
+    }
+
+    fn set_cell_bidi(&mut self, id: Id, level: i32, is_ws: bool) {
+        self.cell_bidi_level.insert(id, level);
+        self.cell_bidi_ws.insert(id, is_ws);
+    }
+
+    fn cell_bidi(&self, id: Id) -> i32 {
+        self.cell_bidi_level.get(&id).copied().unwrap_or(0)
+    }
+
+    fn cell_is_bidi_ws(&self, id: Id) -> bool {
+        if let Some(v) = self.cell_bidi_ws.get(&id).copied() {
+            return v;
+        }
+        matches!(self.nodes.get(id), Some(Node::Glue { .. }))
+    }
+
+    fn set_para_base_bidi(&mut self, id: Id, level: i32) {
+        self.para_base_bidi.insert(id, level);
+    }
+
+    fn para_base_bidi_level(&self, id: Id) -> i32 {
+        self.para_base_bidi.get(&id).copied().unwrap_or(0)
+    }
+
+    fn set_line_base_bidi(&mut self, id: Id, level: i32) {
+        self.line_base_bidi.insert(id, level);
+    }
+
+    fn line_base_bidi_level(&self, id: Id) -> i32 {
+        self.line_base_bidi.get(&id).copied().unwrap_or(0)
+    }
+
+    fn cell_has_bidi(&self, id: Id) -> bool {
+        if self.cell_bidi(id) != 0 {
+            return true;
+        }
+        if let Node::Rigid { cells, .. } = &self.nodes[id] {
+            return cells.iter().any(|c| self.cell_has_bidi(*c));
+        }
+        false
+    }
+
+    fn track_bidi_cell(&mut self, line: Id, cell: Id) {
+        if !self.line_has_bidi_cells.get(&line).copied().unwrap_or(false) && self.cell_has_bidi(cell) {
+            self.line_has_bidi_cells.insert(line, true);
+        }
+    }
+
+    fn line_has_bidi(&self, line: Id) -> bool {
+        self.line_base_bidi_level(line) != 0 || self.line_has_bidi_cells.get(&line).copied().unwrap_or(false)
+    }
+
+    fn is_word_at_level(&self, id: Id, level: i32) -> bool {
+        if let Node::Rigid { cells, .. } = &self.nodes[id] {
+            let mut parts: Vec<(Id, i32)> = Vec::new();
+            for c in cells {
+                self.collect_leaf_levels(*c, 0, &mut parts);
+            }
+            let parts: Vec<(Id, i32)> = parts.into_iter().filter(|(p, _)| self.is_visible_node(*p)).collect();
+            return !parts.is_empty() && parts.iter().all(|(p, lv)| matches!(self.nodes[*p], Node::Text { .. }) && *lv == level);
+        }
+        matches!(self.nodes[id], Node::Text { .. }) && self.cell_bidi(id) == level
+    }
+
+    fn collect_leaf_levels(&self, id: Id, inherited: i32, out: &mut Vec<(Id, i32)>) {
+        let level = self.cell_bidi_level.get(&id).copied().unwrap_or(inherited);
+        if let Node::Rigid { cells, .. } = &self.nodes[id] {
+            for c in cells.clone() {
+                self.collect_leaf_levels(c, level, out);
+            }
+        } else {
+            out.push((id, level));
+        }
+    }
+
+    fn is_visible_node(&self, id: Id) -> bool {
+        !matches!(self.nodes[id], Node::Glue { .. } | Node::Empty { .. })
+    }
+
+    fn autocad_keep_rtl_word_with_label(&self, line: Id, cells: &[Id], index: usize, pid: Id, first: bool) -> Res<bool> {
+        if !(self.is_word_at_level(cells[index], 1)
+            && !self.line_cells(line).is_empty()
+            && index + 2 < cells.len()
+            && self.glue_is(cells[index - 1], GK::Space)
+            && self.glue_is(cells[index + 1], GK::Space)
+            && self.is_word_at_level(cells[index + 2], 0))
+        {
+            return Ok(false);
+        }
+        let mut pair_width = 0.0;
+        for c in &cells[index..index + 3] {
+            pair_width += self.total_width(*c)?;
+        }
+        let line_total = self.total_width(line)?;
+        let line_width = match &self.nodes[line] {
+            Node::Line { cc, .. } => cc.width,
+            _ => return fail("AttributeError"),
+        };
+        let next_line_width = self.line_width_of(pid, false)?;
+        let _ = (line_total, first); // keep for clarity; first not used in condition
+        Ok(line_total + pair_width > line_width && pair_width <= next_line_width)
     }
 
     // ------------------------------------------------------------- sizes
@@ -984,6 +1102,7 @@ impl World {
     // ------------------------------------------------------------- lines
 
     fn line_push(&mut self, line: Id, cell: Id, offset: f64, locked: bool) {
+        self.track_bidi_cell(line, cell);
         if let Node::Line { cells, .. } = &mut self.nodes[line] {
             cells.push(LineCell { cell, offset, locked });
         }
@@ -1007,12 +1126,15 @@ impl World {
         if matches!(kind, LK::Center | LK::Right) {
             let cell = if self.glue_is(cell, GK::Tab) { self.to_space(cell)? } else { cell };
             let width = self.total_width(cell)?;
-            if cur + width < line_width {
+            let end = cur + width;
+            if end < line_width || (end == line_width && (self.line_has_bidi(line) || self.cell_has_bidi(cell))) {
+                self.track_bidi_cell(line, cell);
                 self.line_push(line, cell, cur, false);
                 self.set_offset(line, cur + width);
                 return Ok(SUCCESS);
             }
             if count == 0 {
+                self.track_bidi_cell(line, cell);
                 self.line_push(line, cell, 0.0, false);
                 return Ok(FORCED);
             }
@@ -1020,11 +1142,13 @@ impl World {
         }
         let width = self.total_width(cell)?;
         if cur + width <= line_width {
+            self.track_bidi_cell(line, cell);
             self.line_push(line, cell, cur, false);
             self.set_offset(line, cur + width);
             return Ok(SUCCESS);
         }
         if count == 0 {
+            self.track_bidi_cell(line, cell);
             self.line_push(line, cell, 0.0, false);
             return Ok(FORCED);
         }
@@ -1242,7 +1366,14 @@ impl World {
             3 => (LK::Center, vec![]),
             _ => return fail("LayoutError"),
         };
-        Ok(self.push(Node::Line { cc: Cc::new(width, 0.0, 0, None), kind, cells: vec![], offset: 0.0, tabs }))
+        let line = self.push(Node::Line { cc: Cc::new(width, 0.0, 0, None), kind, cells: vec![], offset: 0.0, tabs });
+        let base = self.para_base_bidi_level(pid);
+        if base != 0 {
+            self.set_line_base_bidi(line, base);
+        } else if self.para_base_bidi.contains_key(&pid) {
+            self.set_line_base_bidi(line, 0);
+        }
+        Ok(line)
     }
 
     fn distribute_content(&mut self, pid: Id, height: Option<f64>) -> Res<Option<Id>> {
@@ -1264,6 +1395,11 @@ impl World {
             let has_tab_support = matches!(self.line_state(line)?.0, LK::Left | LK::Justified);
             while index < count {
                 let cell = cells[index];
+                if self.cell_has_bidi(cell)
+                    && self.autocad_keep_rtl_word_with_label(line, &cells, index, pid, first)?
+                {
+                    break;
+                }
                 let state;
                 if self.glue_is(cell, GK::Tab) && has_tab_support {
                     let Some(next) = cells.get(index + 1) else {
@@ -1349,7 +1485,12 @@ impl World {
             lines: vec![],
             last: 0.0,
         };
-        Ok(self.push(Node::Para(node)))
+        let nid = self.push(Node::Para(node));
+        let base = self.para_base_bidi_level(pid);
+        if base != 0 || self.para_base_bidi.contains_key(&pid) {
+            self.set_para_base_bidi(nid, base);
+        }
+        Ok(nid)
     }
 
     // ----------------------------------------------------------- columns
@@ -1478,11 +1619,8 @@ mod tests {
     fn render_stroke_extends_both_sides_from_original_position() {
         let lines = Rc::new(RefCell::new(Vec::new()));
         let renderer: Renderer = Rc::new(RefCell::new(Rec(lines.clone())));
-        let mut w = World {
-            nodes: vec![],
-            names: HashMap::new(),
-            log: Rc::new(RefCell::new(Vec::new())),
-        };
+        let mut w = World::default();
+        w.log = Rc::new(RefCell::new(Vec::new()));
         let t = w.push(Node::Text {
             cc: Cc {
                 fx: Some(1.0),
@@ -1507,11 +1645,8 @@ mod tests {
         // Python strokes 3,2 (no continuation across space because t1 is last in logical order)
         let lines = Rc::new(RefCell::new(Vec::new()));
         let renderer: Renderer = Rc::new(RefCell::new(Rec(lines.clone())));
-        let mut w = World {
-            nodes: vec![],
-            names: HashMap::new(),
-            log: Rc::new(RefCell::new(Vec::new())),
-        };
+        let mut w = World::default();
+        w.log = Rc::new(RefCell::new(Vec::new()));
         let t1 = w.push(Node::Text {
             cc: Cc {
                 fx: Some(0.0),
@@ -1541,4 +1676,176 @@ mod tests {
         let got = lines.borrow().clone();
         assert_eq!(got, vec!["L(0,-6,3,-6)", "L(4,-6,6,-6)"]);
     }
+
+    fn make_para(w: &mut World, align: i64, width: f64, cells: Vec<Id>) -> Id {
+        w.push(Node::Para(Para {
+            c: Cont { fx: None, fy: None, cw: Some(width), ch: None, margins: [0.0; 4], renderer: None },
+            align,
+            indent: [0.0, 0.0, 0.0],
+            ls: 1.0,
+            tabs: vec![],
+            cells,
+            lines: vec![],
+            last: 0.0,
+        }))
+    }
+
+    fn text_cell(w: &mut World, width: f64) -> Id {
+        w.push(Node::Text { cc: Cc::new(width, 1.0, 0, None), stroke: 0 })
+    }
+
+    #[test]
+    fn paragraph_base_bidi_default_and_explicit() {
+        let mut w = World::default();
+        let p = make_para(&mut w, 1, 10.0, vec![]);
+        assert_eq!(w.para_base_bidi_level(p), 0);
+        w.set_para_base_bidi(p, 1);
+        assert_eq!(w.para_base_bidi_level(p), 1);
+        // negative/explicit values are stored as provided (Python stores int(value))
+        let p2 = make_para(&mut w, 1, 10.0, vec![]);
+        w.set_para_base_bidi(p2, -1);
+        assert_eq!(w.para_base_bidi_level(p2), -1);
+    }
+
+    #[test]
+    fn distribute_propagates_base_bidi_to_created_lines() {
+        let mut w = World::default();
+        let t1 = text_cell(&mut w, 2.0);
+        let sp = w.new_glue(GK::Space, 1.0, None, None);
+        let t2 = text_cell(&mut w, 2.0);
+        w.set_cell_bidi(t1, 1, false);
+        w.set_cell_bidi(t2, 1, false);
+        w.set_cell_bidi(sp, 1, true);
+        let p = make_para(&mut w, 1, 10.0, vec![t1, sp, t2]);
+        w.set_para_base_bidi(p, 1);
+        let rem = w.distribute_content(p, None).unwrap();
+        assert!(rem.is_none());
+        let lines = w.para(p).unwrap().lines.clone();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(w.line_base_bidi_level(lines[0]), 1);
+        // cells keep their levels after line creation
+        let flat = w.flatten(lines[0]);
+        assert_eq!(w.cell_bidi(flat[0]), 1);
+        assert_eq!(w.cell_bidi(flat[1]), 1);
+        assert_eq!(w.cell_bidi(flat[2]), 1);
+    }
+
+    #[test]
+    fn wrapping_propagates_base_bidi_and_cell_levels() {
+        let mut w = World::default();
+        // widths force wrapping: "HELLO WORLD" like two words
+        let a = text_cell(&mut w, 3.0);
+        let sp = w.new_glue(GK::Space, 1.0, None, None);
+        let b = text_cell(&mut w, 3.0);
+        let sp2 = w.new_glue(GK::Space, 1.0, None, None);
+        let c = text_cell(&mut w, 3.0);
+        // mixed levels: rtl, neutral space, ltr, neutral space, rtl
+        w.set_cell_bidi(a, 1, false);
+        w.set_cell_bidi(sp, 1, true);
+        w.set_cell_bidi(b, 2, false);
+        w.set_cell_bidi(sp2, 1, true);
+        w.set_cell_bidi(c, 1, false);
+        let p = make_para(&mut w, 1, 4.0, vec![a, sp, b, sp2, c]);
+        w.set_para_base_bidi(p, 1);
+        let rem = w.distribute_content(p, None).unwrap();
+        assert!(rem.is_none());
+        let lines = w.para(p).unwrap().lines.clone();
+        assert!(lines.len() >= 2);
+        for line in &lines {
+            assert_eq!(w.line_base_bidi_level(*line), 1);
+        }
+        // collect all flattened cell levels in order
+        let mut levels = vec![];
+        let mut ws = vec![];
+        for line in &lines {
+            for cell in w.flatten(*line) {
+                levels.push(w.cell_bidi(cell));
+                ws.push(w.cell_is_bidi_ws(cell));
+            }
+        }
+        // spaces may be removed at line breaks but remaining content keeps levels
+        assert!(levels.contains(&2)); // LTR word preserved
+        assert!(levels.iter().all(|l| *l == 1 || *l == 2));
+        // line break consumed trailing spaces; content cells remain
+        assert!(levels.contains(&1));
+        assert!(ws.iter().any(|v| !*v));
+    }
+
+    #[test]
+    fn remainder_paragraph_inherits_base_bidi() {
+        let mut w = World::default();
+        let a = text_cell(&mut w, 3.0);
+        let sp = w.new_glue(GK::Space, 1.0, None, None);
+        let b = text_cell(&mut w, 3.0);
+        w.set_cell_bidi(a, 1, false);
+        w.set_cell_bidi(sp, 1, true);
+        w.set_cell_bidi(b, 1, false);
+        let p = make_para(&mut w, 1, 4.0, vec![a, sp, b]);
+        w.set_para_base_bidi(p, 1);
+        // height only enough for one line
+        let rem = w.distribute_content(p, Some(1.0)).unwrap();
+        let rem = rem.expect("remainder");
+        assert_eq!(w.para_base_bidi_level(rem), 1);
+        let lines = w.para(p).unwrap().lines.clone();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(w.line_base_bidi_level(lines[0]), 1);
+        // remainder cell keeps level
+        let rem_cells = w.para(rem).unwrap().cells.clone();
+        assert!(!rem_cells.is_empty());
+        assert!(rem_cells.iter().any(|c| w.cell_bidi(*c) == 1));
+    }
+
+    #[test]
+    fn line_default_base_bidi_is_zero() {
+        let mut w = World::default();
+        let a = text_cell(&mut w, 1.0);
+        let p = make_para(&mut w, 1, 10.0, vec![a]);
+        // no explicit base set
+        let rem = w.distribute_content(p, None).unwrap();
+        assert!(rem.is_none());
+        let lines = w.para(p).unwrap().lines.clone();
+        assert_eq!(w.line_base_bidi_level(lines[0]), 0);
+        assert_eq!(w.para_base_bidi_level(p), 0);
+    }
+
+    #[test]
+    fn non_breaking_space_to_space_preserves_bidi_level() {
+        let mut w = World::default();
+        let nbsp = w.new_glue(GK::Nbsp, 1.0, None, None);
+        w.set_cell_bidi(nbsp, 1, true);
+        let sp = w.to_space(nbsp).unwrap();
+        assert_eq!(w.cell_bidi(sp), 1);
+        assert!(w.cell_is_bidi_ws(sp));
+    }
+
+    #[test]
+    fn grouping_preserves_leaf_bidi_levels() {
+        let mut w = World::default();
+        let a = text_cell(&mut w, 1.0);
+        let nbsp = w.new_glue(GK::Nbsp, 1.0, None, None);
+        let b = text_cell(&mut w, 1.0);
+        w.set_cell_bidi(a, 1, false);
+        w.set_cell_bidi(nbsp, 0, true);
+        w.set_cell_bidi(b, 2, false);
+        let normalized = w.normalize_cells(&[a, nbsp, b]).unwrap();
+        let grouped = w.group_non_breakable(&normalized);
+        assert_eq!(grouped.len(), 1);
+        // rigid has no own level but leaves do
+        let mut leaves = vec![];
+        fn walk(w: &World, id: Id, out: &mut Vec<Id>) {
+            if let Node::Rigid { cells, .. } = &w.nodes[id] {
+                for c in cells { walk(w, *c, out); }
+            } else { out.push(id); }
+        }
+        walk(&w, grouped[0], &mut leaves);
+        assert_eq!(leaves.len(), 3);
+        assert_eq!(w.cell_bidi(leaves[0]), 1);
+        assert_eq!(w.cell_bidi(leaves[1]), 0);
+        assert_eq!(w.cell_is_bidi_ws(leaves[1]), true);
+        assert_eq!(w.cell_bidi(leaves[2]), 2);
+        assert!(w.cell_has_bidi(grouped[0]));
+    }
+
+
+
 }
