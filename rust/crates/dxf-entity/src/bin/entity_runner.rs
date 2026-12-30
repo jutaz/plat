@@ -6656,15 +6656,21 @@ fn run_textent_step(
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
+                let had_oblique = entity.ns.hasattr("oblique");
+                let ext_vec = json_vec(&entity.ns.attr("extrusion").unwrap_or(json!([0.0, 0.0, 1.0])));
+                let non_uniform = dxf_math::OcsTransform::from_extrusion(ext_vec, &m)
+                    .map(|o| !o.scale_uniform)
+                    .unwrap_or(false);
                 let out = graphic::transform_text(text_state(entity)?, &m).map_err(|e| e.name().to_string())?;
-                apply_text_state(entity, out);
+                apply_text_state(entity, out, had_oblique || non_uniform);
                 Ok(graphic::text_state_json(&out))
             }
             "translate" => {
                 let args = step.get("args").and_then(|v| v.as_array()).expect("args");
                 let d: Vec<f64> = args.iter().map(|x| x.as_f64().expect("number")).collect();
+                let had_oblique = entity.ns.hasattr("oblique");
                 let out = graphic::translate_text(text_state(entity)?, d[0], d[1], d[2]);
-                apply_text_state(entity, out);
+                apply_text_state(entity, out, had_oblique);
                 Ok(json!({
                     "insert": [out.insert.x, out.insert.y, out.insert.z],
                     "align_point": out.align_point.map(|p| json!([p.x, p.y, p.z])).unwrap_or(Value::Null),
@@ -6757,15 +6763,14 @@ fn text_state(entity: &dxf_entity::entity::Entity) -> Result<graphic::TextState,
     })
 }
 
-fn apply_text_state(entity: &mut dxf_entity::entity::Entity, state: graphic::TextState) {
+fn apply_text_state(entity: &mut dxf_entity::entity::Entity, state: graphic::TextState, write_oblique: bool) {
     entity.ns.unprotected_set("insert", json!([state.insert.x, state.insert.y, state.insert.z]));
     match state.align_point {
         Some(p) => entity.ns.unprotected_set("align_point", json!([p.x, p.y, p.z])),
         None => entity.ns.discard("align_point"),
     }
     entity.ns.unprotected_set("rotation", json!(state.rotation));
-    let had_oblique = entity.ns.hasattr("oblique");
-    if had_oblique || state.oblique != 0.0 {
+    if write_oblique {
         entity.ns.unprotected_set("oblique", json!(state.oblique));
     } else {
         entity.ns.discard("oblique");
@@ -8947,8 +8952,13 @@ fn run_attrib_step(
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
+                let had_oblique = entity.ns.hasattr("oblique");
+                let ext_vec = json_vec(&entity.ns.attr("extrusion").unwrap_or(json!([0.0, 0.0, 1.0])));
+                let non_uniform = dxf_math::OcsTransform::from_extrusion(ext_vec, &m)
+                    .map(|o| !o.scale_uniform)
+                    .unwrap_or(false);
                 let out = graphic::transform_text(text_state(entity)?, &m).map_err(|e| e.name().to_string())?;
-                apply_text_state(entity, out);
+                apply_text_state(entity, out, had_oblique || non_uniform);
                 Ok(json!({
                     "insert": [out.insert.x, out.insert.y, out.insert.z],
                     "rotation": out.rotation,
@@ -8959,8 +8969,9 @@ fn run_attrib_step(
             "translate" => {
                 let args = step.get("args").and_then(|v| v.as_array()).expect("args");
                 let d: Vec<f64> = args.iter().map(|x| x.as_f64().expect("number")).collect();
+                let had_oblique = entity.ns.hasattr("oblique");
                 let out = graphic::translate_text(text_state(entity)?, d[0], d[1], d[2]);
-                apply_text_state(entity, out);
+                apply_text_state(entity, out, had_oblique);
                 Ok(json!({"insert": [out.insert.x, out.insert.y, out.insert.z]}))
             }
             _ => Err(format!("unknown attrib op: {op}")),
