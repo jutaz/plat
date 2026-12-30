@@ -403,6 +403,14 @@ fn jip(ip: &hatching::Intersection) -> Value {
     json!([ip.kind as i32, j2(ip.p0), j2(ip.p1)])
 }
 
+fn jip_legacy(ip: &hatching::Intersection) -> Value {
+    if ip.kind == hatching::IntersectionType::None {
+        json!([ip.kind as i32, Value::Null])
+    } else {
+        json!([ip.kind as i32, j2(ip.p0)])
+    }
+}
+
 fn hpath_of(v: &Value) -> hatching::HPath {
     let a = v.as_array().expect("path");
     let cmds = a[1]
@@ -437,14 +445,14 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
                 (Some(x), Some(y)) => (x, y),
                 _ => (b.signed_distance(pa), b.signed_distance(pb)),
             };
-            Ok(jip(&hl.intersect_line(pa, pb, da, db)))
+            Ok(jip_legacy(&hl.intersect_line(pa, pb, da, db)))
         }
         "hatch_intersect_bezier" => {
             let b = baseline_of(&a[0])?;
             let cp: Vec<Vec3> = pvs(&a[2]);
             let cp: [Vec3; 4] = [cp[0], cp[1], cp[2], cp[3]];
             Ok(Value::Array(match b.hatch_line(f(&a[1])).intersect_cubic_bezier_curve(&cp) {
-                Ok(v) => v.iter().map(jip).collect(),
+                Ok(v) => v.iter().map(jip_legacy).collect(),
                 Err(e) => return Ok(json!({"error": e.name()})),
             }))
         }
