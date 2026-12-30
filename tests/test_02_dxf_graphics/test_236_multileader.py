@@ -1277,3 +1277,37 @@ B
 273
 9
 """
+
+
+class TestMTextCharHeightFallback:
+    @pytest.mark.parametrize(
+        "value, expected",
+        [
+            (0.0, 2.5),
+            (-1.0, 2.5),
+            (1.5, 1.5),
+            (float("nan"), 2.5),
+            (float("inf"), float("inf")),
+            (float("-inf"), 2.5),
+        ],
+    )
+    def test_make_mtext_char_height_fallback(self, value, expected):
+        import math
+
+        import ezdxf
+        from ezdxf.entities import MultiLeader
+        from ezdxf.render.mleader import MultiLeaderMTextBuilder, make_mtext
+
+        doc = ezdxf.new("R2010", setup=True)
+        style = doc.mleader_styles.new("NonDefault")
+        style.dxf.char_height = 7.0
+        ml = MultiLeader.new(doc=doc)
+        ml.dxf.style_handle = style.dxf.handle
+        builder = MultiLeaderMTextBuilder(ml)
+        builder.set_mleader_style(style)
+        ml.context.char_height = value
+        mtext = make_mtext(ml)
+        if math.isnan(expected):
+            assert math.isnan(mtext.dxf.char_height)
+        else:
+            assert mtext.dxf.char_height == expected
