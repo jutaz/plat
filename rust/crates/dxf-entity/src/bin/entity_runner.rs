@@ -6743,7 +6743,9 @@ fn text_state(entity: &dxf_entity::entity::Entity) -> Result<graphic::TextState,
         insert: num("insert"),
         align_point: entity.ns.hasattr("align_point").then(|| num("align_point")),
         rotation: entity.ns.attr("rotation").map_err(|e| e.to_string())?.as_f64().expect("rotation"),
-        oblique: entity.ns.attr("oblique").map_err(|e| e.to_string())?.as_f64().unwrap_or(0.0),
+        oblique: entity.ns.hasattr("oblique").then(|| {
+            entity.ns.attr("oblique").ok().and_then(|v| v.as_f64())
+        }).flatten(),
         width: entity.ns.attr("width").map_err(|e| e.to_string())?.as_f64().expect("width"),
         height: entity.ns.attr("height").map_err(|e| e.to_string())?.as_f64().expect("height"),
         extrusion: num("extrusion"),
@@ -6760,7 +6762,10 @@ fn apply_text_state(entity: &mut dxf_entity::entity::Entity, state: graphic::Tex
         None => entity.ns.discard("align_point"),
     }
     entity.ns.unprotected_set("rotation", json!(state.rotation));
-    entity.ns.unprotected_set("oblique", json!(state.oblique));
+    match state.oblique {
+        Some(v) => entity.ns.unprotected_set("oblique", json!(v)),
+        None => entity.ns.discard("oblique"),
+    }
     entity.ns.unprotected_set("width", json!(state.width));
     entity.ns.unprotected_set("height", json!(state.height));
     match state.thickness {

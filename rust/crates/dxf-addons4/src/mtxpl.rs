@@ -196,7 +196,7 @@ impl ContentRenderer for TextRenderer {
             insert,
             align_point: Some(insert),
             rotation: 0.0,
-            oblique: self.oblique.unwrap_or(0.0),
+            oblique: self.oblique,
             width: self.width.unwrap_or(1.0),
             height: self.height,
             extrusion: z_axis(),
@@ -214,8 +214,8 @@ impl ContentRenderer for TextRenderer {
         if self.width.is_some() || transformed {
             dxf.insert("width".into(), json!(state.width));
         }
-        if self.oblique.is_some() || state.oblique != self.oblique.unwrap_or(0.0) {
-            dxf.insert("oblique".into(), json!(state.oblique));
+        if let Some(o) = state.oblique {
+            dxf.insert("oblique".into(), json!(o));
         }
         dxf.insert("text".into(), json!(self.text));
         dxf.insert("insert".into(), v3(state.insert));
