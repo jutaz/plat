@@ -430,27 +430,6 @@ fn hpath_of(v: &Value) -> hatching::HPath {
     hatching::HPath { start: pv(&a[0]), cmds }
 }
 
-fn cmd_end(cmd: &hatching::PathCmd) -> Vec3 {
-    match *cmd {
-        hatching::PathCmd::Line(e) => e,
-        hatching::PathCmd::Curve3 { end, .. } => end,
-        hatching::PathCmd::Curve4 { end, .. } => end,
-        hatching::PathCmd::Move(e) => e,
-    }
-}
-
-fn arc_edge_to_cmds(center: (f64,f64), radius: f64, start_deg: f64, end_deg: f64, ccw: bool) -> Result<(Vec3, Vec<hatching::PathCmd>), &'static str> {
-    let hp = hatching::ellipse_edge_to_hpath(
-        dxf_math::vec2::Vec2::from_xy(center.0, center.1),
-        dxf_math::vec2::Vec2::from_xy(radius, 0.0),
-        1.0,
-        start_deg,
-        end_deg,
-        ccw,
-    )
-    .map_err(|e| e.name())?;
-    Ok((hp.start, hp.cmds))
-}
 
 fn hatch_dispatch(name: &str, a: &[Value]) -> R {
     use hatching as h;
@@ -659,136 +638,155 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
         }
         "hatch_entity" => {
             if a.len() == 1 && a[0].is_object() {
-                // new upstream format: dict
                 let d = &a[0];
-                let lines: Vec<h::PatternLine> = d.get("pattern_lines").and_then(|v| v.as_array()).unwrap_or(&vec![]).iter().map(|l| {
-                    let l = l.as_array().unwrap();
-                    h::PatternLine { angle: f(&l[0]), base_point: p2(&l[1]), offset: p2(&l[2]), dash_length_items: fs_of(&l[3]) }
-                }).collect();
+                let lines: Vec<h::PatternLine> = d
+                    .get("pattern_lines")
+                    .and_then(|v| v.as_array())
+                    .unwrap_or(&vec![])
+                    .iter()
+                    .map(|l| {
+                        let l = l.as_array().unwrap();
+                        h::PatternLine {
+                            angle: f(&l[0]),
+                            base_point: p2(&l[1]),
+                            offset: p2(&l[2]),
+                            dash_length_items: fs_of(&l[3]),
+                        }
+                    })
+                    .collect();
                 let elevation = f(d.get("elevation_z").unwrap_or(&json!(0.0)));
-                let extrusion = pv(d.get("extrusion").unwrap_or(&json!([0.0,0.0,1.0])));
-                let solid = d.get("solid_fill").and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|x| x as i64))).unwrap_or(0) != 0;
+                let extrusion = pv(d.get("extrusion").unwrap_or(&json!([0.0, 0.0, 1.0])));
+                let solid = d
+                    .get("solid_fill")
+                    .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|x| x as i64)))
+                    .unwrap_or(0)
+                    != 0;
                 let has_pattern = d.get("has_pattern").and_then(|v| v.as_bool()).unwrap_or(true);
-                let offset_vec = if let Some(ov) = d.get("offset_vector") {
-                    let p = p2(ov);
-                    Some(dxf_math::vec2::Vec2::from_xy(p.x, p.y))
-                } else {
-                    None
-                };
+                let offset = d
+                    .get("offset_vector")
+                    .map(|ov| {
+                        let p = p2(ov);
+                        dxf_math::vec2::Vec2::from_xy(p.x, p.y)
+                    });
                 let entity_kind = match d.get("entity_type").and_then(|v| v.as_str()) {
                     Some("MPOLYGON") => h::HatchEntityKind::MPolygon,
                     _ => h::HatchEntityKind::Hatch,
                 };
-                // boundary paths
-                let mut paths: Vec<h::HPath> = Vec::new();
+                let mut boundary_paths: Vec<h::BoundaryPathSpec> = Vec::new();
                 for bp in d.get("boundary_paths").and_then(|v| v.as_array()).unwrap_or(&vec![]) {
                     let kind = bp.get("kind").and_then(|v| v.as_str()).unwrap_or("poly");
                     if kind == "poly" {
-                        let pts: Vec<Vec3> = bp.get("points").and_then(|v| v.as_array()).unwrap_or(&vec![]).iter().map(|p| {
-                            let a=p.as_array().unwrap();
-                            Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0)
-                        }).collect();
-                        if pts.len() >= 2 {
-                            let mut cmds: Vec<h::PathCmd> = pts.iter().skip(1).map(|p| h::PathCmd::Line(*p)).collect();
-                            let closed = bp.get("closed").and_then(|v| v.as_bool()).unwrap_or(true);
-                            if closed {
-                                let last = *pts.last().unwrap();
-                                let first = pts[0];
-                                if (last.x-first.x).abs() > 1e-12 || (last.y-first.y).abs() > 1e-12 {
-                                    cmds.push(h::PathCmd::Line(first));
-                                }
-                            }
-                            paths.push(h::HPath { start: pts[0], cmds });
-                        }
+                        let pts: Vec<Vec3> = bp
+                            .get("points")
+                            .and_then(|v| v.as_array())
+                            .unwrap_or(&vec![])
+                            .iter()
+                            .map(|p| {
+                                let a = p.as_array().unwrap();
+                                Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0)
+                            })
+                            .collect();
+                        boundary_paths.push(h::BoundaryPathSpec::Polyline {
+                            points: pts,
+                            closed: bp.get("closed").and_then(|v| v.as_bool()).unwrap_or(true),
+                        });
                     } else if kind == "edge" {
-                        // minimal edge support: lines only for now
-                        let mut cmds: Vec<h::PathCmd> = Vec::new();
-                        let mut start: Option<Vec3> = None;
-                        let mut cur: Option<Vec3> = None;
+                        let mut edges: Vec<h::EdgeSpec> = Vec::new();
                         for e in bp.get("edges").and_then(|v| v.as_array()).unwrap_or(&vec![]) {
                             let ea = e.as_array().unwrap();
                             let et = ea[0].as_str().unwrap_or("");
                             match et {
                                 "line" => {
-                                    let s = { let a=ea[1].as_array().unwrap(); Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0) };
-                                    let en = { let a=ea[2].as_array().unwrap(); Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0) };
-                                    if start.is_none() { start = Some(s); cur = Some(s); }
-                                    if let Some(c)=cur { if (c.x-s.x).abs()>1e-9 || (c.y-s.y).abs()>1e-9 { start=Some(s); cur=Some(s); cmds.clear(); } }
-                                    cmds.push(h::PathCmd::Line(en));
-                                    cur = Some(en);
+                                    let s = {
+                                        let a = ea[1].as_array().unwrap();
+                                        dxf_math::vec2::Vec2::from_xy(f(&a[0]), f(&a[1]))
+                                    };
+                                    let en = {
+                                        let a = ea[2].as_array().unwrap();
+                                        dxf_math::vec2::Vec2::from_xy(f(&a[0]), f(&a[1]))
+                                    };
+                                    edges.push(h::EdgeSpec::Line { start: s, end: en });
                                 }
                                 "arc" => {
                                     let ca = ea[1].as_array().unwrap();
-                                    let center = (f(&ca[0]), f(&ca[1]));
-                                    let radius = f(&ea[2]);
-                                    let start_deg = f(&ea[3]);
-                                    let end_deg = f(&ea[4]);
-                                    let ccw = ea.get(5).and_then(|v| v.as_bool()).unwrap_or(true);
-                                    let (p0, arc_cmds) = arc_edge_to_cmds(center, radius, start_deg, end_deg, ccw)?;
-                                    if start.is_none() { start = Some(p0); cur = Some(p0); }
-                                    if let Some(c)=cur { if (c.x-p0.x).abs()>1e-9 || (c.y-p0.y).abs()>1e-9 { start=Some(p0); cur=Some(p0); cmds.clear(); } }
-                                    for cmd in arc_cmds { cur = Some(cmd_end(&cmd)); cmds.push(cmd); }
+                                    edges.push(h::EdgeSpec::Arc {
+                                        center: dxf_math::vec2::Vec2::from_xy(f(&ca[0]), f(&ca[1])),
+                                        radius: f(&ea[2]),
+                                        start_deg: f(&ea[3]),
+                                        end_deg: f(&ea[4]),
+                                        ccw: ea.get(5).and_then(|v| v.as_bool()).unwrap_or(true),
+                                    });
                                 }
                                 "ellipse" => {
                                     let ca = ea[1].as_array().unwrap();
-                                    let center = dxf_math::vec2::Vec2::from_xy(f(&ca[0]), f(&ca[1]));
                                     let ma = ea[2].as_array().unwrap();
-                                    let major = dxf_math::vec2::Vec2::from_xy(f(&ma[0]), f(&ma[1]));
-                                    let ratio = f(&ea[3]);
-                                    let start_deg = f(&ea[4]);
-                                    let end_deg = f(&ea[5]);
-                                    let ccw = ea.get(6).and_then(|v| v.as_bool()).unwrap_or(true);
-                                    let ep = h::ellipse_edge_to_hpath(center, major, ratio, start_deg, end_deg, ccw).map_err(|e| e.name())?;
-                                    let p0 = ep.start;
-                                    if start.is_none() { start = Some(p0); cur = Some(p0); }
-                                    if let Some(c)=cur { if (c.x-p0.x).abs()>1e-9 || (c.y-p0.y).abs()>1e-9 { start=Some(p0); cur=Some(p0); cmds.clear(); } }
-                                    for cmd in ep.cmds { cur = Some(cmd_end(&cmd)); cmds.push(cmd); }
+                                    edges.push(h::EdgeSpec::Ellipse {
+                                        center: dxf_math::vec2::Vec2::from_xy(f(&ca[0]), f(&ca[1])),
+                                        major_axis: dxf_math::vec2::Vec2::from_xy(f(&ma[0]), f(&ma[1])),
+                                        ratio: f(&ea[3]),
+                                        start_deg: f(&ea[4]),
+                                        end_deg: f(&ea[5]),
+                                        ccw: ea.get(6).and_then(|v| v.as_bool()).unwrap_or(true),
+                                    });
                                 }
                                 "spline" => {
-                                    let cps: Vec<Vec3> = ea[1].as_array().unwrap().iter().map(|p| { let a=p.as_array().unwrap(); Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0) }).collect();
+                                    let cps: Vec<Vec3> = ea[1]
+                                        .as_array()
+                                        .unwrap()
+                                        .iter()
+                                        .map(|p| {
+                                            let a = p.as_array().unwrap();
+                                            Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0)
+                                        })
+                                        .collect();
                                     let degree = ea[2].as_i64().unwrap_or(3) as usize;
-                                    let knots: Vec<f64> = ea[3].as_array().unwrap().iter().map(|v| f(v)).collect();
-                                    // approximate spline as lines through evaluated points
-                                    if cps.is_empty() { continue; }
-                                    let p0 = cps[0];
-                                    if start.is_none() { start = Some(p0); cur = Some(p0); }
-                                    if let Some(c)=cur { if (c.x-p0.x).abs()>1e-9 || (c.y-p0.y).abs()>1e-9 { start=Some(p0); cur=Some(p0); cmds.clear(); } }
-                                    // simple: line through control points as fallback (not exact) - but better than dropping
-                                    for p in cps.iter().skip(1) { cmds.push(h::PathCmd::Line(*p)); cur = Some(*p); }
+                                    let knots: Vec<f64> =
+                                        ea[3].as_array().unwrap().iter().map(|v| f(v)).collect();
+                                    edges.push(h::EdgeSpec::Spline {
+                                        control_points: cps,
+                                        degree,
+                                        knots,
+                                    });
                                 }
-                                _ => { /* unsupported */ }
+                                _ => {}
                             }
                         }
-                        if let Some(s)=start { paths.push(h::HPath { start: s, cmds }); }
+                        boundary_paths.push(h::BoundaryPathSpec::EdgePath { edges });
                     }
                 }
                 let jiggle_origin = d.get("jiggle_origin").and_then(|v| v.as_bool()).unwrap_or(false);
                 let handle = d.get("handle").and_then(|v| if v.is_null() { None } else { v.as_str() });
-                let max_i = d.get("max_intersections").and_then(|v| v.as_i64()).unwrap_or(i64::MAX);
-                let mut out: Vec<(dxf_math::vec3::Vec3, dxf_math::vec3::Vec3)> = Vec::new();
-                match h::hatch_entity_from_spec_into(
-                    &lines,
+                let max_intersections = d.get("max_intersections").and_then(|v| v.as_i64()).unwrap_or(i64::MAX);
+                let outcome = h::hatch_entity(&h::HatchEntitySpec {
+                    pattern_lines: &lines,
                     elevation,
                     extrusion,
-                    solid,
+                    solid_fill: solid,
                     has_pattern,
                     jiggle_origin,
                     handle,
                     entity_kind,
-                    offset_vec,
-                    &paths,
-                    max_i,
-                    &mut out,
-                ) {
-                    Ok(()) => Ok(json!({"out": out.iter().map(|(s,e)| json!([jv(s), jv(e)])).collect::<Vec<_>>()})),
-                    Err(e) => {
-                        let name = e.name();
-                        if name == "DXFAttributeError" {
-                            Ok(json!({"error": name}))
-                        } else {
-                            Ok(json!({"out": out.iter().map(|(s,e)| json!([jv(s), jv(e)])).collect::<Vec<_>>(), "error": name}))
+                    offset,
+                    boundary_paths: &boundary_paths,
+                    max_intersections,
+                });
+                let out_json = || {
+                    Value::Array(
+                        outcome
+                            .segments
+                            .iter()
+                            .map(|(s, e)| json!([jv(s), jv(e)]))
+                            .collect(),
+                    )
+                };
+                match outcome.failure {
+                    None => Ok(json!({"out": out_json()})),
+                    Some(f) => match f.phase {
+                        h::HatchPhase::Construction => Ok(json!({"error": f.error.name()})),
+                        h::HatchPhase::Iteration => {
+                            Ok(json!({"out": out_json(), "error": f.error.name()}))
                         }
-                    }
+                    },
                 }
             } else {
                 // old format [pattern_lines, polyline vertices, elevation, extrusion]

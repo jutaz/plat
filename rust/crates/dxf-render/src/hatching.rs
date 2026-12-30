@@ -46,6 +46,88 @@ pub enum HatchEntityKind {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HatchPhase {
+    Construction,
+    Iteration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HatchEntityFailure {
+    pub phase: HatchPhase,
+    pub error: HatchError,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct HatchEntityOutcome {
+    pub segments: Vec<(Vec3, Vec3)>,
+    pub failure: Option<HatchEntityFailure>,
+}
+
+impl HatchEntityOutcome {
+    pub fn into_result(self) -> Result<Vec<(Vec3, Vec3)>, HatchError> {
+        match self.failure {
+            Some(f) => Err(f.error),
+            None => Ok(self.segments),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum EdgeSpec {
+    Line {
+        start: Vec2,
+        end: Vec2,
+    },
+    Arc {
+        center: Vec2,
+        radius: f64,
+        start_deg: f64,
+        end_deg: f64,
+        ccw: bool,
+    },
+    Ellipse {
+        center: Vec2,
+        major_axis: Vec2,
+        ratio: f64,
+        start_deg: f64,
+        end_deg: f64,
+        ccw: bool,
+    },
+    Spline {
+        control_points: Vec<Vec3>,
+        degree: usize,
+        knots: Vec<f64>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum BoundaryPathSpec {
+    Polyline {
+        points: Vec<Vec3>,
+        closed: bool,
+    },
+    EdgePath {
+        edges: Vec<EdgeSpec>,
+    },
+    Prebuilt(HPath),
+}
+
+#[derive(Debug, Clone)]
+pub struct HatchEntitySpec<'a> {
+    pub pattern_lines: &'a [PatternLine],
+    pub elevation: f64,
+    pub extrusion: Vec3,
+    pub solid_fill: bool,
+    pub has_pattern: bool,
+    pub jiggle_origin: bool,
+    pub handle: Option<&'a str>,
+    pub entity_kind: HatchEntityKind,
+    pub offset: Option<Vec2>,
+    pub boundary_paths: &'a [BoundaryPathSpec],
+    pub max_intersections: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IntersectionType {
     None = 0,
     Regular = 1,
@@ -1023,6 +1105,273 @@ pub fn pattern_baselines(
     r.map(|_| out)
 }
 
+fn arc_edge_to_hpath(
+    center: Vec2,
+    radius: f64,
+    start_deg: f64,
+    end_deg: f64,
+    ccw: bool,
+) -> Result<HPath, HatchError> {
+    ellipse_edge_to_hpath(
+        center,
+        Vec2::from_xy(radius, 0.0),
+        1.0,
+        start_deg,
+        end_deg,
+        ccw,
+    )
+}
+
+fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Option<HPath>, HatchError> {
+    match spec {
+        BoundaryPathSpec::Prebuilt(p) => Ok(Some(p.clone())),
+        BoundaryPathSpec::Polyline { points, closed } => {
+            if points.len() < 2 {
+                return Ok(None);
+            }
+            let mut cmds: Vec<PathCmd> = points.iter().skip(1).copied().map(PathCmd::Line).collect();
+            if *closed {
+                let last = *points.last().unwrap();
+                let first = points[0];
+                if (last.x - first.x).abs() > 1e-12 || (last.y - first.y).abs() > 1e-12 {
+                    cmds.push(PathCmd::Line(first));
+                }
+            }
+            Ok(Some(HPath {
+                start: points[0],
+                cmds,
+            }))
+        }
+        BoundaryPathSpec::EdgePath { edges } => {
+            let mut cmds: Vec<PathCmd> = Vec::new();
+            let mut start: Option<Vec3> = None;
+            let mut cur: Option<Vec3> = None;
+            for edge in edges {
+                match edge {
+                    EdgeSpec::Line { start: s2, end: e2 } => {
+                        let s = Vec3::from_xyz(s2.x, s2.y, 0.0);
+                        let en = Vec3::from_xyz(e2.x, e2.y, 0.0);
+                        if start.is_none() {
+                            start = Some(s);
+                            cur = Some(s);
+                        }
+                        if let Some(c) = cur {
+                            if (c.x - s.x).abs() > 1e-9 || (c.y - s.y).abs() > 1e-9 {
+                                start = Some(s);
+                                cur = Some(s);
+                                cmds.clear();
+                            }
+                        }
+                        cmds.push(PathCmd::Line(en));
+                        cur = Some(en);
+                    }
+                    EdgeSpec::Arc {
+                        center,
+                        radius,
+                        start_deg,
+                        end_deg,
+                        ccw,
+                    } => {
+                        let hp = arc_edge_to_hpath(*center, *radius, *start_deg, *end_deg, *ccw)?;
+                        let p0 = hp.start;
+                        if start.is_none() {
+                            start = Some(p0);
+                            cur = Some(p0);
+                        }
+                        if let Some(c) = cur {
+                            if (c.x - p0.x).abs() > 1e-9 || (c.y - p0.y).abs() > 1e-9 {
+                                start = Some(p0);
+                                cur = Some(p0);
+                                cmds.clear();
+                            }
+                        }
+                        for cmd in hp.cmds {
+                            cur = Some(cmd.end());
+                            cmds.push(cmd);
+                        }
+                    }
+                    EdgeSpec::Ellipse {
+                        center,
+                        major_axis,
+                        ratio,
+                        start_deg,
+                        end_deg,
+                        ccw,
+                    } => {
+                        let hp = ellipse_edge_to_hpath(
+                            *center,
+                            *major_axis,
+                            *ratio,
+                            *start_deg,
+                            *end_deg,
+                            *ccw,
+                        )?;
+                        let p0 = hp.start;
+                        if start.is_none() {
+                            start = Some(p0);
+                            cur = Some(p0);
+                        }
+                        if let Some(c) = cur {
+                            if (c.x - p0.x).abs() > 1e-9 || (c.y - p0.y).abs() > 1e-9 {
+                                start = Some(p0);
+                                cur = Some(p0);
+                                cmds.clear();
+                            }
+                        }
+                        for cmd in hp.cmds {
+                            cur = Some(cmd.end());
+                            cmds.push(cmd);
+                        }
+                    }
+                    EdgeSpec::Spline {
+                        control_points,
+                        ..
+                    } => {
+                        if control_points.is_empty() {
+                            continue;
+                        }
+                        let p0 = control_points[0];
+                        if start.is_none() {
+                            start = Some(p0);
+                            cur = Some(p0);
+                        }
+                        if let Some(c) = cur {
+                            if (c.x - p0.x).abs() > 1e-9 || (c.y - p0.y).abs() > 1e-9 {
+                                start = Some(p0);
+                                cur = Some(p0);
+                                cmds.clear();
+                            }
+                        }
+                        for p in control_points.iter().skip(1) {
+                            cmds.push(PathCmd::Line(*p));
+                            cur = Some(*p);
+                        }
+                    }
+                }
+            }
+            Ok(start.map(|s| HPath { start: s, cmds }))
+        }
+    }
+}
+
+fn boundary_paths_to_hpaths(paths: &[BoundaryPathSpec]) -> Result<Vec<HPath>, HatchError> {
+    let mut out = Vec::new();
+    for p in paths {
+        if let Some(hp) = boundary_path_to_hpath(p)? {
+            out.push(hp);
+        }
+    }
+    Ok(out)
+}
+
+pub fn hatch_entity(spec: &HatchEntitySpec<'_>) -> HatchEntityOutcome {
+    let offset = match spec.entity_kind {
+        HatchEntityKind::Hatch => {
+            if spec.offset.is_some() {
+                return HatchEntityOutcome {
+                    segments: Vec::new(),
+                    failure: Some(HatchEntityFailure {
+                        phase: HatchPhase::Construction,
+                        error: HatchError::DXFAttributeError,
+                    }),
+                };
+            }
+            Vec2::new()
+        }
+        HatchEntityKind::MPolygon => spec.offset.unwrap_or_else(Vec2::new),
+    };
+    if spec.solid_fill || (!spec.has_pattern && spec.pattern_lines.is_empty()) {
+        return HatchEntityOutcome {
+            segments: Vec::new(),
+            failure: None,
+        };
+    }
+    if spec.pattern_lines.is_empty() {
+        return HatchEntityOutcome {
+            segments: Vec::new(),
+            failure: None,
+        };
+    }
+    if !spec.extrusion.x.is_finite()
+        || !spec.extrusion.y.is_finite()
+        || !spec.extrusion.z.is_finite()
+    {
+        return HatchEntityOutcome {
+            segments: Vec::new(),
+            failure: Some(HatchEntityFailure {
+                phase: HatchPhase::Iteration,
+                error: HatchError::ValueError,
+            }),
+        };
+    }
+    let paths = match boundary_paths_to_hpaths(spec.boundary_paths) {
+        Ok(p) => p,
+        Err(e) => {
+            return HatchEntityOutcome {
+                segments: Vec::new(),
+                failure: Some(HatchEntityFailure {
+                    phase: HatchPhase::Iteration,
+                    error: e,
+                }),
+            }
+        }
+    };
+    let ocs = Ocs::new(spec.extrusion);
+    let (baselines, bl_res) = pattern_baselines_from_entity_partial(
+        spec.pattern_lines,
+        MIN_HATCH_LINE_DISTANCE,
+        spec.jiggle_origin,
+        spec.handle,
+    );
+    let mut out = Vec::new();
+    if let Err(e) = bl_res {
+        let render_res = hatch_entity_lines_into(
+            &baselines,
+            &paths,
+            &ocs,
+            spec.elevation,
+            offset,
+            None,
+            spec.max_intersections,
+            &mut out,
+        );
+        let err = match render_res {
+            Err(re) => re,
+            Ok(()) => e,
+        };
+        return HatchEntityOutcome {
+            segments: out,
+            failure: Some(HatchEntityFailure {
+                phase: HatchPhase::Iteration,
+                error: err,
+            }),
+        };
+    }
+    let render_res = hatch_entity_lines_into(
+        &baselines,
+        &paths,
+        &ocs,
+        spec.elevation,
+        offset,
+        None,
+        spec.max_intersections,
+        &mut out,
+    );
+    match render_res {
+        Ok(()) => HatchEntityOutcome {
+            segments: out,
+            failure: None,
+        },
+        Err(e) => HatchEntityOutcome {
+            segments: out,
+            failure: Some(HatchEntityFailure {
+                phase: HatchPhase::Iteration,
+                error: e,
+            }),
+        },
+    }
+}
+
 pub fn hatch_entity_from_spec(
     pattern_lines: &[PatternLine],
     elevation: f64,
@@ -1036,8 +1385,12 @@ pub fn hatch_entity_from_spec(
     paths: &[HPath],
     max_intersections: i64,
 ) -> Result<Vec<(Vec3, Vec3)>, HatchError> {
-    let mut out = Vec::new();
-    hatch_entity_from_spec_into(
+    let boundary_paths: Vec<BoundaryPathSpec> = paths
+        .iter()
+        .cloned()
+        .map(BoundaryPathSpec::Prebuilt)
+        .collect();
+    hatch_entity(&HatchEntitySpec {
         pattern_lines,
         elevation,
         extrusion,
@@ -1047,78 +1400,10 @@ pub fn hatch_entity_from_spec(
         handle,
         entity_kind,
         offset,
-        paths,
+        boundary_paths: &boundary_paths,
         max_intersections,
-        &mut out,
-    )?;
-    Ok(out)
-}
-
-pub fn hatch_entity_from_spec_into(
-    pattern_lines: &[PatternLine],
-    elevation: f64,
-    extrusion: Vec3,
-    solid_fill: bool,
-    has_pattern: bool,
-    jiggle_origin: bool,
-    handle: Option<&str>,
-    entity_kind: HatchEntityKind,
-    offset: Option<Vec2>,
-    paths: &[HPath],
-    max_intersections: i64,
-    out: &mut Vec<(Vec3, Vec3)>,
-) -> Result<(), HatchError> {
-    let offset = match entity_kind {
-        HatchEntityKind::Hatch => {
-            if offset.is_some() {
-                return Err(HatchError::DXFAttributeError);
-            }
-            Vec2::new()
-        }
-        HatchEntityKind::MPolygon => offset.unwrap_or_else(Vec2::new),
-    };
-    if solid_fill || (!has_pattern && pattern_lines.is_empty()) {
-        return Ok(());
-    }
-    if pattern_lines.is_empty() {
-        return Ok(());
-    }
-    if !extrusion.x.is_finite() || !extrusion.y.is_finite() || !extrusion.z.is_finite() {
-        return Err(HatchError::ValueError);
-    }
-    let ocs = Ocs::new(extrusion);
-    let (baselines, bl_res) = pattern_baselines_from_entity_partial(
-        pattern_lines,
-        MIN_HATCH_LINE_DISTANCE,
-        jiggle_origin,
-        handle,
-    );
-    if let Err(e) = bl_res {
-        // Preserve segments from baselines constructed before the error.
-        // Python yields baselines lazily, so hatching errors from earlier
-        // baselines happen before a later baseline construction error.
-        hatch_entity_lines_into(
-            &baselines,
-            paths,
-            &ocs,
-            elevation,
-            offset,
-            None,
-            max_intersections,
-            out,
-        )?;
-        return Err(e);
-    }
-    hatch_entity_lines_into(
-        &baselines,
-        paths,
-        &ocs,
-        elevation,
-        offset,
-        None,
-        max_intersections,
-        out,
-    )
+    })
+    .into_result()
 }
 
 pub fn hatch_entity_lines_simple(
@@ -1362,26 +1647,60 @@ mod tests {
                 dash_length_items: vec![0.5, -0.5],
             },
         ];
-        let mut out = Vec::new();
-        let err = hatch_entity_from_spec_into(
-            &lines,
-            0.0,
-            Vec3::from_xyz(0.0, 0.0, 1.0),
-            false,
-            true,
-            false,
-            Some("42"),
-            HatchEntityKind::Hatch,
-            None,
-            &[square_path()],
-            6,
-            &mut out,
-        )
-        .unwrap_err();
-        assert_eq!(err, HatchError::DenseHatchingLinesError);
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &lines,
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("42"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::Prebuilt(square_path())],
+            max_intersections: 6,
+        });
+        let failure = outcome.failure.expect("dense limit should fail");
+        assert_eq!(failure.phase, HatchPhase::Iteration);
+        assert_eq!(failure.error, HatchError::DenseHatchingLinesError);
         assert!(
-            !out.is_empty(),
+            !outcome.segments.is_empty(),
             "partial output from completed baselines must be preserved"
         );
+    }
+
+    #[test]
+    fn ellipse_edge_conversion_error_preserves_empty_iteration_contract() {
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &[PatternLine {
+                angle: 0.0,
+                base_point: Vec2::new(),
+                offset: Vec2::from_xy(0.0, 0.5),
+                dash_length_items: vec![0.2, -0.2],
+            }],
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Ellipse {
+                    center: Vec2::from_xy(0.0, 0.0),
+                    major_axis: Vec2::from_xy(2.0, 0.0),
+                    ratio: 0.0,
+                    start_deg: 0.0,
+                    end_deg: 360.0,
+                    ccw: false,
+                }],
+            }],
+            max_intersections: i64::MAX,
+        });
+        let failure = outcome.failure.expect("ratio=0 ellipse must fail");
+        assert_eq!(failure.phase, HatchPhase::Iteration);
+        assert_eq!(failure.error, HatchError::ZeroDivisionError);
+        assert!(outcome.segments.is_empty());
     }
 }
