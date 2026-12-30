@@ -426,13 +426,25 @@ fn mtext_extents_for_render(doc: &Drawing, ctx: &dxf_doc::mleader::Context, mt: 
     .map_err(mtext_size_err)
 }
 
+// Resolve the MTEXT char_height serialized by a MULTILEADER before JSON
+// transport. Mirrors the upstream Python DXF attribute fixer: a
+// non-positive (including NaN) height falls back to the MTEXT default 2.5,
+// while signed infinity is preserved.
+fn resolve_mleader_mtext_char_height(ctx_char_height: f64) -> f64 {
+    if ctx_char_height > 0.0 {
+        ctx_char_height
+    } else {
+        2.5
+    }
+}
+
 fn mtext_entity(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Context, style: &StyleOverride) -> Res<Option<Value>> {
     let Some(mtext) = &ctx.mtext else { return Ok(None); };
     let db = &doc.tables.db;
     let layer = match str_attr(db, mleader_id, "layer")? { Some(v) => v, None => "0".to_string() };
     let mut a = Map::new();
     a.insert("layer".into(), json!(layer));
-    let char_height = if ctx.char_height > 0.0 { ctx.char_height } else { 2.5 };
+    let char_height = resolve_mleader_mtext_char_height(ctx.char_height);
     a.insert("char_height".into(), json!(char_height));
     let (aci, true_color) = decode_raw_color(mtext.color)?;
     a.insert("color".into(), json!(aci));
@@ -792,4 +804,27 @@ pub fn virtual_mleader_entities(doc: &mut Drawing, id: Id) -> Res<Vec<Value>> {
     }
 
     Ok(entities)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_mleader_mtext_char_height;
+
+    #[test]
+    fn mleader_mtext_char_height_resolution() {
+        // Nondefault upstream style height 7.0 survives unchanged.
+        assert_eq!(resolve_mleader_mtext_char_height(7.0), 7.0);
+        // Zero falls back to the MTEXT default.
+        assert_eq!(resolve_mleader_mtext_char_height(0.0), 2.5);
+        // Negative falls back to the MTEXT default.
+        assert_eq!(resolve_mleader_mtext_char_height(-1.0), 2.5);
+        // Positive passes through.
+        assert_eq!(resolve_mleader_mtext_char_height(1.5), 1.5);
+        // NaN falls back to the MTEXT default.
+        assert_eq!(resolve_mleader_mtext_char_height(f64::NAN), 2.5);
+        // Positive infinity is preserved exactly.
+        assert_eq!(resolve_mleader_mtext_char_height(f64::INFINITY), f64::INFINITY);
+        // Negative infinity falls back to the MTEXT default.
+        assert_eq!(resolve_mleader_mtext_char_height(f64::NEG_INFINITY), 2.5);
+    }
 }
