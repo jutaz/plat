@@ -371,10 +371,38 @@ mod hatch_dim_block_tests {
         let ocs = dxf_math::Ocs::try_new(dxf_math::Vec3::from_xyz(0.0, 1.0, 0.0)).unwrap();
         dim_ocs_to_wcs(&mut db, id, &ocs, 5.0).unwrap();
         let out = entity_json::dump_entity(&db, id).unwrap();
-        // geometry must actually change (non-identity transform)
-        assert_ne!(out["paths"], entity["paths"]);
+        // exact transformed readback (verified against upstream Python)
+        let paths = out["paths"].as_array().unwrap();
+        let verts = paths[0]["vertices"].as_array().unwrap();
+        let exp_verts: &[[f64; 3]] = &[
+            [0.0, 0.0, 0.0],
+            [-3.394112549695428, 2.1166010488516727, 0.0],
+            [-4.981563336334182, -0.4289833634198986, 0.0],
+            [-1.587450786638754, -2.5455844122715714, 0.0],
+        ];
+        for (i, v) in verts.iter().enumerate() {
+            for (j, c) in v.as_array().unwrap().iter().enumerate() {
+                let got = c.as_f64().unwrap();
+                assert!((got - exp_verts[i][j]).abs() < 1e-9, "path vertex mismatch");
+            }
+        }
         let rot = out["gradient"].get("rotation").and_then(|v| v.as_f64()).unwrap();
-        assert!((rot - 10.0).abs() > 1e-9);
-        assert_ne!(out["seeds"], entity["seeds"]);
+        assert!((rot - 163.05194056866998).abs() < 1e-9, "gradient rotation mismatch");
+        let seeds = out["seeds"].as_array().unwrap();
+        let exp_seeds: &[[f64; 2]] = &[[-0.6888391998183875, -0.15968893760546934], [-2.0665175994551626, -0.4790668128164083]];
+        for (i, s) in seeds.iter().enumerate() {
+            for (j, c) in s.as_array().unwrap().iter().enumerate() {
+                let got = c.as_f64().unwrap();
+                assert!((got - exp_seeds[i][j]).abs() < 1e-9, "seed mismatch");
+            }
+        }
+        // elevation/extrusion readback
+        let elev = out["attribs"]["elevation"].as_array().unwrap();
+        assert!((elev[2].as_f64().unwrap() - 2.5000000000000004).abs() < 1e-9);
+        let extr = out["attribs"]["extrusion"].as_array().unwrap();
+        let exp_extr = [-0.2672612419124244, 0.8017837257372733, 0.5345224838248488];
+        for (j, c) in extr.iter().enumerate() {
+            assert!((c.as_f64().unwrap() - exp_extr[j]).abs() < 1e-9);
+        }
     }
 }
