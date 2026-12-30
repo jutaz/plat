@@ -566,18 +566,32 @@ pub fn ellipse_edge_to_hpath(
         "ZeroDivisionError" => HatchError::ZeroDivisionError,
         _ => HatchError::ValueError,
     })?;
+    // Match Python from_hatch_edge_path() -> add_ellipse(): path.start is
+    // ConstructionEllipse.start_point() (normalized-axis vertex). The bezier's
+    // first control point can differ by a few ULPs.
+    let eg = dxf_math::ellipse::EllipseGeom::new(
+        center3,
+        major3,
+        extrusion,
+        ratio,
+        start_param,
+        end_param,
+        true,
+    )
+    .map_err(|e| match e.name() {
+        "OverflowError" => HatchError::OverflowError,
+        "ZeroDivisionError" => HatchError::ZeroDivisionError,
+        _ => HatchError::ValueError,
+    })?;
+    let start = eg.start_point().map_err(|e| match e.name() {
+        "ZeroDivisionError" => HatchError::ZeroDivisionError,
+        _ => HatchError::ValueError,
+    })?;
     if curves.is_empty() {
         // Degenerate ellipse edge (e.g. start_param ~= end_param). Python's
         // add_ellipse produces no commands and hatch_entity yields no segments.
-        let minor = Vec2::from_xy(-major.y * ratio, major.x * ratio);
-        let start = Vec3::from_xyz(
-            center.x + major.x * start_param.cos() + minor.x * start_param.sin(),
-            center.y + major.y * start_param.cos() + minor.y * start_param.sin(),
-            0.0,
-        );
         return Ok(HPath { start, cmds: Vec::new() });
     }
-    let start = curves[0][0];
     let end = curves.last().unwrap()[3];
     let cmds: Vec<PathCmd> = if isclose3(start, end) {
         curves
@@ -1209,6 +1223,45 @@ mod tests {
         .unwrap();
         assert!(!out.is_empty());
         assert!(out[0].0.y > 19.0);
+    }
+
+    #[test]
+    fn ellipse_edge_to_hpath_start_matches_ellipse_start_point() {
+        // Python (from_hatch_edge_path -> add_ellipse) sets path.start to
+        // ConstructionEllipse.start_point (normalized-axis vertex). The bezier's
+        // first control point can differ by a few ULPs, which shifts the closing
+        // line intersection. v5/cases_valid200_seed20251230.json.
+        let center = Vec3::from_xyz(1.0, 2.0, 0.0);
+        let major = Vec3::from_xyz(3.0, 1.0, 0.0);
+        let extrusion = Vec3::from_xyz(0.0, 0.0, 1.0);
+        let ratio = 0.75;
+        let start_param =
+            dxf_math::ellipse::angle_to_param(ratio, 30.0_f64.to_radians()).unwrap();
+        let end_param =
+            dxf_math::ellipse::angle_to_param(ratio, 270.0_f64.to_radians()).unwrap();
+        let expected = dxf_math::ellipse::EllipseGeom::new(
+            center,
+            major,
+            extrusion,
+            ratio,
+            start_param,
+            end_param,
+            true,
+        )
+        .unwrap()
+        .start_point()
+        .unwrap();
+        let hp = ellipse_edge_to_hpath(
+            Vec2::from_xy(1.0, 2.0),
+            Vec2::from_xy(3.0, 1.0),
+            0.75,
+            30.0,
+            270.0,
+            true,
+        )
+        .unwrap();
+        assert_eq!(hp.start.x.to_bits(), expected.x.to_bits(), "start x");
+        assert_eq!(hp.start.y.to_bits(), expected.y.to_bits(), "start y");
     }
 
     #[test]
