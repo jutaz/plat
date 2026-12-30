@@ -47,6 +47,8 @@ def conv(v):
         return [v.x, v.y, v.z]
     if isinstance(v, Vec2):
         return [v.x, v.y, 0.0]
+    if hasattr(v, "tolist"):
+        return v.tolist()
     return v
 
 
@@ -63,6 +65,24 @@ def dump_entity(e):
     out = {"type": e.dxftype(), "attribs": dump_attribs(e)}
     if e.dxftype() == "MTEXT":
         out["text"] = e.text
+    if e.dxftype() == "SPLINE":
+        out["control_points"] = [conv(v) for v in e.control_points]
+        out["knots"] = list(e.knots)
+        out["weights"] = list(e.weights) if len(e.weights) else []
+        out["fit_points"] = [conv(v) for v in e.fit_points]
+        try:
+            out["start_tangent"] = conv(e.dxf.start_tangent)
+        except Exception:
+            out["start_tangent"] = None
+        try:
+            out["end_tangent"] = conv(e.dxf.end_tangent)
+        except Exception:
+            out["end_tangent"] = None
+    if e.dxftype() == "LWPOLYLINE":
+        with e.points("xyseb") as pts:
+            out["points"] = [list(p) for p in pts]
+    if e.dxftype() == "INSERT":
+        out["attribs_attached"] = [dump_entity(a) for a in e.attribs]
     return out
 
 
@@ -85,6 +105,30 @@ def dump_arrow_blocks(doc, entities):
             "entities": ents,
         }
     return blocks
+
+
+
+def _with_gauss_solver(fn):
+    from ezdxf.math import linalg
+    from tests.test_rust_backend._legacy_linalg import gauss_matrix_solver
+
+    real = linalg.NumpySolver
+
+    class _Gauss(linalg.NumpySolver):
+        def solve_matrix(self, B):
+            super().solve_matrix(B)
+            return gauss_matrix_solver(self.mat_A.tolist(), [list(map(float, r)) for r in B])
+
+        def solve_vector(self, B):
+            B = list(B)
+            super().solve_vector(B)
+            return [r[0] for r in gauss_matrix_solver(self.mat_A.tolist(), [[float(v)] for v in B]).rows()]
+
+    linalg.NumpySolver = _Gauss
+    try:
+        return fn()
+    finally:
+        linalg.NumpySolver = real
 
 
 def run_python(case):
@@ -113,7 +157,7 @@ def _run_python_ttf(case):
         entity = doc.entitydb.get(case["handle"])
         if entity is None:
             return {"error": "DXFStructureError"}
-        result = list(mleader_render.virtual_entities(entity, proxy_graphic=False))
+        result = _with_gauss_solver(lambda: list(mleader_render.virtual_entities(entity, proxy_graphic=False)))
         return {
             "entities": [dump_entity(e) for e in result],
             "arrow_blocks": dump_arrow_blocks(doc, result),
@@ -816,6 +860,100 @@ for _i, _txt in enumerate(["X", "WW", "il", "mixed \\P text", "ümlaut"]):
     b.build(insert=Vec2(5, 5))
     b.multileader.context.mtext.style_handle = "0"
     CASES.append(case_from_mleader(doc, b.multileader, f"ext_deadstyle_{_i}"))
+
+# --- part 2: spline leaders ---
+for _npts, _label in ((2, "2pt"), (3, "3pt"), (4, "4pt"), (6, "6pt")):
+    for _dog in (True, False):
+        doc = new_doc(); ensure_block(doc, "Box")
+        msp = doc.modelspace()
+        b = msp.add_multileader_mtext("Standard")
+        b.set_content(f"spline {_label}", alignment=TextAlignment.left)
+        b.set_leader_properties(leader_type=LeaderType.splines)
+        b.context.char_height = 0.2
+        b.set_connection_types(left=HorizontalConnection.middle_of_top_line, right=HorizontalConnection.middle_of_top_line)
+        if not _dog:
+            b.multileader.dxf.has_dogleg = 0
+            doc.mleader_styles.get("Standard").dxf.has_dogleg = 0
+        pts = [Vec2(-i * 1.5, i * 0.3) for i in range(_npts)]
+        b.add_leader_line(ConnectionSide.left, pts)
+        b.build(insert=Vec2(5, 5))
+        CASES.append(case_from_mleader(doc, b.multileader, f"spline_{_label}_dog{int(_dog)}"))
+
+# equal points / near-equal
+for _i, _pts in enumerate([
+    [Vec2(0, 0), Vec2(0, 0), Vec2(-2, 0)],
+    [Vec2(0, 0), Vec2(-1, 0), Vec2(-1, 0)],
+    [Vec2(1, 1), Vec2(1, 1), Vec2(1, 1)],
+    [Vec2(0, 0), Vec2(-2, 0)],
+]):
+    doc = new_doc(); ensure_block(doc, "Box")
+    msp = doc.modelspace()
+    b = msp.add_multileader_mtext("Standard")
+    b.set_content("eq", alignment=TextAlignment.left)
+    b.set_leader_properties(leader_type=LeaderType.splines)
+    b.context.char_height = 0.2
+    b.set_connection_types(left=HorizontalConnection.middle_of_top_line, right=HorizontalConnection.middle_of_top_line)
+    b.add_leader_line(ConnectionSide.left, _pts)
+    b.build(insert=Vec2(5, 5))
+    CASES.append(case_from_mleader(doc, b.multileader, f"spline_equal_{_i}"))
+
+# with/without dogleg and different sides
+for _side in ("left", "right", "top", "bottom"):
+    for _dog in (True, False):
+        doc = new_doc(); ensure_block(doc, "Box")
+        msp = doc.modelspace()
+        b = msp.add_multileader_mtext("Standard")
+        b.set_content("side", alignment=TextAlignment.left)
+        b.set_leader_properties(leader_type=LeaderType.splines)
+        b.context.char_height = 0.2
+        if _side in ("left", "right"):
+            b.set_connection_types(left=HorizontalConnection.middle_of_top_line, right=HorizontalConnection.middle_of_top_line)
+            side = ConnectionSide.left if _side == "left" else ConnectionSide.right
+            pts = [Vec2(0, 0), Vec2(-2, 1), Vec2(-4, 0)] if side == ConnectionSide.left else [Vec2(0, 0), Vec2(2, 1), Vec2(4, 0)]
+        else:
+            b.set_connection_types(top=VerticalConnection.center, bottom=VerticalConnection.center)
+            side = ConnectionSide.top if _side == "top" else ConnectionSide.bottom
+            pts = [Vec2(0, 0), Vec2(1, 2), Vec2(0, 4)] if side == ConnectionSide.top else [Vec2(0, 0), Vec2(1, -2), Vec2(0, -4)]
+        b.add_leader_line(side, pts)
+        b.build(insert=Vec2(5, 5))
+        if not _dog:
+            b.multileader.dxf.has_dogleg = 0
+            doc.mleader_styles.get("Standard").dxf.has_dogleg = 0
+        CASES.append(case_from_mleader(doc, b.multileader, f"spline_side_{_side}_dog{int(_dog)}"))
+
+# spline with breaks-like: multiple leader lines / leaders
+for _nleaders in (1, 2):
+    doc = new_doc(); ensure_block(doc, "Box")
+    msp = doc.modelspace()
+    b = msp.add_multileader_mtext("Standard")
+    b.set_content("multi", alignment=TextAlignment.left)
+    b.set_leader_properties(leader_type=LeaderType.splines)
+    b.context.char_height = 0.2
+    b.set_connection_types(left=HorizontalConnection.middle_of_top_line, right=HorizontalConnection.middle_of_top_line)
+    for li in range(_nleaders):
+        b.add_leader_line(ConnectionSide.left, [Vec2(0, li), Vec2(-1 - li, li + 0.5), Vec2(-3, li)])
+    b.build(insert=Vec2(5, 5))
+    CASES.append(case_from_mleader(doc, b.multileader, f"spline_multileaders_{_nleaders}"))
+
+# more spline shapes
+for _i, _pts in enumerate([
+    [Vec2(0,0), Vec2(-1,2), Vec2(-2,0), Vec2(-3,2), Vec2(-4,0), Vec2(-5,1)],
+    [Vec2(0,0), Vec2(-2,0), Vec2(-4,0)],
+    [Vec2(0,0), Vec2(0,1), Vec2(-2,1), Vec2(-2,0)],
+    [Vec2(0,0), Vec2(-0.5,0.5)],
+    [Vec2(0,0), Vec2(-3,1), Vec2(-1,2), Vec2(-4,3)],
+]):
+    doc = new_doc(); ensure_block(doc, "Box")
+    msp = doc.modelspace()
+    b = msp.add_multileader_mtext("Standard")
+    b.set_content("shape", alignment=TextAlignment.left)
+    b.set_leader_properties(leader_type=LeaderType.splines)
+    b.context.char_height = 0.2
+    b.set_connection_types(left=HorizontalConnection.middle_of_top_line, right=HorizontalConnection.middle_of_top_line)
+    b.add_leader_line(ConnectionSide.left, _pts)
+    b.build(insert=Vec2(5, 5))
+    CASES.append(case_from_mleader(doc, b.multileader, f"spline_shape_{_i}"))
+
 
 # ensure unique ids
 _seen = set()

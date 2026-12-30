@@ -1,7 +1,7 @@
 use dxf_doc::drawing::Drawing;
 use dxf_doc::entitydb::{ns_err, Id, Res};
 use dxf_doc::pyval::PyErr;
-use dxf_doc::tables::{BLOCK_RECORD, STYLE};
+use dxf_doc::tables::BLOCK_RECORD;
 use dxf_math::ocs::Ocs;
 use dxf_math::Vec3;
 use dxf_tools::render_small::arrows;
@@ -26,6 +26,15 @@ fn jv(v: [f64; 3]) -> Value { json!([v[0], v[1], v[2]]) }
 fn isclose(a: [f64;3], b:[f64;3]) -> bool {
     (a[0]-b[0]).abs() <= 1e-9 && (a[1]-b[1]).abs() <= 1e-9 && (a[2]-b[2]).abs() <= 1e-9
 }
+
+fn mtext_size_err(e: String) -> PyErr {
+    if e == "Unsupported" {
+        PyErr::Named("Unsupported")
+    } else {
+        PyErr::ValueError
+    }
+}
+
 
 fn attr(db: &dxf_doc::entitydb::EntityDb, id: Id, key: &str) -> Res<Value> {
     db.alive(id)?.entity.ns.attr(key).map_err(ns_err)
@@ -314,9 +323,34 @@ fn vec2_from_wcs(ocs: &Option<Ocs>, p:[f64;3]) -> [f64;3] {
     if let Some(o)=ocs { from_wcs(o,p) } else { p }
 }
 
-fn is_point_left_of_line(p:[f64;2], s:[f64;2], e:[f64;2]) -> Res<bool> {
-    dxf_math::construct2d::is_point_left_of_line((p[0],p[1]), (s[0],s[1]), (e[0],e[1]), false)
-        .map_err(|_| PyErr::Named("ZeroDivisionError"))
+fn is_point_left_of_line(p: [f64; 2], s: [f64; 2], e: [f64; 2]) -> Res<bool> {
+    dxf_math::construct2d::is_point_left_of_line((p[0], p[1]), (s[0], s[1]), (e[0], e[1]), false)
+        .map_err(|e| match e {
+            dxf_math::construct2d::MathError::ZeroDivision => PyErr::Named("ZeroDivisionError"),
+            dxf_math::construct2d::MathError::Value => PyErr::ValueError,
+            dxf_math::construct2d::MathError::Assertion => PyErr::AssertionError,
+            dxf_math::construct2d::MathError::Intersection => PyErr::Named("IntersectionError"),
+        })
+}
+
+fn style_font_info(db: &dxf_doc::entitydb::EntityDb, id: Id) -> Option<(String, f64, f64)> {
+    let rec = match db.alive(id) {
+        Ok(r) => r,
+        Err(err) => { let _msg = err.to_string(); return None; }
+    };
+    let font = match rec.entity.ns.attr("font") {
+        Ok(v) => match v.as_str() { Some(s) => s.to_string(), None => "DejaVuSans.ttf".to_string() },
+        Err(err) => { let _msg = err.to_string(); "DejaVuSans.ttf".to_string() }
+    };
+    let height = match rec.entity.ns.attr("height") {
+        Ok(v) => v.as_f64().map_or(0.0, |x| x),
+        Err(err) => { let _msg = err.to_string(); 0.0 }
+    };
+    let width = match rec.entity.ns.attr("width") {
+        Ok(v) => v.as_f64().map_or(1.0, |x| x),
+        Err(err) => { let _msg = err.to_string(); 1.0 }
+    };
+    Some((font, height, width))
 }
 
 fn mtext_extents_for_render(doc: &Drawing, ctx: &dxf_doc::mleader::Context, mt: &dxf_doc::mleader::MTextData) -> Res<(f64, f64)> {
@@ -324,37 +358,17 @@ fn mtext_extents_for_render(doc: &Drawing, ctx: &dxf_doc::mleader::Context, mt: 
     // resolve text style (handle -> record); fall back to Standard style record
     let mut sf: Option<(String, f64, f64)> = None; // (font, height, width_factor)
     if let Some(id) = db.get(&mt.style_handle) {
-        if let Ok(rec) = db.alive(id) {
-            let font = rec
-                .entity
-                .ns
-                .attr("font")
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_else(|| "DejaVuSans.ttf".to_string());
-            let height = rec
-                .entity
-                .ns
-                .attr("height")
-                .ok()
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-            let width = rec
-                .entity
-                .ns
-                .attr("width")
-                .ok()
-                .and_then(|v| v.as_f64())
-                .unwrap_or(1.0);
-            sf = Some((font, height, width));
-        }
+        sf = style_font_info(db, id);
     }
     if sf.is_none() {
         // find Standard style
         let mut standard_id: Option<Id> = None;
         for (id, rec) in db.records.iter().enumerate() {
             if rec.entity.alive && rec.entity.dxftype == "STYLE" {
-                let name = rec.entity.ns.attr("name").ok().and_then(|v| v.as_str().map(str::to_string));
+                let name = match rec.entity.ns.attr("name") {
+                    Ok(v) => v.as_str().map(str::to_string),
+                    Err(err) => { let _msg = err.to_string(); None }
+                };
                 if name.as_deref() == Some("Standard") {
                     standard_id = Some(id);
                     break;
@@ -362,34 +376,13 @@ fn mtext_extents_for_render(doc: &Drawing, ctx: &dxf_doc::mleader::Context, mt: 
             }
         }
         if let Some(id) = standard_id {
-            if let Ok(rec) = db.alive(id) {
-                let font = rec
-                    .entity
-                    .ns
-                    .attr("font")
-                    .ok()
-                    .and_then(|v| v.as_str().map(str::to_string))
-                    .unwrap_or_else(|| "DejaVuSans.ttf".to_string());
-                let height = rec
-                    .entity
-                    .ns
-                    .attr("height")
-                    .ok()
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(0.0);
-                let width = rec
-                    .entity
-                    .ns
-                    .attr("width")
-                    .ok()
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(1.0);
-                sf = Some((font, height, width));
-            }
+            sf = style_font_info(db, id);
         }
     }
-    let (font_name_raw, style_height, style_width) =
-        sf.unwrap_or_else(|| ("DejaVuSans.ttf".to_string(), 0.0, 1.0));
+    let (font_name_raw, style_height, style_width) = match sf {
+        Some(v) => v,
+        None => ("DejaVuSans.ttf".to_string(), 0.0, 1.0),
+    };
     let font_name = if font_name_raw.is_empty() {
         "DejaVuSans.ttf".to_string()
     } else {
@@ -420,7 +413,7 @@ fn mtext_extents_for_render(doc: &Drawing, ctx: &dxf_doc::mleader::Context, mt: 
             line_spacing: mt.line_spacing_factor,
             style_height,
         };
-        let size = mtext_size(&spec, &src).map_err(|_| PyErr::ValueError)?;
+        let size = mtext_size(&spec, &src).map_err(mtext_size_err)?;
         return Ok((size.total_width, size.total_height));
     }
     src.estimate(
@@ -430,7 +423,7 @@ fn mtext_extents_for_render(doc: &Drawing, ctx: &dxf_doc::mleader::Context, mt: 
         width,
         mt.line_spacing_factor,
     )
-    .map_err(|_| PyErr::ValueError)
+    .map_err(mtext_size_err)
 }
 
 fn mtext_entity(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Context, style: &StyleOverride) -> Res<Option<Value>> {
@@ -472,19 +465,27 @@ fn mtext_entity(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Context, 
     Ok(Some(json!({"type":"MTEXT","attribs": Value::Object(a), "text": json!(mtext.default_content)})))
 }
 
-fn add_block_content(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Context, ocs: &Option<Ocs>, entities: &mut Vec<Value>) -> Res<()> {
+fn add_block_content(
+    doc: &mut Drawing,
+    mleader_id: Id,
+    ctx: &dxf_doc::mleader::Context,
+    ocs: &Option<Ocs>,
+    ml_attribs: &[dxf_doc::mleader::Attrib],
+    entities: &mut Vec<Value>,
+) -> Res<()> {
     let Some(block) = &ctx.block else { return Ok(()); };
     let Some(handle) = block.block_record_handle.as_ref() else { return Ok(()); };
     let Some(name) = get_block_name(doc, handle)? else { return Ok(()); };
     let mut location = block.insert;
-    let mut rotation = block.rotation.map_or(0.0, |v| v).to_degrees();
+    let rotation = block.rotation.map_or(0.0, |v| v).to_degrees();
     if let Some(o) = ocs {
         location = from_wcs(o, location);
     }
     let (aci, true_color) = decode_raw_color(block.color)?;
     let mut a = Map::new();
     let db = &doc.tables.db;
-    a.insert("layer".into(), json!(match str_attr(db, mleader_id, "layer")? { Some(v) => v, None => "0".to_string() }));
+    let layer = match str_attr(db, mleader_id, "layer")? { Some(v) => v, None => "0".to_string() };
+    a.insert("layer".into(), json!(layer));
     a.insert("name".into(), json!(name));
     a.insert("insert".into(), jv(location));
     a.insert("rotation".into(), json!(rotation));
@@ -494,11 +495,64 @@ fn add_block_content(doc: &Drawing, mleader_id: Id, ctx: &dxf_doc::mleader::Cont
     a.insert("yscale".into(), json!(block.scale[1]));
     a.insert("zscale".into(), json!(block.scale[2]));
     if let Some(tc) = true_color { a.insert("true_color".into(), json!(tc)); }
-    // block attributes not expanded here for now - handled later
-    entities.push(json!({"type":"INSERT","attribs": Value::Object(a)}));
+
+    // create the insert in the document so ATTDEFs can be attached
+    let mut va: Vec<(String, Value)> = a.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    let insert_id = dxf_doc::entities::create_db_entry(&mut doc.tables.db, "INSERT", va)?;
+
+    // gather attrib values from the mleader's block_attribs
+    let mut values: Vec<(String, String)> = Vec::new();
+    for attrib in ml_attribs {
+        let Some(attdef_id) = doc.tables.db.get(&attrib.handle) else { continue; };
+        let tag = match str_attr(&doc.tables.db, attdef_id, "tag")? {
+            Some(t) => t,
+            None => continue,
+        };
+        values.push((tag, attrib.text.clone()));
+    }
+    if !values.is_empty() {
+        dxf_doc::blockref::add_auto_attribs(&mut doc.tables, &mut doc.blocks, insert_id, &values)?;
+    }
+
+    let dumped = dxf_doc::entity_json::dump_entity(&doc.tables.db, insert_id)?;
+    let attrs = dumped.get("attribs").cloned().unwrap_or(Value::Object(Map::new()));
+    let attached = dumped.get("attrib_entities").cloned().unwrap_or(json!([]));
+
+    let mut obj = Map::new();
+    obj.insert("type".into(), json!("INSERT"));
+    obj.insert("attribs".into(), attrs);
+    obj.insert("attribs_attached".into(), attached);
+    entities.push(Value::Object(obj));
     Ok(())
 }
 
+
+fn dump_entity_value_for_render(v: &Value) -> Value {
+    let ty = v.get("type").and_then(|x| x.as_str()).unwrap_or("");
+    let attrs = v
+        .get("attribs")
+        .and_then(|x| x.as_object())
+        .cloned().unwrap_or_else(|| Map::new());
+    let mut out = Map::new();
+    out.insert("type".into(), json!(ty));
+    let mut a = Map::new();
+    for (k, val) in attrs {
+        if k == "handle" || k == "owner" || k == "source_of_copy" {
+            continue;
+        }
+        a.insert(k.clone(), val.clone());
+    }
+    out.insert("attribs".into(), Value::Object(a));
+    if ty == "MTEXT" {
+        if let Some(text) = v.get("text").or_else(|| v.get("attribs").and_then(|x| x.get("text"))) {
+            out.insert("text".into(), text.clone());
+        }
+    }
+    if ty == "INSERT" {
+        out.insert("attribs_attached".into(), json!([]));
+    }
+    Value::Object(out)
+}
 
 fn ensure_arrow_block(doc: &mut Drawing, name: &str) -> Res<String> {
     let key = dxf_doc::pyval::PyVal::Str(name.to_string());
@@ -564,7 +618,7 @@ pub fn virtual_mleader_entities(doc: &mut Drawing, id: Id) -> Res<Vec<Value>> {
             entities.push(m);
         }
     } else if ctx.block.is_some() {
-        add_block_content(doc, id, &ctx, &ocs, &mut entities)?;
+        add_block_content(doc, id, &ctx, &ocs, &ml.attribs, &mut entities)?;
     }
 
     if leader_type == 0 {
@@ -625,18 +679,51 @@ pub fn virtual_mleader_entities(doc: &mut Drawing, id: Id) -> Res<Vec<Value>> {
                 let end_tangent = if leader.attachment_direction == 0 {
                     dogleg_vector(leader, X_AXIS)
                 } else {
-                    subv(*vertices.last().unwrap(), vertices[vertices.len()-2])
+                    subv(*vertices.last().unwrap(), vertices[vertices.len() - 2])
                 };
-                // build spline
-                let mut a = leader_line_attribs(&layer, &ltype, lineweight, leader_aci, leader_true, raw_color)?;
+                let mut a = leader_line_attribs(
+                    &layer,
+                    &ltype,
+                    lineweight,
+                    leader_aci,
+                    leader_true,
+                    raw_color,
+                )?;
                 let pts: Vec<Vec3> = vertices.iter().map(|p| v3(*p)).collect();
                 let tangents = vec![v3(arrow_dir), v3(end_tangent)];
-                let _bs = dxf_math::bspline::fit_points_to_cad_cv(&pts, Some(&tangents))
-                    .map_err(|_| PyErr::ValueError)?;
-                let _ = _bs;
-                a.insert("degree".into(), json!(3i64));
+                let bs = dxf_math::bspline::fit_points_to_cad_cv(&pts, Some(&tangents))
+                    .map_err(|e| match e {
+                        dxf_math::constructions::GeoError::DxfValue => PyErr::DxfValueError,
+                        dxf_math::constructions::GeoError::ZeroDivision => {
+                            PyErr::Named("ZeroDivisionError")
+                        }
+                        dxf_math::constructions::GeoError::Index => PyErr::IndexError,
+                        dxf_math::constructions::GeoError::Type => PyErr::TypeError,
+                        dxf_math::constructions::GeoError::Value => PyErr::ValueError,
+                        dxf_math::constructions::GeoError::Assertion => PyErr::AssertionError,
+                        other => PyErr::Named(Box::leak(format!("{other:?}").into_boxed_str())),
+                    })?;
+                a.insert("degree".into(), json!(bs.degree()));
                 a.insert("flags".into(), json!(0i64));
-                entities.push(json!({"type":"SPLINE","attribs": Value::Object(a)}));
+                let control_points: Vec<Value> =
+                    bs.control_points().into_iter().map(|p| jv([p.x, p.y, p.z])).collect();
+                let knots: Vec<Value> = bs.knot_list().into_iter().map(|k| json!(k)).collect();
+                let weights_vec = bs.weight_list();
+                let weights: Vec<Value> = if weights_vec.iter().any(|w| (*w - 1.0).abs() > 1e-12) {
+                    weights_vec.into_iter().map(|w| json!(w)).collect()
+                } else {
+                    Vec::new()
+                };
+                let mut ent = Map::new();
+                ent.insert("type".into(), json!("SPLINE"));
+                ent.insert("attribs".into(), Value::Object(a));
+                ent.insert("control_points".into(), Value::Array(control_points));
+                ent.insert("knots".into(), Value::Array(knots));
+                ent.insert("weights".into(), Value::Array(weights));
+                ent.insert("fit_points".into(), Value::Array(Vec::new()));
+                ent.insert("start_tangent".into(), Value::Null);
+                ent.insert("end_tangent".into(), Value::Null);
+                entities.push(Value::Object(ent));
             }
         }
 

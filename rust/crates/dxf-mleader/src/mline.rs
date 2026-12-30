@@ -316,8 +316,22 @@ impl MLine {
         for v in &mut self.vertices {
             v.transform(m);
         }
-        let ocs = dxf_math::ocs::OcsTransform::from_extrusion(self.extrusion, m)
-            .map_err(|_| "Invalid extrusion vector")?;
+        let ocs = dxf_math::ocs::OcsTransform::from_extrusion(self.extrusion, m).map_err(|e| match e {
+            dxf_math::constructions::GeoError::ZeroDivision => "ZeroDivisionError",
+            dxf_math::constructions::GeoError::Value => "ValueError",
+            dxf_math::constructions::GeoError::DxfValue => "DXFValueError",
+            dxf_math::constructions::GeoError::Type => "TypeError",
+            dxf_math::constructions::GeoError::Index => "IndexError",
+            dxf_math::constructions::GeoError::Assertion => "AssertionError",
+            dxf_math::constructions::GeoError::Transform => "TransformError",
+            dxf_math::constructions::GeoError::ParallelRays => "ArithmeticError",
+            dxf_math::constructions::GeoError::Recursion => "RecursionError",
+            dxf_math::constructions::GeoError::Intersection => "IntersectionError",
+            dxf_math::constructions::GeoError::Unsupported => "Unsupported",
+            dxf_math::constructions::GeoError::Overflow => "ArithmeticError",
+            dxf_math::constructions::GeoError::Arithmetic => "ArithmeticError",
+            dxf_math::constructions::GeoError::NotImplemented => "NotImplementedError",
+        })?;
         self.extrusion = ocs.new_extrusion();
         if ocs.scale_uniform {
             self.scale_factor *= ocs.transform_length(Vec3::from_xyz(1.0, 0.0, 0.0), 1.0);

@@ -49,6 +49,33 @@ fn dump_entity_value(v: &Value) -> Value {
             out.insert("text".into(), json!(""));
         }
     }
+    if ty == "SPLINE" {
+        for key in [
+            "control_points",
+            "knots",
+            "weights",
+            "fit_points",
+            "start_tangent",
+            "end_tangent",
+        ] {
+            if let Some(val) = v.get(key) {
+                out.insert(key.to_string(), val.clone());
+            }
+        }
+    }
+    if ty == "LWPOLYLINE" {
+        if let Some(val) = v.get("points") {
+            out.insert("points".into(), val.clone());
+        }
+    }
+    if ty == "INSERT" {
+        if let Some(val) = v.get("attribs_attached").and_then(|x| x.as_array()) {
+            let dumped: Vec<Value> = val.iter().map(dump_entity_value).collect();
+            out.insert("attribs_attached".into(), Value::Array(dumped));
+        } else {
+            out.insert("attribs_attached".into(), json!([]));
+        }
+    }
     Value::Object(out)
 }
 
