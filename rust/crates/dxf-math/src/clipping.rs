@@ -254,15 +254,8 @@ pub fn make_inverted_polygon(
     if !extmin.0.is_finite() || !extmin.1.is_finite() || !extmax.0.is_finite() || !extmax.1.is_finite() {
         return Err(GeoError::Value);
     }
-    let mut inner = inner.to_vec();
-    if inner.is_empty() {
-        return Err(GeoError::Value);
-    }
-    let closing_tolerance = dedupe_tolerance(&inner);
-    if inner.len() > 1 && close(inner[0], *inner.last().unwrap(), closing_tolerance) {
-        inner.pop();
-    }
-    if inner.len() <= 2 {
+    let inner = dedupe_consecutive(inner, dedupe_tolerance(inner));
+    if inner.len() < 3 {
         return Err(GeoError::Value);
     }
     if zero_area(&inner) {
