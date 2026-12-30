@@ -523,7 +523,7 @@ impl World {
                 null()
             }
             "render_text_strokes" => {
-                self.render_text_strokes(&req(a, 0)?.ids()?, None)?;
+                self.render_text_strokes(&req(a, 0)?.ids()?, None, None)?;
                 null()
             }
             "linear_placing" => {

@@ -665,7 +665,74 @@ impl World {
         Ok(())
     }
 
-    pub fn render_text_strokes(&mut self, cells: &[Id], m: Option<&Matrix44>) -> Res<()> {
+    pub fn render_text_strokes(&mut self, cells: &[Id], m: Option<&Matrix44>, logical_cells: Option<&[Id]>) -> Res<()> {
+        if let Some(logical_cells) = logical_cells {
+            let mut glue_stroke: HashMap<Id, i64> = HashMap::new();
+            let logical_count = logical_cells.len();
+            for li in 0..logical_count {
+                let cell = logical_cells[li];
+                let Node::Text { stroke, .. } = self.nodes[cell] else {
+                    continue;
+                };
+                if stroke & STROKE_CONTINUE == 0 {
+                    continue;
+                }
+                let mask = stroke & !STROKE_CONTINUE;
+                let mut j = li + 1;
+                while j < logical_count && self.is_glue(logical_cells[j]) {
+                    glue_stroke.insert(logical_cells[j], mask);
+                    j += 1;
+                }
+            }
+
+            let count = cells.len();
+            let mut extend_left = vec![0.0; count];
+            let mut extend_right = vec![0.0; count];
+            let mut i = 0;
+            while i < count {
+                if self.is_glue(cells[i]) {
+                    if let Some(&mask) = glue_stroke.get(&cells[i]) {
+                        let mut j = i;
+                        let mut span_width = 0.0;
+                        while j < count
+                            && self.is_glue(cells[j])
+                            && glue_stroke.get(&cells[j]) == Some(&mask)
+                        {
+                            span_width += self.total_width(cells[j])?;
+                            j += 1;
+                        }
+                        let left_idx = if i > 0 { Some(i - 1) } else { None };
+                        let right_idx = if j < count { Some(j) } else { None };
+                        let left_has = left_idx.is_some_and(|li| {
+                            matches!(&self.nodes[cells[li]], Node::Text { stroke, .. } if (*stroke & mask) == mask)
+                        });
+                        let right_has = right_idx.is_some_and(|ri| {
+                            matches!(&self.nodes[cells[ri]], Node::Text { stroke, .. } if (*stroke & mask) == mask)
+                        });
+                        if left_has {
+                            extend_right[left_idx.unwrap()] += span_width;
+                        } else if right_has {
+                            extend_left[right_idx.unwrap()] += span_width;
+                        }
+                        i = j;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+
+            for (index, cell) in cells.iter().enumerate() {
+                let Node::Text { stroke, .. } = self.nodes[*cell] else {
+                    continue;
+                };
+                if stroke == 0 {
+                    continue;
+                }
+                self.render_stroke(*cell, extend_left[index], extend_right[index], m)?;
+            }
+            return Ok(());
+        }
+
         for (index, cell) in cells.iter().enumerate() {
             let Node::Text { stroke, .. } = self.nodes[*cell] else {
                 continue;
@@ -764,7 +831,7 @@ impl World {
                 };
                 let cells = cells.clone();
                 self.render_cells(&cells, m)?;
-                self.render_text_strokes(&cells, m)
+                self.render_text_strokes(&cells, m, None)
             }
             Kind::Line => {
                 let Node::Line { cells, .. } = &self.nodes[id] else {
@@ -772,7 +839,7 @@ impl World {
                 };
                 let cells: Vec<Id> = cells.iter().map(|c| c.cell).collect();
                 self.render_cells(&cells, m)?;
-                self.render_text_strokes(&cells, m)
+                self.render_text_strokes(&cells, m, None)
             }
             Kind::Para | Kind::Col | Kind::Lay => {
                 if !self.is_placed(id) {
@@ -1431,5 +1498,47 @@ mod tests {
         w.render_stroke(t, 0.5, 2.0, None).unwrap();
         let got = lines.borrow().clone();
         assert_eq!(got, vec!["L(1,-3.2,4,-3.2)", "L(0.5,-3.2,6,-3.2)"]);
+    }
+
+    #[test]
+    fn render_text_strokes_uses_logical_cells_for_continuation() {
+        // visual: [t1 UNDERLINE|CONTINUE w=3 at 0,0; space w=1 at 3,0; t2 UNDERLINE w=2 at 4,0]
+        // logical: [t2, sp, t1]
+        // Python strokes 3,2 (no continuation across space because t1 is last in logical order)
+        let lines = Rc::new(RefCell::new(Vec::new()));
+        let renderer: Renderer = Rc::new(RefCell::new(Rec(lines.clone())));
+        let mut w = World {
+            nodes: vec![],
+            names: HashMap::new(),
+            log: Rc::new(RefCell::new(Vec::new())),
+        };
+        let t1 = w.push(Node::Text {
+            cc: Cc {
+                fx: Some(0.0),
+                fy: Some(0.0),
+                width: 3.0,
+                height: 5.0,
+                valign: 0,
+                renderer: Some(renderer.clone()),
+            },
+            stroke: STROKE_UNDERLINE | STROKE_CONTINUE,
+        });
+        let sp = w.new_glue(GK::Space, 1.0, None, None);
+        let t2 = w.push(Node::Text {
+            cc: Cc {
+                fx: Some(4.0),
+                fy: Some(0.0),
+                width: 2.0,
+                height: 5.0,
+                valign: 0,
+                renderer: Some(renderer.clone()),
+            },
+            stroke: STROKE_UNDERLINE,
+        });
+        let visual = vec![t1, sp, t2];
+        let logical = vec![t2, sp, t1];
+        w.render_text_strokes(&visual, None, Some(&logical)).unwrap();
+        let got = lines.borrow().clone();
+        assert_eq!(got, vec!["L(0,-6,3,-6)", "L(4,-6,6,-6)"]);
     }
 }
