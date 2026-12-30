@@ -865,6 +865,9 @@ impl BSpline {
         weights: Option<Vec<f64>>,
     ) -> Result<BSpline, GeoError> {
         let count = cps.len() as i64;
+        if cps.iter().any(|p| !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite()) {
+            return Err(GeoError::Value);
+        }
         if !(2..=12).contains(&order) {
             return Err(GeoError::Value);
         }

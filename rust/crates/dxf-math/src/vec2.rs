@@ -171,6 +171,52 @@ impl Vec2 {
         }
         close(self.x, other.x, rel_tol, abs_tol) && close(self.y, other.y, rel_tol, abs_tol)
     }
+
+    pub fn normalize(self, length: f64) -> Result<Self, ()> {
+        let x = self.x;
+        let y = self.y;
+        if x == 0.0 && y == 0.0 {
+            return Err(());
+        }
+        let ratio = length / self.magnitude();
+        Ok(Self {
+            x: x * ratio,
+            y: y * ratio,
+        })
+    }
+
+    pub fn orthogonal(self, ccw: bool) -> Self {
+        if ccw {
+            Self { x: -self.y, y: self.x }
+        } else {
+            Self { x: self.y, y: -self.x }
+        }
+    }
+
+    pub fn lerp(self, other: Self, factor: f64) -> Self {
+        Self {
+            x: self.x + (other.x - self.x) * factor,
+            y: self.y + (other.y - self.y) * factor,
+        }
+    }
+
+    pub fn angle_between(self, other: Self) -> Result<f64, ()> {
+        let a = self.normalize(1.0)?;
+        let b = other.normalize(1.0)?;
+        let cos_theta = a.x * b.x + a.y * b.y;
+        let cos_theta = if cos_theta < -1.0 {
+            -1.0
+        } else if cos_theta > 1.0 {
+            1.0
+        } else {
+            cos_theta
+        };
+        Ok(cos_theta.acos())
+    }
+
+    pub fn dot(self, other: Self) -> f64 {
+        self.x * other.x + self.y * other.y
+    }
 }
 
 impl Default for Vec2 {
