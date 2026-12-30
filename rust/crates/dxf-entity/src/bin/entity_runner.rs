@@ -993,6 +993,7 @@ fn run_hatch_step(
                 let extrusion = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
                 let out = graphic::transform_hatch(data, elevation, extrusion, &m)?;
                 data.paths = out.paths.clone();
+                data.seeds = out.seeds.clone();
                 entity.ns.unprotected_set("elevation", json!([0.0, 0.0, out.elevation]));
                 entity.ns.unprotected_set(
                     "extrusion",
@@ -1223,6 +1224,7 @@ fn run_mpolygon_step(
                 let extrusion = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
                 let out = graphic::transform_hatch(data, elevation, extrusion, &m)?;
                 data.paths = out.paths.clone();
+                data.seeds = out.seeds.clone();
                 entity.ns.unprotected_set("elevation", json!([0.0, 0.0, out.elevation]));
                 entity.ns.unprotected_set(
                     "extrusion",

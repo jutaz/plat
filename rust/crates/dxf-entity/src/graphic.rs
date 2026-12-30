@@ -1427,100 +1427,139 @@ pub struct HatchTransform {
     pub paths: Vec<HatchPath>,
     pub elevation: f64,
     pub extrusion: Vec3,
+    pub seeds: Vec<(f64, f64)>,
 }
 
 /// Mirrors `DXFPolygon.transform` for solid-fill hatches: OCS path
 /// remap at the stored elevation, elevation/extrusion update. Pattern
 /// scaling is out of scope (no pattern cases).
+fn json_vec(v: &serde_json::Value) -> Vec3 {
+    let arr = v.as_array();
+    let x = arr.and_then(|a| a.first()).and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let y = arr.and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let z = arr.and_then(|a| a.get(2)).and_then(|x| x.as_f64()).unwrap_or(0.0);
+    Vec3::from_xyz(x, y, z)
+}
+
 pub fn transform_hatch(
     data: &HatchData,
     elevation: f64,
     extrusion: Vec3,
     m: &Matrix44,
 ) -> Result<HatchTransform, String> {
-    use dxf_math::{Ocs, OcsTransform};
-    let ocs = OcsTransform::from_extrusion(extrusion, m).map_err(|e| e.name().to_string())?;
-    let vtx = |x: f64, y: f64| {
-        let v = ocs.transform_vertex(Vec3::from_xyz(x, y, elevation));
-        (v.x, v.y)
-    };
-    let v2 = |x: f64, y: f64| {
-        // transform_2d_vertex: z replaced by elevation, back to 2D.
-        let w = ocs.old_ocs.to_wcs(Vec3::from_xyz(x, y, elevation));
-        let t = ocs.m.transform(w.x, w.y, w.z);
-        let b = ocs.new_ocs.from_wcs(Vec3::from_xyz(t[0], t[1], t[2]));
-        (b.x, b.y)
-    };
-    let mut paths = Vec::with_capacity(data.paths.len());
-    for path in &data.paths {
-        match path {
-            HatchPath::Polyline { flags, closed, vertices, handles } => {
-                let vs = vertices
-                    .iter()
-                    .map(|(x, y, b)| {
-                        let (nx, ny) = vtx(*x, *y);
-                        (nx, ny, *b)
-                    })
-                    .collect();
-                paths.push(HatchPath::Polyline {
-                    flags: *flags,
-                    closed: *closed,
-                    vertices: vs,
-                    handles: handles.clone(),
-                });
-            }
-            HatchPath::Edge { flags, edges, handles } => {
-                let mut out = Vec::with_capacity(edges.len());
-                for edge in edges {
-                    match edge {
-                        HatchEdge::Line { start, end } => {
-                            out.push(HatchEdge::Line {
-                                start: v2(start.0, start.1),
-                                end: v2(end.0, end.1),
-                            });
-                        }
-                        HatchEdge::Arc { center, radius, start, end, ccw } => {
-                            let nc = v2(center.0, center.1);
-                            let nr = ocs.transform_length(Vec3::from_xyz(*radius, 0.0, 0.0), 1.0);
-                            let (ns, ne) = if dxf_math::ocs::arc_angle_span_deg(*start, *end) == 360.0 {
-                                let s = ocs.transform_deg_angle(*start);
-                                (s, s + 360.0)
-                            } else {
-                                let old = Ocs::new(extrusion);
-                                let (s, e) = transform_ccw_arc_angles_deg(
-                                    &old,
-                                    &ocs.new_ocs,
-                                    m,
-                                    *start,
-                                    *end,
-                                );
-                                let _ = ccw;
-                                (s, e)
-                            };
-                            out.push(HatchEdge::Arc {
-                                center: nc,
-                                radius: nr,
-                                start: ns,
-                                end: ne,
-                                ccw: *ccw,
-                            });
-                        }
-                    }
-                }
-                paths.push(HatchPath::Edge {
-                    flags: *flags,
-                    edges: out,
-                    handles: handles.clone(),
-                });
-            }
-        }
+    // Delegate to the canonical explode::transform_entity implementation so
+    // there is a single upstream-correct transform for HATCH/MPOLYGON.
+    let mut e = serde_json::json!({
+        "type": "HATCH",
+        "attribs": {
+            "elevation": [0.0, 0.0, elevation],
+            "extrusion": [extrusion.x, extrusion.y, extrusion.z],
+        },
+        "paths": data.paths.iter().map(hatch_path_to_json).collect::<Vec<_>>(),
+        "seeds": data.seeds.iter().map(|(x, y)| serde_json::json!([x, y])).collect::<Vec<_>>(),
+    });
+    crate::explode::transform_entity(&mut e, m).map_err(|name| name)?;
+    // Convert back.
+    let paths_json = e.get("paths").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut paths = Vec::with_capacity(paths_json.len());
+    for p in &paths_json {
+        paths.push(json_to_hatch_path(p)?);
     }
-    let ev = ocs.transform_vertex(Vec3::from_xyz(0.0, 0.0, elevation));
+    let ev = e.get("attribs").and_then(|a| a.get("elevation")).cloned().unwrap_or(serde_json::json!([0.0,0.0,elevation]));
+    let new_elev = json_vec(&ev).z;
+    let new_ext = e.get("attribs").and_then(|a| a.get("extrusion")).cloned().unwrap_or(serde_json::json!([extrusion.x, extrusion.y, extrusion.z]));
+    let new_extrusion = json_vec(&new_ext);
+    let seeds = e.get("seeds").and_then(|v| v.as_array()).cloned().unwrap_or_default()
+        .iter().filter_map(|s| {
+            let arr = s.as_array()?;
+            Some((arr.first()?.as_f64()?, arr.get(1)?.as_f64()?))
+        }).collect();
     Ok(HatchTransform {
         paths,
-        elevation: ev.z,
-        extrusion: ocs.new_extrusion(),
+        elevation: new_elev,
+        extrusion: new_extrusion,
+        seeds,
     })
+}
+
+fn hatch_path_to_json(path: &HatchPath) -> serde_json::Value {
+    match path {
+        HatchPath::Polyline { flags, closed, vertices, handles } => serde_json::json!({
+            "type": "polyline",
+            "flags": flags,
+            "closed": closed,
+            "vertices": vertices.iter().map(|(x, y, b)| serde_json::json!([x, y, b])).collect::<Vec<_>>(),
+            "handles": handles,
+        }),
+        HatchPath::Edge { flags, edges, handles } => serde_json::json!({
+            "type": "edge",
+            "flags": flags,
+            "edges": edges.iter().map(|edge| match edge {
+                HatchEdge::Line { start, end } => serde_json::json!({
+                    "type": "line",
+                    "start": [start.0, start.1],
+                    "end": [end.0, end.1],
+                }),
+                HatchEdge::Arc { center, radius, start, end, ccw } => serde_json::json!({
+                    "type": "arc",
+                    "center": [center.0, center.1],
+                    "radius": radius,
+                    "start_angle": start,
+                    "end_angle": end,
+                    "ccw": ccw,
+                }),
+            }).collect::<Vec<_>>(),
+            "handles": handles,
+        }),
+    }
+}
+
+fn json_to_hatch_path(v: &serde_json::Value) -> Result<HatchPath, String> {
+    match v.get("type").and_then(|t| t.as_str()) {
+        Some("polyline") => {
+            let flags = v.get("flags").and_then(|x| x.as_i64()).unwrap_or(0);
+            let closed = v.get("closed").and_then(|x| x.as_bool()).unwrap_or(true);
+            let handles = v.get("handles").and_then(|x| x.as_array()).cloned().unwrap_or_default()
+                .iter().filter_map(|h| h.as_str().map(|s| s.to_string())).collect();
+            let vertices = v.get("vertices").and_then(|x| x.as_array()).cloned().unwrap_or_default()
+                .iter().filter_map(|vv| {
+                    let a = vv.as_array()?;
+                    Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(|b| b.as_f64()).unwrap_or(0.0)))
+                }).collect();
+            Ok(HatchPath::Polyline { flags, closed, vertices, handles })
+        }
+        Some("edge") => {
+            let flags = v.get("flags").and_then(|x| x.as_i64()).unwrap_or(0);
+            let handles = v.get("handles").and_then(|x| x.as_array()).cloned().unwrap_or_default()
+                .iter().filter_map(|h| h.as_str().map(|s| s.to_string())).collect();
+            let edges_json = v.get("edges").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+            let mut edges = Vec::new();
+            for ej in &edges_json {
+                let ty = ej.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                match ty {
+                    "line" => {
+                        let start = (ej.get("start").and_then(|a| a.get(0)).and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                     ej.get("start").and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(0.0));
+                        let end = (ej.get("end").and_then(|a| a.get(0)).and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                   ej.get("end").and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(0.0));
+                        edges.push(HatchEdge::Line { start, end });
+                    }
+                    "arc" => {
+                        let center = (ej.get("center").and_then(|a| a.get(0)).and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                       ej.get("center").and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(0.0));
+                        let radius = ej.get("radius").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let start = ej.get("start_angle").or_else(|| ej.get("start")).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let end = ej.get("end_angle").or_else(|| ej.get("end")).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let ccw = ej.get("ccw").and_then(|x| x.as_bool()).unwrap_or(true);
+                        edges.push(HatchEdge::Arc { center, radius, start, end, ccw });
+                    }
+                    _ => return Err("TypeError".into()),
+                }
+            }
+            Ok(HatchPath::Edge { flags, edges, handles })
+        }
+        _ => Err("TypeError".into()),
+    }
 }
 
 /// DIMENSION state for the OCS/WCS split transform.
