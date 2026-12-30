@@ -69,11 +69,14 @@ fn dump_entity_value(v: &Value) -> Value {
         }
     }
     if ty == "INSERT" {
-        if let Some(val) = v.get("attribs_attached").and_then(|x| x.as_array()) {
+        if let Some(val) = v.get("attrib_entities").and_then(|x| x.as_array()) {
             let dumped: Vec<Value> = val.iter().map(dump_entity_value).collect();
-            out.insert("attribs_attached".into(), Value::Array(dumped));
+            out.insert("attrib_entities".into(), Value::Array(dumped));
         } else {
-            out.insert("attribs_attached".into(), json!([]));
+            out.insert("attrib_entities".into(), json!([]));
+        }
+        if let Some(val) = v.get("seqend") {
+            out.insert("seqend".into(), val.clone());
         }
     }
     Value::Object(out)

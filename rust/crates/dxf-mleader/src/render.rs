@@ -530,11 +530,18 @@ fn add_block_content(
     let dumped = dxf_doc::entity_json::dump_entity(&doc.tables.db, insert_id)?;
     let attrs = dumped.get("attribs").cloned().unwrap_or(Value::Object(Map::new()));
     let attached = dumped.get("attrib_entities").cloned().unwrap_or(json!([]));
+    let seqend = dumped.get("seqend").cloned();
 
     let mut obj = Map::new();
     obj.insert("type".into(), json!("INSERT"));
     obj.insert("attribs".into(), attrs);
-    obj.insert("attribs_attached".into(), attached);
+    let has_attached = attached.as_array().map(|a| !a.is_empty()).unwrap_or(false);
+    obj.insert("attrib_entities".into(), attached);
+    if has_attached {
+        if let Some(seqend) = seqend {
+            obj.insert("seqend".into(), seqend);
+        }
+    }
     entities.push(Value::Object(obj));
     Ok(())
 }
@@ -562,7 +569,7 @@ fn dump_entity_value_for_render(v: &Value) -> Value {
         }
     }
     if ty == "INSERT" {
-        out.insert("attribs_attached".into(), json!([]));
+        out.insert("attrib_entities".into(), json!([]));
     }
     Value::Object(out)
 }

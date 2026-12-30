@@ -82,7 +82,10 @@ def dump_entity(e):
         with e.points("xyseb") as pts:
             out["points"] = [list(p) for p in pts]
     if e.dxftype() == "INSERT":
-        out["attribs_attached"] = [dump_entity(a) for a in e.attribs]
+        out["attrib_entities"] = [dump_entity(a) for a in e.attribs]
+        seqend = e.seqend
+        if seqend is not None:
+            out["seqend"] = {"attribs": dump_attribs(seqend)}
     return out
 
 
