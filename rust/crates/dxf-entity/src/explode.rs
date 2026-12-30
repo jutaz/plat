@@ -801,6 +801,66 @@ fn tx_hatch(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> 
         let pa = gfd(a, "pattern_angle", 0.0)?;
         sf(a, "pattern_angle", pa + rotation);
     }
+    // Transform numeric XDATA tags (1011/1012/1013/1041/1042) in place.
+    if let Some(xd) = e.get_mut("xdata") {
+        if let Some(arr) = xd.as_array_mut() {
+            for item in arr.iter_mut() {
+                let pair = match item.as_array_mut() {
+                    Some(p) if p.len() >= 2 => p,
+                    _ => continue,
+                };
+                let code = pair[0].as_i64().unwrap_or(0);
+                match code {
+                    1011 => {
+                        if let Some(v) = pair[1].as_array() {
+                            if v.len() >= 3 {
+                                let x = num(&v[0]).unwrap_or(0.0);
+                                let y = num(&v[1]).unwrap_or(0.0);
+                                let z = num(&v[2]).unwrap_or(0.0);
+                                let r = m.transform(x, y, z);
+                                pair[1] = json!([r[0], r[1], r[2]]);
+                            }
+                        }
+                    }
+                    1012 => {
+                        if let Some(v) = pair[1].as_array() {
+                            if v.len() >= 3 {
+                                let x = num(&v[0]).unwrap_or(0.0);
+                                let y = num(&v[1]).unwrap_or(0.0);
+                                let z = num(&v[2]).unwrap_or(0.0);
+                                let r = m.transform_direction(x, y, z);
+                                pair[1] = json!([r[0], r[1], r[2]]);
+                            }
+                        }
+                    }
+                    1013 => {
+                        if let Some(v) = pair[1].as_array() {
+                            if v.len() >= 3 {
+                                let x = num(&v[0]).unwrap_or(0.0);
+                                let y = num(&v[1]).unwrap_or(0.0);
+                                let z = num(&v[2]).unwrap_or(0.0);
+                                let vec = dxf_math::Vec3::from_xyz(x, y, z);
+                                let length = vec.magnitude();
+                                if length > 1e-12 {
+                                    let r = m.transform_direction(x, y, z);
+                                    let nv = dxf_math::Vec3::from_xyz(r[0], r[1], r[2]).normalize(length);
+                                    pair[1] = json!([nv.x, nv.y, nv.z]);
+                                }
+                            }
+                        }
+                    }
+                    1041 | 1042 => {
+                        if let Some(x) = pair[1].as_f64() {
+                            let r = m.transform_direction(x, 0.0, 0.0);
+                            let mag = dxf_math::Vec3::from_xyz(r[0], r[1], r[2]).magnitude();
+                            pair[1] = json!(mag);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
     Ok(())
 }
 

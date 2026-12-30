@@ -304,6 +304,18 @@ def transform_cases():
             "paths": hatch_paths,
             "xdata": [[1000, "x"]],
         })), "matrix": mat(make_matrix(mn)), "name": mn})
+    # HATCH/MPOLYGON numeric XDATA transform.
+    for ty in ("HATCH", "MPOLYGON"):
+        for mn in isolated_matrices:
+            attribs = {"elevation": [0.0, 0.0, 2.5], "extrusion": [1.0, 2.0, 3.0]}
+            if ty == "MPOLYGON":
+                attribs["offset_vector"] = [1.0, 2.0]
+            out.append({"ty": "transform", "entity": dump_entity(build_entity({
+                "type": ty,
+                "attribs": attribs,
+                "paths": hatch_paths,
+                "xdata": [[1011, [1.0, 2.0, 3.0]], [1012, [1.0, 2.0, 3.0]], [1013, [1.0, 2.0, 3.0]], [1041, 5.0], [1042, 2.0], [1000, "x"]],
+            })), "matrix": mat(make_matrix(mn)), "name": mn})
 
     # Elevation edge cases for HATCH/MPOLYGON transform.
     elevation_variants = [
