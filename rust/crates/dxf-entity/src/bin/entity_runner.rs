@@ -9513,3 +9513,94 @@ fn main() {
     let out = json!({"results": results});
     fs::write(&args[2], serde_json::to_string_pretty(&out).expect("serialize")).expect("write output");
 }
+
+#[cfg(test)]
+mod native_metadata_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn schema() -> Value {
+        json!({
+            "handle": {"code": 5, "default": null, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "owner": {"code": 330, "default": null, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "layer": {"code": 8, "default": "0", "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "elevation": {"code": 10, "default": [0.0, 0.0, 0.0], "optional": false, "xtype": "point3d", "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "extrusion": {"code": 210, "default": [0.0, 0.0, 1.0], "optional": false, "xtype": "point3d", "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "proxy_graphic": {"code": 999, "default": null, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "xdata": {"code": 998, "default": null, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "pattern": {"code": 997, "default": null, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "gradient": {"code": 996, "default": null, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"}
+        })
+    }
+
+    fn mapping() -> Value {
+        json!({"0": "dxftype", "5": "handle", "330": "owner", "8": "layer", "10": "elevation", "210": "extrusion", "999": "proxy_graphic", "998": "xdata", "997": "pattern", "996": "gradient"})
+    }
+
+    fn subclasses() -> Value {
+        json!([
+            {"marker": null, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": ["layer"]},
+            {"marker": "AcDbHatch", "attrs": ["elevation", "extrusion", "proxy_graphic", "xdata", "pattern", "gradient"]}
+        ])
+    }
+
+    fn base_case(matrix: Vec<f64>, identity: bool) -> Value {
+        let _ = identity;
+        json!({
+            "id": "meta",
+            "ty": "hatch",
+            "dxftype": "HATCH",
+            "schema": schema(),
+            "mapping": mapping(),
+            "subclasses": subclasses(),
+            "dxfattribs": {},
+            "paths": [{"kind": "polyline", "flags": 1, "closed": true, "vertices": [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]]}],
+            "seeds": [[1.0, 1.0]],
+            "pattern": [[0.0, [0.0, 0.0], [1.0, 0.0], [1.0]]],
+            "gradient": {"rotation": 10.0},
+            "proxy_graphic": "PG",
+            "xdata": [[1041, 5.0]],
+            "steps": [
+                {"op": "transform", "matrix": matrix},
+                {"op": "export", "writer_version": "R2010"}
+            ]
+        })
+    }
+
+    fn find_tag(export: &Value, code: i64) -> Option<Value> {
+        export.as_array()?.iter().find(|t| t.get(1).and_then(|v| v.as_i64()) == Some(code)).map(|t| t.get(2).cloned().unwrap_or(Value::Null))
+    }
+
+    #[test]
+    fn hatch_metadata_identity_retains_proxy_and_values() {
+        let m = vec![1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0];
+        let case = base_case(m, true);
+        let res = run_hatch_case(&case);
+        let steps = res.as_array().expect("steps");
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        assert_eq!(find_tag(export, 999), Some(json!("PG")));
+        assert_eq!(find_tag(export, 997), Some(json!([[0.0, [0.0, 0.0], [1.0, 0.0], [1.0]]])));
+        assert_eq!(find_tag(export, 996), Some(json!({"rotation": 10.0})));
+        assert_eq!(find_tag(export, 998), Some(json!([[1041, 5.0]])));
+    }
+
+    #[test]
+    fn hatch_metadata_nonidentity_drops_proxy_and_transforms() {
+        let m = vec![2.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0];
+        let case = base_case(m, false);
+        let res = run_hatch_case(&case);
+        let steps = res.as_array().expect("steps");
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        // proxy dropped under non-identity
+        assert_eq!(find_tag(export, 999), None);
+        // pattern transformed (not equal original)
+        assert_ne!(find_tag(export, 997), Some(json!([[0.0, [0.0, 0.0], [1.0, 0.0], [1.0]]])));
+        // gradient transformed
+        assert_ne!(find_tag(export, 996), Some(json!({"rotation": 10.0})));
+        // xdata transformed
+        assert_ne!(find_tag(export, 998), Some(json!([[1041, 5.0]])));
+    }
+}
