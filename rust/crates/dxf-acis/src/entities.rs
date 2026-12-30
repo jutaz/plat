@@ -1042,7 +1042,7 @@ impl Model {
             }
         }
         let r = Matrix44::from_slice(&m).map_err(|_| "ValueError")?.transform_direction(1.0, 0.0, 0.0);
-        let mag = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
+        let mag = dxf_math::constructions::py_hypot(&[r[0], r[1], r[2]]);
         data.push(pyfmt::fmt_g(round6(mag)));
         if mag == 0.0 {
             return Err("ZeroDivisionError");
@@ -1302,4 +1302,14 @@ pub fn export_sab(
     let mut b = SabBuilder { header, arena, bodies: vec![], entities: vec![] };
     b.set_entities((0..n).collect());
     b.dump_sab()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn transform_huge_scale_magnitude_is_finite() {
+        let mag = dxf_math::constructions::py_hypot(&[1e300_f64, 0.0, 0.0]);
+        assert!(mag.is_finite());
+        assert_eq!(mag, 1e300_f64);
+    }
 }
