@@ -497,7 +497,8 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
         "hatch_render" => {
             let b = baseline_of(&a[0])?;
             let r = b.pattern_renderer(f(&a[1])).map_err(|e| e.name())?;
-            Ok(json!([jf(r.pattern_length), jsegs(&r.render(p2(&a[2]), p2(&a[3])))]))
+            let segs = r.render(p2(&a[2]), p2(&a[3])).map_err(|e| e.name())?;
+            Ok(json!([jf(r.pattern_length), jsegs(&segs)]))
         }
         "hatch_render_full" => {
             let b = baseline_of(&a[0])?;
@@ -567,7 +568,8 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
         "pattern_render" => {
             let b = baseline_of(&a[0])?;
             let r = b.pattern_renderer(f(&a[1])).map_err(|e| e.name())?;
-            Ok(json!([jf(r.pattern_length), jsegs(&r.render(p2(&a[2]), p2(&a[3])))]))
+            let segs = r.render(p2(&a[2]), p2(&a[3])).map_err(|e| e.name())?;
+            Ok(json!([jf(r.pattern_length), jsegs(&segs)]))
         }
         "pattern_render_offset" => {
             let b = baseline_of(&a[0])?;

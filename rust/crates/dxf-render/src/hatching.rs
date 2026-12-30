@@ -181,27 +181,6 @@ impl HatchLine {
     }
 }
 
-fn next_f64_index(x: f64) -> f64 {
-    let next = x + 1.0;
-    if next > x {
-        return next;
-    }
-    // Integer precision is exhausted at magnitude >= 2^53: +1.0 rounds to 0.
-    // Advance to the next representable f64 so the loop can progress.
-    if !x.is_finite() {
-        return next;
-    }
-    let bits = x.to_bits();
-    if x >= 0.0 {
-        f64::from_bits(bits + 1)
-    } else if x == 0.0 {
-        f64::MIN_POSITIVE
-    } else {
-        // negative: moving toward +inf means decreasing magnitude (bits - 1 for negative)
-        f64::from_bits(bits - 1)
-    }
-}
-
 pub type Seg = (Vec2, Vec2);
 
 #[derive(Debug, Clone)]
@@ -231,15 +210,15 @@ impl PatternRenderer {
         self.origin + self.direction * (self.pattern_length * index)
     }
 
-    pub fn render(&self, start: Vec2, end: Vec2) -> Vec<Seg> {
+    pub fn render(&self, start: Vec2, end: Vec2) -> Result<Vec<Seg>, HatchError> {
         let mut out = Vec::new();
         if isclose(start, end) {
-            return out;
+            return Ok(out);
         }
         let length = self.pattern_length;
         if length < 1e-9 {
             out.push((start, end));
-            return out;
+            return Ok(out);
         }
         let (mut start, mut end) = (start, end);
         let direction = self.direction;
@@ -254,20 +233,43 @@ impl PatternRenderer {
 
         if s_index == e_index {
             self.render_offset_to_offset(s_index, s_offset, e_offset, &mut out);
-            return out;
+            return Ok(out);
         }
         if s_offset > 0.0 {
+            // Proven nonprogress or nonfinite index: the index must advance to the
+            // next pattern period. Upstream Python would hang here; this is a
+            // deliberate termination safeguard, not parity with a terminating result.
+            if !s_index.is_finite() || !s_offset.is_finite() {
+                return Err(HatchError::OverflowError);
+            }
+            let next = s_index + 1.0;
+            if !(next > s_index) || (next - s_index) != 1.0 {
+                return Err(HatchError::OverflowError);
+            }
             self.render_offset_to_offset(s_index, s_offset, length, &mut out);
-            s_index = next_f64_index(s_index);
+            s_index = next;
+        }
+        if s_index < e_index && (!s_index.is_finite() || !e_index.is_finite()) {
+            // Unbounded nonfinite iteration: upstream Python never returns.
+            // Deliberate termination safeguard, not parity with a terminating result.
+            return Err(HatchError::OverflowError);
         }
         while s_index < e_index {
+            // Proven nonprogress: at magnitudes where +1.0 rounds to 0 or rounds to
+            // a step larger than 1, upstream Python cannot make valid integer-index
+            // progress and would hang or skip pattern periods. Deliberate termination
+            // safeguard, not parity with a terminating result.
+            let next = s_index + 1.0;
+            if !(next > s_index) || (next - s_index) != 1.0 {
+                return Err(HatchError::OverflowError);
+            }
             self.render_full_pattern(s_index, &mut out);
-            s_index = next_f64_index(s_index);
+            s_index = next;
         }
         if e_offset > 0.0 {
             self.render_offset_to_offset(s_index, 0.0, e_offset, &mut out);
         }
-        out
+        Ok(out)
     }
 
     pub fn render_full_pattern(&self, index: f64, out: &mut Vec<Seg>) {
@@ -762,7 +764,7 @@ pub fn hatch_pattern_lines_into(
                 max_intersections = rem;
                 for line in lines {
                     let renderer = baseline.pattern_renderer(line.distance)?;
-                    out.extend(renderer.render(line.start, line.end));
+                    out.extend(renderer.render(line.start, line.end)?);
                 }
             }
             Err(e) => {
@@ -770,7 +772,7 @@ pub fn hatch_pattern_lines_into(
                 // generator; if generator raises, already yielded lines were yielded.
                 for line in lines {
                     let renderer = baseline.pattern_renderer(line.distance)?;
-                    out.extend(renderer.render(line.start, line.end));
+                    out.extend(renderer.render(line.start, line.end)?);
                 }
                 return Err(e);
             }
@@ -943,7 +945,7 @@ pub fn hatch_entity_lines_into(
                 // emit lines collected before error
                 for line in lines {
                     let renderer = baseline.pattern_renderer(line.distance)?;
-                    for (s, ept) in renderer.render(line.start, line.end) {
+                    for (s, ept) in renderer.render(line.start, line.end)? {
                         let mut s = s;
                         let mut ept = ept;
                         if apply_offset { s = s + offset; ept = ept + offset; }
@@ -959,7 +961,7 @@ pub fn hatch_entity_lines_into(
         }
         for line in lines {
             let renderer = baseline.pattern_renderer(line.distance)?;
-            for (s, ept) in renderer.render(line.start, line.end) {
+            for (s, ept) in renderer.render(line.start, line.end)? {
                 let mut s = s;
                 let mut ept = ept;
                 if apply_offset { s = s + offset; ept = ept + offset; }
