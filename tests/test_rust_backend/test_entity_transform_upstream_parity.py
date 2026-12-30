@@ -116,6 +116,15 @@ def build_for(ty, extrusion, matrix_name, oblique=None, content=None, rich=False
     m = make_matrix(matrix_name)
     return {"ty": "transform", "entity": dump, "matrix": mat(m), "name": matrix_name}
 
+def _str_to_float(x):
+    if isinstance(x, str):
+        s = x.strip().lower()
+        if s in ("nan", "inf", "+inf", "-inf"):
+            import math
+            return {"nan": float("nan"), "inf": float("inf"), "+inf": float("inf"), "-inf": float("-inf")}[s]
+        return float(x)
+    return x
+
 def conv(v):
     if isinstance(v, (list, tuple)):
         return [conv(x) for x in v]
@@ -126,7 +135,10 @@ def conv(v):
 def build_entity(d):
     ty = d["type"]
     if ty == "HATCH":
-        e = Hatch.new(dxfattribs=d["attribs"])
+        attribs = dict(d["attribs"])
+        if isinstance(attribs.get("elevation"), list):
+            attribs["elevation"] = [_str_to_float(x) for x in attribs["elevation"]]
+        e = Hatch.new(dxfattribs=attribs)
         for p in d["paths"]:
             if p["type"] == "polyline":
                 e.paths.add_polyline_path([tuple(v[:2]) for v in p["vertices"]], is_closed=p.get("closed", True))
@@ -150,7 +162,10 @@ def build_entity(d):
             e.set_xdata("APP", tags)
         return e
     if ty == "MPOLYGON":
-        e = MPolygon.new(dxfattribs=d["attribs"])
+        attribs = dict(d["attribs"])
+        if isinstance(attribs.get("elevation"), list):
+            attribs["elevation"] = [_str_to_float(x) for x in attribs["elevation"]]
+        e = MPolygon.new(dxfattribs=attribs)
         for p in d["paths"]:
             if p["type"] == "polyline":
                 e.paths.add_polyline_path([tuple(v[:2]) for v in p["vertices"]], is_closed=p.get("closed", True))
@@ -185,6 +200,21 @@ def dump_entity(e):
         out["seeds"] = [[float(x), float(y)] for x, y in getattr(e, "seeds", [])]
         out["proxy_graphic"] = None if e.proxy_graphic is None else len(e.proxy_graphic)
         out["xdata"] = [[int(t.code), t.value] for tags in e.xdata.data.values() for t in tags] if e.xdata is not None else None
+        # Wire convention: non-finite elevation components are string-encoded.
+        ev = out.get("attribs", {}).get("elevation")
+        if isinstance(ev, list):
+            new_ev = []
+            for x in ev:
+                if isinstance(x, float) and (x != x or x == float("inf") or x == float("-inf")):
+                    if x != x:
+                        new_ev.append("nan")
+                    elif x == float("inf"):
+                        new_ev.append("inf")
+                    else:
+                        new_ev.append("-inf")
+                else:
+                    new_ev.append(x)
+            out["attribs"]["elevation"] = new_ev
     return out
 
 def transform_cases():
@@ -225,6 +255,31 @@ def transform_cases():
             "proxy_graphic": 3,
             "xdata": [[1000, "x"]],
         })), "matrix": mat(make_matrix(mn)), "name": mn})
+    # Elevation edge cases for HATCH/MPOLYGON transform.
+    elevation_variants = [
+        None,  # absent
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 2.5],
+        [0.0, 0.0, float("nan")],
+        [0.0, 0.0, float("inf")],
+        [0.0, 0.0, float("-inf")],
+        ["nan", 0.0, 0.0],
+        ["inf", 0.0, 0.0],
+        ["-inf", 0.0, 0.0],
+    ]
+    for ev in elevation_variants:
+        for ty in ("HATCH", "MPOLYGON"):
+            attribs = {"extrusion": [1.0, 2.0, 3.0]}
+            if ev is not None:
+                attribs["elevation"] = list(ev)
+            if ty == "MPOLYGON":
+                attribs["offset_vector"] = [1.0, 2.0]
+            d = {"type": ty, "attribs": attribs, "paths": hatch_paths}
+            if ty == "HATCH":
+                d["gradient"] = {"kind": 1, "number_of_colors": 2, "color1": [0, 0, 0], "aci1": 7, "color2": [255, 255, 255], "aci2": 1, "one_color": 0, "rotation": 15.0, "centered": 0.0, "tint": 0.0, "name": "LINEAR"}
+                d["seeds"] = [[0.5, 0.5]]
+            for mn in ["identity", "translation", "uniform"]:
+                out.append({"ty": "transform", "entity": dump_entity(build_entity(d)), "matrix": mat(make_matrix(mn)), "name": mn})
     return out
 
 def f_transform(case):
