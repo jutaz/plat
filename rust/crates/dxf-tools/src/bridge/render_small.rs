@@ -217,7 +217,7 @@ fn trace_builder(a: &[Value]) -> Value {
             .iter()
             .map(|p| {
                 let p = p.as_array().expect("pt");
-                PolyPoint { loc: pt2v(&p[0]), start_width: num(&p[1]), end_width: num(&p[2]), bulge: num(&p[3]), flags: 0 }
+                PolyPoint { loc: Vec2::from_xy(num(&p[0]), num(&p[1])), start_width: num(&p[2]), end_width: num(&p[3]), bulge: num(&p[4]), flags: 0 }
             })
             .collect();
         let tb = TraceBuilder::from_points(pts, a[1].as_bool().expect("closed"), int(&a[2]))?;
