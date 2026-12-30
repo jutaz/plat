@@ -21,6 +21,7 @@ pub enum HatchError {
     ValueError,
     OverflowError,
     AssertionError,
+    DXFAttributeError,
 }
 
 impl HatchError {
@@ -31,8 +32,15 @@ impl HatchError {
             Self::ValueError => "ValueError",
             Self::OverflowError => "OverflowError",
             Self::AssertionError => "AssertionError",
+            Self::DXFAttributeError => "DXFAttributeError",
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HatchEntityKind {
+    Hatch,
+    MPolygon,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -931,10 +939,20 @@ pub fn hatch_entity_from_spec(
     has_pattern: bool,
     jiggle_origin: bool,
     handle: Option<&str>,
-    offset: Vec2,
+    entity_kind: HatchEntityKind,
+    offset: Option<Vec2>,
     paths: &[HPath],
     max_intersections: i64,
 ) -> Result<Vec<(Vec3, Vec3)>, HatchError> {
+    let offset = match entity_kind {
+        HatchEntityKind::Hatch => {
+            if offset.is_some() {
+                return Err(HatchError::DXFAttributeError);
+            }
+            Vec2::new()
+        }
+        HatchEntityKind::MPolygon => offset.unwrap_or_else(Vec2::new),
+    };
     if solid_fill || (!has_pattern && pattern_lines.is_empty()) {
         return Ok(Vec::new());
     }
@@ -1049,4 +1067,69 @@ pub fn hatch_entity_lines_into(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn square_path() -> HPath {
+        HPath {
+            start: Vec3::from_xyz(0.0, 0.0, 0.0),
+            cmds: vec![
+                PathCmd::Line(Vec3::from_xyz(2.0, 0.0, 0.0)),
+                PathCmd::Line(Vec3::from_xyz(2.0, 2.0, 0.0)),
+                PathCmd::Line(Vec3::from_xyz(0.0, 2.0, 0.0)),
+                PathCmd::Line(Vec3::from_xyz(0.0, 0.0, 0.0)),
+            ],
+        }
+    }
+
+    fn base_pattern() -> Vec<PatternLine> {
+        vec![PatternLine {
+            angle: 0.0,
+            base_point: Vec2::new(),
+            offset: Vec2::from_xy(0.0, 1.0),
+            dash_length_items: vec![0.5, -0.5],
+        }]
+    }
+
+    #[test]
+    fn hatch_rejects_offset_vector_even_if_nan() {
+        let err = hatch_entity_from_spec(
+            &base_pattern(),
+            0.0,
+            Vec3::from_xyz(0.0, 0.0, 1.0),
+            false,
+            true,
+            false,
+            Some("A1"),
+            HatchEntityKind::Hatch,
+            Some(Vec2::from_xy(f64::NAN, 0.0)),
+            &[square_path()],
+            i64::MAX,
+        )
+        .unwrap_err();
+        assert_eq!(err, HatchError::DXFAttributeError);
+    }
+
+    #[test]
+    fn mpolygon_accepts_offset_vector() {
+        let out = hatch_entity_from_spec(
+            &base_pattern(),
+            0.0,
+            Vec3::from_xyz(0.0, 0.0, 1.0),
+            false,
+            true,
+            false,
+            Some("A1"),
+            HatchEntityKind::MPolygon,
+            Some(Vec2::from_xy(10.0, 20.0)),
+            &[square_path()],
+            i64::MAX,
+        )
+        .unwrap();
+        assert!(!out.is_empty());
+        assert!(out[0].0.y > 19.0);
+    }
 }

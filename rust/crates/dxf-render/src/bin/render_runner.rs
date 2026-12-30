@@ -702,9 +702,13 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
                 let has_pattern = d.get("has_pattern").and_then(|v| v.as_bool()).unwrap_or(true);
                 let offset_vec = if let Some(ov) = d.get("offset_vector") {
                     let p = p2(ov);
-                    dxf_math::vec2::Vec2::from_xy(p.x, p.y)
+                    Some(dxf_math::vec2::Vec2::from_xy(p.x, p.y))
                 } else {
-                    dxf_math::vec2::Vec2::new()
+                    None
+                };
+                let entity_kind = match d.get("entity_type").and_then(|v| v.as_str()) {
+                    Some("MPOLYGON") => h::HatchEntityKind::MPolygon,
+                    _ => h::HatchEntityKind::Hatch,
                 };
                 // boundary paths
                 let mut paths: Vec<h::HPath> = Vec::new();
@@ -799,12 +803,20 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
                     has_pattern,
                     jiggle_origin,
                     handle,
+                    entity_kind,
                     offset_vec,
                     &paths,
                     max_i,
                 ) {
                     Ok(out) => Ok(json!({"out": out.iter().map(|(s,e)| json!([jv(s), jv(e)])).collect::<Vec<_>>()})),
-                    Err(e) => Ok(json!({"out": [], "error": e.name()})),
+                    Err(e) => {
+                        let name = e.name();
+                        if name == "DXFAttributeError" {
+                            Ok(json!({"error": name}))
+                        } else {
+                            Ok(json!({"out": [], "error": name}))
+                        }
+                    }
                 }
             } else {
                 // old format [pattern_lines, polyline vertices, elevation, extrusion]
