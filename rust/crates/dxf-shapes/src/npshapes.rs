@@ -397,6 +397,16 @@ impl Path2d {
         self.c.contains(&CMD_CURVE3_TO) || self.c.contains(&CMD_CURVE4_TO)
     }
 
+    pub fn to_path(&self) -> dxf_path::Path {
+        let vertices = self
+            .v
+            .iter()
+            .map(|p| dxf_math::Vec3::from_xyz(p.0, p.1, 0.0))
+            .collect();
+        let commands = self.c.iter().map(|&c| c as u8).collect();
+        dxf_path::Path::from_vertices_and_commands(vertices, commands)
+    }
+
     /// Owned copies; the oracle returns numpy views (and `self` for single
     /// paths), see the module docs of the parity test.
     pub fn sub_paths(&self) -> Vec<Path2d> {

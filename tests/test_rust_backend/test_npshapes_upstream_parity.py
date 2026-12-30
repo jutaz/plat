@@ -187,6 +187,10 @@ def v2(v):
     return [enc_tok(float(v.x)), enc_tok(float(v.y))]
 
 
+def v3(v):
+    return [enc_tok(float(v.x)), enc_tok(float(v.y)), enc_tok(float(v.z))]
+
+
 def bbox_out(b):
     if not b.has_data:
         return [False]
@@ -283,21 +287,13 @@ def path_op(p: NumpyPath2d, op):
         return out
     if name == "to_path":
         q = p.to_path()
-        cv = []
-        codes = []
-        if len(p.vertices()) != 0 and len(p._commands) != 0:
-            cv = [[enc_tok(float(v.x)), enc_tok(float(v.y)), 0.0] for v in p.vertices()]
-            codes = p.command_codes()
-            ln = len(p._commands)
-        else:
-            ln = 0
-        if len(p.vertices()) == 0:
-            start = [0.0, 0.0, 0.0]
-            end = [0.0, 0.0, 0.0]
-        else:
-            start = [enc_tok(float(p.start.x)), enc_tok(float(p.start.y)), 0.0]
-            end = [enc_tok(float(p.end.x)), enc_tok(float(p.end.y)), 0.0]
-        return [start, end, cv, codes, ln]
+        return [
+            v3(q.start),
+            v3(q.end),
+            [v3(v) for v in q.control_vertices()],
+            q.command_codes(),
+            len(q),
+        ]
     if name == "flags":
         return [p.has_sub_paths, p.is_closed, p.has_lines, p.has_curves]
     if name == "extents":

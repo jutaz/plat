@@ -170,19 +170,17 @@ fn path_op(p: &mut Path2d, op: &[Value]) -> Value {
                 .collect(),
         ),
         "to_path" => {
-            // `Path.from_vertices_and_commands`: empty vertices give a default Path;
-            // control_vertices() is empty for paths without commands.
-            let (start, end) = match (p.v.first(), p.v.last()) {
-                (Some(s), Some(e)) => (j3(*s), j3(*e)),
-                _ => (json!([0.0, 0.0, 0.0]), json!([0.0, 0.0, 0.0])),
-            };
-            let (cv, codes) = if p.v.is_empty() || p.c.is_empty() {
-                (vec![], vec![])
-            } else {
-                (p.v.iter().map(|v| j3(*v)).collect(), p.c.clone())
-            };
-            let len = if p.v.is_empty() { 0 } else { p.c.len() };
-            json!([start, end, cv, codes, len])
+            let q = p.to_path();
+            let s = q.start();
+            let e = q.end();
+            let cv: Vec<Value> = q
+                .control_vertices()
+                .iter()
+                .map(|v| j3v([v.x, v.y, v.z]))
+                .collect();
+            let codes: Vec<i64> = q.command_codes().iter().map(|&c| c as i64).collect();
+            let len = q.len();
+            json!([j3v([s.x, s.y, s.z]), j3v([e.x, e.y, e.z]), cv, codes, len])
         }
         "flags" => json!([p.has_sub_paths(), p.is_closed(), p.has_lines(), p.has_curves()]),
         "extents" => res(p.extents().map(|(lo, hi)| json!([j2(lo), j2(hi)]))),
@@ -281,28 +279,30 @@ fn foreach_stage_op(p: &ClippingPortal, spec: &Value) -> Value {
     let spec = spec.as_array().expect("callable");
     let name = spec[0].as_str().expect("callable name");
     let mut visits: Vec<Value> = Vec::new();
-    p.foreach_stage(|shape, tf| {
+    let r = p.foreach_stage(|shape, tf| {
         let probe = if name == "probe" {
-            match shape.clip_point(pt2(&spec[1])) {
-                Ok(v) => v,
-                Err(e) => None,
-            }
+            Some(shape.clip_point(pt2(&spec[1]))?)
         } else {
             None
         };
+        let probe_val = probe.unwrap_or(None);
         visits.push(json!([
             shape.kind_name(),
             tf.map_or(Value::Null, |m| json!(m.as_array())),
-            probe.map_or(Value::Null, j2)
+            probe_val.map_or(Value::Null, j2)
         ]));
-        match name {
+        let cont = match name {
             "all" => true,
             "stop_at" => (visits.len() as i64) < spec[1].as_i64().expect("n"),
-            "probe" => probe.is_some(),
+            "probe" => probe_val.is_some(),
             other => panic!("callable {other}"),
-        }
+        };
+        Ok(cont)
     });
-    Value::Array(visits)
+    match r {
+        Ok(()) => Value::Array(visits),
+        Err(e) => err(e),
+    }
 }
 
 fn portal_op(p: &mut ClippingPortal, op: &[Value]) -> Value {

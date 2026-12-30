@@ -335,12 +335,16 @@ impl ClippingPortal {
     }
 
     /// `foreach_stage(command)`: top of the stack first, stops when `command` returns false.
-    pub fn foreach_stage<F: FnMut(&ClippingShape, Option<&Matrix44>) -> bool>(&self, mut command: F) {
+    pub fn foreach_stage<F>(&self, mut command: F) -> Result<(), ShapeError>
+    where
+        F: FnMut(&ClippingShape, Option<&Matrix44>) -> Result<bool, ShapeError>,
+    {
         for (shape, tf) in self.stages.iter().rev() {
-            if !command(shape, tf.as_ref()) {
-                return;
+            if !command(shape, tf.as_ref())? {
+                return Ok(());
             }
         }
+        Ok(())
     }
 
     pub fn clip_point(&self, point: P2) -> Result<Option<P2>, ShapeError> {
