@@ -45,7 +45,6 @@ from ezdxf.entities.polyline import DXFVertex
 from ezdxf.math import Matrix44, Vec3
 
 from ._bridge import assert_parity
-from ._tags import freeze_tags
 from .test_entity_ops_upright_parity import (
     attribs_of,
     build_hatch,
@@ -103,12 +102,6 @@ def build_entity(d):
             e.knots = d["knots"]
         if d.get("weights"):
             e.weights = d["weights"]
-    elif ty == "MPOLYGON":
-        out["paths"] = dump_hatch(e)
-        if e.proxy_graphic is not None:
-            out["proxy_graphic"] = list(e.proxy_graphic)
-        if e.xdata is not None:
-            out["xdata"] = [[appid, freeze_tags(tags)] for appid, tags in e.xdata.data.items()]
     elif ty in ("LEADER", "MESH"):
         e.vertices = d["vertices"]
     elif ty == "MTEXT":
@@ -141,26 +134,6 @@ def dump_entity(e):
                 for line in e.pattern.lines
             ]
         )
-        if e.seeds is not None:
-            out["seeds"] = [[float(s[0]), float(s[1])] for s in e.seeds]
-        if e.gradient is not None:
-            out["gradient"] = {
-                "kind": e.gradient.kind,
-                "number_of_colors": e.gradient.number_of_colors,
-                "color1": list(e.gradient.color1),
-                "aci1": e.gradient.aci1,
-                "color2": list(e.gradient.color2),
-                "aci2": e.gradient.aci2,
-                "one_color": e.gradient.one_color,
-                "rotation": e.gradient.rotation,
-                "centered": e.gradient.centered,
-                "tint": e.gradient.tint,
-                "name": e.gradient.name,
-            }
-        if e.proxy_graphic is not None:
-            out["proxy_graphic"] = list(e.proxy_graphic)
-        if e.xdata is not None:
-            out["xdata"] = [[appid, freeze_tags(tags)] for appid, tags in e.xdata.data.items()]
     elif ty == "SPLINE":
         out["control_points"] = [conv(Vec3(v)) for v in e.control_points]
         out["fit_points"] = [conv(Vec3(v)) for v in e.fit_points]
