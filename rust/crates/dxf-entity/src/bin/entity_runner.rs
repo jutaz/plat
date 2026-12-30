@@ -405,8 +405,7 @@ fn run_mtext_step(
                     "attachment_point": entity.ns.attr("attachment_point").unwrap_or(Value::Null),
                 }))
             }
-            "transform" => {
-                let m = Matrix44::from_slice(
+            "transform" => {                let m = Matrix44::from_slice(
                     &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
@@ -623,8 +622,7 @@ fn run_spline_step(
                 }
                 Ok(Value::Array(out))
             }
-            "transform" => {
-                let m = Matrix44::from_slice(
+            "transform" => {                let m = Matrix44::from_slice(
                     &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
@@ -999,20 +997,43 @@ fn run_hatch_step(
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
-                let elevation: f64 = json_vec_result(&entity.ns.attr("elevation").unwrap_or(Value::Null))?.z;
-                let extrusion = json_vec_result(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?)?;
-                let out = graphic::transform_hatch(data, elevation, extrusion, &m)?;
-                data.paths = out.paths.clone();
-                data.seeds = out.seeds.clone();
-                entity.ns.unprotected_set("elevation", json!([0.0, 0.0, out.elevation]));
-                entity.ns.unprotected_set(
-                    "extrusion",
-                    json!([out.extrusion.x, out.extrusion.y, out.extrusion.z]),
-                );
+                let mut __attribs = entity.ns.values_clone();
+                if let Some(v) = __attribs.get("elevation").cloned() {
+                    let __vec = json_vec_result(&v).unwrap_or(dxf_math::Vec3::new());
+                    __attribs.insert("elevation".into(), json!([__vec.x, __vec.y, __vec.z]));
+                }
+                let mut e_json = json!({
+                    "type": "HATCH",
+                    "attribs": __attribs,
+                    "paths": data.paths.iter().map(graphic::hatch_path_to_json).collect::<Vec<_>>(),
+                    "seeds": data.seeds.iter().map(|(x, y)| json!([x, y])).collect::<Vec<_>>(),
+                });
+                dxf_entity::explode::transform_entity(&mut e_json, &m).map_err(|e| e.to_string())?;
+                if let Some(ps) = e_json.get("paths").and_then(|v| v.as_array()) {
+                    let mut np = Vec::new();
+                    for p in ps {
+                        np.push(graphic::json_to_hatch_path(p).map_err(|e| e.to_string())?);
+                    }
+                    data.paths = np;
+                }
+                if let Some(ss) = e_json.get("seeds").and_then(|v| v.as_array()) {
+                    let mut nsd = Vec::new();
+                    for s in ss {
+                        let n: Vec<f64> = s.as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+                        nsd.push((n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0)));
+                    }
+                    data.seeds = nsd;
+                }
+                if let Some(attribs) = e_json.get("attribs").and_then(|v| v.as_object()) {
+                    for (k, v) in attribs {
+                        entity.ns.unprotected_set(k, v.clone());
+                    }
+                }                let extrusion_attr = entity.ns.attr("extrusion");
+                let extrusion = json_vec_result(&extrusion_attr.map_err(|e| e.to_string())?)?;
                 Ok(json!({
                     "paths": data.paths.iter().map(hatch_path_json).collect::<Vec<_>>(),
                     "elevation": entity.ns.attr("elevation").unwrap_or(Value::Null),
-                    "extrusion": [out.extrusion.x, out.extrusion.y, out.extrusion.z],
+                    "extrusion": [extrusion.x, extrusion.y, extrusion.z],
                 }))
             }
             _ => Err(format!("unknown hatch op: {op}")),
@@ -1224,26 +1245,48 @@ fn run_mpolygon_step(
                 }
                 Ok(Value::Array(out))
             }
-            "transform" => {
-                let m = Matrix44::from_slice(
+            "transform" => {                let m = Matrix44::from_slice(
                     &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
-                let elevation: f64 = json_vec_result(&entity.ns.attr("elevation").unwrap_or(Value::Null))?.z;
-                let extrusion = json_vec_result(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?)?;
-                let out = graphic::transform_hatch(data, elevation, extrusion, &m)?;
-                data.paths = out.paths.clone();
-                data.seeds = out.seeds.clone();
-                entity.ns.unprotected_set("elevation", json!([0.0, 0.0, out.elevation]));
-                entity.ns.unprotected_set(
-                    "extrusion",
-                    json!([out.extrusion.x, out.extrusion.y, out.extrusion.z]),
-                );
+                let mut __attribs = entity.ns.values_clone();
+                if let Some(v) = __attribs.get("elevation").cloned() {
+                    let __vec = json_vec_result(&v).unwrap_or(dxf_math::Vec3::new());
+                    __attribs.insert("elevation".into(), json!([__vec.x, __vec.y, __vec.z]));
+                }
+                let mut e_json = json!({
+                    "type": "MPOLYGON",
+                    "attribs": __attribs,
+                    "paths": data.paths.iter().map(graphic::hatch_path_to_json).collect::<Vec<_>>(),
+                    "seeds": data.seeds.iter().map(|(x, y)| json!([x, y])).collect::<Vec<_>>(),
+                });
+                dxf_entity::explode::transform_entity(&mut e_json, &m).map_err(|e| e.to_string())?;
+                if let Some(ps) = e_json.get("paths").and_then(|v| v.as_array()) {
+                    let mut np = Vec::new();
+                    for p in ps {
+                        np.push(graphic::json_to_hatch_path(p).map_err(|e| e.to_string())?);
+                    }
+                    data.paths = np;
+                }
+                if let Some(ss) = e_json.get("seeds").and_then(|v| v.as_array()) {
+                    let mut nsd = Vec::new();
+                    for s in ss {
+                        let n: Vec<f64> = s.as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+                        nsd.push((n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0)));
+                    }
+                    data.seeds = nsd;
+                }
+                if let Some(attribs) = e_json.get("attribs").and_then(|v| v.as_object()) {
+                    for (k, v) in attribs {
+                        entity.ns.unprotected_set(k, v.clone());
+                    }
+                }                let extrusion_attr = entity.ns.attr("extrusion");
+                let extrusion = json_vec_result(&extrusion_attr.map_err(|e| e.to_string())?)?;
                 Ok(json!({
                     "paths": data.paths.iter().map(hatch_path_json).collect::<Vec<_>>(),
                     "elevation": entity.ns.attr("elevation").unwrap_or(Value::Null),
-                    "extrusion": [out.extrusion.x, out.extrusion.y, out.extrusion.z],
+                    "extrusion": [extrusion.x, extrusion.y, extrusion.z],
                 }))
             }
             "set_pattern_fill" => {
