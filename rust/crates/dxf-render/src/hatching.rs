@@ -1273,7 +1273,7 @@ fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Option<HPath>, Hatc
                                 cmds.clear();
                             }
                         }
-                        let curves: Vec<Vec<Vec3>> = if spline.degree() == 3
+                        let mut curves: Vec<Vec<Vec3>> = if spline.degree() == 3
                             && !spline.is_rational()
                             && spline.is_clamped()
                         {
@@ -1288,23 +1288,66 @@ fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Option<HPath>, Hatc
                                 .map(|b| b.control_points())
                                 .collect()
                         };
+                        // Mirror Python add_bezier4p connection semantics.
+                        if !curves.is_empty() {
+                            if let Some(c) = cur {
+                                let last_end = curves.last().and_then(|cv| cv.last().copied());
+                                if let Some(end_pt) = last_end {
+                                    if isclose3(c, end_pt) && !isclose3(c, curves[0][0]) {
+                                        curves = curves
+                                            .into_iter()
+                                            .rev()
+                                            .map(|mut cv| {
+                                                cv.reverse();
+                                                cv
+                                            })
+                                            .collect();
+                                    }
+                                }
+                            }
+                        }
                         for curve in curves {
                             if curve.len() == 4 {
-                                cmds.push(PathCmd::Curve4 {
-                                    end: curve[3],
-                                    ctrl1: curve[1],
-                                    ctrl2: curve[2],
-                                });
-                                cur = Some(curve[3]);
-                            } else if curve.len() == 3 {
-                                cmds.push(PathCmd::Curve3 {
-                                    end: curve[2],
-                                    ctrl: curve[1],
-                                });
-                                cur = Some(curve[2]);
-                            } else if let Some(end) = curve.last().copied() {
-                                cmds.push(PathCmd::Line(end));
+                                let s = curve[0];
+                                let ctrl1 = curve[1];
+                                let ctrl2 = curve[2];
+                                let end = curve[3];
+                                if let Some(c) = cur {
+                                    if !isclose3(c, s) {
+                                        cmds.push(PathCmd::Line(s));
+                                    }
+                                }
+                                let linear = s.isclose(ctrl1, 1e-15, 0.0)
+                                    && end.isclose(ctrl2, 1e-15, 0.0);
+                                if linear {
+                                    if !isclose3(s, end) {
+                                        cmds.push(PathCmd::Line(end));
+                                    }
+                                } else {
+                                    cmds.push(PathCmd::Curve4 { end, ctrl1, ctrl2 });
+                                }
                                 cur = Some(end);
+                            } else if curve.len() == 3 {
+                                let s = curve[0];
+                                let ctrl = curve[1];
+                                let end = curve[2];
+                                if let Some(c) = cur {
+                                    if !isclose3(c, s) {
+                                        cmds.push(PathCmd::Line(s));
+                                    }
+                                }
+                                cmds.push(PathCmd::Curve3 { end, ctrl });
+                                cur = Some(end);
+                            } else if let Some(end) = curve.last().copied() {
+                                if let Some(c) = cur {
+                                    if !isclose3(c, end) {
+                                        cmds.push(PathCmd::Line(end));
+                                        cur = Some(end);
+                                    }
+                                } else {
+                                    cmds.push(PathCmd::Line(end));
+                                    cur = Some(end);
+                                }
                             }
                         }
                     }
@@ -1948,5 +1991,175 @@ mod tests {
             max_intersections: i64::MAX,
         });
         assert!(outcome.failure.is_none(), "ratio==1.0 must not trigger ratio>1 rejection: {:?}", outcome.failure);
+    }
+
+
+
+    #[test]
+    fn unclamped_uniform_cubic_spline_hatch_matches_upstream() {
+        // seed 20251230 valid_cubic_unclamped_uniform
+        let pattern = vec![PatternLine {
+            angle: 0.0,
+            base_point: Vec2::new(),
+            offset: Vec2::from_xy(0.0, 0.5),
+            dash_length_items: vec![0.2, -0.2],
+        }];
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &pattern,
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Spline {
+                    control_points: vec![
+                        Vec3::from_xyz(0.0, 0.0, 0.0),
+                        Vec3::from_xyz(1.0, 2.0, 0.0),
+                        Vec3::from_xyz(2.0, 2.0, 0.0),
+                        Vec3::from_xyz(3.0, 0.0, 0.0),
+                    ],
+                    degree: 3,
+                    knots: vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
+                }],
+            }],
+            max_intersections: i64::MAX,
+        });
+        assert!(outcome.failure.is_none(), "failure {:?}", outcome.failure);
+        assert_eq!(outcome.segments.len(), 43);
+        assert!(isclose3_pub(outcome.segments[0].0, Vec3::from_xyz(-1.916666666666666, -10.0, 0.0)));
+        assert!(isclose3_pub(outcome.segments[0].1, Vec3::from_xyz(-1.888888888888888, -10.0, 0.0)));
+        let last = outcome.segments.last().unwrap();
+        assert!(isclose3_pub(last.0, Vec3::from_xyz(1.6, 1.5, 0.0)));
+        assert!(isclose3_pub(last.1, Vec3::from_xyz(1.8, 1.5, 0.0)));
+    }
+
+    #[test]
+    fn unclamped_uniform_quadratic_spline_hatch_matches_upstream() {
+        // seed 20251230 valid_quadratic_unclamped_uniform
+        let pattern = vec![PatternLine {
+            angle: 0.0,
+            base_point: Vec2::new(),
+            offset: Vec2::from_xy(0.0, 0.5),
+            dash_length_items: vec![0.2, -0.2],
+        }];
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &pattern,
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Spline {
+                    control_points: vec![
+                        Vec3::from_xyz(0.0, 0.0, 0.0),
+                        Vec3::from_xyz(1.0, 2.0, 0.0),
+                        Vec3::from_xyz(2.0, 0.0, 0.0),
+                    ],
+                    degree: 2,
+                    knots: vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+                }],
+            }],
+            max_intersections: i64::MAX,
+        });
+        assert!(outcome.failure.is_none(), "failure {:?}", outcome.failure);
+        assert_eq!(outcome.segments.len(), 42);
+        assert!(isclose3_pub(outcome.segments[0].0, Vec3::from_xyz(-1.4166666666666667, -10.5, 0.0)));
+        assert!(isclose3_pub(outcome.segments[0].1, Vec3::from_xyz(-1.4000000000000001, -10.5, 0.0)));
+        let last = outcome.segments.last().unwrap();
+        assert!(isclose3_pub(last.0, Vec3::from_xyz(1.2000000000000002, 1.0, 0.0)));
+        assert!(isclose3_pub(last.1, Vec3::from_xyz(1.4000000000000001, 1.0, 0.0)));
+    }
+
+    #[test]
+    fn unclamped_multispan_cubic_spline_hatch_matches_upstream() {
+        // seed 20251230 valid_cubic_unclamped_multispan
+        let pattern = vec![PatternLine {
+            angle: 0.0,
+            base_point: Vec2::new(),
+            offset: Vec2::from_xy(0.0, 0.5),
+            dash_length_items: vec![0.2, -0.2],
+        }];
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &pattern,
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Spline {
+                    control_points: vec![
+                        Vec3::from_xyz(0.0, 0.0, 0.0),
+                        Vec3::from_xyz(1.0, 2.0, 0.0),
+                        Vec3::from_xyz(2.0, -1.0, 0.0),
+                        Vec3::from_xyz(3.0, 2.0, 0.0),
+                        Vec3::from_xyz(4.0, 0.0, 0.0),
+                    ],
+                    degree: 3,
+                    knots: vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
+                }],
+            }],
+            max_intersections: i64::MAX,
+        });
+        assert!(outcome.failure.is_none(), "failure {:?}", outcome.failure);
+        assert_eq!(outcome.segments.len(), 421);
+        assert!(isclose3_pub(outcome.segments[0].0, Vec3::from_xyz(-1.9858156028368787, -69.0, 0.0)));
+        assert!(isclose3_pub(outcome.segments[0].1, Vec3::from_xyz(-1.9763593380614655, -69.0, 0.0)));
+        let last = outcome.segments.last().unwrap();
+        assert!(isclose3_pub(last.0, Vec3::from_xyz(2.8148169594566905, 1.0, 0.0)));
+        assert!(isclose3_pub(last.1, Vec3::from_xyz(2.9881796690307327, 1.0, 0.0)));
+    }
+
+    #[test]
+    fn unclamped_multispan_quadratic_spline_hatch_matches_upstream() {
+        // seed 20251230 valid_quadratic_unclamped_multispan
+        let pattern = vec![PatternLine {
+            angle: 0.0,
+            base_point: Vec2::new(),
+            offset: Vec2::from_xy(0.0, 0.5),
+            dash_length_items: vec![0.2, -0.2],
+        }];
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &pattern,
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Spline {
+                    control_points: vec![
+                        Vec3::from_xyz(0.0, 0.0, 0.0),
+                        Vec3::from_xyz(1.0, 2.0, 0.0),
+                        Vec3::from_xyz(2.0, -1.0, 0.0),
+                        Vec3::from_xyz(3.0, 1.0, 0.0),
+                    ],
+                    degree: 2,
+                    knots: vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+                }],
+            }],
+            max_intersections: i64::MAX,
+        });
+        assert!(outcome.failure.is_none(), "failure {:?}", outcome.failure);
+        assert_eq!(outcome.segments.len(), 89);
+        assert!(isclose3_pub(outcome.segments[0].0, Vec3::from_xyz(-1.4285714285714286, -12.5, 0.0)));
+        assert!(isclose3_pub(outcome.segments[0].1, Vec3::from_xyz(-1.4000000000000001, -12.5, 0.0)));
+        let last = outcome.segments.last().unwrap();
+        assert!(isclose3_pub(last.0, Vec3::from_xyz(1.2000000000000002, 1.0, 0.0)));
+        assert!(isclose3_pub(last.1, Vec3::from_xyz(1.2999981212521865, 1.0, 0.0)));
     }
 }
