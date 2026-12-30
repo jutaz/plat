@@ -136,23 +136,30 @@ fn shape_ops(a: &[Value]) -> Value {
 }
 
 fn linetype_ops(a: &[Value]) -> Value {
+    match linetype_ops_inner(a) {
+        Ok(v) => v,
+        Err(e) => err(e),
+    }
+}
+
+fn linetype_ops_inner(a: &[Value]) -> Result<Value, &'static str> {
     let dashes: Vec<f64> = a[0].as_array().expect("dashes").iter().map(num).collect();
-    let mut r = LineTypeRenderer::new(&dashes);
+    let mut r = LineTypeRenderer::new(&dashes)?;
     let seg = |s: Vec<(Vec3, Vec3)>| json!(s.into_iter().map(|(p, q)| json!([j3(p), j3(q)])).collect::<Vec<_>>());
     let mut results = vec![json!({ "is_solid": r.is_solid })];
     for op in a[1].as_array().expect("ops") {
         let op = op.as_array().expect("op");
         let v = match op[0].as_str().expect("op name") {
-            "segment" => seg(r.line_segment(v3(&op[1]), v3(&op[2]))),
+            "segment" => seg(r.line_segment(v3(&op[1]), v3(&op[2]))?),
             "segments" => {
                 let vs: Vec<Vec3> = op[1].as_array().expect("verts").iter().map(v3).collect();
-                seg(r.line_segments(&vs))
+                seg(r.line_segments(&vs)?)
             }
             other => panic!("unknown linetype op {other}"),
         };
         results.push(v);
     }
-    Value::Array(results)
+    Ok(Value::Array(results))
 }
 
 fn jfaces(fs: &[ [dxf_math::Vec2;4] ]) -> Value {
