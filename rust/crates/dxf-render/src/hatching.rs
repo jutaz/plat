@@ -20,6 +20,7 @@ pub enum HatchError {
     DenseHatchingLinesError,
     ValueError,
     OverflowError,
+    AssertionError,
 }
 
 impl HatchError {
@@ -29,6 +30,7 @@ impl HatchError {
             Self::DenseHatchingLinesError => "DenseHatchingLinesError",
             Self::ValueError => "ValueError",
             Self::OverflowError => "OverflowError",
+            Self::AssertionError => "AssertionError",
         }
     }
 }
@@ -146,24 +148,34 @@ impl HatchLine {
         Intersection::none()
     }
 
-    pub fn intersect_cubic_bezier_curve(&self, curve: &[Vec3; 4]) -> Result<Vec<Intersection>, HatchError> {
+    pub fn intersect_cubic_bezier_curve(
+        &self,
+        curve: &[Vec3; 4],
+    ) -> Result<Vec<Intersection>, HatchError> {
         let p1 = self.origin + self.direction;
-        let bez = Bezier::new(curve, 4).expect("4 points");
-        let params = dxf_math::bezier_more::intersection_params_ray_cubic_bezier(
+        let points = dxf_math::bezier_more::intersection_ray_cubic_bezier_2d(
             (self.origin.x, self.origin.y),
             (p1.x, p1.y),
-            &[[curve[0].x, curve[0].y], [curve[1].x, curve[1].y], [curve[2].x, curve[2].y], [curve[3].x, curve[3].y]],
+            &[
+                [curve[0].x, curve[0].y],
+                [curve[1].x, curve[1].y],
+                [curve[2].x, curve[2].y],
+                [curve[3].x, curve[3].y],
+            ],
         )
         .map_err(|e| match e.name() {
             "ZeroDivisionError" => HatchError::HatchLineDirectionError,
             "OverflowError" => HatchError::OverflowError,
             _ => HatchError::ValueError,
         })?;
-        Ok(params
+        Ok(points
             .into_iter()
-            .map(|t| {
-                let p = bez.point(t).expect("t in range");
-                Intersection::new(IntersectionType::Regular, Vec2::from_xy(p.x, p.y), NONE_VEC2)
+            .map(|p| {
+                Intersection::new(
+                    IntersectionType::Regular,
+                    Vec2::from_xy(p[0], p[1]),
+                    NONE_VEC2,
+                )
             })
             .collect())
     }
@@ -344,8 +356,32 @@ fn to_int_or_err(x: f64) -> Result<i64, HatchError> {
     if x.is_infinite() {
         return Err(HatchError::OverflowError);
     }
-    // Python int(ceil(x)) for finite is safe here (values are bounded in practice)
+    // Python int() on a finite float
     Ok(x as i64)
+}
+
+fn py_max(values: &[f64]) -> f64 {
+    // Python max() semantics: first wins unless a later value is strictly greater.
+    // Comparisons with nan are false, so nan stays if it is the first element.
+    let mut it = values.iter().copied();
+    let Some(mut best) = it.next() else { return f64::NAN; };
+    for v in it {
+        if v > best {
+            best = v;
+        }
+    }
+    best
+}
+
+fn py_min_val(values: &[f64]) -> f64 {
+    let mut it = values.iter().copied();
+    let Some(mut best) = it.next() else { return f64::NAN; };
+    for v in it {
+        if v < best {
+            best = v;
+        }
+    }
+    best
 }
 
 pub fn hatch_line_distances(point_distances: &[f64], normal_distance: f64) -> Result<Vec<f64>, HatchError> {
@@ -356,30 +392,30 @@ pub fn hatch_line_distances(point_distances: &[f64], normal_distance: f64) -> Re
     Ok(out)
 }
 
-pub fn iter_hatch_line_distances(point_distances: &[f64], normal_distance: f64) -> Result<impl Iterator<Item = f64> + '_, HatchError> {
+pub fn iter_hatch_line_distances(
+    point_distances: &[f64],
+    normal_distance: f64,
+) -> Result<impl Iterator<Item = f64> + '_, HatchError> {
     if normal_distance == 0.0 {
-        return Err(HatchError::ValueError);
+        return Err(HatchError::AssertionError);
     }
-    let mut max_f = f64::NEG_INFINITY;
-    let mut min_f = f64::INFINITY;
-    for &d in point_distances {
-        let fct = d / normal_distance;
-        if fct > max_f { max_f = fct; }
-        if fct < min_f { min_f = fct; }
-    }
-    let max_n = to_int_or_err(max_f.ceil())?;
-    let min_n = to_int_or_err(min_f.ceil())?;
+    let normal_factors: Vec<f64> = point_distances.iter().map(|d| d / normal_distance).collect();
+    let max_line_number = to_int_or_err(py_max(&normal_factors).ceil())?;
+    let min_line_number = to_int_or_err(py_min_val(&normal_factors).ceil())?;
     let nd = normal_distance;
-    Ok((min_n..max_n).map(move |n| nd * n as f64))
+    Ok((min_line_number..max_line_number).map(move |n| nd * (n as f64)))
 }
 
 pub type Hit = (Intersection, f64);
 
-pub fn intersect_polygon(baseline: &HatchBaseLine, polygon: &[Vec2]) -> Vec<Hit> {
+pub fn intersect_polygon(baseline: &HatchBaseLine, polygon: &[Vec2]) -> (Vec<Hit>, Result<(), HatchError>) {
     let mut out = Vec::new();
-    let mut emit = |h: Hit| -> Result<(), HatchError> { out.push(h); Ok(()) };
-    let _ = visit_intersect_polygon(baseline, polygon, &mut emit);
-    out
+    let mut emit = |h: Hit| -> Result<(), HatchError> {
+        out.push(h);
+        Ok(())
+    };
+    let r = visit_intersect_polygon(baseline, polygon, &mut emit);
+    (out, r)
 }
 
 pub fn visit_intersect_polygon(baseline: &HatchBaseLine, polygon: &[Vec2], emit: &mut dyn FnMut(Hit) -> Result<(), HatchError>) -> Result<(), HatchError> {
@@ -483,11 +519,14 @@ pub fn path_elements(path: &HPath) -> Result<Vec<PathElement>, HatchError> {
     Ok(out)
 }
 
-pub fn intersect_path(baseline: &HatchBaseLine, path: &HPath) -> Result<Vec<Hit>, HatchError> {
+pub fn intersect_path(baseline: &HatchBaseLine, path: &HPath) -> (Vec<Hit>, Result<(), HatchError>) {
     let mut out = Vec::new();
-    let mut emit = |h: Hit| -> Result<(), HatchError> { out.push(h); Ok(()) };
-    visit_intersect_path(baseline, path, &mut emit)?;
-    Ok(out)
+    let mut emit = |h: Hit| -> Result<(), HatchError> {
+        out.push(h);
+        Ok(())
+    };
+    let r = visit_intersect_path(baseline, path, &mut emit);
+    (out, r)
 }
 
 pub fn visit_intersect_path(baseline: &HatchBaseLine, path: &HPath, emit: &mut dyn FnMut(Hit) -> Result<(), HatchError>) -> Result<(), HatchError> {
@@ -788,9 +827,7 @@ pub fn pattern_baselines_from_entity(
         let offsets: Vec<f64> = lines.iter().map(|l| l.offset.magnitude()).collect();
         if !offsets.is_empty() {
             let mean = offsets.iter().sum::<f64>() / offsets.len() as f64;
-            let x = jiggle_factor(seed) * mean;
             // Python uses same rg for both x and y (two random() calls)
-            // but we need the same rng instance. So do it properly:
             let words = python_random_seed_words_from_text(seed);
             let mut rng = Mt19937::seed_words(&words);
             let r1 = {

@@ -105,21 +105,52 @@ def _baseline_json(origin, direction, offset, pattern=(), mind=hatching.MIN_HATC
 
 def _path_from_json(pj):
     # pj = [start_xyz, [cmds...]] cmd: ["move", end] / ["line", end] / ["c3", end, ctrl] / ["c4", end, c1, c2]
+    from ezdxf.path.commands import LineTo, MoveTo, Curve3To, Curve4To, Command
+
     start = _v3(pj[0])
-    p = Path(start)
+    # try normal path construction first
+    try:
+        p = Path(start)
+        for cmd in pj[1]:
+            kind = cmd[0]
+            if kind == "move":
+                p.move_to(_v3(cmd[1]))
+            elif kind == "line":
+                p.line_to(_v3(cmd[1]))
+            elif kind == "c3":
+                p.curve3_to(_v3(cmd[1]), _v3(cmd[2]))
+            elif kind == "c4":
+                p.curve4_to(_v3(cmd[1]), _v3(cmd[2]), _v3(cmd[3]))
+            else:
+                raise ValueError(kind)
+        # force command parsing to catch lazy structure issues
+        list(p.commands())
+        return p
+    except Exception:
+        pass
+    # fallback: build path without validation (nan/inf cases)
+    vertices = [start]
+    codes = []
     for cmd in pj[1]:
         kind = cmd[0]
         if kind == "move":
-            p.move_to(_v3(cmd[1]))
+            codes.append(Command.MOVE_TO)
+            vertices.append(_v3(cmd[1]))
         elif kind == "line":
-            p.line_to(_v3(cmd[1]))
+            codes.append(Command.LINE_TO)
+            vertices.append(_v3(cmd[1]))
         elif kind == "c3":
-            p.curve3_to(_v3(cmd[1]), _v3(cmd[2]))
+            codes.append(Command.CURVE3_TO)
+            vertices.append(_v3(cmd[2]))  # ctrl
+            vertices.append(_v3(cmd[1]))  # end
         elif kind == "c4":
-            p.curve4_to(_v3(cmd[1]), _v3(cmd[2]), _v3(cmd[3]))
+            codes.append(Command.CURVE4_TO)
+            vertices.append(_v3(cmd[2]))  # ctrl1
+            vertices.append(_v3(cmd[3]))  # ctrl2
+            vertices.append(_v3(cmd[1]))  # end
         else:
             raise ValueError(kind)
-    return p
+    return Path.from_vertices_and_commands(vertices, codes)
 
 
 def _path_json(start, cmds):

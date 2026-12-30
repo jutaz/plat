@@ -382,12 +382,6 @@ fn fs_of(v: &Value) -> Vec<f64> {
     v.as_array().expect("floats").iter().map(f).collect()
 }
 
-fn jf(x: f64) -> Value {
-    if x.is_nan() { json!("nan") }
-    else if x.is_infinite() { if x.is_sign_positive() { json!("inf") } else { json!("-inf") } }
-    else { json!(x) }
-}
-
 fn j2(v: dxf_math::vec2::Vec2) -> Value {
     json!([jf(v.x), jf(v.y)])
 }
@@ -553,18 +547,21 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
         "intersect_polygon" => {
             let b = baseline_of(&a[0])?;
             let poly: Vec<_> = a[1].as_array().unwrap().iter().map(p2).collect();
-            let items: Vec<Value> = hatching::intersect_polygon(&b, &poly)
-                .into_iter()
-                .map(|(ip, d)| json!([jip(&ip), jf(d)]))
-                .collect();
-            Ok(json!({"out": items}))
+            let (items, r) = hatching::intersect_polygon(&b, &poly);
+            let out: Vec<Value> = items.into_iter().map(|(ip, d)| json!([jip(&ip), jf(d)])).collect();
+            match r {
+                Ok(()) => Ok(json!({"out": out})),
+                Err(e) => Ok(json!({"out": out, "error": e.name()})),
+            }
         }
         "intersect_path" => {
             let b = baseline_of(&a[0])?;
             let path = hpath_of(&a[1]);
-            match hatching::intersect_path(&b, &path) {
-                Ok(items) => Ok(json!({"out": items.into_iter().map(|(ip,d)| json!([jip(&ip), d])).collect::<Vec<_>>()})),
-                Err(e) => Ok(json!({"out": [], "error": e.name()})),
+            let (items, r) = hatching::intersect_path(&b, &path);
+            let out: Vec<Value> = items.into_iter().map(|(ip, d)| json!([jip(&ip), jf(d)])).collect();
+            match r {
+                Ok(()) => Ok(json!({"out": out})),
+                Err(e) => Ok(json!({"out": out, "error": e.name()})),
             }
         }
         "pattern_render" => {
