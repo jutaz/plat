@@ -181,6 +181,27 @@ impl HatchLine {
     }
 }
 
+fn next_f64_index(x: f64) -> f64 {
+    let next = x + 1.0;
+    if next > x {
+        return next;
+    }
+    // Integer precision is exhausted at magnitude >= 2^53: +1.0 rounds to 0.
+    // Advance to the next representable f64 so the loop can progress.
+    if !x.is_finite() {
+        return next;
+    }
+    let bits = x.to_bits();
+    if x >= 0.0 {
+        f64::from_bits(bits + 1)
+    } else if x == 0.0 {
+        f64::MIN_POSITIVE
+    } else {
+        // negative: moving toward +inf means decreasing magnitude (bits - 1 for negative)
+        f64::from_bits(bits - 1)
+    }
+}
+
 pub type Seg = (Vec2, Vec2);
 
 #[derive(Debug, Clone)]
@@ -237,11 +258,11 @@ impl PatternRenderer {
         }
         if s_offset > 0.0 {
             self.render_offset_to_offset(s_index, s_offset, length, &mut out);
-            s_index += 1.0;
+            s_index = next_f64_index(s_index);
         }
         while s_index < e_index {
             self.render_full_pattern(s_index, &mut out);
-            s_index += 1.0;
+            s_index = next_f64_index(s_index);
         }
         if e_offset > 0.0 {
             self.render_offset_to_offset(s_index, 0.0, e_offset, &mut out);

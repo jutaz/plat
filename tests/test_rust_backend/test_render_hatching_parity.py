@@ -276,3 +276,59 @@ def expected(c):
 
 def test_hatching_parity(tmp_path):
     assert_parity(CASES, expected, tmp_path, **PKG)
+
+
+def test_pattern_render_nonprogress_large_offset(tmp_path):
+    """Tiny output span at a large offset must not hang (f64 index += 1 no-op at 2^53)."""
+    import json
+    import math
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        pytest.skip("cargo not on PATH")
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    case = {
+        "id": "np",
+        "fn": "hatch_render",
+        "args": [
+            [[0, 0], [1, 0], [0, 1], [1.0], 1e-4],
+            0.0,
+            [9007199254740992.0, 0.0],
+            [9007199254740994.0, 10000000.0],
+        ],
+    }
+    inp = tmp_path / "in.json"
+    outp = tmp_path / "out.json"
+    inp.write_text(json.dumps({"cases": [case]}))
+    proc = subprocess.run(
+        [
+            cargo,
+            "run",
+            "--quiet",
+            "-p",
+            "dxf-render",
+            "--bin",
+            "render_runner",
+            "--",
+            str(inp),
+            str(outp),
+        ],
+        cwd=repo_root / "rust",
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert proc.returncode == 0, proc.stderr[-500:]
+    result = json.loads(outp.read_text())["results"][0]["value"]
+    assert result[0] == 1.0
+    segs = result[1]
+    assert len(segs) == 1
+    for seg in segs:
+        for pt in seg:
+            for v in pt:
+                assert math.isfinite(float(v))
