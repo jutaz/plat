@@ -4,6 +4,9 @@
 //! Errors are Python exception names.
 
 use crate::graphic::transform_thickness_and_extrusion;
+use crate::xdata_api;
+use dxf_codec::tag::{cast_tag_value, is_binary_data, is_point_code, DxfBinaryTag, DxfTag, DxfVertex, TagValue};
+use dxf_codec::text::CompiledItem;
 use dxf_math::ellipse::{self, EllipseGeom};
 use dxf_math::ocs::{arc_angle_span_deg, transform_extrusion, InsertSystem, OcsTransform};
 use dxf_math::{Matrix44, Ocs, Vec3};
@@ -801,64 +804,50 @@ fn tx_hatch(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> 
         let pa = gfd(a, "pattern_angle", 0.0)?;
         sf(a, "pattern_angle", pa + rotation);
     }
-    // Transform numeric XDATA tags (1011/1012/1013/1041/1042) in place.
+    // Transform numeric XDATA tags (1011/1012/1013/1041/1042) in place,
+    // using the canonical xdata_api implementation.
     if let Some(xd) = e.get_mut("xdata") {
-        if let Some(arr) = xd.as_array_mut() {
-            for item in arr.iter_mut() {
-                let pair = match item.as_array_mut() {
-                    Some(p) if p.len() >= 2 => p,
-                    _ => continue,
-                };
-                let code = pair[0].as_i64().unwrap_or(0);
-                match code {
-                    1011 => {
-                        if let Some(v) = pair[1].as_array() {
-                            if v.len() >= 3 {
-                                let x = num(&v[0]).unwrap_or(0.0);
-                                let y = num(&v[1]).unwrap_or(0.0);
-                                let z = num(&v[2]).unwrap_or(0.0);
-                                let r = m.transform(x, y, z);
-                                pair[1] = json!([r[0], r[1], r[2]]);
-                            }
-                        }
-                    }
-                    1012 => {
-                        if let Some(v) = pair[1].as_array() {
-                            if v.len() >= 3 {
-                                let x = num(&v[0]).unwrap_or(0.0);
-                                let y = num(&v[1]).unwrap_or(0.0);
-                                let z = num(&v[2]).unwrap_or(0.0);
-                                let r = m.transform_direction(x, y, z);
-                                pair[1] = json!([r[0], r[1], r[2]]);
-                            }
-                        }
-                    }
-                    1013 => {
-                        if let Some(v) = pair[1].as_array() {
-                            if v.len() >= 3 {
-                                let x = num(&v[0]).unwrap_or(0.0);
-                                let y = num(&v[1]).unwrap_or(0.0);
-                                let z = num(&v[2]).unwrap_or(0.0);
-                                let vec = dxf_math::Vec3::from_xyz(x, y, z);
-                                let length = vec.magnitude();
-                                if length > 1e-12 {
-                                    let r = m.transform_direction(x, y, z);
-                                    let nv = dxf_math::Vec3::from_xyz(r[0], r[1], r[2]).normalize(length);
-                                    pair[1] = json!([nv.x, nv.y, nv.z]);
-                                }
-                            }
-                        }
-                    }
-                    1041 | 1042 => {
-                        if let Some(x) = pair[1].as_f64() {
-                            let r = m.transform_direction(x, 0.0, 0.0);
-                            let mag = dxf_math::Vec3::from_xyz(r[0], r[1], r[2]).magnitude();
-                            pair[1] = json!(mag);
-                        }
-                    }
-                    _ => {}
+        if let Some(arr) = xd.as_array().cloned() {
+            // Parse flat [code, value] pairs into CompiledItem, mirroring
+            // xdata items_from_pairs, so malformed input surfaces real errors.
+            let mut compiled: Vec<CompiledItem> = Vec::with_capacity(arr.len());
+            for pair in &arr {
+                let pair = pair.as_array().ok_or("TypeError")?;
+                if pair.len() < 2 {
+                    return Err("TypeError".into());
+                }
+                let code = pair[0].as_i64().ok_or("TypeError")? as i32;
+                let value = &pair[1];
+                if is_binary_data(code) {
+                    let hex = value.as_str().ok_or("TypeError")?;
+                    compiled.push(CompiledItem::Binary(
+                        DxfBinaryTag::from_hex(code, hex).map_err(|e| e.to_string())?,
+                    ));
+                } else if is_point_code(code) {
+                    let coords: Vec<f64> = value
+                        .as_array()
+                        .ok_or("TypeError")?
+                        .iter()
+                        .map(|x| x.as_f64().ok_or("TypeError".to_string()))
+                        .collect::<Result<_, _>>()?;
+                    compiled.push(CompiledItem::Vertex(DxfVertex::new(code, coords)));
+                } else {
+                    compiled.push(CompiledItem::Tag(DxfTag::new(
+                        code,
+                        cast_tag_value(code, value).map_err(|e| e.to_string())?,
+                    )));
                 }
             }
+            let transformed = xdata_api::transform_xdata_tags(&compiled, m)?;
+            let mut out = Vec::with_capacity(transformed.len());
+            for item in &transformed {
+                match item {
+                    CompiledItem::Tag(t) => out.push(json!([t.code, t.value.to_json()])),
+                    CompiledItem::Vertex(v) => out.push(json!([v.code, v.coords])),
+                    CompiledItem::Binary(b) => out.push(json!([b.code, b.to_hex_string()])),
+                }
+            }
+            *xd = Value::Array(out);
         }
     }
     Ok(())
