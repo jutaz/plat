@@ -16,7 +16,7 @@ use dxf_entity::graphic::{
 };
 use dxf_fonts::fonts::{sideload_ttf, valid_text_height, CachedFont, MonospaceFont, DESCENDER_FACTOR, X_HEIGHT_FACTOR};
 use dxf_math::ucs::Ucs;
-use dxf_math::{Matrix44, Ocs, Vec3};
+use dxf_math::{Matrix44, Ocs, OcsTransform, Vec3};
 use dxf_textlayout::api::GlueKind;
 use dxf_textlayout::estimate::{estimate_mtext_content_extents, estimate_mtext_content_extents_cached};
 use dxf_textlayout::{
@@ -196,7 +196,7 @@ impl ContentRenderer for TextRenderer {
             insert,
             align_point: Some(insert),
             rotation: 0.0,
-            oblique: self.oblique,
+            oblique: self.oblique.unwrap_or(0.0),
             width: self.width.unwrap_or(1.0),
             height: self.height,
             extrusion: z_axis(),
@@ -214,8 +214,9 @@ impl ContentRenderer for TextRenderer {
         if self.width.is_some() || transformed {
             dxf.insert("width".into(), json!(state.width));
         }
-        if let Some(o) = state.oblique {
-            dxf.insert("oblique".into(), json!(o));
+        let base_oblique = match self.oblique { Some(v) => v, None => 0.0 };
+        if self.oblique.is_some() || (transformed && state.oblique != base_oblique) {
+            dxf.insert("oblique".into(), json!(state.oblique));
         }
         dxf.insert("text".into(), json!(self.text));
         dxf.insert("insert".into(), v3(state.insert));

@@ -11,7 +11,7 @@ use crate::pyval::{PyErr, PyVal};
 use crate::tables::{to_json, TablesSection};
 use dxf_entity::graphic::{transform_text, TextState};
 use dxf_math::ucs::axis_rotate;
-use dxf_math::{Matrix44, Ocs, Vec3};
+use dxf_math::{Matrix44, Ocs, OcsTransform, Vec3};
 use serde_json::{json, Value};
 
 const SKIPPED_ATTDEF_ATTRIBS: [&str; 3] = ["prompt", "handle", "owner"];
@@ -246,17 +246,19 @@ pub(crate) fn transform_attrib(db: &mut EntityDb, id: Id, m: &Matrix44) -> Res<(
         insert: json_vec(&get("insert")?)?,
         align_point: if ns.hasattr("align_point") { Some(json_vec(&get("align_point")?)?) } else { None },
         rotation: num("rotation")?,
-        oblique: if ns.hasattr("oblique") { Some(num("oblique")?) } else { None },
+        oblique: if ns.hasattr("oblique") { num("oblique")? } else { 0.0 },
         width: num("width")?,
         height: num("height")?,
         extrusion,
         thickness: if ns.hasattr("thickness") { Some(num("thickness")?) } else { None },
     };
+    let had_oblique = ns.hasattr("oblique");
+    let uniform = OcsTransform::from_extrusion(extrusion, m).map_err(crate::replace::geo_err)?.scale_uniform;
     let out = transform_text(state, m).map_err(crate::replace::geo_err)?;
     db.set_ns(id, "insert", xyz(out.insert))?;
     db.set_ns(id, "align_point", xyz(out.align_point.unwrap_or(out.insert)))?;
-    if let Some(o) = out.oblique {
-        db.set_ns(id, "oblique", json!(o))?;
+    if had_oblique || !uniform {
+        db.set_ns(id, "oblique", json!(out.oblique))?;
     }
     db.set_ns(id, "width", json!(out.width))?;
     db.set_ns(id, "height", json!(out.height))?;

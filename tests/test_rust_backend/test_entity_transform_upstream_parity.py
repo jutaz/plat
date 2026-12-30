@@ -225,7 +225,7 @@ def transform_cases():
                 out.append(build_for(ty, ext, mn))
                 out.append(build_for(ty, ext, mn, content="\\H2.5;a\\H.5x;b", rich=True))
             if ty in ("SHAPE", "TEXT"):
-                for oblique in (180.0, -180.0):
+                for oblique in (0.0, 180.0, -180.0):
                     for mn in MATRIX_NAMES:
                         out.append(build_for(ty, ext, mn, oblique=oblique))
         # MTEXT contents

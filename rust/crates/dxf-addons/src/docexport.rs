@@ -10,7 +10,7 @@ use dxf_doc::pyval::{PyErr, PyVal};
 use dxf_doc::tables::{to_json, BLOCK_RECORD};
 use dxf_entity::graphic::{transform_line, transform_text, LineState, TextState};
 use dxf_math::ucs::Ucs;
-use dxf_math::{Matrix44, Ocs, Vec3};
+use dxf_math::{Matrix44, Ocs, OcsTransform, Vec3};
 use serde_json::{json, Value};
 
 const POLYFACE_MESH: i64 = 64;
@@ -92,17 +92,19 @@ fn transform_text_entity(db: &mut EntityDb, id: Id, m: &Matrix44) -> Res<()> {
         insert: json_vec(&get("insert")?)?,
         align_point: if ns.hasattr("align_point") { Some(json_vec(&get("align_point")?)?) } else { None },
         rotation: num_attr(db, id, "rotation")?,
-        oblique: if ns.hasattr("oblique") { Some(num_attr(db, id, "oblique")?) } else { None },
+        oblique: if ns.hasattr("oblique") { num_attr(db, id, "oblique")? } else { 0.0 },
         width: num_attr(db, id, "width")?,
         height: num_attr(db, id, "height")?,
         extrusion,
         thickness: if ns.hasattr("thickness") { Some(num_attr(db, id, "thickness")?) } else { None },
     };
+    let had_oblique = ns.hasattr("oblique");
+    let uniform = OcsTransform::from_extrusion(extrusion, m).map_err(geo)?.scale_uniform;
     let out = transform_text(state, m).map_err(geo)?;
     db.set_ns(id, "insert", xyz(out.insert))?;
     db.set_ns(id, "align_point", xyz(out.align_point.unwrap_or(out.insert)))?;
-    if let Some(o) = out.oblique {
-        db.set_ns(id, "oblique", json!(o))?;
+    if had_oblique || !uniform {
+        db.set_ns(id, "oblique", json!(out.oblique))?;
     }
     db.set_ns(id, "width", json!(out.width))?;
     db.set_ns(id, "height", json!(out.height))?;

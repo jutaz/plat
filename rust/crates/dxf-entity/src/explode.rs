@@ -261,7 +261,11 @@ fn tx_text(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
     let insert = gvd(a, "insert", Vec3::new())?;
     let align_point = gv(a, "align_point")?;
     let rotation = gfd(a, "rotation", 0.0)?;
-    let oblique = gf(a, "oblique")?;
+    let had_oblique = a.contains_key("oblique");
+    let extrusion_for_ocs = gvd(a, "extrusion", Z_AXIS)?;
+    let ocs = ocs_of(extrusion_for_ocs, m)?;
+    let non_uniform = !ocs.scale_uniform;
+    let oblique = gfd(a, "oblique", 0.0)?;
     let width = gfd(a, "width", 1.0)?;
     let height = gfd(a, "height", 2.5)?;
     let extrusion = gvd(a, "extrusion", Z_AXIS)?;
@@ -282,8 +286,8 @@ fn tx_text(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
         sv(a, "align_point", p);
     }
     sf(a, "rotation", out.rotation);
-    if let Some(o) = out.oblique {
-        sf(a, "oblique", o);
+    if had_oblique || non_uniform {
+        sf(a, "oblique", out.oblique);
     }
     sf(a, "width", out.width);
     sf(a, "height", out.height);

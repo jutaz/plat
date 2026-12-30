@@ -327,7 +327,7 @@ pub struct TextState {
     pub insert: Vec3,
     pub align_point: Option<Vec3>,
     pub rotation: f64,
-    pub oblique: Option<f64>,
+    pub oblique: f64,
     pub width: f64,
     pub height: f64,
     pub extrusion: Vec3,
@@ -346,7 +346,7 @@ pub fn transform_text(state: TextState, m: &Matrix44) -> Result<TextState, GeoEr
     let new_rotation = ocs.transform_deg_angle(old_rotation);
     let x_scale = ocs.transform_length(Vec3::from_deg_angle(old_rotation, 1.0), 1.0);
     let mut y_scale = ocs.transform_length(Vec3::from_deg_angle(old_rotation + 90.0, 1.0), 1.0);
-    let old_oblique = state.oblique.unwrap_or(0.0);
+    let old_oblique = state.oblique;
     let (mut oblique, mut width, mut height) = (state.oblique, state.width, state.height);
     if !ocs.scale_uniform {
         let oblique_vec = Vec3::from_deg_angle(old_rotation + 90.0 - old_oblique, 1.0);
@@ -356,7 +356,7 @@ pub fn transform_text(state: TextState, m: &Matrix44) -> Result<TextState, GeoEr
         y_scale = ocs.transform_length(oblique_vec, 1.0)
             * new_oblique_deg.to_radians().cos()
             / old_oblique.to_radians().cos();
-        oblique = Some(new_oblique_deg);
+        oblique = new_oblique_deg;
     }
     width *= x_scale / y_scale;
     height *= y_scale;
@@ -393,7 +393,7 @@ pub fn text_state_json(state: &TextState) -> serde_json::Value {
         "insert": tuple(state.insert),
         "align_point": state.align_point.map(tuple),
         "rotation": state.rotation,
-        "oblique": state.oblique.unwrap_or(0.0),
+        "oblique": state.oblique,
         "width": state.width,
         "height": state.height,
         "extrusion": tuple(state.extrusion),
