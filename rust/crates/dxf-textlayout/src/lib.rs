@@ -122,6 +122,14 @@ struct LineCell {
     locked: bool,
 }
 
+#[derive(Clone, Copy)]
+struct LeafInfo {
+    id: Id,
+    level: i32,
+    is_ws: bool,
+    is_tab_sep: bool,
+}
+
 struct Para {
     c: Cont,
     align: i64,
@@ -223,6 +231,7 @@ pub struct World {
     para_base_bidi: HashMap<Id, i32>,
     line_base_bidi: HashMap<Id, i32>,
     line_has_bidi_cells: HashMap<Id, bool>,
+    glue_is_tab: HashMap<Id, bool>,
 }
 
 impl World {
@@ -320,6 +329,11 @@ impl World {
         matches!(&self.nodes[id], Node::Glue { kind, .. } if *kind == k)
     }
 
+    fn glue_is_tab_sep(&self, id: Id) -> bool {
+        matches!(&self.nodes[id], Node::Glue { kind: GK::Tab, .. })
+            || self.glue_is_tab.get(&id).copied().unwrap_or(false)
+    }
+
     fn is_content(&self, id: Id) -> bool {
         matches!(self.nodes[id], Node::Text { .. } | Node::Fraction { .. })
     }
@@ -337,7 +351,7 @@ impl World {
     }
 
     fn to_space(&mut self, id: Id) -> Res<Id> {
-        let Node::Glue { width, min_width, max_width, .. } = self.nodes[id] else {
+        let Node::Glue { width, min_width, max_width, kind } = self.nodes[id] else {
             return fail("AttributeError");
         };
         let nid = self.new_glue(GK::Space, width, Some(min_width), max_width);
@@ -349,6 +363,9 @@ impl World {
         } else {
             // spaces are bidi whitespace by default
             self.cell_bidi_ws.insert(nid, true);
+        }
+        if kind == GK::Tab || self.glue_is_tab.get(&id).copied().unwrap_or(false) {
+            self.glue_is_tab.insert(nid, true);
         }
         Ok(nid)
     }
@@ -454,6 +471,90 @@ impl World {
         let next_line_width = self.line_width_of(pid, false)?;
         let _ = (line_total, first); // keep for clarity; first not used in condition
         Ok(line_total + pair_width > line_width && pair_width <= next_line_width)
+    }
+
+    fn collect_leaf_info(&self, id: Id, inherited: i32, out: &mut Vec<LeafInfo>) {
+        let level = self.cell_bidi_level.get(&id).copied().unwrap_or(inherited);
+        if let Node::Rigid { cells, .. } = &self.nodes[id] {
+            for c in cells.clone() {
+                self.collect_leaf_info(c, level, out);
+            }
+        } else {
+            out.push(LeafInfo {
+                id,
+                level,
+                is_ws: self.cell_is_bidi_ws(id),
+                is_tab_sep: self.glue_is_tab_sep(id),
+            });
+        }
+    }
+
+    fn line_visual_layout(&self, line: Id) -> Res<Vec<(Id, f64)>> {
+        let Node::Line { cells, .. } = &self.nodes[line] else {
+            return fail("AttributeError");
+        };
+        let line_cells = cells.clone();
+        let base = self.line_base_bidi_level(line);
+        let mut spans: Vec<(f64, Vec<LeafInfo>)> = Vec::new();
+        let mut current: Vec<LeafInfo> = Vec::new();
+        let mut span_start = 0.0f64;
+        for lc in &line_cells {
+            let mut leaves = Vec::new();
+            self.collect_leaf_info(lc.cell, 0, &mut leaves);
+            if lc.locked {
+                if !current.is_empty() {
+                    spans.push((span_start, std::mem::take(&mut current)));
+                }
+                span_start = lc.offset;
+                current = leaves;
+            } else {
+                if current.is_empty() {
+                    span_start = lc.offset;
+                }
+                current.extend(leaves);
+            }
+        }
+        if !current.is_empty() {
+            spans.push((span_start, current));
+        }
+        let mut result: Vec<(Id, f64)> = Vec::new();
+        for (start, span_cells) in spans {
+            let levels: Vec<i32> = span_cells.iter().map(|l| l.level).collect();
+            let is_ws: Vec<bool> = span_cells.iter().map(|l| l.is_ws).collect();
+            let is_sep: Vec<bool> = span_cells.iter().map(|l| l.is_tab_sep).collect();
+            let order = bidi::reorder_visual_indices(&levels, &is_ws, base, Some(&is_sep))?;
+            let mut offset = start;
+            for idx in order {
+                let leaf = span_cells[idx];
+                result.push((leaf.id, offset));
+                offset += self.total_width(leaf.id)?;
+            }
+        }
+        Ok(result)
+    }
+
+    fn place_bidi_cell(&mut self, id: Id, visual_x: &HashMap<Id, f64>, y: f64) -> Res<Option<f64>> {
+        if let Node::Rigid { cells, .. } = &self.nodes[id] {
+            let cells = cells.clone();
+            let mut min_x: Option<f64> = None;
+            for child in cells {
+                if let Some(cx) = self.place_bidi_cell(child, visual_x, y)? {
+                    min_x = Some(match min_x {
+                        Some(m) => py_min(m, cx),
+                        None => cx,
+                    });
+                }
+            }
+            if let Some(mx) = min_x {
+                self.set_final(id, mx, y);
+            }
+            return Ok(min_x);
+        }
+        let Some(&cx) = visual_x.get(&id) else {
+            return Ok(None);
+        };
+        self.place(id, cx, y)?;
+        Ok(Some(cx))
     }
 
     // ------------------------------------------------------------- sizes
@@ -698,6 +799,22 @@ impl World {
                 let x = if matches!(kind, LK::Center | LK::Right) { x + self.start_offset(id)? } else { x };
                 self.set_final(id, x, y);
                 let group_height = self.total_height(id)?;
+                if self.line_has_bidi(id) {
+                    let visual = self.line_visual_layout(id)?;
+                    let mut visual_x: HashMap<Id, f64> = HashMap::new();
+                    for (leaf, off) in visual {
+                        visual_x.insert(leaf, x + off);
+                    }
+                    let Node::Line { cells, .. } = &self.nodes[id] else {
+                        unreachable!()
+                    };
+                    let cells: Vec<Id> = cells.iter().map(|c| c.cell).collect();
+                    for cell in cells {
+                        let cy = y + self.vertical_cell_shift(cell, group_height)?;
+                        self.place_bidi_cell(cell, &visual_x, cy)?;
+                    }
+                    return Ok(());
+                }
                 let Node::Line { cells, .. } = &self.nodes[id] else {
                     unreachable!()
                 };
@@ -1846,6 +1963,158 @@ mod tests {
         assert!(w.cell_has_bidi(grouped[0]));
     }
 
+    fn place_para(w: &mut World, pid: Id) {
+        w.distribute_content(pid, None).unwrap();
+        w.place(pid, 0.0, 0.0).unwrap();
+    }
 
+    fn xy(w: &World, id: Id) -> (f64, f64) {
+        let (x, y) = w.final_location(id).unwrap();
+        (x.unwrap(), y.unwrap())
+    }
 
+    #[test]
+    fn bidi_placement_mixed_rtl_ltr_visual_order() {
+        // Python reference (see .scratch/task_3940ec50d542/py_place.py): base=0, LTR A, RTL run R1,R2,R3, LTR B.
+        let mut w = World::default();
+        let a = text_cell(&mut w, 2.0);
+        let s1 = w.new_glue(GK::Space, 1.0, None, None);
+        let r1 = text_cell(&mut w, 2.0);
+        let s12 = w.new_glue(GK::Space, 1.0, None, None);
+        let r2 = text_cell(&mut w, 3.0);
+        let s23 = w.new_glue(GK::Space, 1.0, None, None);
+        let r3 = text_cell(&mut w, 1.0);
+        let s2 = w.new_glue(GK::Space, 1.0, None, None);
+        let b = text_cell(&mut w, 2.0);
+        w.set_cell_bidi(a, 0, false);
+        w.set_cell_bidi(s1, 0, true);
+        w.set_cell_bidi(r1, 1, false);
+        w.set_cell_bidi(s12, 1, true);
+        w.set_cell_bidi(r2, 1, false);
+        w.set_cell_bidi(s23, 1, true);
+        w.set_cell_bidi(r3, 1, false);
+        w.set_cell_bidi(s2, 0, true);
+        w.set_cell_bidi(b, 0, false);
+        let p = make_para(&mut w, 1, 40.0, vec![a, s1, r1, s12, r2, s23, r3, s2, b]);
+        w.set_para_base_bidi(p, 0);
+        place_para(&mut w, p);
+        assert_eq!(xy(&w, a), (0.0, 0.0));
+        assert_eq!(xy(&w, r3), (3.0, 0.0));
+        assert_eq!(xy(&w, r2), (5.0, 0.0));
+        assert_eq!(xy(&w, r1), (9.0, 0.0));
+        assert_eq!(xy(&w, b), (12.0, 0.0));
+        // logical order preserved in line storage
+        let lines = w.para(p).unwrap().lines.clone();
+        let flat = w.flatten(lines[0]);
+        assert_eq!(flat, vec![a, s1, r1, s12, r2, s23, r3, s2, b]);
+    }
+
+    #[test]
+    fn bidi_placement_whitespace_l1_and_right_alignment() {
+        // Python reference: base=1, trailing whitespace reset, right-aligned.
+        let mut w = World::default();
+        let r1 = text_cell(&mut w, 2.0);
+        let s1 = w.new_glue(GK::Space, 1.0, None, None);
+        let r2 = text_cell(&mut w, 3.0);
+        let s2 = w.new_glue(GK::Space, 1.0, None, None);
+        w.set_cell_bidi(r1, 1, false);
+        w.set_cell_bidi(s1, 1, true);
+        w.set_cell_bidi(r2, 1, false);
+        w.set_cell_bidi(s2, 1, true);
+        let p = make_para(&mut w, 2, 20.0, vec![r1, s1, r2, s2]); // RIGHT
+        w.set_para_base_bidi(p, 1);
+        place_para(&mut w, p);
+        // content width 7, right start offset 13, whole line reversed (all level 1)
+        assert_eq!(xy(&w, r2), (14.0, 0.0));
+        assert_eq!(xy(&w, r1), (18.0, 0.0));
+    }
+
+    #[test]
+    fn bidi_placement_nested_rigid_cells() {
+        // Python reference: rigid [r1, rs, r2] at level 1 inside LTR context.
+        let mut w = World::default();
+        let a = text_cell(&mut w, 2.0);
+        let s1 = w.new_glue(GK::Space, 1.0, None, None);
+        let r1 = text_cell(&mut w, 2.0);
+        let rs = w.new_glue(GK::Space, 1.0, None, None);
+        let r2 = text_cell(&mut w, 3.0);
+        let rigid = w.push(Node::Rigid { cc: Cc::new(0.0, 0.0, 0, None), cells: vec![r1, rs, r2] });
+        let s2 = w.new_glue(GK::Space, 1.0, None, None);
+        let b = text_cell(&mut w, 2.0);
+        w.set_cell_bidi(a, 0, false);
+        w.set_cell_bidi(s1, 0, true);
+        w.set_cell_bidi(r1, 1, false);
+        w.set_cell_bidi(rs, 1, true);
+        w.set_cell_bidi(r2, 1, false);
+        w.set_cell_bidi(s2, 0, true);
+        w.set_cell_bidi(b, 0, false);
+        let p = make_para(&mut w, 1, 30.0, vec![a, s1, rigid, s2, b]);
+        w.set_para_base_bidi(p, 0);
+        place_para(&mut w, p);
+        assert_eq!(xy(&w, a), (0.0, 0.0));
+        assert_eq!(xy(&w, r2), (3.0, 0.0));
+        assert_eq!(xy(&w, r1), (7.0, 0.0));
+        assert_eq!(xy(&w, b), (10.0, 0.0));
+        assert_eq!(xy(&w, rigid), (3.0, 0.0));
+        assert_eq!(w.total_width(rigid).unwrap(), 6.0);
+    }
+
+    #[test]
+    fn bidi_placement_wrapping_preserves_line_visual_order() {
+        // Python reference: width forces wrap, each line reordered independently.
+        let mut w = World::default();
+        let a = text_cell(&mut w, 2.0);
+        let s1 = w.new_glue(GK::Space, 1.0, None, None);
+        let r1 = text_cell(&mut w, 2.0);
+        let s12 = w.new_glue(GK::Space, 1.0, None, None);
+        let r2 = text_cell(&mut w, 2.0);
+        let s2 = w.new_glue(GK::Space, 1.0, None, None);
+        let b = text_cell(&mut w, 2.0);
+        for (id, lvl, ws) in [(a,0,false),(s1,0,true),(r1,1,false),(s12,1,true),(r2,1,false),(s2,0,true),(b,0,false)] {
+            w.set_cell_bidi(id, lvl, ws);
+        }
+        let p = make_para(&mut w, 1, 8.0, vec![a, s1, r1, s12, r2, s2, b]);
+        w.set_para_base_bidi(p, 0);
+        place_para(&mut w, p);
+        let lines = w.para(p).unwrap().lines.clone();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(xy(&w, a), (0.0, 0.0));
+        assert_eq!(xy(&w, r1), (3.0, 0.0));
+        // second line is below (y negative due to leading)
+        let (r2x, r2y) = xy(&w, r2);
+        let (bx, by) = xy(&w, b);
+        assert_eq!(r2x, 0.0);
+        assert_eq!(bx, 3.0);
+        assert!(r2y < 0.0);
+        assert_eq!(r2y, by);
+    }
+
+    #[test]
+    fn bidi_placement_autocad_rtl_word_with_label_wrap() {
+        // Python reference: keep RTL word + LTR label together on next line.
+        let mut w = World::default();
+        let x = text_cell(&mut w, 4.0);
+        let s0 = w.new_glue(GK::Space, 1.0, None, None);
+        let rtl = text_cell(&mut w, 3.0);
+        let s1 = w.new_glue(GK::Space, 1.0, None, None);
+        let ltr = text_cell(&mut w, 2.0);
+        let s2 = w.new_glue(GK::Space, 1.0, None, None);
+        let tail = text_cell(&mut w, 2.0);
+        for (id, lvl, ws) in [(x,0,false),(s0,0,true),(rtl,1,false),(s1,0,true),(ltr,0,false),(s2,0,true),(tail,0,false)] {
+            w.set_cell_bidi(id, lvl, ws);
+        }
+        let p = make_para(&mut w, 1, 9.0, vec![x, s0, rtl, s1, ltr, s2, tail]);
+        w.set_para_base_bidi(p, 0);
+        place_para(&mut w, p);
+        let lines = w.para(p).unwrap().lines.clone();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(xy(&w, x), (0.0, 0.0));
+        let (rtlx, rtly) = xy(&w, rtl);
+        let (ltrx, ltry) = xy(&w, ltr);
+        let (tailx, taily) = xy(&w, tail);
+        assert_eq!((rtlx, ltrx, tailx), (0.0, 4.0, 7.0));
+        assert!(rtly < 0.0);
+        assert_eq!(rtly, ltry);
+        assert_eq!(ltry, taily);
+    }
 }
