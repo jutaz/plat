@@ -69,15 +69,15 @@ fn res(r: Result<Value, ShapeError>) -> Value {
     r.unwrap_or_else(err)
 }
 
-fn bbox2(r: Result<(P2, P2), ShapeError>) -> Value {
-    res(dxf_shapes::npshapes::bbox2d_of_extents(r).map(|b| match b {
+fn bbox2(r: Result<Option<(P2, P2)>, ShapeError>) -> Value {
+    res(r.map(|b| match b {
         None => json!([false]),
         Some((lo, hi)) => json!([true, j2(lo), j2(hi), j2((hi.0 - lo.0, hi.1 - lo.1))]),
     }))
 }
 
-fn bbox3(r: Result<([f64; 3], [f64; 3]), ShapeError>) -> Value {
-    res(dxf_shapes::npshapes::bbox3d_of_extents(r).map(|b| match b {
+fn bbox3(r: Result<Option<([f64; 3], [f64; 3])>, ShapeError>) -> Value {
+    res(r.map(|b| match b {
         None => json!([false]),
         Some((lo, hi)) => json!([true, j3v(lo), j3v(hi), j3v([hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]])]),
     }))
@@ -88,7 +88,7 @@ fn points2d_op(p: &mut Points2d, op: &[Value]) -> Value {
         "len" => json!(p.len()),
         "vertices" | "to_tuples" | "to_list" | "np" => j2s(&p.v),
         "extents" => res(p.extents().map(|(lo, hi)| json!([j2(lo), j2(hi)]))),
-        "bbox" => bbox2(p.extents()),
+        "bbox" => bbox2(p.bbox()),
         "transform" => res(p.transform_inplace(&matrix(&op[1])).map(|_| j2s(&p.v))),
         "clone_independent" => {
             let before = p.clone();
@@ -103,7 +103,7 @@ fn points3d_op(p: &mut Points3d, op: &[Value]) -> Value {
         "len" => json!(p.v.len()),
         "vertices" | "np" => j3s(&p.v),
         "extents" => res(p.extents().map(|(lo, hi)| json!([j3v(lo), j3v(hi)]))),
-        "bbox" => bbox3(p.extents()),
+        "bbox" => bbox3(p.bbox()),
         "transform" => res(p.transform_inplace(&matrix(&op[1])).map(|_| j3s(&p.v))),
         "clone_independent" => {
             let before = p.clone();
@@ -186,7 +186,7 @@ fn path_op(p: &mut Path2d, op: &[Value]) -> Value {
         }
         "flags" => json!([p.has_sub_paths(), p.is_closed(), p.has_lines(), p.has_curves()]),
         "extents" => res(p.extents().map(|(lo, hi)| json!([j2(lo), j2(hi)]))),
-        "bbox" => bbox2(p.extents()),
+        "bbox" => bbox2(p.bbox()),
         "transform" => res(p.transform_inplace(&matrix(&op[1])).map(|_| path_state(p))),
         "sub_paths" => Value::Array(p.sub_paths().iter().map(path_state).collect()),
         "has_cw" => res(p.has_clockwise_orientation().map(|b| json!(b))),
@@ -233,8 +233,8 @@ fn make_shape(spec: &Value) -> Result<ClippingShape, ShapeError> {
     }
 }
 
-fn paths_of(v: &Value) -> Vec<Path2d> {
-    v.as_array().expect("paths").iter().map(build_path).collect()
+fn paths_of(v: &Value) -> Result<Vec<Path2d>, ShapeError> {
+    v.as_array().expect("paths").iter().map(build_path_res).collect()
 }
 
 fn path_list(r: Result<Vec<Path2d>, ShapeError>) -> Value {
@@ -269,8 +269,8 @@ fn shape_op(s: &ClippingShape, op: &[Value]) -> Value {
             Ok(input) => res(s.clip_polygon(&input).map(|r| pts_list(&r))),
             Err(e) => err(e),
         },
-        "clip_paths" => path_list(s.clip_paths(&paths_of(&op[1]), num(&op[2]))),
-        "clip_filled_paths" => path_list(s.clip_filled_paths(&paths_of(&op[1]), num(&op[2]))),
+        "clip_paths" => match paths_of(&op[1]) { Ok(paths) => path_list(s.clip_paths(&paths, num(&op[2]))), Err(e) => err(e) },
+        "clip_filled_paths" => match paths_of(&op[1]) { Ok(paths) => path_list(s.clip_filled_paths(&paths, num(&op[2]))), Err(e) => err(e) },
         other => panic!("shape op {other}"),
     }
 }
@@ -332,8 +332,8 @@ fn portal_op(p: &mut ClippingPortal, op: &[Value]) -> Value {
             }
             Err(e) => err(e),
         },
-        "clip_paths" => path_list(p.clip_paths(paths_of(&op[1]), num(&op[2]))),
-        "clip_filled_paths" => path_list(p.clip_filled_paths(paths_of(&op[1]), num(&op[2]))),
+        "clip_paths" => match paths_of(&op[1]) { Ok(paths) => path_list(p.clip_paths(paths, num(&op[2]))), Err(e) => err(e) },
+        "clip_filled_paths" => match paths_of(&op[1]) { Ok(paths) => path_list(p.clip_filled_paths(paths, num(&op[2]))), Err(e) => err(e) },
         "foreach_stage" => foreach_stage_op(p, &op[1]),
         "transform_matrix" => res(matrix44(&matrix(&op[1])).map(|m| json!(p.transform_matrix(&m)))),
         other => panic!("portal op {other}"),
@@ -342,7 +342,7 @@ fn portal_op(p: &mut ClippingPortal, op: &[Value]) -> Value {
 
 
 fn jpts(v: &Value) -> Vec<P2> { v.as_array().expect("pts").iter().map(pt2).collect() }
-fn jpaths(v: &Value) -> Vec<Path2d> { v.as_array().expect("paths").iter().map(build_path).collect() }
+fn jpaths(v: &Value) -> Result<Vec<Path2d>, ShapeError> { v.as_array().expect("paths").iter().map(build_path_res).collect() }
 fn jmat_opt(v: &Value) -> Option<dxf_math::Matrix44> {
     if v.is_null() { None } else { Some(matrix44(&matrix(v)).expect("matrix")) }
 }
@@ -365,8 +365,8 @@ fn run_cp_upstream(shape: &str, op: &str, c: &Value) -> Value {
                     Ok(input) => res(s.clip_polygon(&input).map(|r| json!([pts_list(&r), j2s(&input.borrow().v)]))),
                     Err(e) => err(e),
                 }
-                "clip_paths" => path_list(s.clip_paths(&jpaths(&c["paths"]), num(&c["max_sagitta"]))),
-                "clip_filled_paths" => path_list(s.clip_filled_paths(&jpaths(&c["paths"]), num(&c["max_sagitta"]))),
+                "clip_paths" => match jpaths(&c["paths"]) { Ok(paths) => path_list(s.clip_paths(&paths, num(&c["max_sagitta"]))), Err(e) => err(e) },
+                "clip_filled_paths" => match jpaths(&c["paths"]) { Ok(paths) => path_list(s.clip_filled_paths(&paths, num(&c["max_sagitta"]))), Err(e) => err(e) },
                 "is_completely_inside" => json!(s.is_completely_inside(&bbox_of(&jpts(&c["box"])))),
                 "is_completely_outside" => json!(s.is_completely_outside(&bbox_of(&jpts(&c["box"])))),
                 other => panic!("shape op {other}"),
@@ -399,8 +399,8 @@ fn run_cp_upstream(shape: &str, op: &str, c: &Value) -> Value {
                     Ok(input) => res(p.clip_polygon(&input).map(|r| json!([pts_list(&r), j2s(&input.borrow().v)]))),
                     Err(e) => err(e),
                 }
-                "clip_paths" => path_list(p.clip_paths(jpaths(&c["paths"]), num(&c["max_sagitta"]))),
-                "clip_filled_paths" => path_list(p.clip_filled_paths(jpaths(&c["paths"]), num(&c["max_sagitta"]))),
+                "clip_paths" => match jpaths(&c["paths"]) { Ok(paths) => path_list(p.clip_paths(paths, num(&c["max_sagitta"]))), Err(e) => err(e) },
+                "clip_filled_paths" => match jpaths(&c["paths"]) { Ok(paths) => path_list(p.clip_filled_paths(paths, num(&c["max_sagitta"]))), Err(e) => err(e) },
                 other => panic!("portal op {other}"),
             }
         }

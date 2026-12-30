@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 type R<T> = Result<T, String>;
 type P2 = (f64, f64);
 
-const POLYGON_TOL: f64 = 1e-10;
+const POLYGON_TOL: f64 = dxf_math::construct2d::TOLERANCE;
 const REL_TOL: f64 = 1e-9;
 const ABS_TOL: f64 = 1e-12;
 const MIN_NODE_SIZE: i64 = 5;
@@ -25,7 +25,12 @@ fn p2(v: &Value) -> R<P2> {
     if a.len() < 2 {
         return Err("IndexError".into());
     }
-    Ok((num(&a[0])?, num(&a[1])?))
+    let x = num(&a[0])?;
+    let y = num(&a[1])?;
+    if !x.is_finite() || !y.is_finite() {
+        return Err("ValueError".into());
+    }
+    Ok((x, y))
 }
 
 fn p2_list(v: Option<&Value>) -> R<Vec<P2>> {
@@ -81,6 +86,9 @@ impl Shape {
             "circle" => {
                 let center = p2(v.get("center").ok_or("TypeError")?)?;
                 let radius = num(v.get("radius").ok_or("TypeError")?)?;
+                if !radius.is_finite() || radius < 0.0 {
+                    return Err("ValueError".into());
+                }
                 let bbox = box2d(&[(center.0 - radius, center.1 - radius), (center.0 + radius, center.1 + radius)]);
                 Ok(Shape::Circle { center, radius, bbox })
             }
