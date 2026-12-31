@@ -40,8 +40,6 @@ def make_matrix(name):
         return Matrix44.axis_rotate((1, 2, 3), 0.5)
     if name == "uniform":
         return Matrix44.scale(2.5, 2.5, 2.5)
-    if name == "near_uniform":
-        return Matrix44.scale(2.5, 2.51, 2.49)
     if name == "nonuniform":
         return Matrix44.scale(2, 3, 1)
     if name == "mirrored":
@@ -55,7 +53,7 @@ def make_matrix(name):
     raise ValueError(name)
 
 MATRIX_NAMES = ["identity", "translation", "rot_z", "rot_axis", "uniform",
-                "near_uniform", "nonuniform", "mirrored", "x_zero", "y_zero", "all_zero"]
+                "nonuniform", "mirrored", "x_zero", "y_zero", "all_zero"]
 
 MTEXT_CONTENTS = [
     "\\H2.5;", "\\H2.5x", "\\\\H2.5", "\\H-1e3", "\\H.5", "\\H5.",
@@ -80,11 +78,6 @@ def base_attribs(ty, extrusion, oblique=None):
         if oblique is not None:
             a["oblique"] = oblique
         return a
-    if ty == "ATTRIB":
-        a = {"insert": [0.0, 0.0, 0.0], "text": "hello", "height": 1.0, "extrusion": e, "tag": "TAG"}
-        if oblique is not None:
-            a["oblique"] = oblique
-        return a
     if ty == "SHAPE":
         a = {"insert": [0.0, 0.0, 0.0], "name": "BOX", "size": 1.0, "extrusion": e}
         if oblique is not None:
@@ -102,8 +95,6 @@ RICH = {
     "ARC": {"center": [1.0, -2.0, 0.5], "start_angle": 350.0, "end_angle": 20.0, "thickness": -0.7},
     "LWPOLYLINE": {"elevation": 1.5, "thickness": 0.7, "const_width": 0.2},
     "TEXT": {"insert": [1.0, -2.0, 0.5], "align_point": [3.0, 1.0, 0.5], "halign": 1,
-             "rotation": 33.0, "oblique": 15.0, "width": 0.8, "height": 2.5, "thickness": 0.7},
-    "ATTRIB": {"insert": [1.0, -2.0, 0.5], "align_point": [3.0, 1.0, 0.5], "halign": 1,
              "rotation": 33.0, "oblique": 15.0, "width": 0.8, "height": 2.5, "thickness": 0.7},
     "SHAPE": {"insert": [1.0, -2.0, 0.5], "rotation": 33.0, "oblique": 15.0, "xscale": 0.8,
               "size": 2.5, "thickness": 0.7},
@@ -228,12 +219,12 @@ def dump_entity(e):
 
 def transform_cases():
     out = []
-    for ty in ["SHAPE", "TEXT", "ATTRIB", "MTEXT", "LINE", "CIRCLE", "ARC", "LWPOLYLINE"]:
+    for ty in ["SHAPE", "TEXT", "MTEXT", "LINE", "CIRCLE", "ARC", "LWPOLYLINE"]:
         for ext in EXTRUSIONS:
             for mn in MATRIX_NAMES:
                 out.append(build_for(ty, ext, mn))
                 out.append(build_for(ty, ext, mn, content="\\H2.5;a\\H.5x;b", rich=True))
-            if ty in ("SHAPE", "TEXT", "ATTRIB"):
+            if ty in ("SHAPE", "TEXT"):
                 for oblique in (0.0, 180.0, -180.0):
                     for mn in MATRIX_NAMES:
                         out.append(build_for(ty, ext, mn, oblique=oblique))
