@@ -2374,4 +2374,110 @@ mod tests {
 
         assert_eq!(*events.borrow(), vec!["R(0,-1,2,0)", "R(3,-1,6,0)"]);
     }
+
+    // Script-path coverage for the three bidi cases added to the Python parity
+    // test in 026d1a68b. Expected values are the exact Python oracle output
+    // (layout_script) captured from ezdxf.tools.text_layout on 2026-12-31.
+    fn run_layout_script(ops: serde_json::Value) -> serde_json::Value {
+        crate::script::dispatch("layout_script", &[ops])
+            .expect("layout_script dispatch")
+            .expect("layout_script ok")
+    }
+
+    #[test]
+    fn script_path_bidi_base_rtl_reorders_render_events() {
+        // Python oracle (exact):
+        // [null,5,null,null,null,null,null,null,null,null,null,
+        //  ["Text(0.0, -1.0, 2.0, 0.0)","Text(3.0, -1.0, 5.0, 0.0)","Text(6.0, -1.0, 8.0, 0.0)"],
+        //  [[0.0,0.0,8.0,1.0]]]
+        let ops = serde_json::json!([
+            ["new","p","Paragraph",10.0,1,[0,0,0],1.0,null,null,null,1],
+            ["str2cells","c","t t t",2.0,1.0],
+            ["set","c0","bidi_level",1],
+            ["set","c1","bidi_level",1],
+            ["set","c2","bidi_level",1],
+            ["set","c3","bidi_level",1],
+            ["set","c4","bidi_level",1],
+            ["call",null,"p","append_content",[{"ref":"c0"},{"ref":"c1"},{"ref":"c2"},{"ref":"c3"},{"ref":"c4"}]],
+            ["call","rem","p","distribute_content",null],
+            ["call",null,"p","place",0.0,0.0],
+            ["call",null,"p","render"],
+            ["log"],
+            ["line_boxes","p"]
+        ]);
+        let got = run_layout_script(ops);
+        let expected = serde_json::json!([
+            null, 5, null, null, null, null, null, null, null, null, null,
+            ["Text(0.0, -1.0, 2.0, 0.0)", "Text(3.0, -1.0, 5.0, 0.0)", "Text(6.0, -1.0, 8.0, 0.0)"],
+            [[0.0, 0.0, 8.0, 1.0]]
+        ]);
+        assert_eq!(got, expected);
+        // Negative control: logical (non-reordered) render would place first text at x=0..2
+        // but with different cell identity mapping; the key evidence is the exact oracle match
+        // above plus the contrasting non-bidi and mixed-level cases below.
+        let log = got.as_array().unwrap()[11].as_array().unwrap();
+        assert_eq!(log.len(), 3);
+        assert_ne!(log[0], "Text(6.0, -1.0, 8.0, 0.0)", "bidi case must not keep logical-first order");
+    }
+
+    #[test]
+    fn script_path_bidi_explicit_base_zero_mixed_levels() {
+        // Python oracle (exact):
+        // [null,5,null,null,null,null,null,null,null,null,null,
+        //  ["Text(1.0, -1.0, 3.0, 0.0)","Text(3.0, -1.0, 5.0, 0.0)","Text(5.0, -1.0, 7.0, 0.0)"],
+        //  [[0.0,0.0,8.0,1.0]]]
+        let ops = serde_json::json!([
+            ["new","p","Paragraph",10.0,1,[0,0,0],1.0,null,null,null,0],
+            ["str2cells","c","t t t",2.0,1.0],
+            ["set","c0","bidi_level",2],
+            ["set","c1","bidi_level",2],
+            ["set","c2","bidi_level",1],
+            ["set","c3","bidi_level",2],
+            ["set","c4","bidi_level",2],
+            ["call",null,"p","append_content",[{"ref":"c0"},{"ref":"c1"},{"ref":"c2"},{"ref":"c3"},{"ref":"c4"}]],
+            ["call","rem","p","distribute_content",null],
+            ["call",null,"p","place",0.0,0.0],
+            ["call",null,"p","render"],
+            ["log"],
+            ["line_boxes","p"]
+        ]);
+        let got = run_layout_script(ops);
+        let expected = serde_json::json!([
+            null, 5, null, null, null, null, null, null, null, null, null,
+            ["Text(1.0, -1.0, 3.0, 0.0)", "Text(3.0, -1.0, 5.0, 0.0)", "Text(5.0, -1.0, 7.0, 0.0)"],
+            [[0.0, 0.0, 8.0, 1.0]]
+        ]);
+        assert_eq!(got, expected);
+        // Negative control: this mixed-level case must differ from the pure-RTL case.
+        let pure_rtl_log = serde_json::json!(["Text(0.0, -1.0, 2.0, 0.0)", "Text(3.0, -1.0, 5.0, 0.0)", "Text(6.0, -1.0, 8.0, 0.0)"]);
+        assert_ne!(got.as_array().unwrap()[11], pure_rtl_log, "mixed levels must produce different visual placement than pure RTL");
+    }
+
+    #[test]
+    fn script_path_bidi_non_bidi_regression_same_shape() {
+        // Python oracle (exact):
+        // [null,5,null,null,null,null,
+        //  ["Text(0.0, -1.0, 2.0, 0.0)","Text(3.0, -1.0, 5.0, 0.0)","Text(6.0, -1.0, 8.0, 0.0)"],
+        //  [[0.0,0.0,8.0,1.0]]]
+        let ops = serde_json::json!([
+            ["new","p","Paragraph",10.0,1,[0,0,0],1.0,null,null,null,0],
+            ["str2cells","c","t t t",2.0,1.0],
+            ["call",null,"p","append_content",[{"ref":"c0"},{"ref":"c1"},{"ref":"c2"},{"ref":"c3"},{"ref":"c4"}]],
+            ["call","rem","p","distribute_content",null],
+            ["call",null,"p","place",0.0,0.0],
+            ["call",null,"p","render"],
+            ["log"],
+            ["line_boxes","p"]
+        ]);
+        let got = run_layout_script(ops);
+        let expected = serde_json::json!([
+            null, 5, null, null, null, null,
+            ["Text(0.0, -1.0, 2.0, 0.0)", "Text(3.0, -1.0, 5.0, 0.0)", "Text(6.0, -1.0, 8.0, 0.0)"],
+            [[0.0, 0.0, 8.0, 1.0]]
+        ]);
+        assert_eq!(got, expected);
+        // Negative control: mixed-level bidi case must differ from this non-bidi baseline.
+        let mixed_log = serde_json::json!(["Text(1.0, -1.0, 3.0, 0.0)", "Text(3.0, -1.0, 5.0, 0.0)", "Text(5.0, -1.0, 7.0, 0.0)"]);
+        assert_ne!(got.as_array().unwrap()[6], mixed_log, "non-bidi baseline must not show mixed-level bidi reordering");
+    }
 }

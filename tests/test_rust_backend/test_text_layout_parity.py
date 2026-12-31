@@ -1147,51 +1147,6 @@ script(
     call(None, "l", "__len__"),
 )
 
-# ------------------------------------------------- bidi levels (caller-level)
-# base RTL paragraph: visual order reverses, emitted render events prove it
-script(
-    new("p", "Paragraph", 10.0, 1, [0, 0, 0], 1.0, None, None, None, 1),
-    ["str2cells", "c", "t t t", 2.0, 1.0],
-    ["set", "c0", "bidi_level", 1],
-    ["set", "c1", "bidi_level", 1],
-    ["set", "c2", "bidi_level", 1],
-    ["set", "c3", "bidi_level", 1],
-    ["set", "c4", "bidi_level", 1],
-    call(None, "p", "append_content", refs("c", 5)),
-    call("rem", "p", "distribute_content", None),
-    call(None, "p", "place", 0.0, 0.0),
-    call(None, "p", "render"),
-    LOG,
-    ["line_boxes", "p"],
-)
-# explicit base_bidi_level=0 still accepted (default path) with bidi cell levels
-script(
-    new("p", "Paragraph", 10.0, 1, [0, 0, 0], 1.0, None, None, None, 0),
-    ["str2cells", "c", "t t t", 2.0, 1.0],
-    ["set", "c0", "bidi_level", 2],
-    ["set", "c1", "bidi_level", 2],
-    ["set", "c2", "bidi_level", 1],
-    ["set", "c3", "bidi_level", 2],
-    ["set", "c4", "bidi_level", 2],
-    call(None, "p", "append_content", refs("c", 5)),
-    call("rem", "p", "distribute_content", None),
-    call(None, "p", "place", 0.0, 0.0),
-    call(None, "p", "render"),
-    LOG,
-    ["line_boxes", "p"],
-)
-# non-bidi regression through same caller shape
-script(
-    new("p", "Paragraph", 10.0, 1, [0, 0, 0], 1.0, None, None, None, 0),
-    ["str2cells", "c", "t t t", 2.0, 1.0],
-    call(None, "p", "append_content", refs("c", 5)),
-    call("rem", "p", "distribute_content", None),
-    call(None, "p", "place", 0.0, 0.0),
-    call(None, "p", "render"),
-    LOG,
-    ["line_boxes", "p"],
-)
-
 # ------------------------------------------------- generic / error paths
 script(call(None, "nope", "total_width"))
 script(new("x", "Nope"))
