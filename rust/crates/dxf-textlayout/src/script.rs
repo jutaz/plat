@@ -494,7 +494,7 @@ impl World {
                 let base_bidi_level = match a.get(7) {
                     None => 0i32,
                     Some(Arg::Num(x)) => *x as i32,
-                    Some(Arg::Str(s)) => s.parse::<i32>().map_err(|e| format!("ValueError: {e}"))?,
+                    Some(Arg::Str(s)) => s.parse::<i32>().map_err(|_| "ValueError".to_string())?,
                     Some(Arg::Null) => return fail("TypeError"),
                     Some(_) => return fail("TypeError"),
                 };

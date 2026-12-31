@@ -125,7 +125,7 @@ struct LineCell {
 #[derive(Clone, Copy)]
 struct LeafInfo {
     id: Id,
-    level: i32,
+    level: BidiLevelVal,
     is_ws: bool,
     is_tab_sep: bool,
 }
@@ -518,10 +518,9 @@ impl World {
         Ok(line_total + pair_width > line_width && pair_width <= next_line_width)
     }
 
-    fn collect_leaf_info(&self, id: Id, inherited: i32, out: &mut Vec<LeafInfo>) -> Res<()> {
+    fn collect_leaf_info(&self, id: Id, inherited: BidiLevelVal, out: &mut Vec<LeafInfo>) -> Res<()> {
         let level = match self.cell_bidi_level.get(&id).copied() {
-            Some(BidiLevelVal::Valid(v)) => v,
-            Some(BidiLevelVal::Invalid) => return fail("TypeError"),
+            Some(v) => v,
             None => inherited,
         };
         if let Node::Rigid { cells, .. } = &self.nodes[id] {
@@ -550,7 +549,7 @@ impl World {
         let mut span_start = 0.0f64;
         for lc in &line_cells {
             let mut leaves = Vec::new();
-            self.collect_leaf_info(lc.cell, 0, &mut leaves)?;
+            self.collect_leaf_info(lc.cell, BidiLevelVal::Valid(0), &mut leaves)?;
             if lc.locked {
                 if !current.is_empty() {
                     spans.push((span_start, std::mem::take(&mut current)));
@@ -569,7 +568,26 @@ impl World {
         }
         let mut result: Vec<(Id, f64)> = Vec::new();
         for (start, span_cells) in spans {
-            let levels: Vec<i32> = span_cells.iter().map(|l| l.level).collect();
+            // Python reorder_visual_indices returns early for n<=1 without
+            // comparing levels, so an invalid bidi_level is only an error when
+            // it would actually be consumed by the reorder.
+            let levels: Vec<i32> = if span_cells.len() <= 1 {
+                span_cells
+                    .iter()
+                    .map(|l| match l.level {
+                        BidiLevelVal::Valid(v) => v,
+                        BidiLevelVal::Invalid => 0,
+                    })
+                    .collect()
+            } else {
+                span_cells
+                    .iter()
+                    .map(|l| match l.level {
+                        BidiLevelVal::Valid(v) => Ok(v),
+                        BidiLevelVal::Invalid => fail("TypeError"),
+                    })
+                    .collect::<Res<_>>()?
+            };
             let is_ws: Vec<bool> = span_cells.iter().map(|l| l.is_ws).collect();
             let is_sep: Vec<bool> = span_cells.iter().map(|l| l.is_tab_sep).collect();
             let order = bidi::reorder_visual_indices(&levels, &is_ws, base, Some(&is_sep))?;
