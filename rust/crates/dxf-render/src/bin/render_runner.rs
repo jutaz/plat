@@ -742,10 +742,19 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
                                     let degree = ea[2].as_i64().unwrap_or(3) as usize;
                                     let knots: Vec<f64> =
                                         ea[3].as_array().unwrap().iter().map(|v| f(v)).collect();
+                                    let weights = ea.get(4).and_then(|v| {
+                                        if v.is_null() {
+                                            None
+                                        } else {
+                                            v.as_array()
+                                                .map(|arr| arr.iter().map(|x| f(x)).collect())
+                                        }
+                                    });
                                     edges.push(h::EdgeSpec::Spline {
                                         control_points: cps,
                                         degree,
                                         knots,
+                                        weights,
                                     });
                                 }
                                 _ => {}
