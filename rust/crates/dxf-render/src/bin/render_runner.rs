@@ -730,18 +730,25 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
                                     });
                                 }
                                 "spline" => {
-                                    let cps: Vec<Vec3> = ea[1]
-                                        .as_array()
-                                        .unwrap()
-                                        .iter()
-                                        .map(|p| {
-                                            let a = p.as_array().unwrap();
-                                            Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0)
+                                    let cps: Vec<Vec3> = ea
+                                        .get(1)
+                                        .and_then(|v| v.as_array())
+                                        .map(|arr| {
+                                            arr.iter()
+                                                .map(|p| {
+                                                    let a = p.as_array().unwrap();
+                                                    Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0)
+                                                })
+                                                .collect()
                                         })
-                                        .collect();
-                                    let degree = ea[2].as_i64().unwrap_or(3) as usize;
-                                    let knots: Vec<f64> =
-                                        ea[3].as_array().unwrap().iter().map(|v| f(v)).collect();
+                                        .unwrap_or_default();
+                                    let degree =
+                                        ea.get(2).and_then(|v| v.as_i64()).unwrap_or(3) as usize;
+                                    let knots: Vec<f64> = ea
+                                        .get(3)
+                                        .and_then(|v| v.as_array())
+                                        .map(|arr| arr.iter().map(|v| f(v)).collect())
+                                        .unwrap_or_default();
                                     let weights = ea.get(4).and_then(|v| {
                                         if v.is_null() {
                                             None
@@ -750,11 +757,24 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
                                                 .map(|arr| arr.iter().map(|x| f(x)).collect())
                                         }
                                     });
+                                    let fit_points: Vec<Vec3> = ea
+                                        .get(5)
+                                        .and_then(|v| v.as_array())
+                                        .map(|arr| {
+                                            arr.iter()
+                                                .map(|p| {
+                                                    let a = p.as_array().unwrap();
+                                                    Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0)
+                                                })
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
                                     edges.push(h::EdgeSpec::Spline {
                                         control_points: cps,
                                         degree,
                                         knots,
                                         weights,
+                                        fit_points,
                                     });
                                 }
                                 _ => {}

@@ -100,6 +100,7 @@ pub enum EdgeSpec {
         degree: usize,
         knots: Vec<f64>,
         weights: Option<Vec<f64>>,
+        fit_points: Vec<Vec3>,
     },
 }
 
@@ -1252,20 +1253,33 @@ fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Option<HPath>, Hatc
                         degree,
                         knots,
                         weights,
+                        fit_points,
                     } => {
-                        if control_points.is_empty() {
+                        let spline = if !control_points.is_empty() {
+                            dxf_math::bspline::BSpline::new(
+                                control_points.clone(),
+                                (*degree as i64) + 1,
+                                Some(knots.clone()),
+                                weights.clone(),
+                            )
+                            .map_err(|e| match e {
+                                dxf_math::constructions::GeoError::DxfValue => {
+                                    HatchError::DXFValueError
+                                }
+                                _ => HatchError::ValueError,
+                            })?
+                        } else if !fit_points.is_empty() {
+                            dxf_math::bspline::fit_points_to_cad_cv(fit_points, None).map_err(
+                                |e| match e {
+                                    dxf_math::constructions::GeoError::DxfValue => {
+                                        HatchError::DXFValueError
+                                    }
+                                    _ => HatchError::ValueError,
+                                },
+                            )?
+                        } else {
                             continue;
-                        }
-                        let spline = dxf_math::bspline::BSpline::new(
-                            control_points.clone(),
-                            (*degree as i64) + 1,
-                            Some(knots.clone()),
-                            weights.clone(),
-                        )
-                        .map_err(|e| match e {
-                            dxf_math::constructions::GeoError::DxfValue => HatchError::DXFValueError,
-                            _ => HatchError::ValueError,
-                        })?;
+                        };
                         let p0 = spline.point(0.0).map_err(|_| HatchError::ValueError)?;
                         if start.is_none() {
                             start = Some(p0);
@@ -2030,6 +2044,7 @@ mod tests {
                     degree: 3,
                     knots: vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
                     weights: None,
+                    fit_points: vec![],
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2072,6 +2087,7 @@ mod tests {
                     degree: 2,
                     knots: vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
                     weights: None,
+                    fit_points: vec![],
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2116,6 +2132,7 @@ mod tests {
                     degree: 3,
                     knots: vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
                     weights: None,
+                    fit_points: vec![],
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2159,6 +2176,7 @@ mod tests {
                     degree: 2,
                     knots: vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
                     weights: None,
+                    fit_points: vec![],
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2202,6 +2220,7 @@ mod tests {
                     degree: 3,
                     knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
                     weights: None,
+                    fit_points: vec![],
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2247,6 +2266,7 @@ mod tests {
                     degree: 5,
                     knots: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
                     weights: None,
+                    fit_points: vec![],
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2287,6 +2307,7 @@ mod tests {
                     degree: 3,
                     knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
                     weights: Some(vec![1.0, 2.0, 1.0, 1.0]),
+                    fit_points: vec![],
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2332,6 +2353,7 @@ mod tests {
                     degree: 3,
                     knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
                     weights: Some(vec![1.0, 2.0, 1.0]),
+                    fit_points: vec![],
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2372,6 +2394,7 @@ mod tests {
                     degree: 5,
                     knots: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
                     weights: Some(vec![1.0, 2.0]),
+                    fit_points: vec![],
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2379,6 +2402,201 @@ mod tests {
         let failure = outcome.failure.expect("expected spline construction failure");
         assert_eq!(failure.phase, HatchPhase::Iteration);
         assert_eq!(failure.error, HatchError::DXFValueError);
+        assert!(outcome.segments.is_empty());
+    }
+
+    #[test]
+    fn fit_only_spline_hatch_uses_fit_points() {
+        let pattern = vec![PatternLine {
+            angle: 0.0,
+            base_point: Vec2::new(),
+            offset: Vec2::from_xy(0.0, 0.5),
+            dash_length_items: vec![0.2, -0.2],
+        }];
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &pattern,
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Spline {
+                    control_points: vec![],
+                    degree: 3,
+                    knots: vec![],
+                    weights: None,
+                    fit_points: vec![
+                        Vec3::from_xyz(0.0, 0.0, 0.0),
+                        Vec3::from_xyz(1.0, 2.0, 0.0),
+                        Vec3::from_xyz(2.0, 0.0, 0.0),
+                        Vec3::from_xyz(3.0, 1.0, 0.0),
+                    ],
+                }],
+            }],
+            max_intersections: i64::MAX,
+        });
+        assert!(outcome.failure.is_none());
+        assert_eq!(outcome.segments.len(), 15);
+        let (s, e) = outcome.segments[0];
+        assert!((s.x - 2.0).abs() < 1e-9);
+        assert!((s.y - 0.0).abs() < 1e-9);
+        assert!((e.x - 2.1076645858030827).abs() < 1e-9);
+        assert!((e.y - 0.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn mixed_spline_prefers_control_points_over_fit_points() {
+        let pattern = vec![PatternLine {
+            angle: 0.0,
+            base_point: Vec2::new(),
+            offset: Vec2::from_xy(0.0, 0.5),
+            dash_length_items: vec![0.2, -0.2],
+        }];
+        let base = |fit_points: Vec<Vec3>| {
+            hatch_entity(&HatchEntitySpec {
+                pattern_lines: &pattern,
+                elevation: 0.0,
+                extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+                solid_fill: false,
+                has_pattern: true,
+                jiggle_origin: false,
+                handle: Some("A1"),
+                entity_kind: HatchEntityKind::Hatch,
+                offset: None,
+                boundary_paths: &[BoundaryPathSpec::EdgePath {
+                    edges: vec![EdgeSpec::Spline {
+                        control_points: vec![
+                            Vec3::from_xyz(0.0, 0.0, 0.0),
+                            Vec3::from_xyz(1.0, 2.0, 0.0),
+                            Vec3::from_xyz(2.0, 0.0, 0.0),
+                            Vec3::from_xyz(0.0, 0.0, 0.0),
+                        ],
+                        degree: 3,
+                        knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                        weights: None,
+                        fit_points,
+                    }],
+                }],
+                max_intersections: i64::MAX,
+            })
+        };
+        let with_fit = base(vec![
+            Vec3::from_xyz(9.0, 9.0, 0.0),
+            Vec3::from_xyz(8.0, 8.0, 0.0),
+            Vec3::from_xyz(7.0, 7.0, 0.0),
+        ]);
+        let without_fit = base(vec![]);
+        assert!(with_fit.failure.is_none());
+        assert_eq!(with_fit.segments, without_fit.segments);
+    }
+
+    #[test]
+    fn empty_control_points_falls_back_to_fit_points() {
+        let pattern = vec![PatternLine {
+            angle: 0.0,
+            base_point: Vec2::new(),
+            offset: Vec2::from_xy(0.0, 0.5),
+            dash_length_items: vec![0.2, -0.2],
+        }];
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &pattern,
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Spline {
+                    control_points: vec![],
+                    degree: 3,
+                    knots: vec![0.0, 0.0, 1.0, 1.0],
+                    weights: None,
+                    fit_points: vec![
+                        Vec3::from_xyz(0.0, 0.0, 0.0),
+                        Vec3::from_xyz(1.0, 2.0, 0.0),
+                        Vec3::from_xyz(2.0, 0.0, 0.0),
+                        Vec3::from_xyz(3.0, 1.0, 0.0),
+                    ],
+                }],
+            }],
+            max_intersections: i64::MAX,
+        });
+        assert!(outcome.failure.is_none());
+        assert_eq!(outcome.segments.len(), 15);
+    }
+
+    #[test]
+    fn no_control_points_and_no_fit_points_spline_is_skipped() {
+        let pattern = vec![PatternLine {
+            angle: 0.0,
+            base_point: Vec2::new(),
+            offset: Vec2::from_xy(0.0, 0.5),
+            dash_length_items: vec![0.2, -0.2],
+        }];
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &pattern,
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Spline {
+                    control_points: vec![],
+                    degree: 3,
+                    knots: vec![],
+                    weights: None,
+                    fit_points: vec![],
+                }],
+            }],
+            max_intersections: i64::MAX,
+        });
+        assert!(outcome.failure.is_none());
+        assert!(outcome.segments.is_empty());
+    }
+
+    #[test]
+    fn fit_only_spline_invalid_fit_count_fails() {
+        let pattern = vec![PatternLine {
+            angle: 0.0,
+            base_point: Vec2::new(),
+            offset: Vec2::from_xy(0.0, 0.5),
+            dash_length_items: vec![0.2, -0.2],
+        }];
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &pattern,
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Spline {
+                    control_points: vec![],
+                    degree: 3,
+                    knots: vec![],
+                    weights: None,
+                    fit_points: vec![Vec3::from_xyz(0.0, 0.0, 0.0)],
+                }],
+            }],
+            max_intersections: i64::MAX,
+        });
+        let failure = outcome.failure.expect("expected fit-point spline failure");
+        assert_eq!(failure.phase, HatchPhase::Iteration);
+        assert_eq!(failure.error, HatchError::ValueError);
         assert!(outcome.segments.is_empty());
     }
 }
