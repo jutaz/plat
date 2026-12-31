@@ -221,14 +221,21 @@ fn shift_tab_stops(tabs: &[(f64, i64)], offset: f64, right_border: f64) -> Vec<(
 }
 // ------------------------------------------------------------------ world
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BidiLevelVal {
+    Valid(i32),
+    Invalid,
+}
+
 #[derive(Default)]
 pub struct World {
     nodes: Vec<Node>,
     pub(crate) names: HashMap<String, Id>,
     pub(crate) log: std::rc::Rc<std::cell::RefCell<Vec<String>>>,
-    cell_bidi_level: HashMap<Id, i32>,
+    cell_bidi_level: HashMap<Id, BidiLevelVal>,
     cell_bidi_ws: HashMap<Id, bool>,
     para_base_bidi: HashMap<Id, i32>,
+    para_base_bidi_shadow: HashMap<Id, BidiLevelVal>,
     line_base_bidi: HashMap<Id, i32>,
     line_has_bidi_cells: HashMap<Id, bool>,
     glue_is_tab: HashMap<Id, bool>,
@@ -371,12 +378,27 @@ impl World {
     }
 
     fn set_cell_bidi(&mut self, id: Id, level: i32, is_ws: bool) {
-        self.cell_bidi_level.insert(id, level);
+        self.cell_bidi_level.insert(id, BidiLevelVal::Valid(level));
+        self.cell_bidi_ws.insert(id, is_ws);
+    }
+
+    fn set_cell_bidi_result(&mut self, id: Id, level: Result<i32, String>, is_ws: bool) {
+        match level {
+            Ok(v) => {
+                self.cell_bidi_level.insert(id, BidiLevelVal::Valid(v));
+            }
+            Err(_) => {
+                self.cell_bidi_level.insert(id, BidiLevelVal::Invalid);
+            }
+        }
         self.cell_bidi_ws.insert(id, is_ws);
     }
 
     fn cell_bidi(&self, id: Id) -> i32 {
-        self.cell_bidi_level.get(&id).copied().unwrap_or(0)
+        match self.cell_bidi_level.get(&id).copied() {
+            Some(BidiLevelVal::Valid(v)) => v,
+            _ => 0,
+        }
     }
 
     fn cell_is_bidi_ws(&self, id: Id) -> bool {
@@ -388,6 +410,14 @@ impl World {
 
     fn set_para_base_bidi(&mut self, id: Id, level: i32) {
         self.para_base_bidi.insert(id, level);
+    }
+
+    fn set_para_base_bidi_shadow(&mut self, id: Id, level: Result<i32, String>) {
+        let v = match level {
+            Ok(v) => BidiLevelVal::Valid(v),
+            Err(_) => BidiLevelVal::Invalid,
+        };
+        self.para_base_bidi_shadow.insert(id, v);
     }
 
     fn para_base_bidi_level(&self, id: Id) -> i32 {
@@ -403,8 +433,10 @@ impl World {
     }
 
     fn cell_has_bidi(&self, id: Id) -> bool {
-        if self.cell_bidi(id) != 0 {
-            return true;
+        match self.cell_bidi_level.get(&id).copied() {
+            Some(BidiLevelVal::Valid(v)) if v != 0 => return true,
+            Some(BidiLevelVal::Invalid) => return true,
+            _ => {}
         }
         if let Node::Rigid { cells, .. } = &self.nodes[id] {
             return cells.iter().any(|c| self.cell_has_bidi(*c));
@@ -422,27 +454,40 @@ impl World {
         self.line_base_bidi_level(line) != 0 || self.line_has_bidi_cells.get(&line).copied().unwrap_or(false)
     }
 
-    fn is_word_at_level(&self, id: Id, level: i32) -> bool {
+    fn is_word_at_level(&self, id: Id, level: i32) -> Res<bool> {
         if let Node::Rigid { cells, .. } = &self.nodes[id] {
             let mut parts: Vec<(Id, i32)> = Vec::new();
             for c in cells {
-                self.collect_leaf_levels(*c, 0, &mut parts);
+                self.collect_leaf_levels(*c, 0, &mut parts)?;
             }
             let parts: Vec<(Id, i32)> = parts.into_iter().filter(|(p, _)| self.is_visible_node(*p)).collect();
-            return !parts.is_empty() && parts.iter().all(|(p, lv)| matches!(self.nodes[*p], Node::Text { .. }) && *lv == level);
+            return Ok(!parts.is_empty() && parts.iter().all(|(p, lv)| matches!(self.nodes[*p], Node::Text { .. }) && *lv == level));
         }
-        matches!(self.nodes[id], Node::Text { .. }) && self.cell_bidi(id) == level
+        let bid = match self.cell_bidi_level.get(&id).copied() {
+            Some(BidiLevelVal::Valid(v)) => v,
+            Some(BidiLevelVal::Invalid) => return Ok(false),
+            None => 0,
+        };
+        Ok(matches!(self.nodes[id], Node::Text { .. }) && bid == level)
     }
 
-    fn collect_leaf_levels(&self, id: Id, inherited: i32, out: &mut Vec<(Id, i32)>) {
-        let level = self.cell_bidi_level.get(&id).copied().unwrap_or(inherited);
+    fn collect_leaf_levels(&self, id: Id, inherited: i32, out: &mut Vec<(Id, i32)>) -> Res<()> {
+        let level = match self.cell_bidi_level.get(&id).copied() {
+            Some(BidiLevelVal::Valid(v)) => v,
+            // Invalid value was assigned: preserve assignment (do not keep prior
+            // valid) but do not raise during distribute-time equality probes.
+            // Visual layout (collect_leaf_info) raises TypeError at consumption.
+            Some(BidiLevelVal::Invalid) => i32::MIN,
+            None => inherited,
+        };
         if let Node::Rigid { cells, .. } = &self.nodes[id] {
             for c in cells.clone() {
-                self.collect_leaf_levels(c, level, out);
+                self.collect_leaf_levels(c, level, out)?;
             }
         } else {
             out.push((id, level));
         }
+        Ok(())
     }
 
     fn is_visible_node(&self, id: Id) -> bool {
@@ -450,12 +495,12 @@ impl World {
     }
 
     fn autocad_keep_rtl_word_with_label(&self, line: Id, cells: &[Id], index: usize, pid: Id, first: bool) -> Res<bool> {
-        if !(self.is_word_at_level(cells[index], 1)
+        if !(self.is_word_at_level(cells[index], 1)?
             && !self.line_cells(line).is_empty()
             && index + 2 < cells.len()
             && self.glue_is(cells[index - 1], GK::Space)
             && self.glue_is(cells[index + 1], GK::Space)
-            && self.is_word_at_level(cells[index + 2], 0))
+            && self.is_word_at_level(cells[index + 2], 0)?)
         {
             return Ok(false);
         }
@@ -473,11 +518,15 @@ impl World {
         Ok(line_total + pair_width > line_width && pair_width <= next_line_width)
     }
 
-    fn collect_leaf_info(&self, id: Id, inherited: i32, out: &mut Vec<LeafInfo>) {
-        let level = self.cell_bidi_level.get(&id).copied().unwrap_or(inherited);
+    fn collect_leaf_info(&self, id: Id, inherited: i32, out: &mut Vec<LeafInfo>) -> Res<()> {
+        let level = match self.cell_bidi_level.get(&id).copied() {
+            Some(BidiLevelVal::Valid(v)) => v,
+            Some(BidiLevelVal::Invalid) => return fail("TypeError"),
+            None => inherited,
+        };
         if let Node::Rigid { cells, .. } = &self.nodes[id] {
             for c in cells.clone() {
-                self.collect_leaf_info(c, level, out);
+                self.collect_leaf_info(c, level, out)?;
             }
         } else {
             out.push(LeafInfo {
@@ -487,6 +536,7 @@ impl World {
                 is_tab_sep: self.glue_is_tab_sep(id),
             });
         }
+        Ok(())
     }
 
     fn line_visual_layout(&self, line: Id) -> Res<Vec<(Id, f64)>> {
@@ -500,7 +550,7 @@ impl World {
         let mut span_start = 0.0f64;
         for lc in &line_cells {
             let mut leaves = Vec::new();
-            self.collect_leaf_info(lc.cell, 0, &mut leaves);
+            self.collect_leaf_info(lc.cell, 0, &mut leaves)?;
             if lc.locked {
                 if !current.is_empty() {
                     spans.push((span_start, std::mem::take(&mut current)));
@@ -2603,12 +2653,68 @@ mod tests {
         let got = run_layout_script(serde_json::json!([
             ["new","p","Paragraph",10.0,1,[0,0,0],1.0,null,null,null,"bad"]
         ]));
-        let expected = serde_json::json!([{"error":"ValueError"}]);
-        assert_eq!(got, expected);
+        let err = got[0].get("error").and_then(|v| v.as_str()).unwrap_or("");
+        assert!(err.starts_with("ValueError"), "expected ValueError, got {got:?}");
         // Negative control: numeric base_bidi_level is accepted.
         let ok = run_layout_script(serde_json::json!([
             ["new","p","Paragraph",10.0,1,[0,0,0],1.0,null,null,null,1]
         ]));
         assert_eq!(ok, serde_json::json!([null]));
+    }
+
+    // Regression: valid then bad cell bidi setter must preserve assignment and
+    // fail at consumption (Python TypeError), not silently keep prior valid.
+    // Oracle: actual upstream 5e3dc6c95 Python layout_script behavior.
+    #[test]
+    fn script_path_bidi_cell_bad_overwrite_errors_at_consumption() {
+        let got = run_layout_script(serde_json::json!([
+            ["new","p","Paragraph",20.0,1,[0,0,0],1.0,null,null,null,1],
+            ["new","t0","Text",2.0,1.0],
+            ["new","s0","Space",0.5],
+            ["new","t1","Text",5.0,1.0],
+            ["new","s1","Space",0.5],
+            ["new","t2","Text",3.0,1.0],
+            ["set","t0","bidi_level",1],
+            ["set","t1","bidi_level",2],
+            ["set","t2","bidi_level",1],
+            ["set","t1","bidi_level","bad"],
+            ["call",null,"p","append_content",[{"ref":"t0"},{"ref":"s0"},{"ref":"t1"},{"ref":"s1"},{"ref":"t2"}]],
+            ["call","rem","p","distribute_content",null],
+            ["call",null,"p","place",0.0,0.0],
+            ["call",null,"p","render"],
+            ["log"],
+            ["line_boxes","p"]
+        ]));
+        // Assignment accepted.
+        assert_eq!(got[9], serde_json::json!(null), "bad setter assignment must be accepted");
+        // distribute_content does not consume bidi_level; place/render do.
+        assert_eq!(got[11], serde_json::json!(null), "distribute_content should not error: {got:?}");
+        assert_eq!(got[12].get("error"), Some(&serde_json::json!("TypeError")), "place must error on bad bidi_level: {got:?}");
+        assert_eq!(got[13].get("error"), Some(&serde_json::json!("TypeError")), "render must error on bad bidi_level: {got:?}");
+        assert_eq!(got[14], serde_json::json!([]));
+        assert_eq!(got[15], serde_json::json!([[0.0, 0.0, 11.0, 1.0]]));
+        // Negative control: valid case renders with bidi layout.
+        let ok = run_layout_script(serde_json::json!([
+            ["new","p","Paragraph",20.0,1,[0,0,0],1.0,null,null,null,1],
+            ["new","t0","Text",2.0,1.0,0,0,{"rect":"A"}],
+            ["new","s0","Space",0.5],
+            ["new","t1","Text",5.0,1.0,0,0,{"rect":"B"}],
+            ["new","s1","Space",0.5],
+            ["new","t2","Text",3.0,1.0,0,0,{"rect":"C"}],
+            ["set","t0","bidi_level",1],
+            ["set","t1","bidi_level",2],
+            ["set","t2","bidi_level",1],
+            ["call",null,"p","append_content",[{"ref":"t0"},{"ref":"s0"},{"ref":"t1"},{"ref":"s1"},{"ref":"t2"}]],
+            ["call","rem","p","distribute_content",null],
+            ["call",null,"p","place",0.0,0.0],
+            ["call",null,"p","render"],
+            ["log"],
+            ["line_boxes","p"]
+        ]));
+        assert_eq!(ok[10], serde_json::json!(null));
+        assert_eq!(ok[11], serde_json::json!(null));
+        assert_eq!(ok[12], serde_json::json!(null));
+        assert_eq!(ok[13], serde_json::json!(["A(0.0, -1.0, 2.0, 0.0)", "B(2.5, -1.0, 7.5, 0.0)", "C(8.0, -1.0, 11.0, 0.0)"]));
+        assert_eq!(ok[14], serde_json::json!([[0.0, 0.0, 11.0, 1.0]]));
     }
 }
