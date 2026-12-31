@@ -98,6 +98,7 @@ fn val(v: Value) -> Res<Ret> {
 
 enum Arg {
     Null,
+    Int(i64),
     Num(f64),
     Str(String),
     List(Vec<Arg>),
@@ -109,6 +110,7 @@ enum Arg {
 impl Arg {
     fn num(&self) -> Res<f64> {
         match self {
+            Arg::Int(x) => Ok(*x as f64),
             Arg::Num(x) => Ok(*x),
             _ => fail("TypeError"),
         }
@@ -117,6 +119,7 @@ impl Arg {
     fn opt(&self) -> Res<Option<f64>> {
         match self {
             Arg::Null => Ok(None),
+            Arg::Int(x) => Ok(Some(*x as f64)),
             Arg::Num(x) => Ok(Some(*x)),
             _ => fail("TypeError"),
         }
@@ -208,8 +211,16 @@ impl World {
     fn conv(&self, v: &Value) -> Res<Arg> {
         Ok(match v {
             Value::Null => Arg::Null,
-            Value::Bool(b) => Arg::Num(*b as i64 as f64),
-            Value::Number(n) => Arg::Num(n.as_f64().unwrap_or_default()),
+            Value::Bool(b) => Arg::Int(*b as i64),
+            Value::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    Arg::Int(i)
+                } else if let Some(u) = n.as_u64() {
+                    Arg::Num(u as f64)
+                } else {
+                    Arg::Num(n.as_f64().unwrap_or_default())
+                }
+            }
             Value::String(s) => Arg::Str(s.clone()),
             Value::Array(items) => Arg::List(items.iter().map(|i| self.conv(i)).collect::<Res<_>>()?),
             Value::Object(o) => {
@@ -430,6 +441,7 @@ impl World {
                 };
                 let base_bidi_level = match a.get(7) {
                     None => 0i32,
+                    Some(Arg::Int(x)) => *x as i32,
                     Some(Arg::Num(x)) => *x as i32,
                     Some(Arg::Str(s)) => s.parse::<i32>().map_err(|_| "ValueError".to_string())?,
                     Some(Arg::Null) => return fail("TypeError"),
@@ -501,14 +513,26 @@ impl World {
                 _ => fail("AttributeError"),
             },
             "bidi_level" => {
-                let level = v.num().map(|x| x as i32);
+                let level = match v {
+                    Arg::Int(x) => BidiLevelVal::Int(*x as i32),
+                    Arg::Num(x) => BidiLevelVal::Float(*x),
+                    Arg::Str(_) => BidiLevelVal::Invalid,
+                    Arg::Null => BidiLevelVal::Invalid,
+                    _ => BidiLevelVal::Invalid,
+                };
                 let is_ws = self.cell_is_bidi_ws(id);
                 self.set_cell_bidi_result(id, level, is_ws);
                 Ok(())
             }
             "base_bidi_level" => match &self.nodes[id] {
                 Node::Para(_) => {
-                    let level = v.num().map(|x| x as i32);
+                    let level = match v {
+                        Arg::Int(x) => BidiLevelVal::Int(*x as i32),
+                        Arg::Num(x) => BidiLevelVal::Float(*x),
+                        Arg::Str(_) => BidiLevelVal::Invalid,
+                        Arg::Null => BidiLevelVal::Invalid,
+                        _ => BidiLevelVal::Invalid,
+                    };
                     self.set_para_base_bidi_shadow(id, level);
                     Ok(())
                 }

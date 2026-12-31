@@ -2146,7 +2146,7 @@ pub(super) fn apply_l1_levels(
 
 /// Returns visual left-to-right item indices for one line (UAX #9 L1 and L2).
 pub(super) fn reorder_visual_indices(
-    levels: &[i32],
+    levels: &[super::BidiLevelVal],
     is_whitespace: &[bool],
     base_level: i32,
     is_separator: Option<&[bool]>,
@@ -2156,35 +2156,110 @@ pub(super) fn reorder_visual_indices(
         return Ok((0..n).collect());
     }
 
-    let line_levels = apply_l1_levels(levels, is_whitespace, base_level, is_separator)?;
-
-    let max_level = match line_levels.iter().copied().max() {
-        Some(v) => v,
-        None => return Ok((0..n).collect()),
-    };
-    if max_level == 0 {
-        return Ok((0..n).collect());
-    }
-
-    let mut min_odd: i32 = max_level + 1;
-    for &lvl in &line_levels {
-        if lvl.rem_euclid(2) == 1 && lvl < min_odd {
-            min_odd = lvl;
+    // L1 operates on numeric values; resets produce int base_level.
+    let mut line_levels: Vec<super::BidiLevelVal> = levels.to_vec();
+    if let Some(is_sep) = is_separator {
+        for (sep_idx, &sep) in is_sep.iter().enumerate() {
+            if sep {
+                if sep_idx >= line_levels.len() {
+                    return super::fail("IndexError");
+                }
+                line_levels[sep_idx] = super::BidiLevelVal::Int(base_level);
+                let mut j = sep_idx as isize - 1;
+                while j >= 0 {
+                    let jj = j as usize;
+                    if jj >= is_whitespace.len() {
+                        return super::fail("IndexError");
+                    }
+                    if !is_whitespace[jj] {
+                        break;
+                    }
+                    if jj >= line_levels.len() {
+                        return super::fail("IndexError");
+                    }
+                    line_levels[jj] = super::BidiLevelVal::Int(base_level);
+                    j -= 1;
+                }
+            }
         }
     }
-    if min_odd > max_level {
+    let mut idx = line_levels.len() as isize - 1;
+    while idx >= 0 {
+        let ii = idx as usize;
+        if ii >= is_whitespace.len() {
+            return super::fail("IndexError");
+        }
+        if !is_whitespace[ii] {
+            break;
+        }
+        line_levels[ii] = super::BidiLevelVal::Int(base_level);
+        idx -= 1;
+    }
+
+    // Python: max(line_levels) with first-wins on tie.
+    let mut max_level = line_levels[0];
+    let mut max_num = max_level.numeric().ok_or_else(|| "TypeError".to_string())?;
+    for &lvl in &line_levels[1..] {
+        let num = lvl.numeric().ok_or_else(|| "TypeError".to_string())?;
+        if num > max_num {
+            max_level = lvl;
+            max_num = num;
+        }
+    }
+    if max_num == 0.0 {
         return Ok((0..n).collect());
     }
 
+    // Min odd by numeric value, first on tie.
+    let mut min_odd: Option<super::BidiLevelVal> = None;
+    let mut min_odd_num = 0.0f64;
+    for &lvl in &line_levels {
+        let num = lvl.numeric().ok_or_else(|| "TypeError".to_string())?;
+        let is_odd = (num % 2.0) == 1.0;
+        if is_odd {
+            match min_odd {
+                None => {
+                    min_odd = Some(lvl);
+                    min_odd_num = num;
+                }
+                Some(_) if num < min_odd_num => {
+                    min_odd = Some(lvl);
+                    min_odd_num = num;
+                }
+                _ => {}
+            }
+        }
+    }
+    let Some(min_odd_val) = min_odd else {
+        return Ok((0..n).collect());
+    };
+    if min_odd_num > max_num {
+        return Ok((0..n).collect());
+    }
+
+    // range(max_level, min_odd - 1, -1): Python rejects float endpoints.
+    let max_i = max_level.as_int().ok_or_else(|| "TypeError".to_string())?;
+    let min_odd_i = min_odd_val.as_int().ok_or_else(|| "TypeError".to_string())?;
+
     let mut order: Vec<usize> = (0..n).collect();
-    let mut level = max_level;
-    while level >= min_odd {
+    let mut level = max_i;
+    while level >= min_odd_i {
         let mut i: usize = 0;
         while i < n {
-            if line_levels[order[i]] >= level {
+            let li = line_levels[order[i]]
+                .numeric()
+                .ok_or_else(|| "TypeError".to_string())?;
+            if li >= level as f64 {
                 let mut j = i + 1;
-                while j < n && line_levels[order[j]] >= level {
-                    j += 1;
+                while j < n {
+                    let lj = line_levels[order[j]]
+                        .numeric()
+                        .ok_or_else(|| "TypeError".to_string())?;
+                    if lj >= level as f64 {
+                        j += 1;
+                    } else {
+                        break;
+                    }
                 }
                 order[i..j].reverse();
                 i = j;
@@ -2288,6 +2363,10 @@ mod tests {
         assert_eq!(levels, vec![0, 0, 0]);
     }
 
+    fn ints(v: &[i32]) -> Vec<super::super::BidiLevelVal> {
+        v.iter().map(|&x| super::super::BidiLevelVal::Int(x)).collect()
+    }
+
     #[test]
     fn apply_l1_and_reorder_visual() {
         // trailing whitespace reset
@@ -2301,7 +2380,7 @@ mod tests {
 
         // reorder
         let order =
-            reorder_visual_indices(&[0, 1, 1, 0], &[false, false, false, false], 0, None)
+            reorder_visual_indices(&ints(&[0, 1, 1, 0]), &[false, false, false, false], 0, None)
                 .unwrap();
         assert_eq!(order, vec![0, 2, 1, 3]);
         // empty
@@ -2359,28 +2438,28 @@ mod tests {
     fn reorder_visual_indices_mismatched_lengths_match_python() {
         // shorter is_whitespace than levels => IndexError
         assert_eq!(
-            reorder_visual_indices(&[0, 1, 2], &[false], 0, None),
+            reorder_visual_indices(&ints(&[0, 1, 2]), &[false], 0, None),
             Err("IndexError".to_string())
         );
         // longer is_whitespace than levels => ok
         assert_eq!(
-            reorder_visual_indices(&[0], &[false, true], 0, None),
+            reorder_visual_indices(&ints(&[0]), &[false, true], 0, None),
             Ok(vec![0])
         );
         // empty levels, nonempty ws => ok (n<=1 early return)
         assert_eq!(reorder_visual_indices(&[], &[false], 0, None), Ok(vec![]));
         // nonempty levels, empty ws => ok for n<=1 early return (matches Python)
-        assert_eq!(reorder_visual_indices(&[0], &[], 0, None), Ok(vec![0]));
+        assert_eq!(reorder_visual_indices(&ints(&[0]), &[], 0, None), Ok(vec![0]));
         // empty both => ok
         assert_eq!(reorder_visual_indices(&[], &[], 0, None), Ok(vec![]));
         // separator mismatch => IndexError
         assert_eq!(
-            reorder_visual_indices(&[0, 1], &[false], 0, Some(&[true, false])),
+            reorder_visual_indices(&ints(&[0, 1]), &[false], 0, Some(&[true, false])),
             Err("IndexError".to_string())
         );
         // n>1 with empty ws => IndexError
         assert_eq!(
-            reorder_visual_indices(&[0, 1], &[], 0, None),
+            reorder_visual_indices(&ints(&[0, 1]), &[], 0, None),
             Err("IndexError".to_string())
         );
     }

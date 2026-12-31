@@ -221,10 +221,32 @@ fn shift_tab_stops(tabs: &[(f64, i64)], offset: f64, right_border: f64) -> Vec<(
 }
 // ------------------------------------------------------------------ world
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum BidiLevelVal {
-    Valid(i32),
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum BidiLevelVal {
+    Int(i32),
+    Float(f64),
     Invalid,
+}
+
+impl BidiLevelVal {
+    fn numeric(self) -> Option<f64> {
+        match self {
+            BidiLevelVal::Int(v) => Some(v as f64),
+            BidiLevelVal::Float(v) => Some(v),
+            BidiLevelVal::Invalid => None,
+        }
+    }
+
+    fn is_int(self) -> bool {
+        matches!(self, BidiLevelVal::Int(_))
+    }
+
+    fn as_int(self) -> Option<i32> {
+        match self {
+            BidiLevelVal::Int(v) => Some(v),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -378,25 +400,19 @@ impl World {
     }
 
     fn set_cell_bidi(&mut self, id: Id, level: i32, is_ws: bool) {
-        self.cell_bidi_level.insert(id, BidiLevelVal::Valid(level));
+        self.cell_bidi_level.insert(id, BidiLevelVal::Int(level));
         self.cell_bidi_ws.insert(id, is_ws);
     }
 
-    fn set_cell_bidi_result(&mut self, id: Id, level: Result<i32, String>, is_ws: bool) {
-        match level {
-            Ok(v) => {
-                self.cell_bidi_level.insert(id, BidiLevelVal::Valid(v));
-            }
-            Err(_) => {
-                self.cell_bidi_level.insert(id, BidiLevelVal::Invalid);
-            }
-        }
+    pub(crate) fn set_cell_bidi_result(&mut self, id: Id, level: BidiLevelVal, is_ws: bool) {
+        self.cell_bidi_level.insert(id, level);
         self.cell_bidi_ws.insert(id, is_ws);
     }
 
     fn cell_bidi(&self, id: Id) -> i32 {
         match self.cell_bidi_level.get(&id).copied() {
-            Some(BidiLevelVal::Valid(v)) => v,
+            Some(BidiLevelVal::Int(v)) => v,
+            Some(BidiLevelVal::Float(v)) => v as i32,
             _ => 0,
         }
     }
@@ -412,12 +428,8 @@ impl World {
         self.para_base_bidi.insert(id, level);
     }
 
-    fn set_para_base_bidi_shadow(&mut self, id: Id, level: Result<i32, String>) {
-        let v = match level {
-            Ok(v) => BidiLevelVal::Valid(v),
-            Err(_) => BidiLevelVal::Invalid,
-        };
-        self.para_base_bidi_shadow.insert(id, v);
+    pub(crate) fn set_para_base_bidi_shadow(&mut self, id: Id, level: BidiLevelVal) {
+        self.para_base_bidi_shadow.insert(id, level);
     }
 
     fn para_base_bidi_level(&self, id: Id) -> i32 {
@@ -434,8 +446,10 @@ impl World {
 
     fn cell_has_bidi(&self, id: Id) -> bool {
         match self.cell_bidi_level.get(&id).copied() {
-            Some(BidiLevelVal::Valid(v)) if v != 0 => return true,
+            Some(BidiLevelVal::Int(v)) if v != 0 => return true,
+            Some(BidiLevelVal::Float(v)) if v != 0.0 => return true,
             Some(BidiLevelVal::Invalid) => return true,
+            Some(BidiLevelVal::Int(_)) | Some(BidiLevelVal::Float(_)) => {}
             _ => {}
         }
         if let Node::Rigid { cells, .. } = &self.nodes[id] {
@@ -456,28 +470,28 @@ impl World {
 
     fn is_word_at_level(&self, id: Id, level: i32) -> Res<bool> {
         if let Node::Rigid { cells, .. } = &self.nodes[id] {
-            let mut parts: Vec<(Id, i32)> = Vec::new();
+            let mut parts: Vec<(Id, BidiLevelVal)> = Vec::new();
             for c in cells {
-                self.collect_leaf_levels(*c, 0, &mut parts)?;
+                self.collect_leaf_levels(*c, BidiLevelVal::Int(0), &mut parts)?;
             }
-            let parts: Vec<(Id, i32)> = parts.into_iter().filter(|(p, _)| self.is_visible_node(*p)).collect();
-            return Ok(!parts.is_empty() && parts.iter().all(|(p, lv)| matches!(self.nodes[*p], Node::Text { .. }) && *lv == level));
+            let parts: Vec<(Id, BidiLevelVal)> =
+                parts.into_iter().filter(|(p, _)| self.is_visible_node(*p)).collect();
+            return Ok(!parts.is_empty()
+                && parts.iter().all(|(p, lv)| {
+                    matches!(self.nodes[*p], Node::Text { .. })
+                        && lv.numeric() == Some(level as f64)
+                }));
         }
         let bid = match self.cell_bidi_level.get(&id).copied() {
-            Some(BidiLevelVal::Valid(v)) => v,
-            Some(BidiLevelVal::Invalid) => return Ok(false),
-            None => 0,
+            Some(v) => v,
+            None => BidiLevelVal::Int(0),
         };
-        Ok(matches!(self.nodes[id], Node::Text { .. }) && bid == level)
+        Ok(matches!(self.nodes[id], Node::Text { .. }) && bid.numeric() == Some(level as f64))
     }
 
-    fn collect_leaf_levels(&self, id: Id, inherited: i32, out: &mut Vec<(Id, i32)>) -> Res<()> {
+    fn collect_leaf_levels(&self, id: Id, inherited: BidiLevelVal, out: &mut Vec<(Id, BidiLevelVal)>) -> Res<()> {
         let level = match self.cell_bidi_level.get(&id).copied() {
-            Some(BidiLevelVal::Valid(v)) => v,
-            // Invalid value was assigned: preserve assignment (do not keep prior
-            // valid) but do not raise during distribute-time equality probes.
-            // Visual layout (collect_leaf_info) raises TypeError at consumption.
-            Some(BidiLevelVal::Invalid) => i32::MIN,
+            Some(v) => v,
             None => inherited,
         };
         if let Node::Rigid { cells, .. } = &self.nodes[id] {
@@ -549,7 +563,7 @@ impl World {
         let mut span_start = 0.0f64;
         for lc in &line_cells {
             let mut leaves = Vec::new();
-            self.collect_leaf_info(lc.cell, BidiLevelVal::Valid(0), &mut leaves)?;
+            self.collect_leaf_info(lc.cell, BidiLevelVal::Int(0), &mut leaves)?;
             if lc.locked {
                 if !current.is_empty() {
                     spans.push((span_start, std::mem::take(&mut current)));
@@ -571,20 +585,20 @@ impl World {
             // Python reorder_visual_indices returns early for n<=1 without
             // comparing levels, so an invalid bidi_level is only an error when
             // it would actually be consumed by the reorder.
-            let levels: Vec<i32> = if span_cells.len() <= 1 {
+            let levels: Vec<BidiLevelVal> = if span_cells.len() <= 1 {
                 span_cells
                     .iter()
                     .map(|l| match l.level {
-                        BidiLevelVal::Valid(v) => v,
-                        BidiLevelVal::Invalid => 0,
+                        BidiLevelVal::Invalid => BidiLevelVal::Int(0),
+                        v => v,
                     })
                     .collect()
             } else {
                 span_cells
                     .iter()
                     .map(|l| match l.level {
-                        BidiLevelVal::Valid(v) => Ok(v),
                         BidiLevelVal::Invalid => fail("TypeError"),
+                        v => Ok(v),
                     })
                     .collect::<Res<_>>()?
             };
@@ -2744,6 +2758,73 @@ mod tests {
             ["new", "p", "Paragraph", 10.0, 1, [0, 0, 0], 1.0, null, null, null, "bad"]
         ]));
         assert_eq!(got, serde_json::json!([{ "error": "ValueError" }]));
+    }
+
+    // Regression: non-integer float cell bidi_level (e.g. 1.5, 3.14) must be
+    // accepted by setter but raise TypeError at consumption (place/render),
+    // matching Python layout_script (5e3dc6c95) where range() rejects float.
+    // Constructor int() conversion and integral-float values differ.
+    #[test]
+    fn script_path_bidi_cell_non_integer_float_errors_at_consumption() {
+        // 1.5: setter accepted, distribute ok, place/render TypeError.
+        let got = run_layout_script(serde_json::json!([
+            ["new","p","Paragraph",40.0,1,[0,0,0],1.0,null,null,null,1],
+            ["new","t0","Text",2.0,1.0],
+            ["new","s0","Space",0.5],
+            ["new","t1","Text",3.0,1.0],
+            ["set","t0","bidi_level",1],
+            ["set","t1","bidi_level",1.5],
+            ["call",null,"p","append_content",[{"ref":"t0"},{"ref":"s0"},{"ref":"t1"}]],
+            ["call","rem","p","distribute_content",null],
+            ["call",null,"p","place",0.0,0.0],
+            ["call",null,"p","render"],
+            ["line_boxes","p"]
+        ]));
+        assert_eq!(got[5], serde_json::json!(null), "float setter must be accepted");
+        assert_eq!(got[7], serde_json::json!(null), "distribute must not consume bidi_level");
+        assert_eq!(got[8].get("error"), Some(&serde_json::json!("TypeError")), "place must error: {got:?}");
+        assert_eq!(got[9].get("error"), Some(&serde_json::json!("TypeError")), "render must error: {got:?}");
+
+        // 3.14 overwrite: valid then non-integer float preserves bad assignment.
+        let got2 = run_layout_script(serde_json::json!([
+            ["new","p","Paragraph",40.0,1,[0,0,0],1.0,null,null,null,1],
+            ["new","t0","Text",2.0,1.0],
+            ["new","s0","Space",0.5],
+            ["new","t1","Text",3.0,1.0],
+            ["set","t0","bidi_level",1],
+            ["set","t1","bidi_level",2],
+            ["set","t1","bidi_level",3.14],
+            ["call",null,"p","append_content",[{"ref":"t0"},{"ref":"s0"},{"ref":"t1"}]],
+            ["call","rem","p","distribute_content",null],
+            ["call",null,"p","place",0.0,0.0],
+            ["call",null,"p","render"]
+        ]));
+        assert_eq!(got2[6], serde_json::json!(null), "overwrite float setter accepted");
+        assert_eq!(got2[8], serde_json::json!(null), "distribute ok");
+        assert_eq!(got2[9].get("error"), Some(&serde_json::json!("TypeError")), "place must error: {got2:?}");
+
+        // Integral value is accepted (integer, not non-integer float).
+        let ok = run_layout_script(serde_json::json!([
+            ["new","p","Paragraph",40.0,1,[0,0,0],1.0,null,null,null,1],
+            ["new","t0","Text",2.0,1.0,0,0,{"rect":"A"}],
+            ["new","s0","Space",0.5],
+            ["new","t1","Text",3.0,1.0,0,0,{"rect":"B"}],
+            ["set","t0","bidi_level",1],
+            ["set","t1","bidi_level",2],
+            ["call",null,"p","append_content",[{"ref":"t0"},{"ref":"s0"},{"ref":"t1"}]],
+            ["call","rem","p","distribute_content",null],
+            ["call",null,"p","place",0.0,0.0],
+            ["call",null,"p","render"],
+            ["log"]
+        ]));
+        assert_eq!(ok[8], serde_json::json!(null));
+        assert_eq!(ok[9], serde_json::json!(null));
+
+        // Constructor int conversion accepts numeric base_bidi_level (not setter).
+        let ctor = run_layout_script(serde_json::json!([
+            ["new","p","Paragraph",40.0,1,[0,0,0],1.0,null,null,null,1.5]
+        ]));
+        assert_eq!(ctor, serde_json::json!([null]), "constructor uses int conversion");
     }
 
     #[test]
