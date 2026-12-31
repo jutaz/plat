@@ -1347,3 +1347,47 @@ fn transform_case(case: &Value) -> Res {
 pub fn run(case: &Value) -> Value {
     run_with_parts(case, &mut json_parts_of)
 }
+
+#[cfg(test)]
+mod text_raw_zero_extrusion_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn attribs(extrusion: Option<[f64; 3]>) -> Attribs {
+        let mut a = Attribs::new();
+        a.insert("insert".into(), json!([1.0, -2.0, 0.5]));
+        a.insert("text".into(), json!("x"));
+        a.insert("height".into(), json!(1.0));
+        a.insert("tag".into(), json!("T"));
+        if let Some(e) = extrusion {
+            a.insert("extrusion".into(), json!(e));
+        }
+        a
+    }
+
+    #[test]
+    fn tx_text_explode_omitted_identity_succeeds() {
+        let mut a = attribs(None);
+        assert!(tx_text(&mut a, &Matrix44::identity()).is_ok());
+    }
+
+    #[test]
+    fn tx_text_explode_zero_identity_errors() {
+        let mut a = attribs(Some([0.0, 0.0, 0.0]));
+        assert!(tx_text(&mut a, &Matrix44::identity()).is_err());
+    }
+
+    #[test]
+    fn tx_text_explode_omitted_degenerate_errors() {
+        let mut a = attribs(None);
+        let m = Matrix44::scale(0.0, Some(1.0), Some(1.0));
+        assert!(tx_text(&mut a, &m).is_err());
+    }
+
+    #[test]
+    fn tx_text_explode_zero_degenerate_errors() {
+        let mut a = attribs(Some([0.0, 0.0, 0.0]));
+        let m = Matrix44::scale(0.0, Some(1.0), Some(1.0));
+        assert!(tx_text(&mut a, &m).is_err());
+    }
+}

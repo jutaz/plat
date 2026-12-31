@@ -3170,3 +3170,48 @@ mod shape_transform_threshold_tests {
         assert_eq!(out.xscale, 1.0);
     }
 }
+
+
+#[cfg(test)]
+mod text_raw_zero_extrusion_tests {
+    use super::*;
+
+    fn base_state(extrusion: Vec3) -> TextState {
+        TextState {
+            insert: Vec3::from_xyz(1.0, -2.0, 0.5),
+            align_point: None,
+            rotation: 0.0,
+            oblique: 0.0,
+            width: 1.0,
+            height: 1.0,
+            extrusion,
+            thickness: None,
+        }
+    }
+
+    #[test]
+    fn text_transform_direct_omitted_identity_succeeds() {
+        let st = base_state(Vec3::from_xyz(0.0, 0.0, 1.0));
+        assert!(transform_text(st, &Matrix44::identity()).is_ok());
+    }
+
+    #[test]
+    fn text_transform_direct_zero_identity_errors() {
+        let st = base_state(Vec3::new());
+        assert!(transform_text(st, &Matrix44::identity()).is_err());
+    }
+
+    #[test]
+    fn text_transform_direct_omitted_degenerate_errors() {
+        let st = base_state(Vec3::from_xyz(0.0, 0.0, 1.0));
+        let m = Matrix44::scale(0.0, Some(1.0), Some(1.0));
+        assert!(transform_text(st, &m).is_err());
+    }
+
+    #[test]
+    fn text_transform_direct_zero_degenerate_errors() {
+        let st = base_state(Vec3::new());
+        let m = Matrix44::scale(0.0, Some(1.0), Some(1.0));
+        assert!(transform_text(st, &m).is_err());
+    }
+}
