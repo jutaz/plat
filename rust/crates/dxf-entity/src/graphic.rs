@@ -379,7 +379,14 @@ pub fn transform_shape(state: ShapeState, m: &Matrix44) -> Result<ShapeState, Ge
     }
     let rotation = x_axis.1.atan2(x_axis.0).to_degrees();
     let size = state.size * height_factor;
-    let xscale = state.xscale * (width_factor / height_factor);
+    let mut xscale = state.xscale * (width_factor / height_factor);
+    // Python DXF attribute assignment validates xscale with is_not_zero
+    // (abs_tol=1e-12, default rel_tol=1e-9) and applies RETURN_DEFAULT
+    // (1) when the computed value is (near) zero.
+    let tol = 1e-12 + 1e-9 * xscale.abs();
+    if xscale.abs() <= tol {
+        xscale = 1.0;
+    }
     let thickness = state.thickness.map(|t| ocs.transform_thickness(t));
     Ok(ShapeState {
         insert,
