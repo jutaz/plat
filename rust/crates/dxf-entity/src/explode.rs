@@ -262,21 +262,12 @@ fn tx_text(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
     let align_point = gv(a, "align_point")?;
     let rotation = gfd(a, "rotation", 0.0)?;
     let had_oblique = a.contains_key("oblique");
-    // Python Text/ATTRIB entities normalize a null extrusion to the default
-    // Z axis before transforming, so a stored zero extrusion must not raise
-    // ValueError here; it becomes the identity OCS instead.
-    let raw_extrusion = gvd(a, "extrusion", Z_AXIS)?;
-    let extrusion_for_ocs = if raw_extrusion.x == 0.0 && raw_extrusion.y == 0.0 && raw_extrusion.z == 0.0 {
-        Z_AXIS
-    } else {
-        raw_extrusion
-    };
-    let ocs = ocs_of(extrusion_for_ocs, m)?;
+    let extrusion = gvd(a, "extrusion", Z_AXIS)?;
+    let ocs = ocs_of(extrusion, m)?;
     let non_uniform = !ocs.scale_uniform;
     let oblique = gfd(a, "oblique", 0.0)?;
     let width = gfd(a, "width", 1.0)?;
     let height = gfd(a, "height", 2.5)?;
-    let extrusion = extrusion_for_ocs;
     let thickness = gf(a, "thickness")?;
     let state = graphic::TextState {
         insert,
