@@ -2735,4 +2735,98 @@ mod tests {
         assert_eq!(ok[13], serde_json::json!(["A(0.0, -1.0, 2.0, 0.0)", "B(2.5, -1.0, 7.5, 0.0)", "C(8.0, -1.0, 11.0, 0.0)"]));
         assert_eq!(ok[14], serde_json::json!([[0.0, 0.0, 11.0, 1.0]]));
     }
+
+    #[test]
+    fn script_path_bidi_para_constructor_bad_string_exact_value_error_name() {
+        // Oracle (Python 5e3dc6c95 layout_script): int("bad") in Paragraph.__init__
+        // raises ValueError; the script error name is exactly "ValueError".
+        let got = run_layout_script(serde_json::json!([
+            ["new", "p", "Paragraph", 10.0, 1, [0, 0, 0], 1.0, null, null, null, "bad"]
+        ]));
+        assert_eq!(got, serde_json::json!([{ "error": "ValueError" }]));
+    }
+
+    #[test]
+    fn script_path_bidi_single_leaf_text_invalid_level_place_and_boxes() {
+        // Oracle (Python 5e3dc6c95): single-leaf span with invalid bidi_level is
+        // not consumed by reorder (n<=1 early return), so place succeeds and line
+        // boxes are available.
+        let got = run_layout_script(serde_json::json!([
+            ["new", "p", "Paragraph", 20.0, 1, [0, 0, 0], 1.0, null, null, null, 1],
+            ["new", "t0", "Text", 3.0, 1.0, 0, 0, {"rect": "A"}],
+            ["set", "t0", "bidi_level", "bad"],
+            ["call", null, "p", "append_content", [{"ref": "t0"}]],
+            ["call", "rem", "p", "distribute_content", null],
+            ["call", null, "p", "place", 0.0, 0.0],
+            ["line_boxes", "p"]
+        ]));
+        assert_eq!(got[2], serde_json::json!(null), "bad setter accepted");
+        assert_eq!(got[4], serde_json::json!(null), "distribute ok");
+        assert_eq!(got[5], serde_json::json!(null), "place ok");
+        assert_eq!(got[6], serde_json::json!([[0.0, 0.0, 3.0, 1.0]]));
+    }
+
+    #[test]
+    fn script_path_bidi_single_leaf_fraction_invalid_level_place_and_boxes() {
+        // Oracle (Python 5e3dc6c95): single-leaf Fraction with invalid bidi_level
+        // is not consumed by reorder, so place succeeds and line boxes are available.
+        let got = run_layout_script(serde_json::json!([
+            ["new", "p", "Paragraph", 20.0, 1, [0, 0, 0], 1.0, null, null, null, 1],
+            ["new", "top", "Text", 2.0, 0.7],
+            ["new", "bot", "Text", 2.0, 0.7],
+            ["new", "f0", "Fraction", {"ref": "top"}, {"ref": "bot"}, 0, 0, null],
+            ["set", "f0", "bidi_level", "bad"],
+            ["call", null, "p", "append_content", [{"ref": "f0"}]],
+            ["call", "rem", "p", "distribute_content", null],
+            ["call", null, "p", "place", 0.0, 0.0],
+            ["line_boxes", "p"]
+        ]));
+        assert_eq!(got[4], serde_json::json!(null), "bad setter accepted");
+        assert_eq!(got[6], serde_json::json!(null), "distribute ok");
+        assert_eq!(got[7], serde_json::json!(null), "place ok");
+        assert_eq!(got[8], serde_json::json!([[0.0, 0.0, 2.0, 1.68]]));
+    }
+
+    #[test]
+    fn script_path_bidi_missing_renderer_attribute_error_at_render() {
+        // Oracle (Python 5e3dc6c95): rendering a Text cell with no renderer raises
+        // AttributeError.
+        let got = run_layout_script(serde_json::json!([
+            ["new", "p", "Paragraph", 20.0, 1, [0, 0, 0], 1.0, null, null, null, 0],
+            ["new", "t0", "Text", 3.0, 1.0],
+            ["call", null, "p", "append_content", [{"ref": "t0"}]],
+            ["call", "rem", "p", "distribute_content", null],
+            ["call", null, "p", "place", 0.0, 0.0],
+            ["call", null, "p", "render"]
+        ]));
+        assert_eq!(got[4], serde_json::json!(null), "place ok");
+        assert_eq!(got[5], serde_json::json!({ "error": "AttributeError" }));
+    }
+
+    #[test]
+    fn script_path_bidi_multi_leaf_invalid_type_error_at_correct_operation() {
+        // Oracle (Python 5e3dc6c95): multi-leaf span with invalid bidi_level
+        // errors at consumption (place) with TypeError; distribute succeeds.
+        let got = run_layout_script(serde_json::json!([
+            ["new", "p", "Paragraph", 20.0, 1, [0, 0, 0], 1.0, null, null, null, 1],
+            ["new", "t0", "Text", 2.0, 1.0, 0, 0, {"rect": "A"}],
+            ["new", "s0", "Space", 0.5],
+            ["new", "t1", "Text", 5.0, 1.0, 0, 0, {"rect": "B"}],
+            ["new", "s1", "Space", 0.5],
+            ["new", "t2", "Text", 3.0, 1.0, 0, 0, {"rect": "C"}],
+            ["set", "t0", "bidi_level", 1],
+            ["set", "t1", "bidi_level", "bad"],
+            ["set", "t2", "bidi_level", 1],
+            ["call", null, "p", "append_content", [{"ref": "t0"}, {"ref": "s0"}, {"ref": "t1"}, {"ref": "s1"}, {"ref": "t2"}]],
+            ["call", "rem", "p", "distribute_content", null],
+            ["call", null, "p", "place", 0.0, 0.0]
+        ]));
+        assert_eq!(got[7], serde_json::json!(null), "bad setter accepted");
+        assert_eq!(got[10], serde_json::json!(null), "distribute ok");
+        assert_eq!(
+            got[11],
+            serde_json::json!({ "error": "TypeError" }),
+            "place is the correct consumption operation"
+        );
+    }
 }
