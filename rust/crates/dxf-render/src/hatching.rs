@@ -1260,7 +1260,10 @@ fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Option<HPath>, Hatc
                             Some(knots.clone()),
                             None,
                         )
-                        .map_err(|_| HatchError::ValueError)?;
+                        .map_err(|e| match e {
+                            dxf_math::constructions::GeoError::DxfValue => HatchError::DXFValueError,
+                            _ => HatchError::ValueError,
+                        })?;
                         let p0 = spline.point(0.0).map_err(|_| HatchError::ValueError)?;
                         if start.is_none() {
                             start = Some(p0);
@@ -2205,5 +2208,44 @@ mod tests {
         assert!(isclose3_pub(outcome.segments[1].1, Vec3::from_xyz(0.6004050518189121, 0.5004671130720917, 0.0)));
         assert!(isclose3_pub(outcome.segments[2].0, Vec3::from_xyz(0.8004050518189122, 0.5004671130720917, 0.0)));
         assert!(isclose3_pub(outcome.segments[2].1, Vec3::from_xyz(1.0004050518189123, 0.5004671130720917, 0.0)));
+    }
+
+    #[test]
+    fn invalid_degree_too_high_spline_returns_dxfvalue_error() {
+        // saved invalid case invalid_degree_too_high (seed 20251230): degree 5 with 4 control points
+        let pattern = vec![PatternLine {
+            angle: 0.0,
+            base_point: Vec2::new(),
+            offset: Vec2::from_xy(0.0, 0.5),
+            dash_length_items: vec![0.2, -0.2],
+        }];
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &pattern,
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Spline {
+                    control_points: vec![
+                        Vec3::from_xyz(0.0, 0.0, 0.0),
+                        Vec3::from_xyz(1.0, 2.0, 0.0),
+                        Vec3::from_xyz(2.0, 0.0, 0.0),
+                        Vec3::from_xyz(0.0, 0.0, 0.0),
+                    ],
+                    degree: 5,
+                    knots: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                }],
+            }],
+            max_intersections: i64::MAX,
+        });
+        let failure = outcome.failure.expect("expected spline construction failure");
+        assert_eq!(failure.phase, HatchPhase::Iteration);
+        assert_eq!(failure.error, HatchError::DXFValueError);
+        assert!(outcome.segments.is_empty());
     }
 }
