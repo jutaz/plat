@@ -9723,3 +9723,184 @@ mod native_metadata_tests {
         assert_ne!(find_tag(export, 998), Some(json!([[1041, 5.0]])));
     }
 }
+
+#[cfg(test)]
+mod text_attrib_transform_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn schema() -> Value {
+        json!({
+            "handle": {"code": 5, "default": null, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "owner": {"code": 330, "default": null, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "layer": {"code": 8, "default": "0", "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "insert": {"code": 10, "default": [0.0, 0.0, 0.0], "optional": false, "xtype": "point3d", "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "height": {"code": 40, "default": 1.0, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "text": {"code": 1, "default": "", "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "extrusion": {"code": 210, "default": [0.0, 0.0, 1.0], "optional": false, "xtype": "point3d", "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "rotation": {"code": 50, "default": 0.0, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "oblique": {"code": 51, "default": 0.0, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "width": {"code": 41, "default": 1.0, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "align_point": {"code": 11, "default": [0.0, 0.0, 0.0], "optional": true, "xtype": "point3d", "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "thickness": {"code": 39, "default": null, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "halign": {"code": 72, "default": 0, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "valign": {"code": 73, "default": 0, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "tag": {"code": 2, "default": "", "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "flags": {"code": 70, "default": 0, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"}
+        })
+    }
+
+    fn mapping() -> Value {
+        json!({"0":"dxftype","5":"handle","330":"owner","8":"layer","10":"insert","40":"height","1":"text","210":"extrusion","50":"rotation","51":"oblique","41":"width","11":"align_point","39":"thickness","72":"halign","73":"valign","2":"tag","70":"flags"})
+    }
+
+    fn subclasses() -> Value {
+        json!([
+            {"marker": null, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": ["layer"]},
+            {"marker": "AcDbText", "attrs": ["insert", "height", "text", "extrusion", "rotation", "oblique", "width", "align_point", "thickness", "halign", "valign", "tag", "flags"]}
+        ])
+    }
+
+    fn base_text_case(dxfattribs: Value, matrix: Vec<f64>, steps_extra: Vec<Value>) -> Value {
+        let mut steps = vec![json!({"op": "transform", "matrix": matrix})];
+        steps.push(json!({"op": "export", "writer_version": "R2010"}));
+        for s in steps_extra { steps.push(s); }
+        json!({
+            "id": "txt",
+            "ty": "textent",
+            "dxftype": "TEXT",
+            "schema": schema(),
+            "mapping": mapping(),
+            "subclasses": subclasses(),
+            "text": null,
+            "dxfattribs": dxfattribs,
+            "steps": steps
+        })
+    }
+
+    fn base_attrib_case(dxfattribs: Value, matrix: Vec<f64>) -> Value {
+        json!({
+            "id": "att",
+            "ty": "attrib",
+            "dxftype": "ATTRIB",
+            "schema": schema(),
+            "mapping": mapping(),
+            "subclasses": subclasses(),
+            "text": null,
+            "dxfattribs": dxfattribs,
+            "steps": [
+                {"op": "transform", "matrix": matrix},
+                {"op": "export", "writer_version": "R2010"}
+            ]
+        })
+    }
+
+    fn find_tag(export: &Value, code: i64) -> Option<Value> {
+        export.as_array()?.iter().find(|t| t.get(1).and_then(|v| v.as_i64()) == Some(code)).map(|t| t.get(2).cloned().unwrap_or(Value::Null))
+    }
+
+    fn identity() -> Vec<f64> { vec![1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0] }
+    fn uniform() -> Vec<f64> { vec![2.5,0.0,0.0,0.0, 0.0,2.5,0.0,0.0, 0.0,0.0,2.5,0.0, 0.0,0.0,0.0,1.0] }
+    fn near_uniform() -> Vec<f64> { vec![2.5,0.0,0.0,0.0, 0.0,2.51,0.0,0.0, 0.0,0.0,2.49,0.0, 0.0,0.0,0.0,1.0] }
+    fn nonuniform() -> Vec<f64> { vec![2.0,0.0,0.0,0.0, 0.0,3.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0] }
+    fn tilted() -> Vec<f64> {
+        // rotation about X by 45 deg
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        vec![1.0,0.0,0.0,0.0, 0.0,c,-c,0.0, 0.0,c,c,0.0, 0.0,0.0,0.0,1.0]
+    }
+    fn degenerate() -> Vec<f64> { vec![0.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.0, 0.0,0.0,0.0,1.0] }
+
+    #[test]
+    fn text_uniform_transform_export_ok() {
+        let case = base_text_case(json!({"insert":[1.0,-2.0,0.5],"height":2.5,"text":"hello","rotation":33.0,"oblique":15.0,"width":0.8,"align_point":[3.0,1.0,0.5],"thickness":0.7,"halign":1}), uniform(), vec![]);
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        // run_case wraps? Actually run_line_case returns array directly as value? Let's inspect: run_case returns json!({"id":id,"value":value}), value is report(results)=json!(results). So steps = value.as_array()
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        assert!(export.is_array());
+    }
+
+    #[test]
+    fn text_group51_missing_uniform_stays_missing() {
+        let case = base_text_case(json!({"insert":[0.0,0.0,0.0],"height":1.0,"text":"hi","width":1.0,"halign":0}), uniform(), vec![]);
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        assert_eq!(find_tag(export, 51), None);
+    }
+
+    #[test]
+    fn text_group51_explicit_zero_uniform_written() {
+        let case = base_text_case(json!({"insert":[0.0,0.0,0.0],"height":1.0,"text":"hi","oblique":0.0,"width":1.0,"halign":0}), uniform(), vec![]);
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        assert!(find_tag(export, 51).is_some());
+    }
+
+    #[test]
+    fn text_group51_nonuniform_writes_oblique() {
+        let case = base_text_case(json!({"insert":[0.0,0.0,0.0],"height":1.0,"text":"hi","width":1.0,"halign":0}), nonuniform(), vec![]);
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        assert!(find_tag(export, 51).is_some());
+    }
+
+    #[test]
+    fn text_near_uniform_transform_ok() {
+        let case = base_text_case(json!({"insert":[1.0,-2.0,0.5],"height":2.5,"text":"hello","rotation":33.0,"oblique":15.0,"width":0.8,"align_point":[3.0,1.0,0.5],"thickness":0.7,"halign":1}), near_uniform(), vec![]);
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+    }
+
+    #[test]
+    fn text_tilted_extrusion_transform_ok() {
+        let case = base_text_case(json!({"insert":[1.0,-2.0,0.5],"height":2.5,"text":"hello","rotation":33.0,"oblique":15.0,"width":0.8,"align_point":[3.0,1.0,0.5],"thickness":0.7,"halign":1,"extrusion":[0.0,0.0,1.0]}), tilted(), vec![]);
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+    }
+
+    #[test]
+    fn text_degenerate_transform_errors() {
+        let case = base_text_case(json!({"insert":[1.0,-2.0,0.5],"height":2.5,"text":"hello","rotation":33.0,"oblique":15.0,"width":0.8,"align_point":[3.0,1.0,0.5],"thickness":0.7,"halign":1}), degenerate(), vec![]);
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        assert!(steps[0].get("error").is_some(), "expected error: {:?}", steps[0]);
+    }
+
+    #[test]
+    fn attrib_transform_export_ok() {
+        let case = base_attrib_case(json!({"insert":[1.0,-2.0,0.5],"height":2.5,"text":"hello","rotation":33.0,"oblique":15.0,"width":0.8,"align_point":[3.0,1.0,0.5],"thickness":0.7,"halign":1,"tag":"TAG","flags":0}), uniform());
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        assert!(export.is_array());
+    }
+
+    #[test]
+    fn attrib_group51_missing_uniform_stays_missing() {
+        let case = base_attrib_case(json!({"insert":[0.0,0.0,0.0],"height":1.0,"text":"hi","width":1.0,"halign":0,"tag":"T","flags":0}), uniform());
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        assert_eq!(find_tag(export, 51), None);
+    }
+
+    #[test]
+    fn attrib_degenerate_transform_errors() {
+        let case = base_attrib_case(json!({"insert":[1.0,-2.0,0.5],"height":2.5,"text":"hello","rotation":33.0,"oblique":15.0,"width":0.8,"align_point":[3.0,1.0,0.5],"thickness":0.7,"halign":1,"tag":"TAG","flags":0}), degenerate());
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        assert!(steps[0].get("error").is_some(), "expected error: {:?}", steps[0]);
+    }
+}
