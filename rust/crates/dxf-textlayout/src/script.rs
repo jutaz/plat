@@ -428,7 +428,13 @@ impl World {
                     None => vec![],
                     Some(t) => t.tabs()?,
                 };
-                let base_bidi_level = df(a, 7, 0.0)? as i32;
+                let base_bidi_level = match a.get(7) {
+                    None => 0i32,
+                    Some(Arg::Num(x)) => *x as i32,
+                    Some(Arg::Str(s)) => s.parse::<i32>().map_err(|_| "ValueError".to_string())?,
+                    Some(Arg::Null) => return fail("TypeError"),
+                    Some(_) => return fail("TypeError"),
+                };
                 let id = self.push(Node::Para(Para {
                     c: Cont { fx: None, fy: None, cw: of(a, 0)?, ch: None, margins: margins_of(a, 4)?, renderer: od(a, 6)? },
                     align: df(a, 1, 1.0)? as i64,
@@ -495,16 +501,26 @@ impl World {
                 _ => fail("AttributeError"),
             },
             "bidi_level" => {
-                let level = v.num()? as i32;
-                let is_ws = self.cell_is_bidi_ws(id);
-                self.set_cell_bidi(id, level, is_ws);
+                if let Arg::Num(x) = v {
+                    let level = *x as i32;
+                    let is_ws = self.cell_is_bidi_ws(id);
+                    self.set_cell_bidi(id, level, is_ws);
+                }
+                // Python setattr accepts any value type without raising at
+                // assignment. A non-numeric value is not representable in the
+                // typed Rust store; see handover note (later-consumption case).
                 Ok(())
             }
             "base_bidi_level" => {
-                let level = v.num()? as i32;
                 match &self.nodes[id] {
                     Node::Para(_) => {
-                        self.set_para_base_bidi(id, level);
+                        if let Arg::Num(x) = v {
+                            let level = *x as i32;
+                            self.set_para_base_bidi(id, level);
+                        }
+                        // Python setattr accepts any value type without raising
+                        // at assignment. Non-numeric values are not representable
+                        // in the typed Rust store.
                         Ok(())
                     }
                     _ => fail("AttributeError"),

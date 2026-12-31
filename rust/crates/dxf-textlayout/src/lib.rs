@@ -2480,4 +2480,135 @@ mod tests {
         let mixed_log = serde_json::json!(["Text(1.0, -1.0, 3.0, 0.0)", "Text(3.0, -1.0, 5.0, 0.0)", "Text(5.0, -1.0, 7.0, 0.0)"]);
         assert_ne!(got.as_array().unwrap()[6], mixed_log, "non-bidi baseline must not show mixed-level bidi reordering");
     }
+
+    // Bidi script parity: Python layout_script (setattr) accepts a non-numeric
+    // "bad" string for bidi_level/base_bidi_level without raising. The
+    // paragraph constructor calls int(base_bidi_level), so "bad" is ValueError.
+    // Oracle: actual upstream 5e3dc6c95 Python layout_script behavior.
+    #[test]
+    fn script_path_bidi_cell_setter_bad_string_assignment_only() {
+        // Python: setattr(cell,"bidi_level","bad") -> no error.
+        let got = run_layout_script(serde_json::json!([
+            ["new","t","Text",3.0,1.0],
+            ["set","t","bidi_level","bad"]
+        ]));
+        let expected = serde_json::json!([null, null]);
+        assert_eq!(got, expected);
+        // Negative control: a valid numeric level is accepted and used.
+        let ok = run_layout_script(serde_json::json!([
+            ["new","t","Text",3.0,1.0],
+            ["set","t","bidi_level",1],
+            ["new","p","Paragraph",10.0,1,[0,0,0],1.0,null,null,null,0],
+            ["call",null,"p","append_content",[{"ref":"t"}]],
+            ["call","rem","p","distribute_content",null],
+            ["line_boxes","p"]
+        ]));
+        assert_eq!(ok, serde_json::json!([null, null, null, null, null, [[null, null, 3.0, 1.0]]]));
+    }
+
+    #[test]
+    fn script_path_bidi_cell_setter_bad_string_overwrite_before_use() {
+        // Python: bad set accepted, overwritten by valid level before use.
+        let got = run_layout_script(serde_json::json!([
+            ["new","t","Text",3.0,1.0],
+            ["set","t","bidi_level","bad"],
+            ["set","t","bidi_level",1],
+            ["new","p","Paragraph",10.0,1,[0,0,0],1.0,null,null,null,0],
+            ["call",null,"p","append_content",[{"ref":"t"}]],
+            ["call","rem","p","distribute_content",null],
+            ["line_boxes","p"]
+        ]));
+        let expected = serde_json::json!([null, null, null, null, null, null, [[null, null, 3.0, 1.0]]]);
+        assert_eq!(got, expected);
+        // Negative control: if the "bad" set wrongly errored, the script would
+        // record a TypeError at index 1 instead of null.
+        assert_ne!(got[1], serde_json::json!({"error":"TypeError"}));
+    }
+
+    #[test]
+    fn script_path_bidi_cell_setter_bad_string_then_consume() {
+        // Python: bad string set accepted at assignment and layout still runs.
+        // Later-consumption semantics of a non-numeric bidi_level string are not
+        // representable in the typed Rust store (no silent coercion); this asserts
+        // the observable script outcome (no error, layout completes).
+        let got = run_layout_script(serde_json::json!([
+            ["new","t","Text",3.0,1.0],
+            ["set","t","bidi_level","bad"],
+            ["new","p","Paragraph",10.0,1,[0,0,0],1.0,null,null,null,0],
+            ["call",null,"p","append_content",[{"ref":"t"}]],
+            ["call","rem","p","distribute_content",null],
+            ["line_boxes","p"]
+        ]));
+        let expected = serde_json::json!([null, null, null, null, null, [[null, null, 3.0, 1.0]]]);
+        assert_eq!(got, expected);
+        // Negative control: assignment must not raise.
+        assert_ne!(got[1], serde_json::json!({"error":"TypeError"}));
+    }
+
+    #[test]
+    fn script_path_bidi_para_setter_bad_string_assignment_only() {
+        // Python: setattr(para,"base_bidi_level","bad") -> no error (plain attr).
+        let got = run_layout_script(serde_json::json!([
+            ["new","p","Paragraph",10.0],
+            ["set","p","base_bidi_level","bad"]
+        ]));
+        let expected = serde_json::json!([null, null]);
+        assert_eq!(got, expected);
+        // Negative control: valid numeric set is accepted.
+        let ok = run_layout_script(serde_json::json!([
+            ["new","p","Paragraph",10.0],
+            ["set","p","base_bidi_level",1]
+        ]));
+        assert_eq!(ok, serde_json::json!([null, null]));
+    }
+
+    #[test]
+    fn script_path_bidi_para_setter_bad_string_overwrite_before_use() {
+        // Python: bad set accepted, overwritten by valid level before use.
+        let got = run_layout_script(serde_json::json!([
+            ["new","p","Paragraph",10.0,1,[0,0,0],1.0,null,null,null,0],
+            ["set","p","base_bidi_level","bad"],
+            ["set","p","base_bidi_level",1],
+            ["str2cells","s","t",3.0,0.5],
+            ["call",null,"p","append_content",[{"ref":"s0"}]],
+            ["call","rem","p","distribute_content",null],
+            ["line_boxes","p"]
+        ]));
+        let expected = serde_json::json!([null, null, null, 1, null, null, [[null, null, 3.0, 1.0]]]);
+        assert_eq!(got, expected);
+        assert_ne!(got[1], serde_json::json!({"error":"TypeError"}));
+    }
+
+    #[test]
+    fn script_path_bidi_para_setter_bad_string_then_consume() {
+        // Python: bad setattr accepted (no effect on internal _base_bidi_level),
+        // layout completes. The typed Rust store cannot represent a non-numeric
+        // string; observable script outcome is matched (no error, layout completes).
+        let got = run_layout_script(serde_json::json!([
+            ["new","p","Paragraph",10.0,1,[0,0,0],1.0,null,null,null,0],
+            ["set","p","base_bidi_level","bad"],
+            ["str2cells","s","t",3.0,0.5],
+            ["call",null,"p","append_content",[{"ref":"s0"}]],
+            ["call","rem","p","distribute_content",null],
+            ["line_boxes","p"]
+        ]));
+        let expected = serde_json::json!([null, null, 1, null, null, [[null, null, 3.0, 1.0]]]);
+        assert_eq!(got, expected);
+        assert_ne!(got[1], serde_json::json!({"error":"TypeError"}));
+    }
+
+    #[test]
+    fn script_path_bidi_para_constructor_bad_string_is_value_error() {
+        // Python: int("bad") in Paragraph.__init__ raises ValueError.
+        let got = run_layout_script(serde_json::json!([
+            ["new","p","Paragraph",10.0,1,[0,0,0],1.0,null,null,null,"bad"]
+        ]));
+        let expected = serde_json::json!([{"error":"ValueError"}]);
+        assert_eq!(got, expected);
+        // Negative control: numeric base_bidi_level is accepted.
+        let ok = run_layout_script(serde_json::json!([
+            ["new","p","Paragraph",10.0,1,[0,0,0],1.0,null,null,null,1]
+        ]));
+        assert_eq!(ok, serde_json::json!([null]));
+    }
 }
