@@ -334,6 +334,64 @@ pub struct TextState {
     pub thickness: Option<f64>,
 }
 
+/// SHAPE state for transform/translate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShapeState {
+    pub insert: Vec3,
+    pub rotation: f64,
+    pub oblique: f64,
+    pub size: f64,
+    pub xscale: f64,
+    pub extrusion: Vec3,
+    pub thickness: Option<f64>,
+}
+
+/// Mirrors `Shape.transform(m)` in upstream `entities/shape.py`: WCS insert
+/// remap, OCS direction remap for rotation/oblique, size/xscale rescale,
+/// thickness + extrusion update. Typed errors match the Python exception
+/// names.
+pub fn transform_shape(state: ShapeState, m: &Matrix44) -> Result<ShapeState, GeoError> {
+    use dxf_math::OcsTransform;
+    let insert = m.transform(state.insert.x, state.insert.y, state.insert.z);
+    let insert = Vec3::from_xyz(insert[0], insert[1], insert[2]);
+    let ocs = OcsTransform::from_extrusion(state.extrusion, m)?;
+    let x_axis_vec = ocs.transform_direction(Vec3::from_deg_angle(state.rotation, 1.0));
+    let y_axis_vec = ocs.transform_direction(Vec3::from_deg_angle(state.rotation + 90.0, 1.0));
+    let x_axis = (x_axis_vec.x, x_axis_vec.y);
+    let y_axis = (y_axis_vec.x, y_axis_vec.y);
+    let width_factor = dxf_math::Vec2 { x: x_axis.0, y: x_axis.1 }.magnitude();
+    if width_factor == 0.0 {
+        return Err(GeoError::ZeroDivision);
+    }
+    let det = x_axis.0 * y_axis.1 - x_axis.1 * y_axis.0;
+    let height_factor = det / width_factor;
+    if height_factor == 0.0 {
+        return Err(GeoError::ZeroDivision);
+    }
+    let mut oblique = state.oblique;
+    if !ocs.scale_uniform {
+        let slant = ocs.transform_deg_angle(state.rotation + 90.0 - state.oblique);
+        let x_angle = x_axis.1.atan2(x_axis.0).to_degrees();
+        let new_oblique = x_axis.1.atan2(x_axis.0).to_degrees() + 90.0 - slant;
+        // math.remainder(x, 360)
+        oblique = dxf_math::remainder(new_oblique, 360.0)?;
+        let _ = x_angle;
+    }
+    let rotation = x_axis.1.atan2(x_axis.0).to_degrees();
+    let size = state.size * height_factor;
+    let xscale = state.xscale * (width_factor / height_factor);
+    let thickness = state.thickness.map(|t| ocs.transform_thickness(t));
+    Ok(ShapeState {
+        insert,
+        rotation,
+        oblique,
+        size,
+        xscale,
+        extrusion: ocs.new_extrusion(),
+        thickness,
+    })
+}
+
 /// Mirrors `Text.transform(m)`: defaulted align_point, OCS vertex remap,
 /// rotation/oblique/width/height rescale, thickness + extrusion update.
 pub fn transform_text(state: TextState, m: &Matrix44) -> Result<TextState, GeoError> {

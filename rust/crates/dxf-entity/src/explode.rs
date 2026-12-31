@@ -595,41 +595,41 @@ fn tx_dimension(a: &mut Attribs, m: &Matrix44, arc: bool) -> Result<(), String> 
 }
 
 pub fn tx_shape(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
+    // Canonical SHAPE transform lives in graphic::transform_shape (mirrors
+    // upstream Shape.transform line by line). This runner only translates
+    // between the JSON attribute map and ShapeState.
     let insert = gvd(a, "insert", Vec3::new())?;
-    sv(a, "insert", mt(m, insert));
-    let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
-    let rot = gfd(a, "rotation", 0.0)?;
-    let size = gfd(a, "size", 1.0)?;
-    let xs = gfd(a, "xscale", 1.0)?;
+    let rotation = gfd(a, "rotation", 0.0)?;
+    let had_oblique = a.contains_key("oblique");
+    let extrusion_for_ocs = gvd(a, "extrusion", Z_AXIS)?;
+    let ocs = ocs_of(extrusion_for_ocs, m)?;
+    let non_uniform = !ocs.scale_uniform;
     let oblique = gfd(a, "oblique", 0.0)?;
-    let vrot = from_deg(rot);
-    let vrot90 = from_deg(rot + 90.0);
-    let xt = ocs.transform_direction(vrot);
-    let yt = ocs.transform_direction(vrot90);
-    let x_axis = (xt.x, xt.y);
-    let y_axis = (yt.x, yt.y);
-    let width_factor = dxf_math::Vec2 { x: x_axis.0, y: x_axis.1 }.magnitude();
-    if width_factor == 0.0 {
-        return Err("ZeroDivisionError".into());
+    let size = gfd(a, "size", 1.0)?;
+    let xscale = gfd(a, "xscale", 1.0)?;
+    let extrusion = gvd(a, "extrusion", Z_AXIS)?;
+    let thickness = gf(a, "thickness")?;
+    let state = graphic::ShapeState {
+        insert,
+        rotation,
+        oblique,
+        size,
+        xscale,
+        extrusion,
+        thickness,
+    };
+    let out = graphic::transform_shape(state, m).map_err(|e| e.name().to_string())?;
+    sv(a, "insert", out.insert);
+    sf(a, "rotation", out.rotation);
+    if had_oblique || non_uniform {
+        sf(a, "oblique", out.oblique);
     }
-    let det = x_axis.0 * y_axis.1 - x_axis.1 * y_axis.0;
-    let height_factor = det / width_factor;
-    if height_factor == 0.0 {
-        return Err("ZeroDivisionError".into());
+    sf(a, "size", out.size);
+    sf(a, "xscale", out.xscale);
+    if let Some(t) = out.thickness {
+        sf(a, "thickness", t);
     }
-    if !ocs.scale_uniform {
-        let slant = ocs.transform_deg_angle(rot + 90.0 - oblique);
-        let x_angle = x_axis.1.atan2(x_axis.0).to_degrees();
-        let new_oblique = x_angle + 90.0 - slant;
-        sf(a, "oblique", dxf_math::remainder(new_oblique, 360.0).map_err(|e| e.name().to_string())?);
-    }
-    sf(a, "rotation", x_axis.1.atan2(x_axis.0).to_degrees());
-    sf(a, "size", size * height_factor);
-    sf(a, "xscale", xs * (width_factor / height_factor));
-    if let Some(t) = gf(a, "thickness")? {
-        sf(a, "thickness", ocs.transform_thickness(t));
-    }
-    sv(a, "extrusion", ocs.new_extrusion());
+    sv(a, "extrusion", out.extrusion);
     Ok(())
 }
 
