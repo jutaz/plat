@@ -20,13 +20,7 @@ pub fn dispatch(name: &str, a: &[Value]) -> Option<R> {
                 dxf_fonts::fonts::DESCENDER_FACTOR,
                 dxf_fonts::fonts::X_HEIGHT_FACTOR,
             );
-            let (w, h) = crate::estimate::estimate_with_safety(
-                a[0].as_str().expect("content"),
-                &font,
-                f(3),
-                f(4),
-                f(5),
-            );
+            let (w, h) = crate::estimate::estimate_with_safety(a[0].as_str().expect("content"), &font, f(3), f(4), f(5));
             Ok(json!([w, h]))
         }
         _ => return None,
@@ -53,9 +47,7 @@ struct LogRenderer {
 
 impl ContentRenderer for LogRenderer {
     fn render(&mut self, l: f64, b: f64, rt: f64, t: f64, _m: Option<&Matrix44>) -> Res<()> {
-        self.log
-            .borrow_mut()
-            .push(format!("{}({l:.1}, {b:.1}, {rt:.1}, {t:.1})", self.name));
+        self.log.borrow_mut().push(format!("{}({l:.1}, {b:.1}, {rt:.1}, {t:.1})", self.name));
         Ok(())
     }
 
@@ -80,11 +72,7 @@ impl ContentRenderer for LogRenderer {
 
 impl World {
     fn log_rend(&self, name: &str, stroke: bool) -> Renderer {
-        Rc::new(RefCell::new(LogRenderer {
-            name: name.to_string(),
-            stroke,
-            log: self.log.clone(),
-        }))
+        Rc::new(RefCell::new(LogRenderer { name: name.to_string(), stroke, log: self.log.clone() }))
     }
 
     fn log_renderer(&self, name: &str, stroke: bool) -> Arg {
@@ -223,9 +211,7 @@ impl World {
             Value::Bool(b) => Arg::Num(*b as i64 as f64),
             Value::Number(n) => Arg::Num(n.as_f64().unwrap_or_default()),
             Value::String(s) => Arg::Str(s.clone()),
-            Value::Array(items) => {
-                Arg::List(items.iter().map(|i| self.conv(i)).collect::<Res<_>>()?)
-            }
+            Value::Array(items) => Arg::List(items.iter().map(|i| self.conv(i)).collect::<Res<_>>()?),
             Value::Object(o) => {
                 if let Some(n) = o.get("ref") {
                     Arg::Ref(self.lookup(n.as_str().unwrap_or_default())?)
@@ -256,8 +242,7 @@ impl World {
             "new" => {
                 let args = self.conv_all(&op[3..])?;
                 let id = self.construct(op[2].as_str().expect("class"), &args)?;
-                self.names
-                    .insert(op[1].as_str().expect("name").to_string(), id);
+                self.names.insert(op[1].as_str().expect("name").to_string(), id);
                 Ok(Value::Null)
             }
             "str2cells" => self.str2cells(op),
@@ -282,9 +267,7 @@ impl World {
             "iter" => {
                 let id = self.lookup(op[1].as_str().expect("id"))?;
                 let items = self.iterate(id)?;
-                Ok(Value::Array(
-                    items.iter().map(|i| self.describe(*i)).collect(),
-                ))
+                Ok(Value::Array(items.iter().map(|i| self.describe(*i)).collect()))
             }
             "lines2str" => {
                 let id = self.lookup(op[1].as_str().expect("id"))?;
@@ -296,9 +279,7 @@ impl World {
                         s.push(match &self.nodes[c] {
                             Node::Text { .. } => 't',
                             Node::Fraction { .. } => 'f',
-                            Node::Glue {
-                                kind: GK::Space, ..
-                            } => ' ',
+                            Node::Glue { kind: GK::Space, .. } => ' ',
                             Node::Glue { kind: GK::Nbsp, .. } => '~',
                             Node::Glue { kind: GK::Tab, .. } => '#',
                             _ => return fail("KeyError"),
@@ -313,12 +294,7 @@ impl World {
                 let mut out = Vec::new();
                 for line in self.para(id)?.lines.clone() {
                     let (x, y) = self.final_location(line)?;
-                    out.push(json!([
-                        x,
-                        y,
-                        self.total_width(line)?,
-                        self.total_height(line)?
-                    ]));
+                    out.push(json!([x, y, self.total_width(line)?, self.total_height(line)?]));
                 }
                 Ok(json!(out))
             }
@@ -341,9 +317,7 @@ impl World {
                         self.names.insert(format!("{n}{i}"), *id);
                     }
                 }
-                Ok(Value::Array(
-                    ids.iter().map(|i| self.describe(*i)).collect(),
-                ))
+                Ok(Value::Array(ids.iter().map(|i| self.describe(*i)).collect()))
             }
         }
     }
@@ -362,11 +336,7 @@ impl World {
         let s = op[2].as_str().expect("cells");
         let num = |i: usize, d: f64| op.get(i).and_then(Value::as_f64).unwrap_or(d);
         let (content, space, tab) = (num(3, 3.0), num(4, 0.5), num(5, 0.0));
-        if let Some(bad) = s
-            .to_lowercase()
-            .chars()
-            .find(|c| !matches!(c, 't' | 'f' | ' ' | '~' | '#'))
-        {
+        if let Some(bad) = s.to_lowercase().chars().find(|c| !matches!(c, 't' | 'f' | ' ' | '~' | '#')) {
             let _ = bad;
             return fail("ValueError");
         }
@@ -378,17 +348,8 @@ impl World {
                     stroke: 0,
                 }),
                 'f' => {
-                    let half = self.push(Node::Text {
-                        cc: Cc::new(content / 2.0, 1.0, 0, None),
-                        stroke: 0,
-                    });
-                    self.new_fraction(
-                        half,
-                        half,
-                        STACK_SLANTED,
-                        0,
-                        Some(self.log_rend("Fraction", false)),
-                    )?
+                    let half = self.push(Node::Text { cc: Cc::new(content / 2.0, 1.0, 0, None), stroke: 0 });
+                    self.new_fraction(half, half, STACK_SLANTED, 0, Some(self.log_rend("Fraction", false)))?
                 }
                 ' ' => self.new_glue(GK::Space, space, None, None),
                 '~' => self.new_glue(GK::Nbsp, space, None, None),
@@ -402,14 +363,7 @@ impl World {
         Ok(json!(ids.len()))
     }
 
-    pub(crate) fn new_fraction(
-        &mut self,
-        top: Id,
-        bottom: Id,
-        stacking: i64,
-        valign: i64,
-        r: Option<Renderer>,
-    ) -> Res<Id> {
+    pub(crate) fn new_fraction(&mut self, top: Id, bottom: Id, stacking: i64, valign: i64, r: Option<Renderer>) -> Res<Id> {
         let (tw, th) = (self.total_width(top)?, self.total_height(top)?);
         let (bw, bh) = (self.total_width(bottom)?, self.total_height(bottom)?);
         let (width, height) = if stacking == STACK_SLANTED {
@@ -417,12 +371,7 @@ impl World {
         } else {
             (py_max(tw, bw), HEIGHT_SCALE * (th + bh))
         };
-        Ok(self.push(Node::Fraction {
-            cc: Cc::new(width, height, valign, r),
-            top,
-            bottom,
-            stacking,
-        }))
+        Ok(self.push(Node::Fraction { cc: Cc::new(width, height, valign, r), top, bottom, stacking }))
     }
 
     fn construct(&mut self, class: &str, a: &[Arg]) -> Res<Id> {
@@ -432,23 +381,14 @@ impl World {
                 (LK::Left | LK::Justified, Some(t)) => t.tabs()?,
                 _ => vec![],
             };
-            Ok(this.push(Node::Line {
-                cc: Cc::new(width, 0.0, 0, None),
-                kind,
-                cells: vec![],
-                offset: 0.0,
-                tabs,
-            }))
+            Ok(this.push(Node::Line { cc: Cc::new(width, 0.0, 0, None), kind, cells: vec![], offset: 0.0, tabs }))
         };
         match class {
             "Text" => {
                 let (width, height) = (rf(a, 0)?, rf(a, 1)?);
                 let valign = cell_align(df(a, 2, 0.0)?)?;
                 let stroke = df(a, 3, 0.0)? as i64;
-                Ok(self.push(Node::Text {
-                    cc: Cc::new(width, height, valign, od(a, 4)?),
-                    stroke,
-                }))
+                Ok(self.push(Node::Text { cc: Cc::new(width, height, valign, od(a, 4)?), stroke }))
             }
             "Fraction" => {
                 let (top, bottom) = (req(a, 0)?.id()?, req(a, 1)?.id()?);
@@ -470,10 +410,7 @@ impl World {
                     Some(l) => l.ids()?,
                 };
                 let valign = cell_align(df(a, 1, 0.0)?)?;
-                Ok(self.push(Node::Rigid {
-                    cc: Cc::new(0.0, 0.0, valign, None),
-                    cells,
-                }))
+                Ok(self.push(Node::Rigid { cc: Cc::new(0.0, 0.0, valign, None), cells }))
             }
             "LeftLine" => line(self, LK::Left, a),
             "JustifiedLine" => line(self, LK::Justified, a),
@@ -499,14 +436,7 @@ impl World {
                     Some(_) => return fail("TypeError"),
                 };
                 let id = self.push(Node::Para(Para {
-                    c: Cont {
-                        fx: None,
-                        fy: None,
-                        cw: of(a, 0)?,
-                        ch: None,
-                        margins: margins_of(a, 4)?,
-                        renderer: od(a, 6)?,
-                    },
+                    c: Cont { fx: None, fy: None, cw: of(a, 0)?, ch: None, margins: margins_of(a, 4)?, renderer: od(a, 6)? },
                     align: df(a, 1, 1.0)? as i64,
                     indent: [indent[0], indent[1], indent[2]],
                     ls: df(a, 3, 1.0)?,
@@ -521,28 +451,14 @@ impl World {
                 Ok(id)
             }
             "Column" => Ok(self.push(Node::Col(Col {
-                c: Cont {
-                    fx: None,
-                    fy: None,
-                    cw: of(a, 0)?,
-                    ch: of(a, 1)?,
-                    margins: margins_of(a, 3)?,
-                    renderer: od(a, 4)?,
-                },
+                c: Cont { fx: None, fy: None, cw: of(a, 0)?, ch: of(a, 1)?, margins: margins_of(a, 3)?, renderer: od(a, 4)? },
                 gutter: df(a, 2, 0.0)?,
                 paras: vec![],
             }))),
             "Layout" => {
                 let width = of(a, 0)?;
                 Ok(self.push(Node::Lay(Lay {
-                    c: Cont {
-                        fx: None,
-                        fy: None,
-                        cw: width,
-                        ch: of(a, 1)?,
-                        margins: margins_of(a, 2)?,
-                        renderer: od(a, 3)?,
-                    },
+                    c: Cont { fx: None, fy: None, cw: width, ch: of(a, 1)?, margins: margins_of(a, 2)?, renderer: od(a, 3)? },
                     ref_width: width,
                     cur: 0,
                     cols: vec![],
@@ -551,11 +467,7 @@ impl World {
             "EmptyParagraph" => {
                 let cap = rf(a, 0)?;
                 let ls = df(a, 1, 1.0)?;
-                Ok(self.push(Node::Empty {
-                    height: cap,
-                    width: 0.0,
-                    last: leading(cap, ls) - cap,
-                }))
+                Ok(self.push(Node::Empty { height: cap, width: 0.0, last: leading(cap, ls) - cap }))
             }
             _ => fail("KeyError"),
         }
@@ -618,15 +530,10 @@ impl World {
             }
             "shift_tab_stops" => {
                 let tabs = req(a, 0)?.list()?;
-                let tabs = Arg::List(
-                    tabs.iter()
-                        .map(|t| match t {
-                            Arg::Tab(p, k) => Arg::Tab(*p, *k),
-                            _ => Arg::Null,
-                        })
-                        .collect(),
-                )
-                .tabs()?;
+                let tabs = Arg::List(tabs.iter().map(|t| match t {
+                    Arg::Tab(p, k) => Arg::Tab(*p, *k),
+                    _ => Arg::Null,
+                }).collect()).tabs()?;
                 let out: Vec<Value> = shift_tab_stops(&tabs, rf(a, 1)?, rf(a, 2)?)
                     .iter()
                     .map(|(p, k)| json!([p, k]))
@@ -635,9 +542,7 @@ impl World {
             }
             "leading" => val(json!(leading(rf(a, 0)?, df(a, 1, 1.0)?))),
             "normalize_cells" => Ok(Ret::Objs(self.normalize_cells(&req(a, 0)?.ids()?)?)),
-            "group_non_breakable_cells" => {
-                Ok(Ret::Objs(self.group_non_breakable(&req(a, 0)?.ids()?)))
-            }
+            "group_non_breakable_cells" => Ok(Ret::Objs(self.group_non_breakable(&req(a, 0)?.ids()?))),
             "render_cells" => {
                 self.render_cells(&req(a, 0)?.ids()?, None)?;
                 null()
@@ -652,15 +557,11 @@ impl World {
             }
             "content_width" => val(json!(self.content_width_of(&req(a, 0)?.ids()?)?)),
             "growable_cells" => Ok(Ret::Objs(self.growable(&req(a, 0)?.ids()?))),
-            "vertical_cell_shift" => {
-                val(json!(self.vertical_cell_shift(req(a, 0)?.id()?, rf(a, 1)?)?))
-            }
+            "vertical_cell_shift" => val(json!(self.vertical_cell_shift(req(a, 0)?.id()?, rf(a, 1)?)?)),
             "lorem_ipsum" => {
                 let words: Vec<&str> = LOREM_IPSUM.split_whitespace().collect();
                 let n = rf(a, 0)? as usize;
-                val(json!((0..n)
-                    .map(|i| words[i % words.len()])
-                    .collect::<Vec<_>>()))
+                val(json!((0..n).map(|i| words[i % words.len()]).collect::<Vec<_>>()))
             }
             _ => fail("AttributeError"),
         }
@@ -704,10 +605,7 @@ impl World {
                 let th = self.total_height(id)?;
                 let (x1, y1) = (x.unwrap_or_default(), y.ok_or_else(nil)?);
                 let y2 = y1 - th;
-                val(json!([
-                    [py_min(x1, x2), py_min(y1, y2)],
-                    [py_max(x1, x2), py_max(y1, y2)]
-                ]))
+                val(json!([[py_min(x1, x2), py_min(y1, y2)], [py_max(x1, x2), py_max(y1, y2)]]))
             }
             ("is_visible", _) => val(json!(self.visible(id)?)),
             ("set_final_location", _) if is_cc => {
@@ -730,60 +628,37 @@ impl World {
                 null()
             }
             ("can_shrink", Kind::Glue) => match &self.nodes[id] {
-                Node::Glue {
-                    width, min_width, ..
-                } => val(json!(*min_width < *width)),
+                Node::Glue { width, min_width, .. } => val(json!(*min_width < *width)),
                 _ => unreachable!(),
             },
             ("can_grow", Kind::Glue) => val(json!(self.can_grow(id))),
             ("to_space", Kind::Glue) => Ok(Ret::Obj(self.to_space(id)?)),
-            ("_width", Kind::Glue) | ("_min_width", Kind::Glue) | ("_max_width", Kind::Glue) => {
-                match &self.nodes[id] {
-                    Node::Glue {
-                        width,
-                        min_width,
-                        max_width,
-                        ..
-                    } => val(match name {
-                        "_width" => json!(width),
-                        "_min_width" => json!(min_width),
-                        _ => json!(max_width),
-                    }),
-                    _ => unreachable!(),
-                }
-            }
+            ("_width", Kind::Glue) | ("_min_width", Kind::Glue) | ("_max_width", Kind::Glue) => match &self.nodes[id] {
+                Node::Glue { width, min_width, max_width, .. } => val(match name {
+                    "_width" => json!(width),
+                    "_min_width" => json!(min_width),
+                    _ => json!(max_width),
+                }),
+                _ => unreachable!(),
+            },
             ("growable_glue", Kind::Rigid) => match &self.nodes[id] {
                 Node::Rigid { cells, .. } => {
                     let cells = cells.clone();
-                    Ok(Ret::Objs(
-                        cells
-                            .into_iter()
-                            .filter(|c| self.is_glue(*c) && self.can_grow(*c))
-                            .collect(),
-                    ))
+                    Ok(Ret::Objs(cells.into_iter().filter(|c| self.is_glue(*c) && self.can_grow(*c)).collect()))
                 }
                 _ => unreachable!(),
             },
             // lines
             ("append", Kind::Line) => val(json!(self.line_append(id, req(a, 0)?.id()?)?)),
-            ("append_with_tab", Kind::Line) => val(json!(self.line_append_with_tab(
-                id,
-                req(a, 0)?.id()?,
-                req(a, 1)?.id()?
-            )?)),
+            ("append_with_tab", Kind::Line) => {
+                val(json!(self.line_append_with_tab(id, req(a, 0)?.id()?, req(a, 1)?.id()?)?))
+            }
             ("has_content", Kind::Line) => val(json!(!self.line_cells(id).is_empty())),
             ("line_width", Kind::Line) => val(json!(self.line_state(id)?.1)),
-            ("has_tab_support", Kind::Line) => val(json!(matches!(
-                self.line_state(id)?.0,
-                LK::Left | LK::Justified
-            ))),
-            ("cells", Kind::Line) => Ok(Ret::Objs(
-                self.line_cells(id).iter().map(|c| c.cell).collect(),
-            )),
+            ("has_tab_support", Kind::Line) => val(json!(matches!(self.line_state(id)?.0, LK::Left | LK::Justified))),
+            ("cells", Kind::Line) => Ok(Ret::Objs(self.line_cells(id).iter().map(|c| c.cell).collect())),
             ("flatten", Kind::Line) => Ok(Ret::Objs(self.flatten(id))),
-            ("remove_line_breaking_space", Kind::Line) => {
-                val(json!(self.remove_line_breaking_space(id)))
-            }
+            ("remove_line_breaking_space", Kind::Line) => val(json!(self.remove_line_breaking_space(id))),
             ("distribute", Kind::Line) => {
                 self.distribute(id)?;
                 null()
@@ -814,19 +689,11 @@ impl World {
                 self.set_total_width(id, rf(a, 0)?)?;
                 null()
             }
-            ("distance_to_next_paragraph", Kind::Para | Kind::Empty) => {
-                val(json!(self.distance(id)?))
-            }
+            ("distance_to_next_paragraph", Kind::Para | Kind::Empty) => val(json!(self.distance(id)?)),
             // containers
-            ("content_width", Kind::Para | Kind::Col | Kind::Lay) => {
-                val(json!(self.content_width(id)?))
-            }
-            ("content_height", Kind::Para | Kind::Col | Kind::Lay) => {
-                val(json!(self.content_height(id)?))
-            }
-            ("has_flex_height", _) if is_cont => {
-                val(json!(self.cont(id).is_some_and(|c| c.ch.is_none())))
-            }
+            ("content_width", Kind::Para | Kind::Col | Kind::Lay) => val(json!(self.content_width(id)?)),
+            ("content_height", Kind::Para | Kind::Col | Kind::Lay) => val(json!(self.content_height(id)?)),
+            ("has_flex_height", _) if is_cont => val(json!(self.cont(id).is_some_and(|c| c.ch.is_none()))),
             ("is_placed", _) if is_cont => val(json!(self.is_placed(id))),
             ("top_margin", _) if is_cont => val(json!(self.cont(id).map(|c| c.margins[0]))),
             ("right_margin", _) if is_cont => val(json!(self.cont(id).map(|c| c.margins[1]))),
@@ -862,14 +729,7 @@ impl World {
                     _ => reference,
                 };
                 let column = self.push(Node::Col(Col {
-                    c: Cont {
-                        fx: None,
-                        fy: None,
-                        cw: width,
-                        ch: of(a, 1)?,
-                        margins,
-                        renderer: od(a, 4)?,
-                    },
+                    c: Cont { fx: None, fy: None, cw: width, ch: of(a, 1)?, margins, renderer: od(a, 4)? },
                     gutter: df(a, 2, 0.0)?,
                     paras: vec![],
                 }));
