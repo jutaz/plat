@@ -428,7 +428,8 @@ impl World {
                     None => vec![],
                     Some(t) => t.tabs()?,
                 };
-                Ok(self.push(Node::Para(Para {
+                let base_bidi_level = df(a, 7, 0.0)? as i32;
+                let id = self.push(Node::Para(Para {
                     c: Cont { fx: None, fy: None, cw: of(a, 0)?, ch: None, margins: margins_of(a, 4)?, renderer: od(a, 6)? },
                     align: df(a, 1, 1.0)? as i64,
                     indent: [indent[0], indent[1], indent[2]],
@@ -437,7 +438,11 @@ impl World {
                     cells: vec![],
                     lines: vec![],
                     last: 0.0,
-                })))
+                }));
+                if a.get(7).is_some() || base_bidi_level != 0 {
+                    self.set_para_base_bidi(id, base_bidi_level);
+                }
+                Ok(id)
             }
             "Column" => Ok(self.push(Node::Col(Col {
                 c: Cont { fx: None, fy: None, cw: of(a, 0)?, ch: of(a, 1)?, margins: margins_of(a, 3)?, renderer: od(a, 4)? },
@@ -489,6 +494,22 @@ impl World {
                 }
                 _ => fail("AttributeError"),
             },
+            "bidi_level" => {
+                let level = v.num()? as i32;
+                let is_ws = self.cell_is_bidi_ws(id);
+                self.set_cell_bidi(id, level, is_ws);
+                Ok(())
+            }
+            "base_bidi_level" => {
+                let level = v.num()? as i32;
+                match &self.nodes[id] {
+                    Node::Para(_) => {
+                        self.set_para_base_bidi(id, level);
+                        Ok(())
+                    }
+                    _ => fail("AttributeError"),
+                }
+            }
             _ => fail("AttributeError"),
         }
     }

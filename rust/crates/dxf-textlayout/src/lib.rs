@@ -2316,4 +2316,62 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn caller_level_bidi_levels_propagate_through_layout() {
+        // Production-style caller path: public World API, no private bidi helpers.
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut w = World::default();
+        let r = |_name: &str| -> Renderer { Rc::new(RefCell::new(Rec(events.clone()))) };
+
+        let a = w.new_text(2.0, 1.0, 0, 0, Some(r("A")));
+        let sp1 = w.new_glue_cell(crate::api::GlueKind::Space, 1.0, None, None);
+        let b = w.new_text(3.0, 1.0, 0, 0, Some(r("B")));
+        let sp2 = w.new_glue_cell(crate::api::GlueKind::Space, 1.0, None, None);
+        let c = w.new_text(1.0, 1.0, 0, 0, Some(r("C")));
+        // base RTL paragraph, all RTL-level cells => visual order is reversed
+        w.set_cell_bidi_level(a, 1);
+        w.set_cell_bidi_level(sp1, 1);
+        w.set_cell_bidi_level(b, 1);
+        w.set_cell_bidi_level(sp2, 1);
+        w.set_cell_bidi_level(c, 1);
+
+        let p = w.new_paragraph_cell(1, [0.0, 0.0, 0.0], 1.0, vec![]);
+        w.set_paragraph_base_bidi_level(p, 1);
+        w.append_content(p, &[a, sp1, b, sp2, c]).unwrap();
+
+        let layout = w.new_layout(Some(10.0));
+        w.layout_append_column(layout, Some(10.0), None, 0.0, None).unwrap();
+        w.layout_add_paragraphs(layout, &[p]).unwrap();
+        w.layout_place(layout, 0.0, 0.0, 1).unwrap();
+        w.render(layout, None).unwrap();
+
+        // logical A,sp,B,sp,C with levels 1 and base 1 => visual C,sp,B,sp,A
+        assert_eq!(
+            *events.borrow(),
+            vec!["R(0,-1,1,0)", "R(2,-1,5,0)", "R(6,-1,8,0)"]
+        );
+    }
+
+    #[test]
+    fn caller_level_non_bidi_layout_unchanged() {
+        // Non-bidi regression through same public caller path.
+        let events = Rc::new(RefCell::new(Vec::new()));
+        let mut w = World::default();
+        let r = |_name: &str| -> Renderer { Rc::new(RefCell::new(Rec(events.clone()))) };
+
+        let a = w.new_text(2.0, 1.0, 0, 0, Some(r("A")));
+        let sp = w.new_glue_cell(crate::api::GlueKind::Space, 1.0, None, None);
+        let b = w.new_text(3.0, 1.0, 0, 0, Some(r("B")));
+        let p = w.new_paragraph_cell(1, [0.0, 0.0, 0.0], 1.0, vec![]);
+        w.append_content(p, &[a, sp, b]).unwrap();
+
+        let layout = w.new_layout(Some(10.0));
+        w.layout_append_column(layout, Some(10.0), None, 0.0, None).unwrap();
+        w.layout_add_paragraphs(layout, &[p]).unwrap();
+        w.layout_place(layout, 0.0, 0.0, 1).unwrap();
+        w.render(layout, None).unwrap();
+
+        assert_eq!(*events.borrow(), vec!["R(0,-1,2,0)", "R(3,-1,6,0)"]);
+    }
 }
