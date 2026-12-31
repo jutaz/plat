@@ -380,11 +380,21 @@ pub fn transform_shape(state: ShapeState, m: &Matrix44) -> Result<ShapeState, Ge
     let rotation = x_axis.1.atan2(x_axis.0).to_degrees();
     let size = state.size * height_factor;
     let mut xscale = state.xscale * (width_factor / height_factor);
-    // Python DXF attribute assignment validates xscale with is_not_zero
-    // (abs_tol=1e-12, default rel_tol=1e-9) and applies RETURN_DEFAULT
-    // (1) when the computed value is (near) zero.
-    let tol = 1e-12 + 1e-9 * xscale.abs();
-    if xscale.abs() <= tol {
+    // Python DXF attribute assignment validates xscale with is_not_zero,
+    // i.e. `not math.isclose(value, 0.0, abs_tol=1e-12)` with the default
+    // rel_tol=1e-9, and applies RETURN_DEFAULT (1) when the computed value
+    // is (near) zero. Mirror math.isclose exactly (short-circuit equality,
+    // non-finite handling, max(rel_tol * max(|a|, |b|), abs_tol)).
+    let is_close_zero = if xscale == 0.0 {
+        true
+    } else if !xscale.is_finite() {
+        false
+    } else {
+        let diff = xscale.abs();
+        let tol = (1e-9 * xscale.abs()).max(1e-12);
+        diff <= tol
+    };
+    if is_close_zero {
         xscale = 1.0;
     }
     let thickness = state.thickness.map(|t| ocs.transform_thickness(t));
@@ -3048,4 +3058,115 @@ pub fn proxy_graphic_len(raw: &[serde_json::Value]) -> Option<usize> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod shape_transform_threshold_tests {
+    use super::*;
+
+    fn base(xscale: f64) -> ShapeState {
+        ShapeState {
+            insert: Vec3::from_xyz(0.0, 0.0, 0.0),
+            rotation: 0.0,
+            oblique: 0.0,
+            size: 1.0,
+            xscale,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            thickness: None,
+        }
+    }
+
+    #[test]
+    fn shape_transform_zero_becomes_one() {
+        let out = transform_shape(base(0.0), &Matrix44::identity()).expect("transform_shape");
+        assert_eq!(out.xscale, 1.0);
+    }
+
+    #[test]
+    fn shape_transform_below_threshold_positive_becomes_one() {
+        let out = transform_shape(base(1e-13), &Matrix44::identity()).expect("transform_shape");
+        assert_eq!(out.xscale, 1.0);
+    }
+
+    #[test]
+    fn shape_transform_at_threshold_positive_becomes_one() {
+        let out = transform_shape(base(1e-12), &Matrix44::identity()).expect("transform_shape");
+        assert_eq!(out.xscale, 1.0);
+    }
+
+    #[test]
+    fn shape_transform_above_threshold_specific_stays() {
+        let v = 1.0000000000000002e-12;
+        let out = transform_shape(base(v), &Matrix44::identity()).expect("transform_shape");
+        assert_eq!(out.xscale, v);
+    }
+
+    #[test]
+    fn shape_transform_above_threshold_stays() {
+        let out = transform_shape(base(2e-12), &Matrix44::identity()).expect("transform_shape");
+        assert_eq!(out.xscale, 2e-12);
+    }
+
+    #[test]
+    fn shape_transform_below_threshold_negative_becomes_one() {
+        let out = transform_shape(base(-1e-13), &Matrix44::identity()).expect("transform_shape");
+        assert_eq!(out.xscale, 1.0);
+    }
+
+    #[test]
+    fn shape_transform_at_threshold_negative_becomes_one() {
+        let out = transform_shape(base(-1e-12), &Matrix44::identity()).expect("transform_shape");
+        assert_eq!(out.xscale, 1.0);
+    }
+
+    #[test]
+    fn shape_transform_above_threshold_negative_specific_stays() {
+        let v = -1.0000000000000002e-12;
+        let out = transform_shape(base(v), &Matrix44::identity()).expect("transform_shape");
+        assert_eq!(out.xscale, v);
+    }
+
+    #[test]
+    fn shape_transform_above_threshold_negative_stays() {
+        let out = transform_shape(base(-2e-12), &Matrix44::identity()).expect("transform_shape");
+        assert_eq!(out.xscale, -2e-12);
+    }
+
+    #[test]
+    fn shape_transform_nonfinite_stays() {
+        for v in [f64::INFINITY, f64::NEG_INFINITY] {
+            let out = transform_shape(base(v), &Matrix44::identity()).expect("transform_shape");
+            assert_eq!(out.xscale, v);
+        }
+        let out = transform_shape(base(f64::NAN), &Matrix44::identity()).expect("transform_shape");
+        assert!(out.xscale.is_nan());
+    }
+
+    #[test]
+    fn shape_transform_computed_scale_below_threshold_becomes_one() {
+        // raw xscale 1e-12 * ratio 0.5 = 5e-13 -> computed below threshold.
+        let out = transform_shape(base(1e-12), &Matrix44::scale(0.5, Some(1.0), Some(1.0))).expect("transform_shape");
+        assert_eq!(out.xscale, 1.0);
+    }
+
+    #[test]
+    fn shape_transform_computed_scale_at_threshold_becomes_one() {
+        // raw xscale 2e-12 * ratio 0.5 = 1e-12 -> computed at threshold.
+        let out = transform_shape(base(2e-12), &Matrix44::scale(0.5, Some(1.0), Some(1.0))).expect("transform_shape");
+        assert_eq!(out.xscale, 1.0);
+    }
+
+    #[test]
+    fn shape_transform_computed_scale_above_threshold_stays() {
+        // raw xscale 4e-12 * ratio 0.5 = 2e-12 -> computed above threshold.
+        let out = transform_shape(base(4e-12), &Matrix44::scale(0.5, Some(1.0), Some(1.0))).expect("transform_shape");
+        assert_eq!(out.xscale, 2e-12);
+    }
+
+    #[test]
+    fn shape_transform_raw_large_computed_small_stays_not_raw_based() {
+        // raw xscale is huge but computed scale is tiny -> must use computed.
+        let out = transform_shape(base(1e12), &Matrix44::scale(1e-24, Some(1.0), Some(1.0))).expect("transform_shape");
+        assert_eq!(out.xscale, 1.0);
+    }
 }
