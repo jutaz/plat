@@ -790,6 +790,7 @@ impl Hatch {
         let control_points = args.control_points.unwrap_or_default();
         let knots = match args.knots {
             Some(k) => k,
+            None if control_points.is_empty() => Vec::new(),
             None => dxf_math::bspline::open_uniform_knot_vector(control_points.len() as i64, args.degree + 1, false)
                 .map_err(crate::replace::geo_err)?,
         };
@@ -893,4 +894,114 @@ pub fn pattern_lines_from(lines: &[dxf_tools::pattern::PatLine]) -> Vec<PatternL
         .iter()
         .map(|l| PatternLine { angle: l.angle, base_point: [l.base.0, l.base.1], offset: [l.offset.0, l.offset.1], dashes: l.dashes.clone() })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn last_spline(hatch: &Hatch) -> &Spline {
+        let Path::Edges { edges, .. } = &hatch.paths[0] else {
+            panic!("expected edge path");
+        };
+        let Some(Edge::Spline(spline)) = edges.last() else {
+            panic!("expected spline edge");
+        };
+        spline
+    }
+
+    fn edge_path() -> Hatch {
+        let mut hatch = Hatch::default();
+        hatch.add_edge_path(None);
+        hatch
+    }
+
+    #[test]
+    fn fit_only_spline_omitted_knots_leaves_knots_empty() {
+        let fit = vec![[0.0, 0.0], [0.35, 0.75], [0.7, 0.6], [0.9, -0.05]];
+        let mut hatch = edge_path();
+        hatch
+            .add_spline(
+                0,
+                SplineArgs {
+                    fit_points: Some(fit.clone()),
+                    ..SplineArgs::default()
+                },
+            )
+            .unwrap();
+        let spline = last_spline(&hatch);
+        assert_eq!(spline.knots, Vec::<f64>::new());
+        assert_eq!(spline.control_points, Vec::<[f64; 2]>::new());
+        assert_eq!(spline.fit_points, fit);
+        assert_eq!(spline.degree, DEFAULT_SPLINE_DEGREE);
+        assert_eq!(spline.rational, 0);
+    }
+
+    #[test]
+    fn control_point_default_knots_still_generated() {
+        let cp = vec![[0.0, 0.0], [0.3, 0.7], [0.65, 0.55], [0.9, -0.05]];
+        let mut hatch = edge_path();
+        hatch
+            .add_spline(
+                0,
+                SplineArgs {
+                    control_points: Some(cp.clone()),
+                    degree: 3,
+                    ..SplineArgs::default()
+                },
+            )
+            .unwrap();
+        let spline = last_spline(&hatch);
+        assert_eq!(spline.control_points, cp);
+        assert_eq!(spline.knots, vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn explicit_knots_are_preserved() {
+        let cp = vec![[0.0, 0.0], [0.2, 0.6], [0.45, 0.6], [0.7, 0.45], [0.9, -0.05]];
+        let knots = vec![0.0, 0.0, 0.0, 0.25, 0.6, 1.0, 1.0, 1.0];
+        let mut hatch = edge_path();
+        hatch
+            .add_spline(
+                0,
+                SplineArgs {
+                    control_points: Some(cp.clone()),
+                    knots: Some(knots.clone()),
+                    degree: 2,
+                    ..SplineArgs::default()
+                },
+            )
+            .unwrap();
+        let spline = last_spline(&hatch);
+        assert_eq!(spline.control_points, cp);
+        assert_eq!(spline.knots, knots);
+    }
+
+    #[test]
+    fn control_point_knot_validation_is_preserved() {
+        let cp = vec![[0.0, 0.0], [0.3, 0.7], [0.65, 0.55], [0.9, -0.05]];
+        let mut hatch = edge_path();
+        let count_error = hatch
+            .add_spline(
+                0,
+                SplineArgs {
+                    control_points: Some(cp[..3].to_vec()),
+                    degree: 3,
+                    ..SplineArgs::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(count_error, PyErr::ValueError);
+        let order_error = hatch
+            .add_spline(
+                0,
+                SplineArgs {
+                    control_points: Some(cp),
+                    degree: 0,
+                    ..SplineArgs::default()
+                },
+            )
+            .unwrap_err();
+        assert_eq!(order_error, PyErr::ValueError);
+    }
 }

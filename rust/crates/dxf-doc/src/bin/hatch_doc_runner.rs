@@ -374,3 +374,68 @@ fn main() {
         .collect();
     fs::write(&args[2], serde_json::to_string(&json!({"results": results})).expect("serialize")).expect("write output");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run_steps(steps: Vec<Value>) -> Value {
+        let case = json!({
+            "id": "runner_fit_only_omitted_knots",
+            "version": "AC1027",
+            "steps": steps,
+        });
+        run_case(&case).unwrap()
+    }
+
+    #[test]
+    fn fit_only_spline_omitted_knots_succeeds_and_renders() {
+        let out = run_steps(vec![
+            json!({"op": "add_hatch", "layout": "msp", "as": "h", "color": 7}),
+            json!({
+                "op": "set_pattern_fill",
+                "ref": "h",
+                "name": "X",
+                "definition": [[0.0, [0.0, 0.0], [0.0, 0.5], [0.2, -0.2]]],
+            }),
+            json!({"op": "edge_path", "ref": "h", "flags": 1}),
+            json!({
+                "op": "edge_spline",
+                "ref": "h",
+                "path": 0,
+                "fit_points": [[0.0, 0.0], [0.35, 0.75], [0.7, 0.6], [0.9, -0.05]],
+                "degree": 3,
+                "periodic": 0,
+            }),
+            json!({"op": "boundary_path", "ref": "h", "path": 0}),
+            json!({"op": "pattern_lines", "ref": "h", "z": true}),
+        ]);
+        assert_eq!(out[3], json!({"ok": null}));
+        assert!(out[4].get("ok").is_some());
+        assert!(out[4].get("error").is_none());
+        assert!(out[5]["ok"]["count"].as_i64().unwrap() > 0);
+    }
+
+    #[test]
+    fn control_point_knot_validation_error_preserved_through_runner() {
+        let out = run_steps(vec![
+            json!({"op": "add_hatch", "layout": "msp", "as": "h", "color": 7}),
+            json!({
+                "op": "set_pattern_fill",
+                "ref": "h",
+                "name": "X",
+                "definition": [[0.0, [0.0, 0.0], [0.0, 0.5], [0.2, -0.2]]],
+            }),
+            json!({"op": "edge_path", "ref": "h", "flags": 1}),
+            json!({
+                "op": "edge_spline",
+                "ref": "h",
+                "path": 0,
+                "control_points": [[0.0, 0.0], [0.3, 0.7], [0.65, 0.55]],
+                "degree": 3,
+                "periodic": 0,
+            }),
+        ]);
+        assert_eq!(out[3], json!({"error": "ValueError"}));
+    }
+}
