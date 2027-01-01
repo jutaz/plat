@@ -618,7 +618,18 @@ pub fn tx_shape(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
     let non_uniform = !ocs.scale_uniform;
     let oblique = gfd(a, "oblique", 0.0)?;
     let size = gfd(a, "size", 1.0)?;
-    let xscale = gfd(a, "xscale", 1.0)?;
+    let xscale = match a.get("xscale") {
+        None | Some(Value::Null) => 1.0,
+        Some(v) => {
+            if let Some(n) = v.as_f64() {
+                n
+            } else if let Some(s) = v.as_str() {
+                dxf_codec::pynum::py_float_parse(s).ok_or_else(|| "ValueError".to_string())?
+            } else {
+                return Err("TypeError".to_string());
+            }
+        }
+    };
     let extrusion = gvd(a, "extrusion", Z_AXIS)?;
     let thickness = gf(a, "thickness")?;
     let state = graphic::ShapeState {
