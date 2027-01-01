@@ -1137,9 +1137,9 @@ impl<'a> Frontend<'a> {
             };
         let mut out: Vec<(P2, P2)> = vec![];
         for baseline in &baselines {
-            for line in hatching::hatch_paths(baseline, paths).map_err(|e| e.name().to_string())? {
+            for line in hatching::hatch_paths_simple(baseline, paths).map_err(|e| e.name().to_string())? {
                 let renderer = baseline.pattern_renderer(line.distance).map_err(|e| e.name().to_string())?;
-                for (s, e) in renderer.render(line.start, line.end) {
+                for (s, e) in renderer.render(line.start, line.end).map_err(|e| e.name().to_string())? {
                     if ocs.transform {
                         let ws = ocs.to_wcs(Vec3::from_xyz(s.x, s.y, elevation));
                         let we = ocs.to_wcs(Vec3::from_xyz(e.x, e.y, elevation));
