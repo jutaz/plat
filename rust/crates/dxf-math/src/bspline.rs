@@ -218,10 +218,273 @@ fn create_validated_t_vector(points: &[Vec3], method: &str) -> Result<Vec<f64>, 
     Ok(values)
 }
 
+fn portable_lu_factor_pivot_recip(a: &[Vec<f64>]) -> (Vec<Vec<f64>>, Vec<usize>, usize) {
+    let n = a.len();
+    let mut lu: Vec<Vec<f64>> = a.iter().map(|r| r.to_vec()).collect();
+    let mut ipiv = vec![0usize; n];
+    let mut info: usize = 0;
+    for i in 0..n {
+        let mut max_row = i;
+        let mut max_val = lu[i][i].abs();
+        for r in (i + 1)..n {
+            let v = lu[r][i].abs();
+            if v > max_val {
+                max_val = v;
+                max_row = r;
+            }
+        }
+        ipiv[i] = max_row + 1; // 1-based
+        if max_row != i {
+            lu.swap(i, max_row);
+        }
+        let piv = lu[i][i];
+        if piv == 0.0 {
+            if info == 0 {
+                info = i + 1;
+            }
+            continue;
+        }
+        let inv = 1.0 / piv;
+        for r in (i + 1)..n {
+            lu[r][i] = lu[r][i] * inv;
+            let lur_i = lu[r][i];
+            for c in (i + 1)..n {
+                lu[r][c] = lu[r][c] - lur_i * lu[i][c];
+            }
+        }
+    }
+    (lu, ipiv, info)
+}
+
+fn portable_apply_ipiv_to_b(b: &[Vec<f64>], ipiv: &[usize]) -> Vec<Vec<f64>> {
+    let mut b2: Vec<Vec<f64>> = b.iter().map(|r| r.to_vec()).collect();
+    for (i, &piv) in ipiv.iter().enumerate() {
+        let j = piv - 1;
+        if i != j {
+            b2.swap(i, j);
+        }
+    }
+    b2
+}
+
+fn portable_forward_sub_l_unit(lu: &[Vec<f64>], bp: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let n = lu.len();
+    let nrhs = bp.first().map_or(0, |r| r.len());
+    let mut y: Vec<Vec<f64>> = bp.iter().map(|r| r.to_vec()).collect();
+    let unroll_m: usize = 4;
+    let unroll_n: usize = 8;
+
+    fn solve_lt_block(y: &mut [Vec<f64>], lu: &[Vec<f64>], m_start: usize, m_size: usize, col_start: usize, n_size: usize) {
+        for i in 0..m_size {
+            let row = m_start + i;
+            for j in col_start..(col_start + n_size) {
+                let bb = y[row][j];
+                y[row][j] = bb;
+                for k in (i + 1)..m_size {
+                    let krow = m_start + k;
+                    y[krow][j] = y[krow][j] - bb * lu[krow][row];
+                }
+            }
+        }
+    }
+
+    fn gemm_update_lt(y: &mut [Vec<f64>], lu: &[Vec<f64>], m_start: usize, m_size: usize, col_start: usize, n_size: usize, kk_start: usize, kk_count: usize) {
+        for r_local in 0..m_size {
+            let r = m_start + r_local;
+            for j in col_start..(col_start + n_size) {
+                let mut dot = 0.0f64;
+                for p in kk_start..(kk_start + kk_count) {
+                    dot = lu[r][p].mul_add(y[p][j], dot);
+                }
+                y[r][j] = y[r][j] + (-1.0) * dot;
+            }
+        }
+    }
+
+    let mut n_chunks: Vec<(usize, usize)> = Vec::new();
+    let mut jcount = nrhs >> 3;
+    let mut col_off: usize = 0;
+    while jcount > 0 {
+        n_chunks.push((col_off, 8));
+        col_off += 8;
+        jcount -= 1;
+    }
+    let rem = nrhs & (unroll_n - 1);
+    if rem != 0 {
+        let mut j2 = unroll_n >> 1;
+        while j2 > 0 {
+            if (rem & j2) != 0 {
+                n_chunks.push((col_off, j2));
+                col_off += j2;
+            }
+            j2 >>= 1;
+        }
+    }
+
+    for (col_start, n_size) in n_chunks {
+        let mut kk: usize = 0;
+        let mut i_blocks = n >> 2;
+        let mut m_off: usize = 0;
+        while i_blocks > 0 {
+            if kk > 0 {
+                gemm_update_lt(&mut y, lu, m_off, 4, col_start, n_size, 0, kk);
+            }
+            solve_lt_block(&mut y, lu, m_off, 4, col_start, n_size);
+            m_off += 4;
+            kk += 4;
+            i_blocks -= 1;
+        }
+        let m_rem = n & (unroll_m - 1);
+        if m_rem != 0 {
+            let mut i2 = unroll_m >> 1;
+            while i2 > 0 {
+                if (m_rem & i2) != 0 {
+                    if kk > 0 {
+                        gemm_update_lt(&mut y, lu, m_off, i2, col_start, n_size, 0, kk);
+                    }
+                    solve_lt_block(&mut y, lu, m_off, i2, col_start, n_size);
+                    m_off += i2;
+                    kk += i2;
+                }
+                i2 >>= 1;
+            }
+        }
+    }
+    y
+}
+
+fn extract_u(lu: &[Vec<f64>], n: usize) -> Vec<Vec<f64>> {
+    let mut u = vec![vec![0.0f64; n]; n];
+    for i in 0..n {
+        for j in i..n {
+            u[i][j] = lu[i][j];
+        }
+    }
+    u
+}
+
+fn blocked_upper_solve_ln(u: &[Vec<f64>], y: &[Vec<f64>]) -> Vec<Vec<f64>> {
+    let n = u.len();
+    let nrhs = y.first().map_or(0, |r| r.len());
+    let mut c: Vec<Vec<f64>> = y.iter().map(|r| r.to_vec()).collect();
+    let m = n;
+    let k_panel = n;
+    let offset: usize = 0;
+    let unroll_m: usize = 4;
+    let unroll_n: usize = 8;
+
+    fn solve_block(u: &[Vec<f64>], c: &mut [Vec<f64>], m_block_start: usize, m_block_size: usize, cols: &[usize]) {
+        let mut i: isize = m_block_size as isize - 1;
+        while i >= 0 {
+            let iu = i as usize;
+            let row = m_block_start + iu;
+            let inv = 1.0 / u[row][row];
+            for &col in cols {
+                let x = c[row][col] * inv;
+                c[row][col] = x;
+                for krow_local in 0..iu {
+                    let krow = m_block_start + krow_local;
+                    c[krow][col] = c[krow][col] - x * u[krow][row];
+                }
+            }
+            i -= 1;
+        }
+    }
+
+    fn gemm_update(u: &[Vec<f64>], c: &mut [Vec<f64>], m_block_start: usize, m_block_size: usize, cols: &[usize], k_start: usize, k_count: usize) {
+        for r_local in 0..m_block_size {
+            let r = m_block_start + r_local;
+            for &col in cols {
+                let mut dot = 0.0f64;
+                for p in k_start..(k_start + k_count) {
+                    dot = u[r][p].mul_add(c[p][col], dot);
+                }
+                c[r][col] = c[r][col] + (-1.0) * dot;
+            }
+        }
+    }
+
+    let mut n_chunks: Vec<Vec<usize>> = Vec::new();
+    let mut j = nrhs / unroll_n;
+    let mut col: usize = 0;
+    while j > 0 {
+        n_chunks.push((col..(col + unroll_n)).collect());
+        col += unroll_n;
+        j -= 1;
+    }
+    let rem = nrhs - col;
+    if rem != 0 {
+        let mut bit = unroll_n >> 1;
+        while bit > 0 {
+            if (rem & bit) != 0 {
+                n_chunks.push((col..(col + bit)).collect());
+                col += bit;
+            }
+            bit >>= 1;
+        }
+    }
+
+    for cols in &n_chunks {
+        let mut kk: usize = m + offset;
+        let mut i: usize = 1;
+        while i < unroll_m {
+            if (m & i) != 0 {
+                let block_start = (m & !(i - 1)) - i;
+                let right_count = k_panel - kk;
+                if right_count > 0 {
+                    gemm_update(u, &mut c, block_start, i, cols, kk, right_count);
+                }
+                solve_block(u, &mut c, block_start, i, cols);
+                kk -= i;
+            }
+            i *= 2;
+        }
+        let mut shift: usize = 0;
+        let mut tmp = unroll_m;
+        while tmp > 1 {
+            shift += 1;
+            tmp >>= 1;
+        }
+        let mut i_blocks = m >> shift;
+        if i_blocks > 0 {
+            let mut block_start = (m & !(unroll_m - 1)) - unroll_m;
+            while i_blocks > 0 {
+                let right_count = k_panel - kk;
+                if right_count > 0 {
+                    gemm_update(u, &mut c, block_start, unroll_m, cols, kk, right_count);
+                }
+                solve_block(u, &mut c, block_start, unroll_m, cols);
+                block_start = block_start.saturating_sub(unroll_m);
+                kk -= unroll_m;
+                i_blocks -= 1;
+            }
+        }
+    }
+    c
+}
+
+fn model_solve_matrix(a_rows: &[Vec<f64>], b_rows: &[Vec<f64>]) -> Result<Vec<Vec<f64>>, GeoError> {
+    let n = a_rows.len();
+    let (lu, ipiv, info) = portable_lu_factor_pivot_recip(a_rows);
+    if info != 0 {
+        return Err(GeoError::ZeroDivision);
+    }
+    let bp = portable_apply_ipiv_to_b(b_rows, &ipiv);
+    let y = portable_forward_sub_l_unit(&lu, &bp);
+    let u = extract_u(&lu, n);
+    // zero diagonal in U means singular
+    for i in 0..n {
+        if u[i][i] == 0.0 {
+            return Err(GeoError::ZeroDivision);
+        }
+    }
+    Ok(blocked_upper_solve_ln(&u, &y))
+}
+
 fn solve_local_points(rows: &[Vec<f64>], rhs: &[Vec3]) -> Result<Vec<Vec3>, GeoError> {
     let rhs_cols: Vec<Vec<f64>> = rhs.iter().map(|v| vec![v.x, v.y, v.z]).collect();
     let sol = if rows.len() < 20 {
-        crate::linalg::gauss_matrix_solver(rows, &rhs_cols)?
+        model_solve_matrix(rows, &rhs_cols)?
     } else {
         let (m1, m2) = crate::linalg::detect_banded_matrix(rows, false);
         let cm = crate::linalg::compact_banded_matrix(rows, m1, m2)?;
@@ -2786,4 +3049,65 @@ pub fn bezier_to_bspline(curves: &[crate::bezier::Bezier]) -> Result<BSpline, Ge
 pub fn fit_points_to_cubic_bezier(points: &[Vec3]) -> Result<BSpline, GeoError> {
     let points = validate_fit_points(points, 2, false)?;
     bezier_to_bspline(&crate::parametrize::cubic_bezier_curves(&points)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn approx(a: f64, b: f64) -> bool {
+        a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan())
+    }
+    fn assert_vecs_close(got: &[Vec3], want: &[[f64; 3]], name: &str) {
+        assert_eq!(got.len(), want.len(), "{name} len");
+        for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+            assert!(approx(g.x, w[0]) && approx(g.y, w[1]) && approx(g.z, w[2]),
+                "{name}[{i}] got=({:.16},{:.16},{:.16}) want=({:.16},{:.16},{:.16})",
+                g.x, g.y, g.z, w[0], w[1], w[2]);
+        }
+    }
+
+    #[test]
+    fn fit_points_to_cad_cv_matches_numpy_oracle_small() {
+        // fit:v0_basic_fit_only / v5 fit points (4 points => 6x6 system, <20 rows)
+        let pts = vec![Vec3::from_xyz(0.0,0.0,0.0), Vec3::from_xyz(1.0,2.0,0.0), Vec3::from_xyz(2.0,0.0,0.0), Vec3::from_xyz(3.0,1.0,0.0)];
+        let s = fit_points_to_cad_cv(&pts, None).unwrap();
+        let want = [
+            [0.0, 0.0, 0.0],
+            [0.34939624026864263, 1.1266244877746594, 0.0],
+            [1.048188720805928, 3.379873463323978, 0.0],
+            [1.7142494570385003, -0.9192487353763634, 0.0],
+            [2.6409660155701715, 0.4640674862272113, 0.0],
+            [3.0, 1.0, 0.0],
+        ];
+        assert_vecs_close(&s.control_points(), &want, "v0");
+
+        // fit:v10
+        let pts = vec![Vec3::from_xyz(0.0,0.0,0.0), Vec3::from_xyz(1.0,3.0,0.0), Vec3::from_xyz(3.0,3.0,0.0), Vec3::from_xyz(4.0,0.0,0.0)];
+        let s = fit_points_to_cad_cv(&pts, None).unwrap();
+        let want = [
+            [0.0, 0.0, 0.0],
+            [0.05953603218792293, 1.256583509747431, 0.0],
+            [0.15672595728843272, 3.3079002116969174, 0.0],
+            [3.843274042711567, 3.3079002116969165, 0.0],
+            [3.9404639678120765, 1.2565835097474307, 0.0],
+            [4.0, 0.0, 0.0],
+        ];
+        assert_vecs_close(&s.control_points(), &want, "v10");
+
+        // fit:v7_seeded6
+        let pts = vec![Vec3::from_xyz(2.042,0.256,0.0), Vec3::from_xyz(1.314,-0.668,0.0), Vec3::from_xyz(-0.556,-1.097,0.0), Vec3::from_xyz(2.47,-1.047,0.0), Vec3::from_xyz(1.05,1.624,0.0), Vec3::from_xyz(-1.24,1.17,0.0)];
+        let s = fit_points_to_cad_cv(&pts, None).unwrap();
+        let want = [
+            [2.042, 0.256, 0.0],
+            [1.8670009720849072, -0.09806738264723708, 0.0],
+            [1.4065817624725847, -1.0296121255531214, 0.0],
+            [-2.2833641525080433, -0.9799689534545002, 0.0],
+            [4.256923169314487, -2.0721802014886563, 0.0],
+            [1.2315880935772756, 2.459757594748771, 0.0],
+            [-0.4900665173048946, 1.561340453280173, 0.0],
+            [-1.24, 1.17, 0.0],
+        ];
+        assert_vecs_close(&s.control_points(), &want, "v7");
+    }
 }
