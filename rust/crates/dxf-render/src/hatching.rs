@@ -2599,4 +2599,115 @@ mod tests {
         assert_eq!(failure.error, HatchError::ValueError);
         assert!(outcome.segments.is_empty());
     }
+
+    #[test]
+    fn nonfinite_spline_hatch_edges_fail_in_iteration_with_empty_output() {
+        // Canonical wire replays from
+        // .scratch/hatch-entity-triage-20270102-986c2e90c: fit-point nonfinite
+        // values and control-point/knot nonfinite values must fail in iteration.
+        let pattern = vec![PatternLine {
+            angle: 0.0,
+            base_point: Vec2::new(),
+            offset: Vec2::from_xy(0.0, 2.0),
+            dash_length_items: vec![0.4, -0.4],
+        }];
+        let cases = vec![
+            (
+                "fresh:invalid_fit_nan_numeric",
+                EdgeSpec::Spline {
+                    control_points: vec![],
+                    degree: 3,
+                    knots: vec![],
+                    weights: None,
+                    fit_points: vec![
+                        Vec3::from_xyz(0.25, -0.5, 0.0),
+                        Vec3::from_xyz(1.0, f64::NAN, 0.0),
+                        Vec3::from_xyz(2.5, 0.75, 0.0),
+                        Vec3::from_xyz(3.25, -0.125, 0.0),
+                    ],
+                },
+            ),
+            (
+                "fresh:invalid_fit_inf_numeric",
+                EdgeSpec::Spline {
+                    control_points: vec![],
+                    degree: 3,
+                    knots: vec![],
+                    weights: None,
+                    fit_points: vec![
+                        Vec3::from_xyz(0.25, -0.5, 0.0),
+                        Vec3::from_xyz(1.0, f64::INFINITY, 0.0),
+                        Vec3::from_xyz(2.5, 0.75, 0.0),
+                        Vec3::from_xyz(3.25, -0.125, 0.0),
+                    ],
+                },
+            ),
+            (
+                "fresh:invalid_fit_ninf_numeric",
+                EdgeSpec::Spline {
+                    control_points: vec![],
+                    degree: 3,
+                    knots: vec![],
+                    weights: None,
+                    fit_points: vec![
+                        Vec3::from_xyz(0.25, -0.5, 0.0),
+                        Vec3::from_xyz(1.0, f64::NEG_INFINITY, 0.0),
+                        Vec3::from_xyz(2.5, 0.75, 0.0),
+                        Vec3::from_xyz(3.25, -0.125, 0.0),
+                    ],
+                },
+            ),
+            (
+                "fresh:invalid_cp_knot_nan_numeric",
+                EdgeSpec::Spline {
+                    control_points: vec![
+                        Vec3::from_xyz(-1.5, 0.0, 0.0),
+                        Vec3::from_xyz(0.0, 2.5, 0.0),
+                        Vec3::from_xyz(2.0, 2.0, 0.0),
+                        Vec3::from_xyz(3.5, -0.5, 0.0),
+                    ],
+                    degree: 3,
+                    knots: vec![0.0, 0.0, 0.0, f64::NAN, 1.0, 1.0, 1.0, 1.0],
+                    weights: None,
+                    fit_points: vec![],
+                },
+            ),
+            (
+                "fresh:invalid_cp_inf_numeric",
+                EdgeSpec::Spline {
+                    control_points: vec![
+                        Vec3::from_xyz(f64::INFINITY, 2.0, 0.0),
+                        Vec3::from_xyz(1.0, 1.5, 0.0),
+                        Vec3::from_xyz(2.5, 0.5, 0.0),
+                        Vec3::from_xyz(3.0, -0.5, 0.0),
+                    ],
+                    degree: 3,
+                    knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+                    weights: None,
+                    fit_points: vec![],
+                },
+            ),
+        ];
+        for (case_id, edge) in cases {
+            let outcome = hatch_entity(&HatchEntitySpec {
+                pattern_lines: &pattern,
+                elevation: 0.0,
+                extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+                solid_fill: false,
+                has_pattern: true,
+                jiggle_origin: false,
+                handle: Some("F1"),
+                entity_kind: HatchEntityKind::Hatch,
+                offset: None,
+                boundary_paths: &[BoundaryPathSpec::EdgePath {
+                    edges: vec![edge],
+                }],
+                max_intersections: i64::MAX,
+            });
+            let failure = outcome.failure.expect(case_id);
+            assert_eq!(failure.phase, HatchPhase::Iteration, "{case_id}");
+            assert_eq!(failure.error, HatchError::ValueError, "{case_id}");
+            assert!(outcome.segments.is_empty(), "{case_id}");
+        }
+    }
 }
