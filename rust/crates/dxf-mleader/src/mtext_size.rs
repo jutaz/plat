@@ -297,6 +297,9 @@ pub fn mtext_size(spec: &SizeSpec, src: &FontSource) -> Res<MTextSize> {
         }
         let mut para_idx: usize = 0;
         let mut cells: Vec<Id> = Vec::new();
+        // Python layout_engine appends the final paragraph when para_tokens is non-empty,
+        // even when the paragraph has no visible cells.
+        let mut has_para_tokens = false;
         let append = |w: &mut World, cells: &mut Vec<Id>, ctx: &MTextContext| -> Res<()> {
             let p = make_paragraph(w, cells, ctx, initial_cap_height, spec.line_spacing, width, &default_stops)?;
             w.layout_add_paragraphs(layout, &[p])?;
@@ -311,16 +314,28 @@ pub fn mtext_size(spec: &SizeSpec, src: &FontSource) -> Res<MTextSize> {
                 T_NEW_PARAGRAPH => {
                     append(&mut w, &mut cells, &ctx)?;
                     para_idx += 1;
+                    has_para_tokens = false;
                 }
                 T_NEW_COLUMN => {
                     append(&mut w, &mut cells, &ctx)?;
                     w.layout_next_column(layout)?;
                     para_idx += 1;
+                    has_para_tokens = false;
                 }
-                T_SPACE => cells.push(w.new_glue_cell(GlueKind::Space, space_width()?, None, None)),
-                T_NBSP => cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, space_width()?, None, None)),
-                T_TABULATOR => cells.push(w.new_glue_cell(GlueKind::Tabulator, space_width()?, None, None)),
+                T_SPACE => {
+                    has_para_tokens = true;
+                    cells.push(w.new_glue_cell(GlueKind::Space, space_width()?, None, None));
+                }
+                T_NBSP => {
+                    has_para_tokens = true;
+                    cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, space_width()?, None, None));
+                }
+                T_TABULATOR => {
+                    has_para_tokens = true;
+                    cells.push(w.new_glue_cell(GlueKind::Tabulator, space_width()?, None, None));
+                }
                 T_WORD => {
+                    has_para_tokens = true;
                     if let Some(TokData::Str(s)) = &data {
                         let text = if has_rtl {
                             dxf_textlayout::bidi::strip_bidi_controls(s)
@@ -336,6 +351,7 @@ pub fn mtext_size(spec: &SizeSpec, src: &FontSource) -> Res<MTextSize> {
                     }
                 }
                 T_STACK => {
+                    has_para_tokens = true;
                     if let Some(TokData::Stack(a, b, c)) = &data {
                         let (a, b) = if has_rtl {
                             (
@@ -359,7 +375,7 @@ pub fn mtext_size(spec: &SizeSpec, src: &FontSource) -> Res<MTextSize> {
                 _ => {}
             }
         }
-        if !cells.is_empty() {
+        if has_para_tokens {
             append(&mut w, &mut cells, &ctx)?;
         }
         w.layout_place(layout, 0.0, 0.0, 1)?;
@@ -471,5 +487,20 @@ mod tests {
         let plain_then_heb = size(&format!("{ltr_plain}\\P{heb}"), 8.0);
         assert!((heb_then_plain.total_height - 2.667).abs() < 1e-6, "heb_then_plain height {}", heb_then_plain.total_height);
         assert!((plain_then_heb.total_height - 2.667).abs() < 1e-6, "plain_then_heb height {}", plain_then_heb.total_height);
+    }
+
+    #[test]
+    fn trailing_control_only_paragraph_keeps_empty_line_height() {
+        // Python layout_engine appends the final paragraph whenever para_tokens
+        // is non-empty; an RTL control-only paragraph produces no visible cells
+        // and becomes EmptyParagraph (height 2.667 for two paragraphs).
+        let trailing = size("\\Lשלום\\l\\P\u{2067}\u{2069}", 100.0);
+        assert_eq!(trailing.total_width.to_bits(), 0x4059_0000_0000_0000_u64);
+        assert_eq!(trailing.total_height.to_bits(), 0x4005_5604_1893_74bc_u64);
+
+        // A trailing NEW_PARAGRAPH without content tokens adds no paragraph.
+        let trailing_new_para = size("\\Lשלום\\l\\P", 100.0);
+        assert_eq!(trailing_new_para.total_width.to_bits(), 0x4059_0000_0000_0000_u64);
+        assert_eq!(trailing_new_para.total_height.to_bits(), 0x3ff0_0000_0000_0000_u64);
     }
 }
