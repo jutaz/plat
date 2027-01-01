@@ -1454,6 +1454,13 @@ mod shape_xscale_none_tests {
     }
 
     #[test]
+    fn list_xscale_errors_typeerror() {
+        let mut a = base_attrs();
+        a.insert("xscale".into(), json!([1, 2]));
+        assert_eq!(tx_shape(&mut a, &Matrix44::identity()), Err("TypeError".to_string()));
+    }
+
+    #[test]
     fn valid_string_xscale_parses() {
         let mut a = base_attrs();
         a.insert("xscale".into(), json!("NaN"));

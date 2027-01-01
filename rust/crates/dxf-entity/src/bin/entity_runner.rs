@@ -2718,8 +2718,8 @@ fn run_dimstyle_case(case: &Value) -> Value {
         entity.ns.unprotected_set("owner", serde_json::json!("0"));
         if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
             for (key, value) in attrs {
-                if entity.ns.set(key, value.clone()).is_err() {
-                    return json!({"error": "ValueError"});
+                if let Err(e) = entity.ns.set(key, value.clone()) {
+                    return json!({"error": e.to_string()});
                 }
             }
         }
@@ -3024,8 +3024,8 @@ fn run_material_case(case: &Value) -> Value {
         entity.ns.unprotected_set("owner", serde_json::json!("0"));
         if let Some(defaults) = case.get("default_attribs").and_then(|v| v.as_object()) {
             for (key, value) in defaults {
-                if entity.ns.set(key, value.clone()).is_err() {
-                    return json!({"error": "ValueError"});
+                if let Err(e) = entity.ns.set(key, value.clone()) {
+                    return json!({"error": e.to_string()});
                 }
             }
         }
