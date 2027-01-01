@@ -9307,11 +9307,19 @@ fn run_shape_step(
                 for (k, v) in &a {
                     entity.ns.unprotected_set(k, v.clone());
                 }
+                let _xv = entity.ns.attr("xscale").ok().and_then(|v| opt_f64(&v)).unwrap_or(1.0);
+                let _xscale_out = if _xv.is_infinite() {
+                    if _xv.is_sign_positive() { json!("inf") } else { json!("-inf") }
+                } else if _xv.is_nan() {
+                    json!("nan")
+                } else {
+                    json!(_xv)
+                };
                 Ok(json!({
                     "insert": entity.ns.attr("insert").map_err(|e| e.to_string())?,
                     "rotation": entity.ns.attr("rotation").ok().and_then(|v| opt_f64(&v)).unwrap_or(0.0),
                     "size": entity.ns.attr("size").map_err(|e| e.to_string())?,
-                    "xscale": entity.ns.attr("xscale").ok().and_then(|v| opt_f64(&v)).unwrap_or(1.0),
+                    "xscale": _xscale_out,
                     "extrusion": entity.ns.attr("extrusion").map_err(|e| e.to_string())?,
                 }))
             }
