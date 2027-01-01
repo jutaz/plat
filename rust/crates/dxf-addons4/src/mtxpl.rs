@@ -674,24 +674,10 @@ impl MTextExplode {
                 T_SPACE => {
                     let sw = self.space_width(tctx)?;
                     let id = w.new_glue_cell(GlueKind::Space, sw, None, None);
-                    // Python: next_level from next content token, glue level = min(prev, next)
-                    let mut next_level = base_level;
-                    for j in (tok_idx + 1)..tokens.len() {
-                        let (nk, _, _) = &tokens[j];
-                        if matches!(*nk, T_SPACE | T_NBSP | T_TABULATOR | T_WORD | T_STACK) {
-                            next_level = levels.get(spans[j].0).copied().unwrap_or(base_level);
-                            break;
-                        }
-                    }
-                    if !cells.is_empty() {
-                        let prev = *cell_levels.last().unwrap_or(&base_level);
-                        let lvl = prev.min(next_level);
-                        w.set_cell_bidi_level(id, lvl);
-                        cell_levels.push(lvl);
-                    } else {
-                        // no previous cell; keep default level
-                        cell_levels.push(levels.get(start).copied().unwrap_or(base_level));
-                    }
+                    // Python: cell.bidi_level = levels[start]
+                    let lvl = levels.get(start).copied().unwrap_or(base_level);
+                    w.set_cell_bidi_level(id, lvl);
+                    cell_levels.push(lvl);
                     cells.push(id);
                 }
                 T_NBSP => {

@@ -135,3 +135,25 @@ fn mtxpl_explode_bidi_order_and_placement_match_upstream_four_ids() {
         &font,
     );
 }
+
+fn mono_spec(content: &str) -> Value {
+    json!({
+        "content": content,
+        "char_height": 1.0,
+        "width": 20.0,
+        "attachment_point": 1,
+        "insert": [0.0, 0.0, 0.0],
+        "font_face": {"family": "Test", "style": "Regular", "weight": 400},
+        "style_width": 1.0,
+        "style_oblique": 0.0
+    })
+}
+
+#[test]
+fn mtxpl_decorated_rtl_boundary_space_matches_python_oracle() {
+    let result = mtxpl::explode(&mono_spec("\\Lשלום\\l \\Oאב\\o")).expect("explode ok");
+    let expected: Value = serde_json::from_str(EXPECTED_DECORATED_GAP_JSON).unwrap();
+    assert_eq!(result, expected, "decorated gap entities differ");
+}
+
+const EXPECTED_DECORATED_GAP_JSON: &str = r##"{"entities":[{"type":"TEXT","dxf":{"layer":"0","color":256,"height":1.0,"style":"MtXpl_Test","text":"שלום","insert":[0.0,-1.0,0.0],"halign":0,"valign":0,"align_point":[0.0,-1.0,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}},{"type":"TEXT","dxf":{"layer":"0","color":256,"height":1.0,"style":"MtXpl_Test","text":"אב","insert":[5.0,-1.0,0.0],"halign":0,"valign":0,"align_point":[5.0,-1.0,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}},{"type":"LINE","dxf":{"layer":"0","color":256,"start":[0.0,-1.2,0.0],"end":[5.0,-1.2,0.0],"extrusion":[0.0,0.0,1.0]}},{"type":"LINE","dxf":{"layer":"0","color":256,"start":[5.0,0.2,0.0],"end":[7.0,0.2,0.0],"extrusion":[0.0,0.0,1.0]}}],"styles":{"MtXpl_Test":["Test",false,false]}}"##;
