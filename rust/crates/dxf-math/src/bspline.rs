@@ -3478,10 +3478,13 @@ pub fn fit_points_to_cad_cv(
     if start_direction.magnitude() == 0.0 || end_direction.magnitude() == 0.0 {
         return Err(GeoError::Value);
     }
-    let (m1, m2) = crate::parametrize::estimate_end_tangent_magnitude(&points, "chord")?;
+    let (local_points, mapping) = localize_points(&points);
+    let (m1, m2) = crate::parametrize::estimate_end_tangent_magnitude(&local_points, "chord")?;
     if m1 == 0.0 || m2 == 0.0 {
         return Err(GeoError::Value);
     }
+    let m1 = mapping.scalar_to_world(m1);
+    let m2 = mapping.scalar_to_world(m2);
     let start_tangent = start_direction.normalize(m1);
     let end_tangent = end_direction.normalize(m2);
     global_bspline_interpolation(
@@ -3595,6 +3598,34 @@ mod tests {
             [-1.24, 1.17, 0.0],
         ];
         assert_vecs_close(&s.control_points(), &want, "v7");
+    }
+
+    #[test]
+    fn fit_points_to_cad_cv_lv_valid_nonuniform_4_matches_python_bits() {
+        // item205 lv_valid_nonuniform_4: leader virtual_entities() / fit_points_to_cad_cv
+        // tangents are raw chord directions (v1-v0, v3-v2). Python localizes fit points
+        // before estimating tangent magnitude and scales back with scalar_to_world.
+        let pts = vec![
+            Vec3::from_xyz(0.0, 0.0, 0.0),
+            Vec3::from_xyz(0.1, 2.0, 0.0),
+            Vec3::from_xyz(2.1, 2.2, 0.0),
+            Vec3::from_xyz(3.0, 0.1, 0.0),
+        ];
+        // use actual float subtraction results: 3.0-2.1 != 0.9 in IEEE-754
+        let tangents = vec![
+            pts[1].sub(pts[0]),
+            pts[3].sub(pts[2]),
+        ];
+        let s = fit_points_to_cad_cv(&pts, Some(&tangents)).unwrap();
+        let want = [
+            [f64::from_bits(0x0000000000000000), f64::from_bits(0x0000000000000000), f64::from_bits(0x0000000000000000)],
+            [f64::from_bits(0x3fa1111111111112), f64::from_bits(0x3fe5555555555555), f64::from_bits(0x0000000000000000)],
+            [f64::from_bits(0xbfe2c2d0f7bc6291), f64::from_bits(0x40031da7f144b64c), f64::from_bits(0x0000000000000000)],
+            [f64::from_bits(0x400611127cc154d2), f64::from_bits(0x4005465b22817738), f64::from_bits(0x0000000000000000)],
+            [f64::from_bits(0x400599999999999a), f64::from_bits(0x3fe999999999999c), f64::from_bits(0x0000000000000000)],
+            [f64::from_bits(0x4008000000000000), f64::from_bits(0x3fb999999999999a), f64::from_bits(0x0000000000000000)],
+        ];
+        assert_vecs_close(&s.control_points(), &want, "lv_valid_nonuniform_4");
     }
 
     #[test]
