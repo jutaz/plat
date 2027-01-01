@@ -71,17 +71,13 @@ fn spline_segment(s: &Spline, ocs: Option<&Ocs>, elevation: f64) -> Res<Option<P
         if fit.len() < 2 {
             return Err(PyErr::ValueError);
         }
-        match (s.start_tangent, s.end_tangent) {
+        let tangents = match (s.start_tangent, s.end_tangent) {
             (Some(st), Some(et)) if !vec2(st).is_null() && !vec2(et).is_null() => {
-                let (m1, m2) = dxf_math::parametrize::estimate_end_tangent_magnitude(&fit, "chord").map_err(geo_err)?;
-                let tangents = vec![tangent(&st).normalize(m1), tangent(&et).normalize(m2)];
-                dxf_math::bspline::global_bspline_interpolation(&fit, 3, Some(tangents), "chord").map_err(geo_err)?
+                Some(vec![tangent(&st), tangent(&et)])
             }
-            _ => {
-                let (cps, knots) = dxf_math::bspline::cad_fit_point_interpolation(&fit).map_err(geo_err)?;
-                BSpline::new(cps, 4, Some(knots), None).map_err(geo_err)?
-            }
-        }
+            _ => None,
+        };
+        dxf_math::bspline::fit_points_to_cad_cv(&fit, tangents.as_deref()).map_err(geo_err)?
     } else {
         let weights = if s.weights.is_empty() { None } else { Some(s.weights.clone()) };
         BSpline::new(control_points, s.degree + 1, Some(s.knots.clone()), weights).map_err(geo_err)?
@@ -300,4 +296,271 @@ pub fn render_pattern_lines(doc: &mut Drawing, id: Id) -> Res<Vec<(Vec3, Vec3)>>
         out.extend(hatching::hatch_entity_lines_simple(&baselines, &paths, &ocs, elevation).map_err(|e| named(e.name()))?);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bits3(x: u64, y: u64, z: u64) -> [u64; 3] {
+        [x, y, z]
+    }
+
+    fn vec_bits(v: Vec3) -> [u64; 3] {
+        [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()]
+    }
+
+    type PathBits = ([u64; 3], Vec<(u8, Vec<[u64; 3]>)>);
+
+    fn path_bits(path: &Path) -> PathBits {
+        let start = vec_bits(path.start());
+        let elements = path
+            .elements()
+            .into_iter()
+            .map(|e| (e.cmd, e.pts.into_iter().map(vec_bits).collect()))
+            .collect();
+        (start, elements)
+    }
+
+    fn fit_edge_path(
+        fit_points: Vec<[f64; 2]>,
+        periodic: i64,
+        start_tangent: Option<[f64; 2]>,
+        end_tangent: Option<[f64; 2]>,
+        ocs: Option<&Ocs>,
+    ) -> Path {
+        let spline = Spline {
+            degree: 3,
+            rational: 0,
+            periodic,
+            knots: Vec::new(),
+            control_points: Vec::new(),
+            fit_points,
+            weights: Vec::new(),
+            start_tangent,
+            end_tangent,
+        };
+        let boundary = BPath::Edges {
+            flags: 1,
+            edges: vec![Edge::Spline(spline)],
+            source: Vec::new(),
+        };
+        from_hatch_boundary_path(&boundary, ocs, 0.0, Vec3::new()).unwrap()
+    }
+
+    fn control_edge_path(
+        control_points: Vec<[f64; 2]>,
+        knots: Vec<f64>,
+    ) -> Path {
+        let spline = Spline {
+            degree: 3,
+            rational: 0,
+            periodic: 0,
+            knots,
+            control_points,
+            fit_points: Vec::new(),
+            weights: Vec::new(),
+            start_tangent: None,
+            end_tangent: None,
+        };
+        let boundary = BPath::Edges {
+            flags: 1,
+            edges: vec![Edge::Spline(spline)],
+            source: Vec::new(),
+        };
+        from_hatch_boundary_path(&boundary, None, 0.0, Vec3::new()).unwrap()
+    }
+
+    fn fit4_points() -> Vec<[f64; 2]> {
+        vec![
+            [-0.080423, -0.134217],
+            [0.979466, 1.311378],
+            [2.213031, 1.192329],
+            [3.037237, -0.035667],
+        ]
+    }
+
+    fn fit4_path_bits_xyz() -> PathBits {
+        (
+            bits3(0xbfb4969a0ad8a116, 0xbfc12e05ccc89b0f, 0),
+            vec![
+                (
+                    3,
+                    vec![
+                        bits3(0x3fdf03d69d4af19c, 0x3faec298ffef3e90, 0),
+                        bits3(0x3fdf28e3106bb256, 0x3fef8b57dad0899a, 0),
+                        bits3(0x3fef57c914b167ea, 0x3ff4fb677f6b1a2a, 0),
+                    ],
+                ),
+                (
+                    3,
+                    vec![
+                        bits3(0x3ff51edb19bcd7d7, 0x3ff89582cfc491f3, 0),
+                        bits3(0x3ffe51d4dacfc57f, 0x3ff798c52b2573b6, 0),
+                        bits3(0x4001b44998d045fd, 0x3ff313c792d1287c, 0),
+                    ],
+                ),
+                (
+                    3,
+                    vec![
+                        bits3(0x4004bd9ec3e85e4c, 0x3feb5e1ae2b0b18a, 0),
+                        bits3(0x4004d9af28a8459d, 0x3fca144c4046d9e1, 0),
+                        bits3(0x40084c42e9899bf6, 0xbfa242f1ed17c5ef, 0),
+                    ],
+                ),
+                (
+                    1,
+                    vec![bits3(0xbfb4969a0ad8a116, 0xbfc12e05ccc89b0f, 0)],
+                ),
+            ],
+        )
+    }
+
+    #[test]
+    fn fit_only_both_tangents_match_python_exact_bits() {
+        let expected = fit4_path_bits_xyz();
+        let p0 = fit_edge_path(
+            fit4_points(),
+            0,
+            Some([1.019554, 0.35059]),
+            Some([0.717523, -0.398619]),
+            None,
+        );
+        assert_eq!(path_bits(&p0), expected);
+
+        let p1 = fit_edge_path(
+            fit4_points(),
+            1,
+            Some([1.019554, 0.35059]),
+            Some([0.717523, -0.398619]),
+            None,
+        );
+        assert_eq!(path_bits(&p1), expected);
+
+        let ocs = Ocs::new(Vec3::from_xyz(0.3, 0.2, 1.0));
+        let ocs_path = fit_edge_path(
+            fit4_points(),
+            0,
+            Some([1.019554, 0.35059]),
+            Some([0.717523, -0.398619]),
+            Some(&ocs),
+        );
+        let expected_ocs = (
+            bits3(0x3fc32840d96b9dfa, 0x3f6990f1a13314a0, 0xbfa74eea7084faa2),
+            vec![
+                (
+                    3,
+                    vec![
+                        bits3(0xbfd436affee249f0, 0x3fd7ccb4d85c1368, 0x3f94ddd6dfe457f0),
+                        bits3(0xbff0aa970eb1fe67, 0xbfbbfa31af009e58, 0x3fd566048d959f9a),
+                        bits3(0xbff91dbdc307dfa4, 0x3fc0b99b46fb607a, 0x3fdc778762f04f85),
+                    ],
+                ),
+                (
+                    3,
+                    vec![
+                        bits3(0xbffef54913738bc0, 0x3fd2fad561b24eb2, 0x3fe0ad49b519e594),
+                        bits3(0xc001a4e1c4d999c6, 0x3fe9d41a3b038da5, 0x3fe001d67a0468ff),
+                        bits3(0xc0014964de1fe91a, 0x3ff381bce964616d, 0x3fd9e1f48d95e17f),
+                    ],
+                ),
+                (
+                    3,
+                    vec![
+                        bits3(0xc000dc36e16f6e60, 0x3ffb5fc9394e4ebb, 0x3fd290af88ccc9e9),
+                        bits3(0xbff9aed8067a77ad, 0x40007f7bc1cb4030, 0x3fb1b0f4e06a3d36),
+                        bits3(0xbffa8269045b5137, 0x40045dafe1bfcb55, 0xbf88c69fb242e28d),
+                    ],
+                ),
+                (
+                    1,
+                    vec![bits3(0x3fc32840d96b9dfa, 0x3f6990f1a13314a0, 0xbfa74eea7084faa2)],
+                ),
+            ],
+        );
+        assert_eq!(path_bits(&ocs_path), expected_ocs);
+    }
+
+    #[test]
+    fn fit_only_single_and_zero_tangents_use_no_tangent_path() {
+        let fit = vec![
+            [0.0, 0.0],
+            [0.4, 0.7],
+            [0.7, 0.4],
+            [1.0, 0.0],
+        ];
+        let expected: PathBits = (
+            bits3(0, 0, 0),
+            vec![
+                (
+                    3,
+                    vec![
+                        bits3(0x3fbc9b0da4f1398b, 0x3fd80ce8dc2196fc, 0),
+                        bits3(0x3fcc9b0da4f1398c, 0x3fe80ce8dc2196fc, 0),
+                        bits3(0x3fd999999999999a, 0x3fe6666666666665, 0),
+                    ],
+                ),
+                (
+                    3,
+                    vec![
+                        bits3(0x3fdf8b827a0e7085, 0x3fe5880f8c5d6d82, 0),
+                        bits3(0x3fe351a90906b7ef, 0x3fe0e039400c36b1, 0),
+                        bits3(0x3fe6666666666664, 0x3fd9999999999998, 0),
+                    ],
+                ),
+                (
+                    3,
+                    vec![
+                        bits3(0x3fea07f04be1ba22, 0x3fcffc742d945a91, 0),
+                        bits3(0x3fed03f825f0dd13, 0x3fbffc742d945a93, 0),
+                        bits3(0x3ff0000000000000, 0, 0),
+                    ],
+                ),
+                (1, vec![bits3(0, 0, 0)]),
+            ],
+        );
+        let variants = [
+            (None, None),
+            (Some([0.5, 0.25]), None),
+            (None, Some([0.5, 0.25])),
+            (Some([0.0, 0.0]), Some([0.5, 0.25])),
+            (Some([0.5, 0.25]), Some([0.0, 0.0])),
+            (Some([1e-13, 0.0]), Some([0.5, 0.25])),
+            (Some([0.5, 0.25]), Some([0.0, -1e-13])),
+        ];
+        for (start_tangent, end_tangent) in variants {
+            let path = fit_edge_path(fit.clone(), 0, start_tangent, end_tangent, None);
+            assert_eq!(path_bits(&path), expected);
+        }
+    }
+
+    #[test]
+    fn control_point_spline_path_is_preserved() {
+        let expected: PathBits = (
+            bits3(0, 0, 0),
+            vec![
+                (
+                    3,
+                    vec![
+                        bits3(0x3fd3333333333333, 0x3fe4cccccccccccd, 0),
+                        bits3(0x3fe4cccccccccccd, 0x3fe199999999999a, 0),
+                        bits3(0x3feccccccccccccd, 0xbfa999999999999a, 0),
+                    ],
+                ),
+                (1, vec![bits3(0, 0, 0)]),
+            ],
+        );
+        let control_points = vec![
+            [0.0, 0.0],
+            [0.3, 0.65],
+            [0.65, 0.55],
+            [0.9, -0.05],
+        ];
+        let explicit_knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let explicit = control_edge_path(control_points.clone(), explicit_knots);
+        assert_eq!(path_bits(&explicit), expected);
+        let default_knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+        let default = control_edge_path(control_points, default_knots);
+        assert_eq!(path_bits(&default), expected);
+    }
 }
