@@ -644,7 +644,13 @@ impl MTextExplode {
                             cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0)));
                         }
                         if let Some(TokData::Str(s)) = data {
-                            cells.push(self.word(w, s, tctx)?);
+                            dxf_textlayout::cjk::append_word_parts(
+                                w,
+                                &mut cells,
+                                s,
+                                None,
+                                |w, part| self.word(w, part, tctx),
+                            )?;
                         }
                     }
                     T_STACK => {
@@ -698,101 +704,32 @@ impl MTextExplode {
                 }
                 T_WORD => {
                     if let Some(TokData::Str(s)) = data {
-                        let chars: Vec<char> = s.chars().collect();
-                        if chars.is_empty() {
-                            continue;
-                        }
-                        let mut run_start = 0usize;
-                        let mut run_level = levels.get(start).copied().unwrap_or(base_level);
-                        let mut idx = 1usize;
-                        while idx <= chars.len() {
-                            let at_end = idx == chars.len();
-                            let next_level = if at_end { run_level } else { levels.get(start + idx).copied().unwrap_or(base_level) };
-                            if at_end || next_level != run_level {
-                                let run: String = chars[run_start..idx].iter().collect();
-                                let sub = dxf_textlayout::bidi::strip_bidi_controls(&run);
-                                if !sub.is_empty() {
-                                    let sub = if run_level % 2 == 1 && !dxf_textlayout::bidi::has_strong_rtl(&sub) {
-                                        dxf_textlayout::bidi::mirror_neutral_rtl(&sub)
-                                    } else {
-                                        sub
-                                    };
-                                    if let Some(&last) = cells.last() {
-                                        if w.is_content_cell(last) {
-                                            let prev_level = *cell_levels.last().unwrap_or(&0);
-                                            let glue = w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0));
-                                            let gl = prev_level.min(run_level);
-                                            w.set_cell_bidi_level(glue, gl);
-                                            cells.push(glue);
-                                            cell_levels.push(gl);
-                                        }
-                                    }
-                                    let word_id = self.word(w, &sub, tctx)?;
-                                    w.set_cell_bidi_level(word_id, run_level);
-                                    cells.push(word_id);
-                                    cell_levels.push(run_level);
-                                } else {
-                                    let control = w.new_bidi_control_cell(run_level, &run);
-                                    cells.push(control);
-                                    cell_levels.push(run_level);
-                                }
-                                if !at_end {
-                                    run_start = idx;
-                                    run_level = next_level;
-                                }
-                            }
-                            idx += 1;
-                        }
+                        dxf_textlayout::cjk::append_rtl_word_runs(
+                            w,
+                            &mut cells,
+                            &mut cell_levels,
+                            s,
+                            start,
+                            &levels,
+                            base_level,
+                            |w, part| self.word(w, part, tctx),
+                        )?;
                     }
                 }
                 T_STACK => {
                     if let Some(TokData::Stack(upr, lwr, kind)) = data {
                         if kind.is_empty() {
                             // degenerate stack -> word run
-                            let chars: Vec<char> = upr.chars().collect();
-                            if !chars.is_empty() {
-                                let mut run_start = 0usize;
-                                let mut run_level = levels.get(start).copied().unwrap_or(base_level);
-                                let mut idx = 1usize;
-                                while idx <= chars.len() {
-                                    let at_end = idx == chars.len();
-                                    let next_level = if at_end { run_level } else { levels.get(start + idx).copied().unwrap_or(base_level) };
-                                    if at_end || next_level != run_level {
-                                        let run: String = chars[run_start..idx].iter().collect();
-                                        let sub = dxf_textlayout::bidi::strip_bidi_controls(&run);
-                                        if !sub.is_empty() {
-                                            let sub = if run_level % 2 == 1 && !dxf_textlayout::bidi::has_strong_rtl(&sub) {
-                                                dxf_textlayout::bidi::mirror_neutral_rtl(&sub)
-                                            } else {
-                                                sub
-                                            };
-                                            if let Some(&last) = cells.last() {
-                                                if w.is_content_cell(last) {
-                                                    let prev_level = *cell_levels.last().unwrap_or(&0);
-                                                    let glue = w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0));
-                                                    let gl = prev_level.min(run_level);
-                                                    w.set_cell_bidi_level(glue, gl);
-                                                    cells.push(glue);
-                                                    cell_levels.push(gl);
-                                                }
-                                            }
-                                            let word_id = self.word(w, &sub, tctx)?;
-                                            w.set_cell_bidi_level(word_id, run_level);
-                                            cells.push(word_id);
-                                            cell_levels.push(run_level);
-                                        } else {
-                                            let control = w.new_bidi_control_cell(run_level, &run);
-                                            cells.push(control);
-                                            cell_levels.push(run_level);
-                                        }
-                                        if !at_end {
-                                            run_start = idx;
-                                            run_level = next_level;
-                                        }
-                                    }
-                                    idx += 1;
-                                }
-                            }
+                            dxf_textlayout::cjk::append_rtl_word_runs(
+                                w,
+                                &mut cells,
+                                &mut cell_levels,
+                                upr,
+                                start,
+                                &levels,
+                                base_level,
+                                |w, part| self.word(w, part, tctx),
+                            )?;
                         } else {
                             let stack_level = levels.get(start).copied().unwrap_or(base_level);
                             if let Some(&last) = cells.last() {
