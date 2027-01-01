@@ -265,11 +265,37 @@ pub fn mtext_size(spec: &SizeSpec, src: &FontSource) -> Res<MTextSize> {
         let (tokens, _) = Parser::with_context(&spec.content, ctx.clone(), false).parse().map_err(|e| e.name().to_string())?;
         // Match Python AbstractMTextRenderer: bidi control handling runs only on
         // the RTL path (has_rtl gate). Non-RTL path keeps token text as-is.
-        let has_rtl = tokens.iter().any(|(kind, _, data)| match *kind {
-            T_WORD => matches!(data, Some(TokData::Str(s)) if dxf_textlayout::bidi::has_rtl(s)),
-            T_STACK => matches!(data, Some(TokData::Stack(a, b, _)) if dxf_textlayout::bidi::has_rtl(a) || dxf_textlayout::bidi::has_rtl(b)),
-            _ => false,
-        });
+        // Gate is per paragraph (paragraph token list), not whole content.
+        let mut para_has_rtl: Vec<bool> = vec![false];
+        let mut para_idx_scan: usize = 0;
+        for (kind, _, data) in &tokens {
+            match *kind {
+                T_NEW_PARAGRAPH | T_NEW_COLUMN => {
+                    para_idx_scan += 1;
+                    if para_has_rtl.len() <= para_idx_scan {
+                        para_has_rtl.push(false);
+                    }
+                }
+                T_WORD => {
+                    if let Some(TokData::Str(s)) = data {
+                        if !para_has_rtl[para_idx_scan] && dxf_textlayout::bidi::has_rtl(s) {
+                            para_has_rtl[para_idx_scan] = true;
+                        }
+                    }
+                }
+                T_STACK => {
+                    if let Some(TokData::Stack(a, b, _)) = data {
+                        if !para_has_rtl[para_idx_scan]
+                            && (dxf_textlayout::bidi::has_rtl(a) || dxf_textlayout::bidi::has_rtl(b))
+                        {
+                            para_has_rtl[para_idx_scan] = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut para_idx: usize = 0;
         let mut cells: Vec<Id> = Vec::new();
         let append = |w: &mut World, cells: &mut Vec<Id>, ctx: &MTextContext| -> Res<()> {
             let p = make_paragraph(w, cells, ctx, initial_cap_height, spec.line_spacing, width, &default_stops)?;
@@ -280,11 +306,16 @@ pub fn mtext_size(spec: &SizeSpec, src: &FontSource) -> Res<MTextSize> {
         for (kind, tctx, data) in tokens {
             ctx = tctx;
             let space_width = || src.space_width(ctx.cap_height, ctx.width_factor);
+            let has_rtl = para_has_rtl.get(para_idx).copied().unwrap_or(false);
             match kind {
-                T_NEW_PARAGRAPH => append(&mut w, &mut cells, &ctx)?,
+                T_NEW_PARAGRAPH => {
+                    append(&mut w, &mut cells, &ctx)?;
+                    para_idx += 1;
+                }
                 T_NEW_COLUMN => {
                     append(&mut w, &mut cells, &ctx)?;
                     w.layout_next_column(layout)?;
+                    para_idx += 1;
                 }
                 T_SPACE => cells.push(w.new_glue_cell(GlueKind::Space, space_width()?, None, None)),
                 T_NBSP => cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, space_width()?, None, None)),
@@ -410,5 +441,35 @@ mod tests {
         let pure_ltr_pdf = size("ABC \u{202C} DEF", 0.0);
         let pure_ltr_plain = size("ABC DEF", 0.0);
         assert!(pure_ltr_pdf.total_width >= pure_ltr_plain.total_width - 1e-6);
+    }
+
+    #[test]
+    fn bidi_gate_is_per_paragraph_not_whole_content() {
+        // Item 205: RTL in one paragraph must not activate bidi-control stripping in a
+        // neighboring LTR-only paragraph. Python gates on paragraph tokens.
+        let heb = "שלום";
+        let ltr_pdf = "ABCD \u{202C}XYZ"; // standalone PDF control, no RTL chars
+        let ltr_plain = "ABCD XYZ";
+
+        // Both orders: Hebrew then LTR+PDF, and LTR+PDF then Hebrew.
+        let a = size(&format!("{heb}\\P{ltr_pdf}"), 8.0);
+        assert!((a.total_width - 8.0).abs() < 1e-6, "heb_then_ltr_pdf width {}", a.total_width);
+        assert!((a.total_height - 4.334).abs() < 1e-6, "heb_then_ltr_pdf height {} (expected 4.334)", a.total_height);
+
+        let b = size(&format!("{ltr_pdf}\\P{heb}"), 8.0);
+        assert!((b.total_width - 8.0).abs() < 1e-6, "ltr_pdf_then_heb width {}", b.total_width);
+        assert!((b.total_height - 4.334).abs() < 1e-6, "ltr_pdf_then_heb height {} (expected 4.334)", b.total_height);
+
+        // Visible/control pairing: standalone PDF in LTR paragraph stays on non-RTL path.
+        let ltr_pdf_alone = size(ltr_pdf, 8.0);
+        let ltr_plain_alone = size(ltr_plain, 8.0);
+        assert!((ltr_pdf_alone.total_height - 2.667).abs() < 1e-6, "ltr_pdf_alone height {}", ltr_pdf_alone.total_height);
+        assert!((ltr_plain_alone.total_height - 1.0).abs() < 1e-6, "ltr_plain_alone height {}", ltr_plain_alone.total_height);
+
+        // Combined with plain LTR (no controls) is unaffected by the gate.
+        let heb_then_plain = size(&format!("{heb}\\P{ltr_plain}"), 8.0);
+        let plain_then_heb = size(&format!("{ltr_plain}\\P{heb}"), 8.0);
+        assert!((heb_then_plain.total_height - 2.667).abs() < 1e-6, "heb_then_plain height {}", heb_then_plain.total_height);
+        assert!((plain_then_heb.total_height - 2.667).abs() < 1e-6, "plain_then_heb height {}", plain_then_heb.total_height);
     }
 }
