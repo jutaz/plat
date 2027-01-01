@@ -1816,6 +1816,10 @@ pub fn transform_dimension(state: DimensionState, m: &Matrix44) -> Result<Dimens
     if !ocs.scale_uniform {
         return Err("NonUniformScalingError".to_string());
     }
+    // Without `insert`, Dimension.transform requires `text_midpoint`.
+    if state.insert.is_none() && state.text_midpoint.is_none() {
+        return Err("DXFStructureError".to_string());
+    }
     let vtx = |p: Vec3| ocs.transform_vertex(p);
     let wcs = |p: Vec3| {
         let t = m.transform(p.x, p.y, p.z);
@@ -3246,7 +3250,7 @@ mod dimension_transform_nonuniform_tests {
     #[test]
     fn dimension_transform_uniform_ok() {
         let state = DimensionState {
-            text_midpoint: None,
+            text_midpoint: Some(Vec3::from_xyz(6.0, 4.0, 1.0)),
             defpoint5: None,
             insert: None,
             text_rotation: None,
@@ -3260,5 +3264,64 @@ mod dimension_transform_nonuniform_tests {
         };
         let m = Matrix44::scale(2.0, Some(2.0), Some(2.0));
         assert!(transform_dimension(state, &m).is_ok());
+    }
+
+    #[test]
+    fn dimension_transform_insert_only_uniform_ok() {
+        let state = DimensionState {
+            text_midpoint: None,
+            defpoint5: None,
+            insert: Some(Vec3::from_xyz(2.0, 3.0, 1.0)),
+            text_rotation: None,
+            horizontal_direction: None,
+            angle: None,
+            defpoint: None,
+            defpoint2: None,
+            defpoint3: None,
+            defpoint4: None,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+        };
+        let m = Matrix44::scale(2.0, Some(2.0), Some(2.0));
+        assert!(transform_dimension(state, &m).is_ok());
+    }
+
+    #[test]
+    fn dimension_transform_unrendered_uniform_raises() {
+        let state = DimensionState {
+            text_midpoint: None,
+            defpoint5: None,
+            insert: None,
+            text_rotation: None,
+            horizontal_direction: None,
+            angle: None,
+            defpoint: None,
+            defpoint2: None,
+            defpoint3: None,
+            defpoint4: None,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+        };
+        let m = Matrix44::scale(2.0, Some(2.0), Some(2.0));
+        let err = transform_dimension(state, &m).unwrap_err();
+        assert_eq!(err, "DXFStructureError");
+    }
+
+    #[test]
+    fn dimension_transform_unrendered_degenerate_raises() {
+        let state = DimensionState {
+            text_midpoint: None,
+            defpoint5: None,
+            insert: None,
+            text_rotation: None,
+            horizontal_direction: None,
+            angle: None,
+            defpoint: None,
+            defpoint2: None,
+            defpoint3: None,
+            defpoint4: None,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+        };
+        let m = Matrix44::scale(0.0, Some(1.0), Some(1.0));
+        let err = transform_dimension(state, &m).unwrap_err();
+        assert_eq!(err, "TransformError");
     }
 }
