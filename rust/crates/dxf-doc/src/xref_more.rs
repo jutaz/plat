@@ -263,10 +263,20 @@ fn flat(v: dxf_math::Vec3, z: f64) -> dxf_math::Vec3 {
     dxf_math::Vec3::from_xyz(v.x, v.y, z)
 }
 
+/// `_has_own_ocs()`: entity extrusion is neither null nor the +Z axis.
+fn has_own_ocs(extrusion: dxf_math::Vec3) -> bool {
+    if extrusion.is_null() {
+        return false;
+    }
+    let z_axis = dxf_math::Vec3::from_xyz(0.0, 0.0, 1.0);
+    !extrusion.normalize(1.0).isclose(z_axis, 1e-9, 1e-12)
+}
+
 /// `Dimension.__virtual_entities__` `ocs_to_wcs()` on one copied block entity.
 fn dim_ocs_to_wcs(db: &mut crate::entitydb::EntityDb, copy: Id, ocs: &dxf_math::Ocs, elevation: f64) -> Res<()> {
     let dxftype = db.alive(copy)?.entity.dxftype.clone();
     let required = |db: &crate::entitydb::EntityDb, key: &str| point_attr(db, copy, key)?.ok_or(PyErr::DxfValueError);
+    let has = |db: &crate::entitydb::EntityDb, key: &str| db.alive(copy).map(|r| r.entity.ns.hasattr(key)).unwrap_or(false);
     match dxftype.as_str() {
         "LINE" => {
             for key in ["start", "end"] {
@@ -295,22 +305,41 @@ fn dim_ocs_to_wcs(db: &mut crate::entitydb::EntityDb, copy: Id, ocs: &dxf_math::
             let p = ocs.to_wcs(flat(required(db, "location")?, elevation));
             db.set_ns(copy, "location", vec3_json(p))?;
         }
-        "HATCH" | "MPOLYGON" => {
-            crate::entity_json::transform_entity(db, copy, &ocs.matrix)?;
-        }
         _ => {
-            db.set_ns(copy, "extrusion", vec3_json(ocs.uz()))?;
-            let has = |db: &crate::entitydb::EntityDb, key: &str| db.alive(copy).map(|r| r.entity.ns.hasattr(key)).unwrap_or(false);
-            if has(db, "insert") {
-                let p = required(db, "insert")?;
-                db.set_ns(copy, "insert", vec3_json(flat(p, elevation)))?;
-            } else if has(db, "center") {
-                let p = required(db, "center")?;
-                db.set_ns(copy, "center", vec3_json(flat(p, elevation)))?;
-            } else if dxftype == "SOLID" {
-                for key in ["vtx0", "vtx1", "vtx2", "vtx3"] {
-                    let p = point_attr(db, copy, key)?.unwrap_or(dxf_math::Vec3::new());
-                    db.set_ns(copy, key, vec3_json(flat(p, elevation)))?;
+            let extrusion = match point_attr(db, copy, "extrusion")? {
+                Some(v) => v,
+                None => dxf_math::Vec3::from_xyz(0.0, 0.0, 1.0),
+            };
+            if has_own_ocs(extrusion) {
+                let location = if has(db, "insert") {
+                    Some(required(db, "insert")?)
+                } else if has(db, "center") {
+                    Some(required(db, "center")?)
+                } else if has(db, "vtx0") {
+                    Some(required(db, "vtx0")?)
+                } else {
+                    None
+                };
+                let mut m = ocs.matrix;
+                if let Some(location) = location {
+                    let entity_ocs = dxf_math::Ocs::new(extrusion);
+                    let z = entity_ocs.to_wcs(location).z;
+                    m = dxf_math::Matrix44::translate(0.0, 0.0, elevation - z).mul(m);
+                }
+                dim_translate(db, copy, &m)?;
+            } else {
+                db.set_ns(copy, "extrusion", vec3_json(ocs.uz()))?;
+                if has(db, "insert") {
+                    let p = required(db, "insert")?;
+                    db.set_ns(copy, "insert", vec3_json(flat(p, elevation)))?;
+                } else if has(db, "center") {
+                    let p = required(db, "center")?;
+                    db.set_ns(copy, "center", vec3_json(flat(p, elevation)))?;
+                } else if dxftype == "SOLID" {
+                    for key in ["vtx0", "vtx1", "vtx2", "vtx3"] {
+                        let p = point_attr(db, copy, key)?.unwrap_or(dxf_math::Vec3::new());
+                        db.set_ns(copy, key, vec3_json(flat(p, elevation)))?;
+                    }
                 }
             }
         }
@@ -404,5 +433,236 @@ mod hatch_dim_block_tests {
         for (j, c) in extr.iter().enumerate() {
             assert!((c.as_f64().unwrap() - exp_extr[j]).abs() < 1e-9);
         }
+    }
+}
+
+#[cfg(test)]
+mod dim_ocs_to_wcs_tests {
+    use super::*;
+    use crate::entity_json;
+    use serde_json::{json, Value};
+
+    fn dim_virtual_content(entity: Value) -> Value {
+        let mut sdb = crate::entitydb::EntityDb::new("1").unwrap();
+        let geom = crate::explode_doc::materialize_new_entity_from_json(&mut sdb, &entity).unwrap();
+        let dim = crate::explode_doc::materialize_new_entity_from_json(
+            &mut sdb,
+            &json!({
+                "type": "DIMENSION",
+                "attribs": {
+                    "layer": "0",
+                    "version": 0,
+                    "dimstyle": "EZDXF",
+                    "geometry": "G",
+                    "defpoint": [0.0, 2.0, 0.0],
+                    "text_midpoint": [2.5, 2.225, 0.0],
+                    "insert": [2.0, 3.0, 4.0],
+                    "dimtype": 32,
+                    "attachment_point": 5,
+                    "text": "<>",
+                    "extrusion": [1.0, 2.0, 3.0],
+                    "defpoint2": [0.0, 0.0, 0.0],
+                    "defpoint3": [5.0, 0.0, 0.0],
+                    "angle": 0.0
+                }
+            }),
+        )
+        .unwrap();
+        let mut tdb = crate::entitydb::EntityDb::new("1").unwrap();
+        let copies = dimension_virtual_content(&sdb, &mut tdb, dim, &[geom]).unwrap();
+        assert_eq!(copies.len(), 1);
+        entity_json::dump_entity(&tdb, copies[0]).unwrap()
+    }
+
+    #[test]
+    fn own_ocs_geometry_block_entities_convert_to_wcs_exact() {
+        let cases = [
+            (
+                "ARC",
+                json!({
+                    "type": "ARC",
+                    "attribs": {
+                        "layer": "0",
+                        "center": [1.0, 2.0, 0.0],
+                        "radius": 1.5,
+                        "extrusion": [0.0, 1.0, 0.0],
+                        "start_angle": 10.0,
+                        "end_angle": 120.0
+                    }
+                }),
+                json!({
+                    "type": "ARC",
+                    "attribs": {
+                        "layer": "0",
+                        "center": [-1.0000000000000002, 4.000000000000001, 2.9999999999999996],
+                        "radius": 1.5,
+                        "extrusion": [-0.35856858280031817, -0.7171371656006363, 0.5976143046671968],
+                        "start_angle": 10.000000000000005,
+                        "end_angle": 119.99999999999999
+                    }
+                }),
+            ),
+            (
+                "CIRCLE",
+                json!({
+                    "type": "CIRCLE",
+                    "attribs": {
+                        "layer": "0",
+                        "center": [1.0, 2.0, 0.0],
+                        "radius": 1.5,
+                        "extrusion": [0.0, 1.0, 0.0]
+                    }
+                }),
+                json!({
+                    "type": "CIRCLE",
+                    "attribs": {
+                        "layer": "0",
+                        "center": [-1.0000000000000002, 4.000000000000001, 2.9999999999999996],
+                        "radius": 1.5,
+                        "extrusion": [-0.35856858280031817, -0.7171371656006363, 0.5976143046671968]
+                    }
+                }),
+            ),
+            (
+                "TEXT",
+                json!({
+                    "type": "TEXT",
+                    "attribs": {
+                        "layer": "0",
+                        "insert": [1.0, 2.0, 0.0],
+                        "height": 0.5,
+                        "text": "Hi",
+                        "rotation": 15.0,
+                        "extrusion": [0.0, 1.0, 0.0]
+                    }
+                }),
+                json!({
+                    "type": "TEXT",
+                    "attribs": {
+                        "layer": "0",
+                        "insert": [-1.0000000000000002, 4.000000000000001, 2.9999999999999996],
+                        "height": 0.5000000000000001,
+                        "text": "Hi",
+                        "rotation": 15.000000000000005,
+                        "extrusion": [-0.35856858280031817, -0.7171371656006363, 0.5976143046671968],
+                        "align_point": [-1.0000000000000002, 4.000000000000001, 2.9999999999999996],
+                        "width": 0.9999999999999997
+                    }
+                }),
+            ),
+            (
+                "SOLID",
+                json!({
+                    "type": "SOLID",
+                    "attribs": {
+                        "layer": "0",
+                        "vtx0": [0.0, 0.0, 0.0],
+                        "vtx1": [1.0, 0.0, 0.0],
+                        "vtx2": [1.0, 1.0, 0.0],
+                        "vtx3": [0.0, 1.0, 0.0],
+                        "extrusion": [0.0, 1.0, 0.0]
+                    }
+                }),
+                json!({
+                    "type": "SOLID",
+                    "attribs": {
+                        "layer": "0",
+                        "vtx0": [-2.0, 4.000000000000001, 2.9999999999999996],
+                        "vtx1": [-1.0000000000000002, 4.000000000000001, 2.9999999999999996],
+                        "vtx2": [-1.0000000000000002, 5.000000000000002, 2.9999999999999996],
+                        "vtx3": [-2.0, 5.000000000000002, 2.9999999999999996],
+                        "extrusion": [-0.35856858280031817, -0.7171371656006363, 0.5976143046671968]
+                    }
+                }),
+            ),
+            (
+                "INSERT",
+                json!({
+                    "type": "INSERT",
+                    "attribs": {
+                        "layer": "0",
+                        "name": "ARROW_G_insert_own_ext",
+                        "insert": [1.0, 2.0, 0.0],
+                        "xscale": 1.5,
+                        "yscale": 0.5,
+                        "rotation": 20.0,
+                        "extrusion": [0.0, 1.0, 0.0]
+                    },
+                    "seqend": {"attribs": {"layer": "0", "paperspace": 0}}
+                }),
+                json!({
+                    "type": "INSERT",
+                    "attribs": {
+                        "layer": "0",
+                        "name": "ARROW_G_insert_own_ext",
+                        "insert": [-1.0000000000000002, 4.000000000000001, 2.9999999999999996],
+                        "xscale": 1.5,
+                        "yscale": 0.5000000000000001,
+                        "rotation": 20.000000000000014,
+                        "extrusion": [-0.3585685828003181, -0.7171371656006362, 0.5976143046671968],
+                        "zscale": 1.0
+                    },
+                    "seqend": {"attribs": {"layer": "0", "paperspace": 0}}
+                }),
+            ),
+        ];
+        for (name, source, expected) in cases {
+            let got = dim_virtual_content(source);
+            assert_eq!(got, expected, "{name} matched-prestate mismatch");
+        }
+    }
+
+    #[test]
+    fn hatch_z_extrusion_geometry_block_to_wcs_exact() {
+        let source = json!({
+            "type": "HATCH",
+            "attribs": {
+                "layer": "0",
+                "color": 2,
+                "elevation": [0.0, 0.0, 0.0],
+                "extrusion": [0.0, 0.0, 1.0],
+                "pattern_name": "SOLID",
+                "solid_fill": 1,
+                "associative": 0,
+                "hatch_style": 0,
+                "pattern_type": 1
+            },
+            "paths": [{
+                "type": "polyline",
+                "vertices": [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+                "is_closed": true
+            }],
+            "pattern": null,
+            "gradient": null,
+            "seeds": []
+        });
+        let expected = json!({
+            "type": "HATCH",
+            "attribs": {
+                "layer": "0",
+                "color": 2,
+                "elevation": [0.0, 0.0, 4.000000000000001],
+                "extrusion": [0.2672612419124244, 0.5345224838248488, 0.8017837257372733],
+                "pattern_name": "SOLID",
+                "solid_fill": 1,
+                "associative": 0,
+                "hatch_style": 0,
+                "pattern_type": 1
+            },
+            "paths": [{
+                "type": "polyline",
+                "vertices": [
+                    [2.0, 2.999999999999999, 0.0],
+                    [4.0, 2.999999999999999, 0.0],
+                    [4.0, 3.999999999999999, 0.0],
+                    [2.0, 3.999999999999999, 0.0]
+                ],
+                "is_closed": true
+            }],
+            "pattern": null,
+            "gradient": null,
+            "seeds": []
+        });
+        assert_eq!(dim_virtual_content(source), expected);
     }
 }
