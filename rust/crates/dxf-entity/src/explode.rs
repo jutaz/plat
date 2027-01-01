@@ -84,7 +84,20 @@ fn sv(a: &mut Attribs, k: &str, v: Vec3) {
 }
 
 fn sf(a: &mut Attribs, k: &str, v: f64) {
-    a.insert(k.into(), json!(v));
+    // Canonical string encoding for nonfinite f64 (wire convention): serde_json
+    // serializes nonfinite f64 as null, so encode them as strings instead.
+    let val = if v.is_infinite() {
+        if v.is_sign_positive() {
+            Value::String("inf".into())
+        } else {
+            Value::String("-inf".into())
+        }
+    } else if v.is_nan() {
+        Value::String("nan".into())
+    } else {
+        json!(v)
+    };
+    a.insert(k.into(), val);
 }
 
 fn has(a: &Attribs, k: &str) -> bool {

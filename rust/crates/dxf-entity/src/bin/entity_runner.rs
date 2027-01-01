@@ -9299,7 +9299,7 @@ fn run_shape_step(
             "transform" => {
                 let m = Matrix44::from_slice(
                     &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
-                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                        .iter().map(parse_f64_value).collect::<Result<Vec<_>, _>>()?,
                 )
                 .map_err(|e| e.to_string())?;
                 let mut a = entity.ns.values_clone();
@@ -9309,9 +9309,9 @@ fn run_shape_step(
                 }
                 Ok(json!({
                     "insert": entity.ns.attr("insert").map_err(|e| e.to_string())?,
-                    "rotation": entity.ns.attr("rotation").ok().and_then(|v| v.as_f64()).unwrap_or(0.0),
+                    "rotation": entity.ns.attr("rotation").ok().and_then(|v| opt_f64(&v)).unwrap_or(0.0),
                     "size": entity.ns.attr("size").map_err(|e| e.to_string())?,
-                    "xscale": entity.ns.attr("xscale").ok().and_then(|v| v.as_f64()).unwrap_or(1.0),
+                    "xscale": entity.ns.attr("xscale").ok().and_then(|v| opt_f64(&v)).unwrap_or(1.0),
                     "extrusion": entity.ns.attr("extrusion").map_err(|e| e.to_string())?,
                 }))
             }
