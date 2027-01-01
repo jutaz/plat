@@ -219,41 +219,434 @@ fn create_validated_t_vector(points: &[Vec3], method: &str) -> Result<Vec<f64>, 
 }
 
 fn portable_lu_factor_pivot_recip(a: &[Vec<f64>]) -> (Vec<Vec<f64>>, Vec<usize>, usize) {
-    let n = a.len();
-    let mut lu: Vec<Vec<f64>> = a.iter().map(|r| r.to_vec()).collect();
+    // Left-looking DGETF2 with Haswell-matching GEMV/DOT/scal/swap primitives.
+    // Ported from verified portable candidate (bitwise-equal to OpenBLAS dgetrf/dgetf2
+    // and NumPy on the item 205 cases). Private small-row path only.
+    let m = a.len();
+    let n = a.first().map_or(0, |r| r.len());
+    debug_assert_eq!(m, n);
+    let mut buf = vec![0.0f64; m * n];
+    for i in 0..m {
+        for j in 0..n {
+            buf[i + j * m] = a[i][j];
+        }
+    }
     let mut ipiv = vec![0usize; n];
     let mut info: usize = 0;
-    for i in 0..n {
-        let mut max_row = i;
-        let mut max_val = lu[i][i].abs();
-        for r in (i + 1)..n {
-            let v = lu[r][i].abs();
-            if v > max_val {
-                max_val = v;
-                max_row = r;
+    let lda = m;
+
+    #[inline(always)]
+    fn dswap(buf: &mut [f64], n: usize, x_off: usize, incx: usize, y_off: usize, incy: usize) {
+        let mut ix = x_off;
+        let mut iy = y_off;
+        for _ in 0..n {
+            buf.swap(ix, iy);
+            ix += incx;
+            iy += incy;
+        }
+    }
+    #[inline(always)]
+    fn dscal(buf: &mut [f64], n: usize, alpha: f64, x_off: usize, incx: usize) {
+        let mut ix = x_off;
+        for _ in 0..n {
+            buf[ix] *= alpha;
+            ix += incx;
+        }
+    }
+    #[inline(always)]
+    fn idamax_first(buf: &[f64], n: usize, x_off: usize, incx: usize) -> usize {
+        if n == 0 {
+            return 0;
+        }
+        let mut ix = x_off;
+        let mut maxv = buf[ix].abs();
+        let mut imax: usize = 0;
+        ix += incx;
+        for i in 1..n {
+            let v = buf[ix].abs();
+            if v > maxv {
+                maxv = v;
+                imax = i;
+            }
+            ix += incx;
+        }
+        imax
+    }
+    #[inline(always)]
+    fn ddot(buf: &[f64], n: usize, x_off: usize, incx: usize, y_off: usize, incy: usize) -> f64 {
+        if n == 0 {
+            return 0.0;
+        }
+        if incx == 1 && incy == 1 {
+            let mut dot = 0.0f64;
+            let n1 = n & !15usize;
+            let mut i: usize = 0;
+            while i < n1 {
+                dot = dot
+                    + (buf[y_off + i] * buf[x_off + i]
+                        + buf[y_off + i + 1] * buf[x_off + i + 1]
+                        + buf[y_off + i + 2] * buf[x_off + i + 2]
+                        + buf[y_off + i + 3] * buf[x_off + i + 3]
+                        + buf[y_off + i + 4] * buf[x_off + i + 4]
+                        + buf[y_off + i + 5] * buf[x_off + i + 5]
+                        + buf[y_off + i + 6] * buf[x_off + i + 6]
+                        + buf[y_off + i + 7] * buf[x_off + i + 7]);
+                i += 8;
+            }
+            while i < n {
+                dot += buf[y_off + i] * buf[x_off + i];
+                i += 1;
+            }
+            return dot;
+        }
+        let mut temp1 = 0.0f64;
+        let mut temp2 = 0.0f64;
+        let n1 = n & !3usize;
+        let mut i: usize = 0;
+        let mut ix = x_off;
+        let mut iy = y_off;
+        while i < n1 {
+            let m1v = buf[iy] * buf[ix];
+            let m2v = buf[iy + incy] * buf[ix + incx];
+            let m3v = buf[iy + 2 * incy] * buf[ix + 2 * incx];
+            let m4v = buf[iy + 3 * incy] * buf[ix + 3 * incx];
+            ix += incx * 4;
+            iy += incy * 4;
+            temp1 = temp1 + (m1v + m3v);
+            temp2 = temp2 + (m2v + m4v);
+            i += 4;
+        }
+        while i < n {
+            temp1 += buf[iy] * buf[ix];
+            ix += incx;
+            iy += incy;
+            i += 1;
+        }
+        temp1 + temp2
+    }
+    #[inline(always)]
+    fn dgemv_kernel_4x4(
+        buf: &mut [f64],
+        nb: usize,
+        a0: usize,
+        a1: usize,
+        a2: usize,
+        a3: usize,
+        x0: f64,
+        x1: f64,
+        x2: f64,
+        x3: f64,
+        y_off: usize,
+        alpha: f64,
+    ) {
+        let mut i: usize = 0;
+        while i < nb {
+            for r in i..(i + 4) {
+                let mut t4 = buf[a0 + r] * x0;
+                let mut t5 = buf[a1 + r] * x1;
+                t4 = buf[a2 + r].mul_add(x2, t4);
+                t5 = buf[a3 + r].mul_add(x3, t5);
+                let p = t4 + t5;
+                buf[y_off + r] = alpha.mul_add(p, buf[y_off + r]);
+            }
+            i += 4;
+        }
+    }
+    #[inline(always)]
+    fn dgemv_kernel_4x2(
+        buf: &mut [f64],
+        nb: usize,
+        a0: usize,
+        a1: usize,
+        x0: f64,
+        x1: f64,
+        y_off: usize,
+        alpha: f64,
+    ) {
+        let mut i: usize = 0;
+        while i < nb {
+            for r in i..(i + 4) {
+                let t4 = buf[a0 + r] * x0;
+                let t5 = buf[a1 + r] * x1;
+                let p = t4 + t5;
+                buf[y_off + r] = alpha.mul_add(p, buf[y_off + r]);
+            }
+            i += 4;
+        }
+    }
+    #[inline(always)]
+    fn dgemv_kernel_4x1(
+        buf: &mut [f64],
+        nb: usize,
+        a0: usize,
+        x0: f64,
+        y_off: usize,
+        alpha: f64,
+    ) {
+        let temp = alpha * x0;
+        let mut i: usize = 0;
+        while i < nb {
+            for r in i..(i + 4) {
+                buf[y_off + r] = buf[y_off + r] + buf[a0 + r] * temp;
+            }
+            i += 4;
+        }
+    }
+    fn dgemv_n(
+        buf: &mut [f64],
+        m_rows: usize,
+        n_cols: usize,
+        alpha: f64,
+        a_off: usize,
+        lda: usize,
+        x_off: usize,
+        inc_x: usize,
+        y_off: usize,
+        _inc_y: usize,
+    ) {
+        if m_rows < 1 || n_cols < 1 || alpha == 0.0 {
+            return;
+        }
+        let nbmax: usize = 2048;
+        let n1 = n_cols >> 2;
+        let n2 = n_cols & 3;
+        let m3 = m_rows & 3;
+        let m1_count = m_rows & !3usize;
+        let m2_count: isize = ((m_rows & (nbmax - 1)) as isize) - (m3 as isize);
+
+        let mut a_ptr = a_off;
+        let mut y_ptr = y_off;
+        let mut nb = nbmax;
+        let mut m1_left: isize = m1_count as isize;
+        while nb == nbmax {
+            m1_left -= nb as isize;
+            if m1_left < 0 {
+                if m2_count == 0 {
+                    break;
+                }
+                nb = m2_count as usize;
+            }
+            let mut ap0 = a_ptr;
+            let mut ap1 = a_ptr + lda;
+            let mut ap2 = ap1 + lda;
+            let mut ap3 = ap2 + lda;
+            let mut x_ptr = x_off;
+            if inc_x == 1 {
+                for _ in 0..n1 {
+                    let x0 = buf[x_ptr];
+                    let x1 = buf[x_ptr + 1];
+                    let x2 = buf[x_ptr + 2];
+                    let x3 = buf[x_ptr + 3];
+                    dgemv_kernel_4x4(buf, nb, ap0, ap1, ap2, ap3, x0, x1, x2, x3, y_ptr, alpha);
+                    ap0 += lda * 4;
+                    ap1 += lda * 4;
+                    ap2 += lda * 4;
+                    ap3 += lda * 4;
+                    x_ptr += 4;
+                }
+                if (n2 & 2) != 0 {
+                    let x0 = buf[x_ptr];
+                    let x1 = buf[x_ptr + 1];
+                    dgemv_kernel_4x2(buf, nb, ap0, ap1, x0, x1, y_ptr, alpha);
+                    ap0 += lda * 2;
+                    ap1 += lda * 2;
+                    x_ptr += 2;
+                }
+                if (n2 & 1) != 0 {
+                    let x0 = buf[x_ptr];
+                    dgemv_kernel_4x1(buf, nb, ap0, x0, y_ptr, alpha);
+                }
+            } else {
+                for _ in 0..n1 {
+                    let x0 = buf[x_ptr];
+                    x_ptr += inc_x;
+                    let x1 = buf[x_ptr];
+                    x_ptr += inc_x;
+                    let x2 = buf[x_ptr];
+                    x_ptr += inc_x;
+                    let x3 = buf[x_ptr];
+                    x_ptr += inc_x;
+                    dgemv_kernel_4x4(buf, nb, ap0, ap1, ap2, ap3, x0, x1, x2, x3, y_ptr, alpha);
+                    ap0 += lda * 4;
+                    ap1 += lda * 4;
+                    ap2 += lda * 4;
+                    ap3 += lda * 4;
+                }
+                for _ in 0..n2 {
+                    let x0 = buf[x_ptr];
+                    x_ptr += inc_x;
+                    dgemv_kernel_4x1(buf, nb, ap0, x0, y_ptr, alpha);
+                    ap0 += lda;
+                }
+            }
+            a_ptr += nb;
+            y_ptr += nb;
+        }
+        if m3 == 0 {
+            return;
+        }
+        if m3 == 3 {
+            let mut a_ptr3 = a_ptr;
+            let mut x_ptr = x_off;
+            let mut temp0 = 0.0f64;
+            let mut temp1v = 0.0f64;
+            let mut temp2v = 0.0f64;
+            if lda == 3 && inc_x == 1 {
+                let mut i: usize = 0;
+                let n4 = n_cols & !3usize;
+                while i < n4 {
+                    temp0 += buf[a_ptr3 + 0] * buf[x_ptr + 0] + buf[a_ptr3 + 3] * buf[x_ptr + 1];
+                    temp1v += buf[a_ptr3 + 1] * buf[x_ptr + 0] + buf[a_ptr3 + 4] * buf[x_ptr + 1];
+                    temp2v += buf[a_ptr3 + 2] * buf[x_ptr + 0] + buf[a_ptr3 + 5] * buf[x_ptr + 1];
+                    temp0 += buf[a_ptr3 + 6] * buf[x_ptr + 2] + buf[a_ptr3 + 9] * buf[x_ptr + 3];
+                    temp1v += buf[a_ptr3 + 7] * buf[x_ptr + 2] + buf[a_ptr3 + 10] * buf[x_ptr + 3];
+                    temp2v += buf[a_ptr3 + 8] * buf[x_ptr + 2] + buf[a_ptr3 + 11] * buf[x_ptr + 3];
+                    a_ptr3 += 12;
+                    x_ptr += 4;
+                    i += 4;
+                }
+                while i < n_cols {
+                    temp0 += buf[a_ptr3 + 0] * buf[x_ptr];
+                    temp1v += buf[a_ptr3 + 1] * buf[x_ptr];
+                    temp2v += buf[a_ptr3 + 2] * buf[x_ptr];
+                    a_ptr3 += 3;
+                    x_ptr += 1;
+                    i += 1;
+                }
+            } else {
+                for _ in 0..n_cols {
+                    temp0 += buf[a_ptr3 + 0] * buf[x_ptr];
+                    temp1v += buf[a_ptr3 + 1] * buf[x_ptr];
+                    temp2v += buf[a_ptr3 + 2] * buf[x_ptr];
+                    a_ptr3 += lda;
+                    x_ptr += inc_x;
+                }
+            }
+            buf[y_ptr + 0] += alpha * temp0;
+            buf[y_ptr + 1] += alpha * temp1v;
+            buf[y_ptr + 2] += alpha * temp2v;
+            return;
+        }
+        if m3 == 2 {
+            let mut a_ptr2 = a_ptr;
+            let mut x_ptr = x_off;
+            let mut temp0 = 0.0f64;
+            let mut temp1v = 0.0f64;
+            if lda == 2 && inc_x == 1 {
+                let mut i: usize = 0;
+                let n4 = n_cols & !3usize;
+                while i < n4 {
+                    temp0 += buf[a_ptr2 + 0] * buf[x_ptr + 0] + buf[a_ptr2 + 2] * buf[x_ptr + 1];
+                    temp1v += buf[a_ptr2 + 1] * buf[x_ptr + 0] + buf[a_ptr2 + 3] * buf[x_ptr + 1];
+                    temp0 += buf[a_ptr2 + 4] * buf[x_ptr + 2] + buf[a_ptr2 + 6] * buf[x_ptr + 3];
+                    temp1v += buf[a_ptr2 + 5] * buf[x_ptr + 2] + buf[a_ptr2 + 7] * buf[x_ptr + 3];
+                    a_ptr2 += 8;
+                    x_ptr += 4;
+                    i += 4;
+                }
+                while i < n_cols {
+                    temp0 += buf[a_ptr2 + 0] * buf[x_ptr];
+                    temp1v += buf[a_ptr2 + 1] * buf[x_ptr];
+                    a_ptr2 += 2;
+                    x_ptr += 1;
+                    i += 1;
+                }
+            } else {
+                for _ in 0..n_cols {
+                    temp0 += buf[a_ptr2 + 0] * buf[x_ptr];
+                    temp1v += buf[a_ptr2 + 1] * buf[x_ptr];
+                    a_ptr2 += lda;
+                    x_ptr += inc_x;
+                }
+            }
+            buf[y_ptr + 0] += alpha * temp0;
+            buf[y_ptr + 1] += alpha * temp1v;
+            return;
+        }
+        if m3 == 1 {
+            let mut a_ptr1 = a_ptr;
+            let mut x_ptr = x_off;
+            let mut temp = 0.0f64;
+            if lda == 1 && inc_x == 1 {
+                let mut i: usize = 0;
+                let n4 = n_cols & !3usize;
+                while i < n4 {
+                    temp = temp
+                        + (buf[a_ptr1 + i] * buf[x_ptr + i]
+                            + buf[a_ptr1 + i + 1] * buf[x_ptr + i + 1]
+                            + buf[a_ptr1 + i + 2] * buf[x_ptr + i + 2]
+                            + buf[a_ptr1 + i + 3] * buf[x_ptr + i + 3]);
+                    i += 4;
+                }
+                while i < n_cols {
+                    temp += buf[a_ptr1 + i] * buf[x_ptr + i];
+                    i += 1;
+                }
+            } else {
+                for _ in 0..n_cols {
+                    temp += buf[a_ptr1] * buf[x_ptr];
+                    a_ptr1 += lda;
+                    x_ptr += inc_x;
+                }
+            }
+            buf[y_ptr] += alpha * temp;
+        }
+    }
+
+    for j in 0..n {
+        let length = if j < m { j } else { m };
+        for i in 0..length {
+            let ip = ipiv[i] - 1;
+            if ip != i {
+                let idx_i = i + j * lda;
+                let idx_ip = ip + j * lda;
+                buf.swap(idx_i, idx_ip);
             }
         }
-        ipiv[i] = max_row + 1; // 1-based
-        if max_row != i {
-            lu.swap(i, max_row);
+        for i in 1..length {
+            let x_off = i;
+            let y_off = j * lda;
+            let dot = ddot(&buf, i, x_off, lda, y_off, 1);
+            let idx = i + j * lda;
+            buf[idx] = buf[idx] - dot;
         }
-        let piv = lu[i][i];
-        if piv == 0.0 {
-            if info == 0 {
-                info = i + 1;
+        if j < m {
+            let m_gemv = m - j;
+            let n_gemv = j;
+            if n_gemv > 0 {
+                let a_off = j;
+                let x_off = j * lda;
+                let y_off = j + j * lda;
+                dgemv_n(&mut buf, m_gemv, n_gemv, -1.0, a_off, lda, x_off, 1, y_off, 1);
             }
-            continue;
-        }
-        let inv = 1.0 / piv;
-        for r in (i + 1)..n {
-            lu[r][i] = lu[r][i] * inv;
-            let lur_i = lu[r][i];
-            for c in (i + 1)..n {
-                lu[r][c] = lu[r][c] - lur_i * lu[i][c];
+            let y_off = j + j * lda;
+            let jp_rel = idamax_first(&buf, m - j, y_off, 1);
+            let jp = j + jp_rel;
+            ipiv[j] = jp + 1;
+            let temp1 = buf[jp + j * lda];
+            if temp1 != 0.0 {
+                if temp1.abs() >= f64::MIN_POSITIVE {
+                    let recip = 1.0 / temp1;
+                    if jp != j {
+                        dswap(&mut buf, j + 1, j, lda, jp, lda);
+                    }
+                    if j + 1 < m {
+                        dscal(&mut buf, m - j - 1, recip, (j + 1) + j * lda, 1);
+                    }
+                }
+            } else if info == 0 {
+                info = j + 1;
             }
         }
     }
-    (lu, ipiv, info)
+
+    let mut out = vec![vec![0.0f64; n]; m];
+    for i in 0..m {
+        for j in 0..n {
+            out[i][j] = buf[i + j * m];
+        }
+    }
+    (out, ipiv, info)
 }
 
 fn portable_apply_ipiv_to_b(b: &[Vec<f64>], ipiv: &[usize]) -> Vec<Vec<f64>> {
@@ -274,7 +667,65 @@ fn portable_forward_sub_l_unit(lu: &[Vec<f64>], bp: &[Vec<f64>]) -> Vec<Vec<f64>
     let unroll_m: usize = 4;
     let unroll_n: usize = 8;
 
-    fn solve_lt_block(y: &mut [Vec<f64>], lu: &[Vec<f64>], m_start: usize, m_size: usize, col_start: usize, n_size: usize) {
+    fn gemm_update_lt(
+        y: &mut [Vec<f64>],
+        lu: &[Vec<f64>],
+        m_start: usize,
+        m_size: usize,
+        col_start: usize,
+        n_size: usize,
+        kk_start: usize,
+        kk_count: usize,
+    ) {
+        if kk_count == 0 {
+            return;
+        }
+        for r_local in 0..m_size {
+            let r = m_start + r_local;
+            for j in col_start..(col_start + n_size) {
+                let dot = if m_size == 4 && n_size == 1 {
+                    let mut acc0 = 0.0f64;
+                    let mut acc1 = 0.0f64;
+                    let mut acc2 = 0.0f64;
+                    let mut acc3 = 0.0f64;
+                    let mut p = kk_start;
+                    let end = kk_start + kk_count;
+                    while p + 8 <= end {
+                        acc0 = lu[r][p + 0].mul_add(y[p + 0][j], acc0);
+                        acc1 = lu[r][p + 1].mul_add(y[p + 1][j], acc1);
+                        acc2 = lu[r][p + 2].mul_add(y[p + 2][j], acc2);
+                        acc3 = lu[r][p + 3].mul_add(y[p + 3][j], acc3);
+                        acc0 = lu[r][p + 4].mul_add(y[p + 4][j], acc0);
+                        acc1 = lu[r][p + 5].mul_add(y[p + 5][j], acc1);
+                        acc2 = lu[r][p + 6].mul_add(y[p + 6][j], acc2);
+                        acc3 = lu[r][p + 7].mul_add(y[p + 7][j], acc3);
+                        p += 8;
+                    }
+                    while p < end {
+                        acc0 = lu[r][p].mul_add(y[p][j], acc0);
+                        p += 1;
+                    }
+                    (acc0 + acc1) + (acc2 + acc3)
+                } else {
+                    let mut dot = 0.0f64;
+                    for p in kk_start..(kk_start + kk_count) {
+                        dot = lu[r][p].mul_add(y[p][j], dot);
+                    }
+                    dot
+                };
+                y[r][j] = y[r][j] + (-1.0) * dot;
+            }
+        }
+    }
+
+    fn solve_lt_block(
+        y: &mut [Vec<f64>],
+        lu: &[Vec<f64>],
+        m_start: usize,
+        m_size: usize,
+        col_start: usize,
+        n_size: usize,
+    ) {
         for i in 0..m_size {
             let row = m_start + i;
             for j in col_start..(col_start + n_size) {
@@ -284,19 +735,6 @@ fn portable_forward_sub_l_unit(lu: &[Vec<f64>], bp: &[Vec<f64>]) -> Vec<Vec<f64>
                     let krow = m_start + k;
                     y[krow][j] = y[krow][j] - bb * lu[krow][row];
                 }
-            }
-        }
-    }
-
-    fn gemm_update_lt(y: &mut [Vec<f64>], lu: &[Vec<f64>], m_start: usize, m_size: usize, col_start: usize, n_size: usize, kk_start: usize, kk_count: usize) {
-        for r_local in 0..m_size {
-            let r = m_start + r_local;
-            for j in col_start..(col_start + n_size) {
-                let mut dot = 0.0f64;
-                for p in kk_start..(kk_start + kk_count) {
-                    dot = lu[r][p].mul_add(y[p][j], dot);
-                }
-                y[r][j] = y[r][j] + (-1.0) * dot;
             }
         }
     }
@@ -367,94 +805,143 @@ fn blocked_upper_solve_ln(u: &[Vec<f64>], y: &[Vec<f64>]) -> Vec<Vec<f64>> {
     let n = u.len();
     let nrhs = y.first().map_or(0, |r| r.len());
     let mut c: Vec<Vec<f64>> = y.iter().map(|r| r.to_vec()).collect();
-    let m = n;
-    let k_panel = n;
-    let offset: usize = 0;
     let unroll_m: usize = 4;
     let unroll_n: usize = 8;
 
-    fn solve_block(u: &[Vec<f64>], c: &mut [Vec<f64>], m_block_start: usize, m_block_size: usize, cols: &[usize]) {
-        let mut i: isize = m_block_size as isize - 1;
-        while i >= 0 {
-            let iu = i as usize;
-            let row = m_block_start + iu;
-            let inv = 1.0 / u[row][row];
-            for &col in cols {
-                let x = c[row][col] * inv;
-                c[row][col] = x;
-                for krow_local in 0..iu {
-                    let krow = m_block_start + krow_local;
-                    c[krow][col] = c[krow][col] - x * u[krow][row];
-                }
-            }
-            i -= 1;
+    fn gemm_update_ut(
+        u: &[Vec<f64>],
+        c: &mut [Vec<f64>],
+        m_block_start: usize,
+        m_block_size: usize,
+        col_start: usize,
+        n_size: usize,
+        k_start: usize,
+        k_count: usize,
+    ) {
+        if k_count == 0 {
+            return;
         }
-    }
-
-    fn gemm_update(u: &[Vec<f64>], c: &mut [Vec<f64>], m_block_start: usize, m_block_size: usize, cols: &[usize], k_start: usize, k_count: usize) {
         for r_local in 0..m_block_size {
             let r = m_block_start + r_local;
-            for &col in cols {
-                let mut dot = 0.0f64;
-                for p in k_start..(k_start + k_count) {
-                    dot = u[r][p].mul_add(c[p][col], dot);
+            for j in col_start..(col_start + n_size) {
+                let dot = if m_block_size == 4 && n_size == 1 {
+                    let mut acc0 = 0.0f64;
+                    let mut acc1 = 0.0f64;
+                    let mut acc2 = 0.0f64;
+                    let mut acc3 = 0.0f64;
+                    let mut p = k_start;
+                    let end = k_start + k_count;
+                    while p + 8 <= end {
+                        acc0 = u[r][p + 0].mul_add(c[p + 0][j], acc0);
+                        acc1 = u[r][p + 1].mul_add(c[p + 1][j], acc1);
+                        acc2 = u[r][p + 2].mul_add(c[p + 2][j], acc2);
+                        acc3 = u[r][p + 3].mul_add(c[p + 3][j], acc3);
+                        acc0 = u[r][p + 4].mul_add(c[p + 4][j], acc0);
+                        acc1 = u[r][p + 5].mul_add(c[p + 5][j], acc1);
+                        acc2 = u[r][p + 6].mul_add(c[p + 6][j], acc2);
+                        acc3 = u[r][p + 7].mul_add(c[p + 7][j], acc3);
+                        p += 8;
+                    }
+                    while p < end {
+                        acc0 = u[r][p].mul_add(c[p][j], acc0);
+                        p += 1;
+                    }
+                    (acc0 + acc1) + (acc2 + acc3)
+                } else {
+                    let mut dot = 0.0f64;
+                    for p in k_start..(k_start + k_count) {
+                        dot = u[r][p].mul_add(c[p][j], dot);
+                    }
+                    dot
+                };
+                c[r][j] = c[r][j] + (-1.0) * dot;
+            }
+        }
+    }
+
+    fn solve_ln_block(
+        u: &[Vec<f64>],
+        c: &mut [Vec<f64>],
+        m_block_start: usize,
+        m_block_size: usize,
+        col_start: usize,
+        n_size: usize,
+    ) {
+        let mut ii: isize = m_block_size as isize - 1;
+        while ii >= 0 {
+            let row = m_block_start + (ii as usize);
+            let aa = 1.0 / u[row][row];
+            for j in col_start..(col_start + n_size) {
+                let mut bb = c[row][j];
+                bb *= aa;
+                c[row][j] = bb;
+                for k in 0..(ii as usize) {
+                    let krow = m_block_start + k;
+                    c[krow][j] = c[krow][j] - bb * u[krow][row];
                 }
-                c[r][col] = c[r][col] + (-1.0) * dot;
             }
+            ii -= 1;
         }
     }
 
-    let mut n_chunks: Vec<Vec<usize>> = Vec::new();
-    let mut j = nrhs / unroll_n;
-    let mut col: usize = 0;
-    while j > 0 {
-        n_chunks.push((col..(col + unroll_n)).collect());
-        col += unroll_n;
-        j -= 1;
+    let mut n_chunks: Vec<(usize, usize)> = Vec::new();
+    let mut jcount = nrhs >> 3;
+    let mut col_off: usize = 0;
+    while jcount > 0 {
+        n_chunks.push((col_off, 8));
+        col_off += 8;
+        jcount -= 1;
     }
-    let rem = nrhs - col;
+    let rem = nrhs & (unroll_n - 1);
     if rem != 0 {
-        let mut bit = unroll_n >> 1;
-        while bit > 0 {
-            if (rem & bit) != 0 {
-                n_chunks.push((col..(col + bit)).collect());
-                col += bit;
+        let mut j2 = unroll_n >> 1;
+        while j2 > 0 {
+            if (rem & j2) != 0 {
+                n_chunks.push((col_off, j2));
+                col_off += j2;
             }
-            bit >>= 1;
+            j2 >>= 1;
         }
     }
 
-    for cols in &n_chunks {
-        let mut kk: usize = m + offset;
+    for (col_start, n_size) in n_chunks {
+        let mut kk: usize = n;
         let mut i: usize = 1;
         while i < unroll_m {
-            if (m & i) != 0 {
-                let block_start = (m & !(i - 1)) - i;
-                let right_count = k_panel - kk;
+            if (n & i) != 0 {
+                let block_start = (n & !(i - 1)) - i;
+                let right_count = n - kk;
                 if right_count > 0 {
-                    gemm_update(u, &mut c, block_start, i, cols, kk, right_count);
+                    gemm_update_ut(u, &mut c, block_start, i, col_start, n_size, kk, right_count);
                 }
-                solve_block(u, &mut c, block_start, i, cols);
+                solve_ln_block(u, &mut c, block_start, i, col_start, n_size);
                 kk -= i;
             }
             i *= 2;
         }
-        let mut shift: usize = 0;
-        let mut tmp = unroll_m;
-        while tmp > 1 {
-            shift += 1;
-            tmp >>= 1;
-        }
-        let mut i_blocks = m >> shift;
+        let mut i_blocks = n >> 2;
         if i_blocks > 0 {
-            let mut block_start = (m & !(unroll_m - 1)) - unroll_m;
+            let mut block_start = (n & !(unroll_m - 1)) - unroll_m;
             while i_blocks > 0 {
-                let right_count = k_panel - kk;
+                let right_count = n - kk;
                 if right_count > 0 {
-                    gemm_update(u, &mut c, block_start, unroll_m, cols, kk, right_count);
+                    gemm_update_ut(
+                        u,
+                        &mut c,
+                        block_start,
+                        unroll_m,
+                        col_start,
+                        n_size,
+                        kk,
+                        right_count,
+                    );
                 }
-                solve_block(u, &mut c, block_start, unroll_m, cols);
-                block_start = block_start.saturating_sub(unroll_m);
+                solve_ln_block(u, &mut c, block_start, unroll_m, col_start, n_size);
+                if block_start >= unroll_m {
+                    block_start -= unroll_m;
+                } else {
+                    block_start = 0;
+                }
                 kk -= unroll_m;
                 i_blocks -= 1;
             }
@@ -472,7 +959,6 @@ fn model_solve_matrix(a_rows: &[Vec<f64>], b_rows: &[Vec<f64>]) -> Result<Vec<Ve
     let bp = portable_apply_ipiv_to_b(b_rows, &ipiv);
     let y = portable_forward_sub_l_unit(&lu, &bp);
     let u = extract_u(&lu, n);
-    // zero diagonal in U means singular
     for i in 0..n {
         if u[i][i] == 0.0 {
             return Err(GeoError::ZeroDivision);
@@ -3109,5 +3595,91 @@ mod tests {
             [-1.24, 1.17, 0.0],
         ];
         assert_vecs_close(&s.control_points(), &want, "v7");
+    }
+
+    #[test]
+    fn first_derivs_nonuniform_18rows_ctrl_regression() {
+        // input 6f2378f2: 9 nonuniform fit points, degree 3, chord, first_derivs => 18 rows (<20 small-row path)
+        let fit = vec![
+            Vec3::from_xyz(0.825, -0.1, -0.15),
+            Vec3::from_xyz(1.125, -0.4, 0.15),
+            Vec3::from_xyz(1.775, -0.35, 0.05),
+            Vec3::from_xyz(2.775, -0.11, -0.05),
+            Vec3::from_xyz(3.25, 0.09, -0.15),
+            Vec3::from_xyz(4.075, 0.24, 0.15),
+            Vec3::from_xyz(4.375, 0.59, 0.05),
+            Vec3::from_xyz(5.025, 0.65, -0.05),
+            Vec3::from_xyz(6.025, 1.15, -0.15),
+        ];
+        let tangents = vec![
+            Vec3::from_xyz(-1.0, 0.0, 0.0),
+            Vec3::from_xyz(0.0, 0.5, 0.1),
+            Vec3::from_xyz(1.0, 0.0, 0.2),
+            Vec3::from_xyz(-1.0, 0.5, 0.30000000000000004),
+            Vec3::from_xyz(0.0, 0.0, 0.4),
+            Vec3::from_xyz(1.0, 0.5, 0.5),
+            Vec3::from_xyz(-1.0, 0.0, 0.6000000000000001),
+            Vec3::from_xyz(0.0, 0.5, 0.7000000000000001),
+            Vec3::from_xyz(1.0, 0.0, 0.8),
+        ];
+        let t = crate::parametrize::create_t_vector(&fit, "chord").unwrap();
+        let (cps, knots) =
+            global_bspline_interpolation_first_derivatives(&fit, &tangents, 3, &t).unwrap();
+        let want_knots = [
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.044165752544849515,
+            0.1257044329153996,
+            0.1630773607411002,
+            0.2589989238150145,
+            0.3175475590632282,
+            0.405845154952295,
+            0.43559411559314815,
+            0.5158072670030466,
+            0.5662714577720919,
+            0.6434643279110517,
+            0.6701930072809662,
+            0.7343418377687612,
+            0.7717619888866416,
+            0.904591070002261,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+        ];
+        assert_eq!(knots.len(), want_knots.len());
+        for (i, (a, b)) in knots.iter().zip(want_knots.iter()).enumerate() {
+            let a = *a;
+            let b: f64 = *b;
+            assert_eq!(a.to_bits(), b.to_bits(), "knot[{i}]");
+        }
+        let want = [
+            Vec3::from_xyz(0.825, -0.1, -0.15),
+            Vec3::from_xyz(0.8102780824850503, -0.1, -0.15),
+            Vec3::from_xyz(1.3141144510373188, -0.4969883376129006, 0.19980529253839338),
+            Vec3::from_xyz(0.9342582377685622, -0.3537027590452323, 0.14631965307998104),
+            Vec3::from_xyz(1.99902628489024, -0.3378115517472906, 0.009021941690829233),
+            Vec3::from_xyz(1.5000214719313893, -0.3848916516343249, 0.1099502031686215),
+            Vec3::from_xyz(3.2076877353987436, -0.032972804073938766, -0.14100684922544507),
+            Vec3::from_xyz(2.5064538881289247, -0.18058252596595079, 0.008254050229247911),
+            Vec3::from_xyz(3.459222239881065, 0.16402694287444733, -0.19610784944754908),
+            Vec3::from_xyz(2.9712246115390544, -0.004269648054125982, -0.10506681295477532),
+            Vec3::from_xyz(4.249777151081483, 0.3792051964133013, 0.08009599194702849),
+            Vec3::from_xyz(3.9456794964149378, 0.11357967704949554, 0.20871520915550842),
+            Vec3::from_xyz(4.5222440729611115, 0.6866980596455688, -0.006308379616792731),
+            Vec3::from_xyz(4.1735002485127195, 0.5065419346094474, 0.12119074877363781),
+            Vec3::from_xyz(5.477400905688024, 0.7072383702269733, -0.1755435710991457),
+            Vec3::from_xyz(4.226018306561007, 0.5643548116538679, 0.22113588363649375),
+            Vec3::from_xyz(5.993197023334087, 1.15, -0.17544238133273038),
+            Vec3::from_xyz(6.025, 1.15, -0.15),
+        ];
+        assert_eq!(cps.len(), want.len());
+        for (i, (got, w)) in cps.iter().zip(want.iter()).enumerate() {
+            assert_eq!(got.x.to_bits(), w.x.to_bits(), "cp[{i}].x");
+            assert_eq!(got.y.to_bits(), w.y.to_bits(), "cp[{i}].y");
+            assert_eq!(got.z.to_bits(), w.z.to_bits(), "cp[{i}].z");
+        }
     }
 }
