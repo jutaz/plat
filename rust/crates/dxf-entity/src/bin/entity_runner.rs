@@ -9912,3 +9912,84 @@ mod text_attrib_transform_tests {
         assert!(steps[0].get("error").is_some(), "expected error: {:?}", steps[0]);
     }
 }
+
+#[cfg(test)]
+mod shape_dispatch_xs_error_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn schema() -> Value {
+        json!({
+            "handle": {"code": 5, "default": null, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "owner": {"code": 330, "default": null, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "layer": {"code": 8, "default": "0", "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "insert": {"code": 10, "default": [0.0, 0.0, 0.0], "optional": false, "xtype": "point3d", "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "size": {"code": 40, "default": 1.0, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "name": {"code": 2, "default": "", "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "rotation": {"code": 50, "default": 0.0, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "xscale": {"code": 41, "default": 1.0, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "oblique": {"code": 51, "default": 0.0, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "thickness": {"code": 39, "default": 0.0, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "extrusion": {"code": 210, "default": [0.0, 0.0, 1.0], "optional": false, "xtype": "point3d", "validator": null, "fixer": null, "dxfversion": "AC1009"}
+        })
+    }
+
+    fn mapping() -> Value {
+        json!({"0": "dxftype", "5": "handle", "330": "owner", "8": "layer", "10": "insert", "40": "size", "2": "name", "50": "rotation", "41": "xscale", "51": "oblique", "39": "thickness", "210": "extrusion"})
+    }
+
+    fn subclasses() -> Value {
+        json!([
+            {"marker": null, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": ["layer"]},
+            {"marker": "AcDbShape", "attrs": ["insert", "size", "name", "rotation", "xscale", "oblique", "thickness", "extrusion"]}
+        ])
+    }
+
+    fn bad_case() -> Value {
+        json!({
+            "id": "c-095-dispatch",
+            "ty": "shape",
+            "dxftype": "SHAPE",
+            "schema": schema(),
+            "mapping": mapping(),
+            "subclasses": subclasses(),
+            "text": null,
+            "dxfattribs": {"xscale": [1, 2]},
+            "steps": []
+        })
+    }
+
+    fn good_case() -> Value {
+        json!({
+            "id": "c-095-control",
+            "ty": "shape",
+            "dxftype": "SHAPE",
+            "schema": schema(),
+            "mapping": mapping(),
+            "subclasses": subclasses(),
+            "text": null,
+            "dxfattribs": {
+                "insert": [1.0, 2.0, 0.0],
+                "size": 2.5,
+                "name": "NAME",
+                "xscale": 2.0,
+                "extrusion": [0.0, 0.0, 1.0]
+            },
+            "steps": [{"op": "transform", "matrix": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]}]
+        })
+    }
+
+    #[test]
+    fn shape_dispatch_preserves_xs_error() {
+        let bad = bad_case();
+        let actual_bad = run_case(&bad);
+        assert_eq!(actual_bad.get("value").unwrap(), &json!({"error": "TypeError"}));
+
+        let good = good_case();
+        let actual_good = run_case(&good);
+        let value = actual_good.get("value").unwrap();
+        assert!(value.is_array(), "expected array, got {:?}", value);
+        assert!(value[0].get("ok").is_some(), "expected ok, got {:?}", value[0]);
+    }
+}
