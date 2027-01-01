@@ -619,7 +619,10 @@ pub fn tx_shape(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
     let oblique = gfd(a, "oblique", 0.0)?;
     let size = gfd(a, "size", 1.0)?;
     let xscale = match a.get("xscale") {
-        None | Some(Value::Null) => 1.0,
+        // Missing attribute: Python uses the default 1.0.
+        None => 1.0,
+        // Explicit null: Python raises TypeError (must be real number).
+        Some(Value::Null) => return Err("TypeError".to_string()),
         Some(v) => {
             if let Some(n) = v.as_f64() {
                 n
@@ -1413,5 +1416,47 @@ mod text_raw_zero_extrusion_tests {
         let mut a = attribs(Some([0.0, 0.0, 0.0]));
         let m = Matrix44::scale(0.0, Some(1.0), Some(1.0));
         assert!(tx_text(&mut a, &m).is_err());
+    }
+}
+
+#[cfg(test)]
+mod shape_xscale_none_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn base_attrs() -> Attribs {
+        let mut a = Attribs::new();
+        a.insert("insert".into(), json!([0.0, 0.0, 0.0]));
+        a.insert("size".into(), json!(1.0));
+        a.insert("name".into(), json!("X"));
+        a
+    }
+
+    #[test]
+    fn missing_xscale_defaults() {
+        let mut a = base_attrs();
+        assert!(tx_shape(&mut a, &Matrix44::identity()).is_ok());
+        assert_eq!(a.get("xscale").and_then(|v| v.as_f64()).unwrap_or(f64::NAN), 1.0);
+    }
+
+    #[test]
+    fn null_xscale_errors_typeerror() {
+        let mut a = base_attrs();
+        a.insert("xscale".into(), json!(null));
+        assert_eq!(tx_shape(&mut a, &Matrix44::identity()), Err("TypeError".to_string()));
+    }
+
+    #[test]
+    fn invalid_string_xscale_errors_valueerror() {
+        let mut a = base_attrs();
+        a.insert("xscale".into(), json!("abc"));
+        assert_eq!(tx_shape(&mut a, &Matrix44::identity()), Err("ValueError".to_string()));
+    }
+
+    #[test]
+    fn valid_string_xscale_parses() {
+        let mut a = base_attrs();
+        a.insert("xscale".into(), json!("NaN"));
+        assert!(tx_shape(&mut a, &Matrix44::identity()).is_ok());
     }
 }
