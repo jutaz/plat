@@ -6214,8 +6214,8 @@ fn run_line_case(
         // given dxfattribs, both through validated set.
         if let Some(defaults) = case.get("default_attribs").and_then(|v| v.as_object()) {
             for (key, value) in defaults {
-                if entity.ns.set(key, value.clone()).is_err() {
-                    return json!({"error": "ValueError"});
+                if let Err(e) = entity.ns.set(key, value.clone()) {
+                    return json!({"error": e.to_string()});
                 }
             }
         }
@@ -6224,8 +6224,8 @@ fn run_line_case(
             // set, then post_new_hook; every given attribute exists
             // afterwards, with fixers applied (e.g. null extrusion).
             for (key, value) in attrs {
-                if entity.ns.set(key, value.clone()).is_err() {
-                    return json!({"error": "ValueError"});
+                if let Err(e) = entity.ns.set(key, value.clone()) {
+                    return json!({"error": e.to_string()});
                 }
             }
         }
