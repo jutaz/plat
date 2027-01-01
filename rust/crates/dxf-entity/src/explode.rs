@@ -1198,13 +1198,14 @@ pub fn json_parts_of(ent: &Value) -> Result<Vec<Value>, String> {
     if ty == "MULTILEADER" {
         return Err("MissingMLeaderVirtualEntitiesHook".into());
     }
-    if ty == "DIMENSION" || ty == "ARC_DIMENSION" {
+    if ty == "DIMENSION" || ty == "ARC_DIMENSION" || ty == "LARGE_RADIAL_DIMENSION" {
         let a = ent.get("attribs").and_then(|v| v.as_object());
-        let has_insert = a.and_then(|m| m.get("insert")).is_some_and(|v| !v.is_null());
         let has_text_midpoint = a
             .and_then(|m| m.get("text_midpoint"))
             .is_some_and(|v| !v.is_null());
-        if !has_insert && !has_text_midpoint {
+        // `Dimension.copy_data` calls `virtual_entities()` on the source, which
+        // reads `text_midpoint` before the geometry block content.
+        if !has_text_midpoint {
             return Err("DXFStructureError".into());
         }
         return Ok(Vec::new());
@@ -1563,5 +1564,96 @@ mod dimension_virtual_copy_tests {
             "exploded virtual DIMENSION copy must not retain insert"
         );
         assert_eq!(case["blocks"]["B"]["entities"][0]["attribs"]["insert"], source_insert);
+    }
+
+    fn dimension_entity(geometry: &str, with_midpoint: bool, with_insert: bool) -> Value {
+        let mut attribs = Map::new();
+        attribs.insert("layer".into(), json!("0"));
+        attribs.insert("dimtype".into(), json!(0));
+        attribs.insert("defpoint".into(), json!([5.0, 4.0, 0.0]));
+        attribs.insert("defpoint2".into(), json!([1.0, 4.0, 0.0]));
+        attribs.insert("defpoint3".into(), json!([6.0, 4.0, 0.0]));
+        attribs.insert("extrusion".into(), json!([0.0, 0.0, 1.0]));
+        attribs.insert("geometry".into(), json!(geometry));
+        if with_midpoint {
+            attribs.insert("text_midpoint".into(), json!([3.5, 4.0, 0.0]));
+        }
+        if with_insert {
+            attribs.insert("insert".into(), json!([2.0, 3.0, 4.0]));
+        }
+        json!({"type": "DIMENSION", "attribs": attribs})
+    }
+
+    fn block_ref_case_with_dim(ty: &str, dim: Value) -> Value {
+        json!({
+            "ty": ty,
+            "insert": {
+                "type": "INSERT",
+                "attribs": {"layer": "0", "name": "B", "insert": [1.0, 2.0, 0.0]}
+            },
+            "blocks": {
+                "B": {
+                    "base_point": [0.0, 0.0, 0.0],
+                    "entities": [dim]
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn virtual_missing_midpoint_with_insert_errors_structure() {
+        for geometry in ["NO_SUCH_BLOCK", "G"] {
+            let case = block_ref_case_with_dim(
+                "virtual_block_ref",
+                dimension_entity(geometry, false, true),
+            );
+            let before = case.clone();
+            let err = virtual_block_ref_values(&case, &mut json_parts_of).unwrap_err();
+            assert_eq!(err, "DXFStructureError");
+            assert_eq!(case, before);
+        }
+    }
+
+    #[test]
+    fn explode_missing_midpoint_with_insert_errors_structure() {
+        for geometry in ["NO_SUCH_BLOCK", "G"] {
+            let case = block_ref_case_with_dim(
+                "explode_block_ref",
+                dimension_entity(geometry, false, true),
+            );
+            let before = case.clone();
+            let err = explode_block_ref_values(&case, &mut json_parts_of).unwrap_err();
+            assert_eq!(err, "DXFStructureError");
+            assert_eq!(case, before);
+        }
+    }
+
+    #[test]
+    fn ordinary_transform_insert_without_midpoint_still_succeeds() {
+        let mut entity = dimension_entity("NO_SUCH_BLOCK", false, true);
+        let m = Matrix44::translate(1.0, 2.0, 3.0);
+        assert!(transform_entity(&mut entity, &m).is_ok());
+        let insert: Vec<f64> = entity["attribs"]["insert"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect();
+        assert_eq!(insert, vec![3.0, 5.0, 7.0]);
+        assert!(entity["attribs"].get("text_midpoint").is_none());
+    }
+
+    #[test]
+    fn missing_geometry_block_with_midpoint_virtual_copy_is_ok() {
+        let case = block_ref_case_with_dim(
+            "virtual_block_ref",
+            dimension_entity("NO_SUCH_BLOCK", true, false),
+        );
+        let (entities, skipped) = virtual_block_ref_values(&case, &mut json_parts_of).unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0]["type"], "DIMENSION");
+        assert!(entities[0]["attribs"].get("geometry").is_none());
+        assert!(entities[0]["attribs"].get("insert").is_none());
     }
 }

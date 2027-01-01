@@ -389,17 +389,17 @@ fn get_text_midpoint(db: &crate::entitydb::EntityDb, dim: Id) -> Res<Value> {
 
 fn dimension_virtual_parts(doc: &Drawing, dim: Id) -> Res<Vec<Value>> {
     let db = &doc.tables.db;
+    // `Dimension.__virtual_entities__` reads text_midpoint before touching
+    // the geometry block, even when that block is missing or empty.
+    let _ = get_text_midpoint(db, dim)?;
     let geom_name = match db.alive(dim)?.entity.ns.attr("geometry").map_err(ns_err)? {
         Value::String(s) if !s.is_empty() => s,
-        _ => {
-            // Python __virtual_entities__ reads text_midpoint before yielding
-            // empty content for an unrendered dimension.
-            let _ = get_text_midpoint(db, dim)?;
-            return Ok(Vec::new());
-        }
+        _ => return Ok(Vec::new()),
     };
-    let record_ids = doc.tables.get(BLOCK_RECORD, &PyVal::Str(geom_name.clone()))?;
-    let record = record_ids[0];
+    // `Dimension.get_geometry_block` returns None for a missing block.
+    let Some(record) = doc.blocks.get(&doc.tables, &PyVal::Str(geom_name))? else {
+        return Ok(Vec::new());
+    };
     let content: Vec<Id> = layout_core::entities(db, record);
     if content.is_empty() {
         return Ok(Vec::new());
@@ -488,14 +488,15 @@ fn dump(doc: &Drawing, id: Id) -> Res<Value> {
     if is_dimension_type(&record.entity.dxftype) {
         if let Some(geom) = out.get("attribs").and_then(|a| a.get("geometry")).and_then(|v| v.as_str()) {
             if !geom.is_empty() {
-                let ids = doc.tables.get(BLOCK_RECORD, &PyVal::Str(geom.to_string()))?;
-                let content = layout_core::entities(&doc.tables.db, ids[0]);
-                let mut ents = Vec::new();
-                for eid in content {
-                    let d = dump(doc, eid)?;
-                    ents.push(d);
+                if let Some(wanted) = doc.blocks.get(&doc.tables, &PyVal::Str(geom.to_string()))? {
+                    let content = layout_core::entities(&doc.tables.db, wanted);
+                    let mut ents = Vec::new();
+                    for eid in content {
+                        let d = dump(doc, eid)?;
+                        ents.push(d);
+                    }
+                    out["geometry_block"] = Value::Array(ents);
                 }
-                out["geometry_block"] = Value::Array(ents);
             }
         }
     }
@@ -880,5 +881,191 @@ mod dimension_virtual_copy_tests {
             "exploded virtual DIMENSION copy must not retain insert"
         );
         assert_source_untouched(&doc, source_dim, line);
+    }
+
+    fn build_dimension_doc(
+        geometry: &str,
+        geom_line: bool,
+        with_midpoint: bool,
+        with_insert: bool,
+    ) -> (Drawing, Id, Id, Id, Option<Id>) {
+        let mut doc = Drawing::new("AC1027").unwrap();
+        let msp = doc.tables.get(BLOCK_RECORD, &PyVal::Str(MODEL_SPACE.to_string())).unwrap()[0];
+        let source_dim;
+        let line;
+        let insert;
+        {
+            let Drawing { tables, blocks, .. } = &mut doc;
+            let null = PyVal::List(vec![PyVal::Float(0.0); 3]);
+            let g_record =
+                blocks.new_block(tables, &PyVal::Str("G".to_string()), &null, Vec::new()).unwrap();
+            line = if geom_line {
+                let id = materialize_new_entity_from_json(
+                    &mut tables.db,
+                    &json!({
+                        "type": "LINE",
+                        "attribs": {"layer": "0", "start": [0.0, 0.0, 0.0], "end": [1.0, 0.0, 0.0]}
+                    }),
+                )
+                .unwrap();
+                layout_core::add_entity(&mut tables.db, g_record, id).unwrap();
+                Some(id)
+            } else {
+                None
+            };
+            let b_record =
+                blocks.new_block(tables, &PyVal::Str("B".to_string()), &null, Vec::new()).unwrap();
+            let mut dim_attribs = Map::new();
+            dim_attribs.insert("layer".into(), json!("0"));
+            dim_attribs.insert("dimtype".into(), json!(0));
+            dim_attribs.insert("defpoint".into(), json!([5.0, 4.0, 0.0]));
+            dim_attribs.insert("defpoint2".into(), json!([1.0, 4.0, 0.0]));
+            dim_attribs.insert("defpoint3".into(), json!([6.0, 4.0, 0.0]));
+            dim_attribs.insert("extrusion".into(), json!([0.0, 0.0, 1.0]));
+            dim_attribs.insert("geometry".into(), json!(geometry));
+            if with_midpoint {
+                dim_attribs.insert("text_midpoint".into(), json!([3.5, 4.0, 0.0]));
+            }
+            if with_insert {
+                dim_attribs.insert("insert".into(), json!([2.0, 3.0, 4.0]));
+            }
+            source_dim = materialize_new_entity_from_json(
+                &mut tables.db,
+                &json!({"type": "DIMENSION", "attribs": dim_attribs}),
+            )
+            .unwrap();
+            layout_core::add_entity(&mut tables.db, b_record, source_dim).unwrap();
+            insert = materialize_new_entity_from_json(
+                &mut tables.db,
+                &json!({
+                    "type": "INSERT",
+                    "attribs": {"layer": "0", "name": "B", "insert": [1.0, 2.0, 0.0]}
+                }),
+            )
+            .unwrap();
+            layout_core::add_entity(&mut tables.db, msp, insert).unwrap();
+        }
+        (doc, msp, source_dim, insert, line)
+    }
+
+    fn snapshot(doc: &Drawing, msp: Id, source_dim: Id, insert: Id) -> (Value, Value, Vec<Id>) {
+        (
+            dump(doc, source_dim).unwrap(),
+            dump(doc, insert).unwrap(),
+            layout_core::entities(&doc.tables.db, msp),
+        )
+    }
+
+    #[test]
+    fn missing_geometry_block_virtual_copy_succeeds_without_geometry() {
+        let (mut doc, msp, source_dim, insert, _line) =
+            build_dimension_doc("NO_SUCH_BLOCK", false, true, false);
+        let before = snapshot(&doc, msp, source_dim, insert);
+        let mut mleader_ve: MLeaderVirtualEntitiesFn<'_> = None;
+        let (items, skipped) =
+            run_block_ref_case(&mut doc, insert, "virtual_block_ref", false, &mut mleader_ve)
+                .unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(items.len(), 1);
+        let copy = dump(&doc, items[0].0).unwrap();
+        assert_eq!(copy["type"], "DIMENSION");
+        assert!(copy["attribs"].get("geometry").is_none());
+        assert!(copy["attribs"].get("insert").is_none());
+        assert_eq!(snapshot(&doc, msp, source_dim, insert), before);
+    }
+
+    #[test]
+    fn missing_geometry_block_explode_requests_render_and_keeps_source() {
+        let (mut doc, _msp, source_dim, insert, _line) =
+            build_dimension_doc("NO_SUCH_BLOCK", false, true, false);
+        let before_source = dump(&doc, source_dim).unwrap();
+        let mut render_calls = 0usize;
+        let mut render: RenderDimensionFn<'_> = Some(&mut |doc: &mut Drawing, dim: Id| -> Res<()> {
+            render_calls += 1;
+            doc.tables.db.set_ns(dim, "geometry", Value::String("*D_RENDERED".into()))?;
+            Ok(())
+        });
+        let mut mleader_ve: MLeaderVirtualEntitiesFn<'_> = None;
+        let result =
+            explode_block_reference(&mut doc, insert, None, false, &mut render, &mut mleader_ve)
+                .unwrap();
+        drop(render);
+        assert_eq!(render_calls, 1);
+        assert_eq!(result.entity_ids.len(), 1);
+        let copy = dump(&doc, result.entity_ids[0]).unwrap();
+        assert_eq!(copy["type"], "DIMENSION");
+        assert!(copy["attribs"].get("insert").is_none());
+        assert_eq!(copy["attribs"]["geometry"], "*D_RENDERED");
+        assert_eq!(dump(&doc, source_dim).unwrap(), before_source);
+    }
+
+    #[test]
+    fn missing_midpoint_empty_geometry_errors_before_copy_and_preserves_source() {
+        for explode in [false, true] {
+            let (mut doc, msp, source_dim, insert, _line) =
+                build_dimension_doc("G", false, false, true);
+            let before = snapshot(&doc, msp, source_dim, insert);
+            let err = if explode {
+                let mut render: RenderDimensionFn<'_> = None;
+                let mut mleader_ve: MLeaderVirtualEntitiesFn<'_> = None;
+                explode_block_reference(
+                    &mut doc,
+                    insert,
+                    None,
+                    false,
+                    &mut render,
+                    &mut mleader_ve,
+                )
+                .err()
+                .unwrap()
+            } else {
+                let mut mleader_ve: MLeaderVirtualEntitiesFn<'_> = None;
+                run_block_ref_case(&mut doc, insert, "virtual_block_ref", false, &mut mleader_ve)
+                    .unwrap_err()
+            };
+            assert_eq!(err, PyErr::DxfStructureError);
+            assert_eq!(snapshot(&doc, msp, source_dim, insert), before);
+        }
+    }
+
+    #[test]
+    fn missing_midpoint_geometry_content_errors_structure_not_value() {
+        for explode in [false, true] {
+            let (mut doc, msp, source_dim, insert, _line) =
+                build_dimension_doc("G", true, false, true);
+            let before = snapshot(&doc, msp, source_dim, insert);
+            let err = if explode {
+                let mut render: RenderDimensionFn<'_> = None;
+                let mut mleader_ve: MLeaderVirtualEntitiesFn<'_> = None;
+                explode_block_reference(
+                    &mut doc,
+                    insert,
+                    None,
+                    false,
+                    &mut render,
+                    &mut mleader_ve,
+                )
+                .err()
+                .unwrap()
+            } else {
+                let mut mleader_ve: MLeaderVirtualEntitiesFn<'_> = None;
+                run_block_ref_case(&mut doc, insert, "virtual_block_ref", false, &mut mleader_ve)
+                    .unwrap_err()
+            };
+            assert_eq!(err, PyErr::DxfStructureError);
+            assert_eq!(snapshot(&doc, msp, source_dim, insert), before);
+        }
+    }
+
+    #[test]
+    fn missing_midpoint_precedes_missing_geometry_block() {
+        let (mut doc, msp, source_dim, insert, _line) =
+            build_dimension_doc("NO_SUCH_BLOCK", false, false, true);
+        let before = snapshot(&doc, msp, source_dim, insert);
+        let mut mleader_ve: MLeaderVirtualEntitiesFn<'_> = None;
+        let err = run_block_ref_case(&mut doc, insert, "virtual_block_ref", false, &mut mleader_ve)
+            .unwrap_err();
+        assert_eq!(err, PyErr::DxfStructureError);
+        assert_eq!(snapshot(&doc, msp, source_dim, insert), before);
     }
 }
