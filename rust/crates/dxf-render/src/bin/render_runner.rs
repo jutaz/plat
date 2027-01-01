@@ -901,43 +901,89 @@ mod tests {
     // Canonical wire replays from
     // .scratch/hatch-entity-triage-20270102-986c2e90c/replay/wire/, preserving
     // the real bridge encoding "nan", "inf" and "-inf".
-    const NONFINITE_HATCH_ENTITY_REPLAYS: [(&str, &str); 5] = [
-        (
-            "fresh:invalid_fit_nan_numeric",
-            r#"{"cases":[{"id":"fresh:invalid_fit_nan_numeric","fn":"hatch_entity","args":[{"handle":"F1","solid_fill":0,"elevation_z":0.0,"extrusion":[0,0,1],"pattern_lines":[[0.0,[0.0,0.0],[0.0,2.0],[0.4,-0.4]]],"boundary_paths":[{"kind":"edge","edges":[["spline",[],3,[],null,[[0.25,-0.5],[1.0,"nan"],[2.5,0.75],[3.25,-0.125]]]]}],"jiggle_origin":false}]}]}"#,
-        ),
-        (
-            "fresh:invalid_fit_inf_numeric",
-            r#"{"cases":[{"id":"fresh:invalid_fit_inf_numeric","fn":"hatch_entity","args":[{"handle":"F1","solid_fill":0,"elevation_z":0.0,"extrusion":[0,0,1],"pattern_lines":[[0.0,[0.0,0.0],[0.0,2.0],[0.4,-0.4]]],"boundary_paths":[{"kind":"edge","edges":[["spline",[],3,[],null,[[0.25,-0.5],[1.0,"inf"],[2.5,0.75],[3.25,-0.125]]]]}],"jiggle_origin":false}]}]}"#,
-        ),
-        (
-            "fresh:invalid_fit_ninf_numeric",
-            r#"{"cases":[{"id":"fresh:invalid_fit_ninf_numeric","fn":"hatch_entity","args":[{"handle":"F1","solid_fill":0,"elevation_z":0.0,"extrusion":[0,0,1],"pattern_lines":[[0.0,[0.0,0.0],[0.0,2.0],[0.4,-0.4]]],"boundary_paths":[{"kind":"edge","edges":[["spline",[],3,[],null,[[0.25,-0.5],[1.0,"-inf"],[2.5,0.75],[3.25,-0.125]]]]}],"jiggle_origin":false}]}]}"#,
-        ),
-        (
-            "fresh:invalid_cp_knot_nan_numeric",
-            r#"{"cases":[{"id":"fresh:invalid_cp_knot_nan_numeric","fn":"hatch_entity","args":[{"handle":"F1","solid_fill":0,"elevation_z":0.0,"extrusion":[0,0,1],"pattern_lines":[[0.0,[0.0,0.0],[0.0,2.0],[0.4,-0.4]]],"boundary_paths":[{"kind":"edge","edges":[["spline",[[-1.5,0.0],[0.0,2.5],[2.0,2.0],[3.5,-0.5]],3,[0.0,0.0,0.0,"nan",1.0,1.0,1.0,1.0],null,null]]}],"jiggle_origin":false}]}]}"#,
-        ),
-        (
-            "fresh:invalid_cp_inf_numeric",
-            r#"{"cases":[{"id":"fresh:invalid_cp_inf_numeric","fn":"hatch_entity","args":[{"handle":"F1","solid_fill":0,"elevation_z":0.0,"extrusion":[0,0,1],"pattern_lines":[[0.0,[0.0,0.0],[0.0,2.0],[0.4,-0.4]]],"boundary_paths":[{"kind":"edge","edges":[["spline",[["inf",2.0],[1.0,1.5],[2.5,0.5],[3.0,-0.5]],3,[0.0,0.0,0.0,0.0,1.0,1.0,1.0,1.0],null,null]]}],"jiggle_origin":false}]}]}"#,
-        ),
-    ];
 
     #[test]
-    fn nonfinite_hatch_entity_replays_fail_in_iteration_with_empty_out() {
-        for (case_id, payload) in NONFINITE_HATCH_ENTITY_REPLAYS {
-            let doc: Value =
-                serde_json::from_str(payload).expect("canonical replay must be strict JSON");
-            let cases = doc["cases"].as_array().expect("cases");
-            assert_eq!(cases.len(), 1, "{case_id}");
-            assert_eq!(cases[0]["id"].as_str(), Some(case_id));
-            let value = run(&cases[0]);
-            assert_eq!(
-                value,
-                json!({"out": [], "error": "ValueError"}),
-                "{case_id}"
-            );
-        }
+    fn nonfinite_hatch_entity_replay_fit_nan_fails_in_iteration_with_empty_out() {
+        let case_id = "fresh:invalid_fit_nan_numeric";
+        let payload = r#"{"cases":[{"id":"fresh:invalid_fit_nan_numeric","fn":"hatch_entity","args":[{"handle":"F1","solid_fill":0,"elevation_z":0.0,"extrusion":[0,0,1],"pattern_lines":[[0.0,[0.0,0.0],[0.0,2.0],[0.4,-0.4]]],"boundary_paths":[{"kind":"edge","edges":[["spline",[],3,[],null,[[0.25,-0.5],[1.0,"nan"],[2.5,0.75],[3.25,-0.125]]]]}],"jiggle_origin":false}]}]}"#;
+        let doc: Value =
+            serde_json::from_str(payload).expect("canonical replay must be strict JSON");
+        let cases = doc["cases"].as_array().expect("cases");
+        assert_eq!(cases.len(), 1, "{case_id}");
+        assert_eq!(cases[0]["id"].as_str(), Some(case_id));
+        let value = run(&cases[0]);
+        assert_eq!(
+            value,
+            json!({"out": [], "error": "ValueError"}),
+            "{case_id}"
+        );
+    }
+
+    #[test]
+    fn nonfinite_hatch_entity_replay_fit_inf_fails_in_iteration_with_empty_out() {
+        let case_id = "fresh:invalid_fit_inf_numeric";
+        let payload = r#"{"cases":[{"id":"fresh:invalid_fit_inf_numeric","fn":"hatch_entity","args":[{"handle":"F1","solid_fill":0,"elevation_z":0.0,"extrusion":[0,0,1],"pattern_lines":[[0.0,[0.0,0.0],[0.0,2.0],[0.4,-0.4]]],"boundary_paths":[{"kind":"edge","edges":[["spline",[],3,[],null,[[0.25,-0.5],[1.0,"inf"],[2.5,0.75],[3.25,-0.125]]]]}],"jiggle_origin":false}]}]}"#;
+        let doc: Value =
+            serde_json::from_str(payload).expect("canonical replay must be strict JSON");
+        let cases = doc["cases"].as_array().expect("cases");
+        assert_eq!(cases.len(), 1, "{case_id}");
+        assert_eq!(cases[0]["id"].as_str(), Some(case_id));
+        let value = run(&cases[0]);
+        assert_eq!(
+            value,
+            json!({"out": [], "error": "ValueError"}),
+            "{case_id}"
+        );
+    }
+
+    #[test]
+    fn nonfinite_hatch_entity_replay_fit_ninf_fails_in_iteration_with_empty_out() {
+        let case_id = "fresh:invalid_fit_ninf_numeric";
+        let payload = r#"{"cases":[{"id":"fresh:invalid_fit_ninf_numeric","fn":"hatch_entity","args":[{"handle":"F1","solid_fill":0,"elevation_z":0.0,"extrusion":[0,0,1],"pattern_lines":[[0.0,[0.0,0.0],[0.0,2.0],[0.4,-0.4]]],"boundary_paths":[{"kind":"edge","edges":[["spline",[],3,[],null,[[0.25,-0.5],[1.0,"-inf"],[2.5,0.75],[3.25,-0.125]]]]}],"jiggle_origin":false}]}]}"#;
+        let doc: Value =
+            serde_json::from_str(payload).expect("canonical replay must be strict JSON");
+        let cases = doc["cases"].as_array().expect("cases");
+        assert_eq!(cases.len(), 1, "{case_id}");
+        assert_eq!(cases[0]["id"].as_str(), Some(case_id));
+        let value = run(&cases[0]);
+        assert_eq!(
+            value,
+            json!({"out": [], "error": "ValueError"}),
+            "{case_id}"
+        );
+    }
+
+    #[test]
+    fn nonfinite_hatch_entity_replay_cp_knot_nan_fails_in_iteration_with_empty_out() {
+        let case_id = "fresh:invalid_cp_knot_nan_numeric";
+        let payload = r#"{"cases":[{"id":"fresh:invalid_cp_knot_nan_numeric","fn":"hatch_entity","args":[{"handle":"F1","solid_fill":0,"elevation_z":0.0,"extrusion":[0,0,1],"pattern_lines":[[0.0,[0.0,0.0],[0.0,2.0],[0.4,-0.4]]],"boundary_paths":[{"kind":"edge","edges":[["spline",[[-1.5,0.0],[0.0,2.5],[2.0,2.0],[3.5,-0.5]],3,[0.0,0.0,0.0,"nan",1.0,1.0,1.0,1.0],null,null]]}],"jiggle_origin":false}]}]}"#;
+        let doc: Value =
+            serde_json::from_str(payload).expect("canonical replay must be strict JSON");
+        let cases = doc["cases"].as_array().expect("cases");
+        assert_eq!(cases.len(), 1, "{case_id}");
+        assert_eq!(cases[0]["id"].as_str(), Some(case_id));
+        let value = run(&cases[0]);
+        assert_eq!(
+            value,
+            json!({"out": [], "error": "ValueError"}),
+            "{case_id}"
+        );
+    }
+
+    #[test]
+    fn nonfinite_hatch_entity_replay_cp_inf_fails_in_iteration_with_empty_out() {
+        let case_id = "fresh:invalid_cp_inf_numeric";
+        let payload = r#"{"cases":[{"id":"fresh:invalid_cp_inf_numeric","fn":"hatch_entity","args":[{"handle":"F1","solid_fill":0,"elevation_z":0.0,"extrusion":[0,0,1],"pattern_lines":[[0.0,[0.0,0.0],[0.0,2.0],[0.4,-0.4]]],"boundary_paths":[{"kind":"edge","edges":[["spline",[["inf",2.0],[1.0,1.5],[2.5,0.5],[3.0,-0.5]],3,[0.0,0.0,0.0,0.0,1.0,1.0,1.0,1.0],null,null]]}],"jiggle_origin":false}]}]}"#;
+        let doc: Value =
+            serde_json::from_str(payload).expect("canonical replay must be strict JSON");
+        let cases = doc["cases"].as_array().expect("cases");
+        assert_eq!(cases.len(), 1, "{case_id}");
+        assert_eq!(cases[0]["id"].as_str(), Some(case_id));
+        let value = run(&cases[0]);
+        assert_eq!(
+            value,
+            json!({"out": [], "error": "ValueError"}),
+            "{case_id}"
+        );
     }
 }
