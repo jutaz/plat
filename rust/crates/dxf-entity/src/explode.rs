@@ -573,29 +573,60 @@ fn tx_mtext(a: &mut Attribs, text: &mut String, m: &Matrix44) -> Result<(), Stri
 }
 
 fn tx_dimension(a: &mut Attribs, m: &Matrix44, arc: bool) -> Result<(), String> {
-    let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
+    let extrusion = gvd(a, "extrusion", Z_AXIS)?;
+    let ocs = ocs_of(extrusion, m)?;
     if !ocs.scale_uniform {
         return Err("NonUniformScalingError".into());
     }
     if !has(a, "insert") && !has(a, "text_midpoint") {
         return Err("DXFStructureError".into());
     }
-    for k in ["text_midpoint", "defpoint5", "insert"] {
-        if let Some(v) = gv(a, k)? {
-            sv(a, k, ocs.transform_vertex(v));
-        }
+    // Common base DIMENSION transform shared with graphic::transform_dimension.
+    let state = graphic::DimensionState {
+        text_midpoint: gv(a, "text_midpoint")?,
+        defpoint5: gv(a, "defpoint5")?,
+        insert: gv(a, "insert")?,
+        text_rotation: gf(a, "text_rotation")?,
+        horizontal_direction: gf(a, "horizontal_direction")?,
+        angle: gf(a, "angle")?,
+        defpoint: gv(a, "defpoint")?,
+        defpoint2: gv(a, "defpoint2")?,
+        defpoint3: gv(a, "defpoint3")?,
+        defpoint4: gv(a, "defpoint4")?,
+        extrusion,
+    };
+    let out = graphic::transform_dimension(state, m)?;
+    if let Some(v) = out.text_midpoint {
+        sv(a, "text_midpoint", v);
     }
-    for k in ["text_rotation", "horizontal_direction", "angle"] {
-        if let Some(v) = gf(a, k)? {
-            sf(a, k, ocs.transform_deg_angle(v));
-        }
+    if let Some(v) = out.defpoint5 {
+        sv(a, "defpoint5", v);
     }
-    for k in ["defpoint", "defpoint2", "defpoint3", "defpoint4"] {
-        if let Some(v) = gv(a, k)? {
-            sv(a, k, mt(m, v));
-        }
+    if let Some(v) = out.insert {
+        sv(a, "insert", v);
     }
-    sv(a, "extrusion", ocs.new_extrusion());
+    if let Some(v) = out.text_rotation {
+        sf(a, "text_rotation", v);
+    }
+    if let Some(v) = out.horizontal_direction {
+        sf(a, "horizontal_direction", v);
+    }
+    if let Some(v) = out.angle {
+        sf(a, "angle", v);
+    }
+    if let Some(v) = out.defpoint {
+        sv(a, "defpoint", v);
+    }
+    if let Some(v) = out.defpoint2 {
+        sv(a, "defpoint2", v);
+    }
+    if let Some(v) = out.defpoint3 {
+        sv(a, "defpoint3", v);
+    }
+    if let Some(v) = out.defpoint4 {
+        sv(a, "defpoint4", v);
+    }
+    sv(a, "extrusion", out.extrusion);
     if arc {
         for k in ["leader_point1", "leader_point2"] {
             if let Some(v) = gv(a, k)? {
