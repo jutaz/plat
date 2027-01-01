@@ -772,3 +772,113 @@ pub fn run_block_parts_case_with_hooks(
         Err(e) => json!({"error": e.to_string()}),
     }
 }
+
+#[cfg(test)]
+mod dimension_virtual_copy_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn build_doc() -> (Drawing, Id, Id, Id) {
+        let mut doc = Drawing::new("AC1027").unwrap();
+        let msp = doc.tables.get(BLOCK_RECORD, &PyVal::Str(MODEL_SPACE.to_string())).unwrap()[0];
+        let g_record;
+        let source_dim;
+        let line;
+        let insert;
+        {
+            let Drawing { tables, blocks, .. } = &mut doc;
+            let null = PyVal::List(vec![PyVal::Float(0.0); 3]);
+            g_record = blocks.new_block(tables, &PyVal::Str("G".to_string()), &null, Vec::new()).unwrap();
+            line = materialize_new_entity_from_json(
+                &mut tables.db,
+                &json!({
+                    "type": "LINE",
+                    "attribs": {"layer": "0", "start": [0.0, 0.0, 0.0], "end": [1.0, 0.0, 0.0]}
+                }),
+            )
+            .unwrap();
+            layout_core::add_entity(&mut tables.db, g_record, line).unwrap();
+            let b_record = blocks.new_block(tables, &PyVal::Str("B".to_string()), &null, Vec::new()).unwrap();
+            source_dim = materialize_new_entity_from_json(
+                &mut tables.db,
+                &json!({
+                    "type": "DIMENSION",
+                    "attribs": {
+                        "layer": "0",
+                        "geometry": "G",
+                        "dimtype": 0,
+                        "defpoint": [5.0, 4.0, 0.0],
+                        "defpoint2": [1.0, 4.0, 0.0],
+                        "defpoint3": [6.0, 4.0, 0.0],
+                        "text_midpoint": [3.5, 4.0, 0.0],
+                        "insert": [2.0, 3.0, 4.0],
+                        "extrusion": [0.0, 0.0, 1.0]
+                    }
+                }),
+            )
+            .unwrap();
+            layout_core::add_entity(&mut tables.db, b_record, source_dim).unwrap();
+            insert = materialize_new_entity_from_json(
+                &mut tables.db,
+                &json!({
+                    "type": "INSERT",
+                    "attribs": {"layer": "0", "name": "B", "insert": [1.0, 2.0, 0.0]}
+                }),
+            )
+            .unwrap();
+            layout_core::add_entity(&mut tables.db, msp, insert).unwrap();
+        }
+        (doc, source_dim, insert, line)
+    }
+
+    fn assert_source_untouched(doc: &Drawing, source_dim: Id, line: Id) {
+        let src = dump(doc, source_dim).unwrap();
+        let insert = src["attribs"]["insert"].as_array().expect("source DIMENSION keeps insert");
+        let vals: Vec<f64> = insert.iter().map(|v| v.as_f64().unwrap()).collect();
+        assert_eq!(vals, vec![2.0, 3.0, 4.0]);
+        assert_eq!(src["attribs"]["geometry"], "G");
+        let line_dump = dump(doc, line).unwrap();
+        assert_eq!(line_dump["type"], "LINE");
+    }
+
+    #[test]
+    fn virtual_dimension_copy_drops_insert_and_keeps_source() {
+        let (mut doc, source_dim, insert, line) = build_doc();
+        let mut mleader_ve: MLeaderVirtualEntitiesFn<'_> = None;
+        let (items, skipped) =
+            run_block_ref_case(&mut doc, insert, "virtual_block_ref", false, &mut mleader_ve).unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(items.len(), 1);
+        let copy_dump = dump(&doc, items[0].0).unwrap();
+        assert_eq!(copy_dump["type"], "DIMENSION");
+        assert!(
+            copy_dump["attribs"].get("insert").is_none(),
+            "yielded virtual DIMENSION copy must not retain insert"
+        );
+        assert_source_untouched(&doc, source_dim, line);
+    }
+
+    #[test]
+    fn exploded_dimension_copy_drops_insert_and_keeps_source() {
+        let (mut doc, source_dim, insert, line) = build_doc();
+        let mut render_dimension: RenderDimensionFn<'_> = None;
+        let mut mleader_ve: MLeaderVirtualEntitiesFn<'_> = None;
+        let result = explode_block_reference(
+            &mut doc,
+            insert,
+            None,
+            false,
+            &mut render_dimension,
+            &mut mleader_ve,
+        )
+        .unwrap();
+        assert_eq!(result.entity_ids.len(), 1);
+        let copy_dump = dump(&doc, result.entity_ids[0]).unwrap();
+        assert_eq!(copy_dump["type"], "DIMENSION");
+        assert!(
+            copy_dump["attribs"].get("insert").is_none(),
+            "exploded virtual DIMENSION copy must not retain insert"
+        );
+        assert_source_untouched(&doc, source_dim, line);
+    }
+}

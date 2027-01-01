@@ -1126,6 +1126,9 @@ fn transform_into(
                 }
                 if let Some(a) = c.get_mut("attribs").and_then(|v| v.as_object_mut()) {
                     a.remove("geometry");
+                    // `Dimension.copy_data` discards insert on virtual copies:
+                    // the virtual content is already translated to insert.
+                    a.remove("insert");
                 }
             }
             out.push(c);
@@ -1496,5 +1499,69 @@ mod shape_xscale_none_tests {
         let mut a = base_attrs();
         a.insert("xscale".into(), json!("NaN"));
         assert!(tx_shape(&mut a, &Matrix44::identity()).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod dimension_virtual_copy_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn block_ref_case(ty: &str) -> Value {
+        json!({
+            "ty": ty,
+            "insert": {
+                "type": "INSERT",
+                "attribs": {"layer": "0", "name": "B", "insert": [1.0, 2.0, 0.0]}
+            },
+            "blocks": {
+                "B": {
+                    "base_point": [0.0, 0.0, 0.0],
+                    "entities": [
+                        {
+                            "type": "DIMENSION",
+                            "attribs": {
+                                "layer": "0",
+                                "dimtype": 0,
+                                "defpoint": [5.0, 4.0, 0.0],
+                                "text_midpoint": [3.5, 4.0, 0.0],
+                                "insert": [4.0, 5.0, 6.0],
+                                "extrusion": [0.0, 0.0, 1.0]
+                            }
+                        }
+                    ]
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn virtual_block_ref_dimension_copy_drops_insert_not_source() {
+        let case = block_ref_case("virtual_block_ref");
+        let source_insert = case["blocks"]["B"]["entities"][0]["attribs"]["insert"].clone();
+        let (entities, skipped) = virtual_block_ref_values(&case, &mut json_parts_of).unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0]["type"], "DIMENSION");
+        assert!(
+            entities[0]["attribs"].get("insert").is_none(),
+            "virtual DIMENSION copy must not retain insert"
+        );
+        assert_eq!(case["blocks"]["B"]["entities"][0]["attribs"]["insert"], source_insert);
+    }
+
+    #[test]
+    fn explode_block_ref_dimension_copy_drops_insert_not_source() {
+        let case = block_ref_case("explode_block_ref");
+        let source_insert = case["blocks"]["B"]["entities"][0]["attribs"]["insert"].clone();
+        let (entities, skipped) = explode_block_ref_values(&case, &mut json_parts_of).unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0]["type"], "DIMENSION");
+        assert!(
+            entities[0]["attribs"].get("insert").is_none(),
+            "exploded virtual DIMENSION copy must not retain insert"
+        );
+        assert_eq!(case["blocks"]["B"]["entities"][0]["attribs"]["insert"], source_insert);
     }
 }
