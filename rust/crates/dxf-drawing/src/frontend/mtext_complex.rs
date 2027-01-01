@@ -706,6 +706,10 @@ impl<'a> Frontend<'a> {
                                     w.set_cell_bidi_level(word_id, run_level);
                                     cells.push(word_id);
                                     cell_levels.push(run_level);
+                                } else {
+                                    let control = w.new_bidi_control_cell(run_level, &run);
+                                    cells.push(control);
+                                    cell_levels.push(run_level);
                                 }
                                 if !at_end {
                                     run_start = idx;
@@ -749,6 +753,10 @@ impl<'a> Frontend<'a> {
                                             let word_id = self.cm_word(w, &sub, tctx, cx)?;
                                             w.set_cell_bidi_level(word_id, run_level);
                                             cells.push(word_id);
+                                            cell_levels.push(run_level);
+                                        } else {
+                                            let control = w.new_bidi_control_cell(run_level, &run);
+                                            cells.push(control);
                                             cell_levels.push(run_level);
                                         }
                                         if !at_end {

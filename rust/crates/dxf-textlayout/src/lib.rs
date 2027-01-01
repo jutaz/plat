@@ -105,6 +105,7 @@ enum GK {
     Space,
     Nbsp,
     Tab,
+    BidiControl,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -292,6 +293,7 @@ impl World {
             Node::Glue { kind: GK::Space, .. } => "Space",
             Node::Glue { kind: GK::Nbsp, .. } => "NonBreakingSpace",
             Node::Glue { kind: GK::Tab, .. } => "Tabulator",
+            Node::Glue { kind: GK::BidiControl, .. } => "_BidiControl",
             Node::Text { .. } => "Text",
             Node::Fraction { .. } => "Fraction",
             Node::Rigid { .. } => "RigidConnection",
@@ -368,7 +370,9 @@ impl World {
     }
 
     fn is_no_break(&self, id: Id) -> bool {
-        matches!(self.nodes[id], Node::Text { .. }) || self.glue_is(id, GK::Nbsp)
+        matches!(self.nodes[id], Node::Text { .. })
+            || self.glue_is(id, GK::Nbsp)
+            || self.glue_is(id, GK::BidiControl)
     }
 
     fn new_glue(&mut self, kind: GK, width: f64, min: Option<f64>, max: Option<f64>) -> Id {
@@ -377,6 +381,17 @@ impl World {
             _ => width,
         };
         self.push(Node::Glue { kind, width, min_width, max_width: max })
+    }
+
+    /// `tl._BidiControl(level, controls)`: zero-width glue that keeps a
+    /// control-only bidi run at its resolved level.
+    pub fn new_bidi_control_cell(&mut self, level: i32, controls: &str) -> Id {
+        let id = self.new_glue(GK::BidiControl, 0.0, Some(0.0), Some(0.0));
+        let is_ws = !controls
+            .chars()
+            .any(|ch| matches!(ch, '\u{200e}' | '\u{200f}' | '\u{061c}'));
+        self.set_cell_bidi(id, level, is_ws);
+        id
     }
 
     fn to_space(&mut self, id: Id) -> Res<Id> {
@@ -1241,7 +1256,10 @@ impl World {
             prev = Some(cell);
             content.push(cell);
         }
-        while content.last().is_some_and(|c| self.is_glue(*c)) {
+        while content
+            .last()
+            .is_some_and(|c| self.is_glue(*c) && !self.glue_is(*c, GK::BidiControl))
+        {
             content.pop();
         }
         Ok(content)

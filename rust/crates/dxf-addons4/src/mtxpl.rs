@@ -731,6 +731,10 @@ impl MTextExplode {
                                     w.set_cell_bidi_level(word_id, run_level);
                                     cells.push(word_id);
                                     cell_levels.push(run_level);
+                                } else {
+                                    let control = w.new_bidi_control_cell(run_level, &run);
+                                    cells.push(control);
+                                    cell_levels.push(run_level);
                                 }
                                 if !at_end {
                                     run_start = idx;
@@ -775,6 +779,10 @@ impl MTextExplode {
                                             let word_id = self.word(w, &sub, tctx)?;
                                             w.set_cell_bidi_level(word_id, run_level);
                                             cells.push(word_id);
+                                            cell_levels.push(run_level);
+                                        } else {
+                                            let control = w.new_bidi_control_cell(run_level, &run);
+                                            cells.push(control);
                                             cell_levels.push(run_level);
                                         }
                                         if !at_end {
