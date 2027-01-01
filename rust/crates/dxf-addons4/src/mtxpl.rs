@@ -510,6 +510,326 @@ impl MTextExplode {
         w.new_fraction_cell(top, bottom, stacking, 0, Some(r))
     }
 
+    fn is_autocad_stroke_boundary(tokens: &[(i64, MTextContext, Option<TokData>)], index: usize) -> bool {
+        if index == 0 || index + 1 >= tokens.len() {
+            return false;
+        }
+        let (_, ref prev, _) = tokens[index - 1];
+        let (_, ref cur, _) = tokens[index];
+        let (_, ref next, _) = tokens[index + 1];
+        !cur.has_any_stroke() && prev.has_any_stroke() && next.has_any_stroke()
+    }
+
+    fn stack_bidi_placeholder(upr: &str, lwr: &str) -> char {
+        let combined = format!("{}{}", upr, lwr);
+        let mut has_al = false;
+        let mut has_r = false;
+        let mut has_an = false;
+        let mut has_l = false;
+        let mut has_en = false;
+        for ch in combined.chars() {
+            let cls = dxf_textlayout::bidi::bidi_class(ch);
+            match cls {
+                "AL" => has_al = true,
+                "R" => has_r = true,
+                "AN" => has_an = true,
+                "L" => has_l = true,
+                "EN" => has_en = true,
+                _ => {}
+            }
+        }
+        if has_al { '\u{0627}' }
+        else if has_r { '\u{05D0}' }
+        else if has_an { '\u{0660}' }
+        else if has_l { 'A' }
+        else if has_en { '0' }
+        else { '\u{FFFC}' }
+    }
+
+    fn autocad_mtext_analysis_text(
+        tokens: &[(i64, MTextContext, Option<TokData>)],
+    ) -> (String, Vec<(usize, usize)>) {
+        let mut pieces: Vec<String> = Vec::new();
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        let mut offset: usize = 0;
+        for (i, (kind, _, data)) in tokens.iter().enumerate() {
+            let piece = match *kind {
+                T_SPACE => {
+                    if Self::is_autocad_stroke_boundary(tokens, i) { "\u{200E}".to_string() } else { " ".to_string() }
+                }
+                T_NBSP => "\u{00A0}".to_string(),
+                T_TABULATOR => "\t".to_string(),
+                T_WORD => match data {
+                    Some(TokData::Str(s)) => s.clone(),
+                    _ => String::new(),
+                },
+                T_STACK => match data {
+                    Some(TokData::Stack(upr, lwr, t)) => {
+                        if t.is_empty() { upr.clone() } else { Self::stack_bidi_placeholder(upr, lwr).to_string() }
+                    }
+                    _ => String::new(),
+                },
+                _ => String::new(),
+            };
+            let len = piece.chars().count();
+            spans.push((offset, offset + len));
+            offset += len;
+            pieces.push(piece);
+        }
+        let text = pieces.join("");
+        // one-to-one substitution preserves offsets: ASCII digits -> 'A'
+        let mapped: String = text
+            .chars()
+            .map(|ch| if ch.is_ascii_digit() { 'A' } else { ch })
+            .collect();
+        (mapped, spans)
+    }
+
+    fn build_paragraph(
+        &mut self,
+        w: &mut World,
+        tokens: &[(i64, MTextContext, Option<TokData>)],
+        ctx: &MTextContext,
+        initial_cap_height: f64,
+        line_spacing: f64,
+        width: f64,
+        default_stops: &[(f64, i64)],
+    ) -> Res<Id> {
+        if tokens.is_empty() {
+            return Ok(w.new_empty_paragraph(ctx.cap_height, line_spacing));
+        }
+
+        // Scan for RTL (same gate as Python AbstractMTextRenderer._build_paragraph_cells).
+        let mut has_rtl = false;
+        for (kind, _, data) in tokens {
+            match *kind {
+                T_WORD => {
+                    if let Some(TokData::Str(s)) = data {
+                        if dxf_textlayout::bidi::has_rtl(s) {
+                            has_rtl = true;
+                            break;
+                        }
+                    }
+                }
+                T_STACK => {
+                    if let Some(TokData::Stack(upr, lwr, _)) = data {
+                        if dxf_textlayout::bidi::has_rtl(upr) || dxf_textlayout::bidi::has_rtl(lwr) {
+                            has_rtl = true;
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if !has_rtl {
+            let mut cells: Vec<Id> = Vec::new();
+            for (kind, tctx, data) in tokens {
+                match *kind {
+                    T_SPACE => {
+                        let sw = self.space_width(tctx)?;
+                        cells.push(w.new_glue_cell(GlueKind::Space, sw, None, None));
+                    }
+                    T_NBSP => {
+                        let sw = self.space_width(tctx)?;
+                        cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, sw, None, None));
+                    }
+                    T_TABULATOR => {
+                        let sw = self.space_width(tctx)?;
+                        cells.push(w.new_glue_cell(GlueKind::Tabulator, sw, None, None));
+                    }
+                    T_WORD => {
+                        if cells.last().is_some_and(|c| w.is_content_cell(*c)) {
+                            cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0)));
+                        }
+                        if let Some(TokData::Str(s)) = data {
+                            cells.push(self.word(w, s, tctx)?);
+                        }
+                    }
+                    T_STACK => {
+                        if cells.last().is_some_and(|c| w.is_content_cell(*c)) {
+                            cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0)));
+                        }
+                        if let Some(TokData::Stack(a, b, c)) = data {
+                            let cell = self.fraction(w, &(a.clone(), b.clone(), c.clone()), tctx)?;
+                            cells.push(cell);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return self.new_paragraph(w, &cells, ctx, initial_cap_height, line_spacing, width, default_stops, 0);
+        }
+
+        let (analysis, spans) = Self::autocad_mtext_analysis_text(tokens);
+        let (base_level, levels) = dxf_textlayout::bidi::resolve_levels(&analysis, Some(0));
+
+        let mut cells: Vec<Id> = Vec::new();
+        let mut cell_levels: Vec<i32> = Vec::new();
+
+        for (tok_idx, (kind, tctx, data)) in tokens.iter().enumerate() {
+            let (start, _end) = spans[tok_idx];
+            match *kind {
+                T_SPACE => {
+                    let sw = self.space_width(tctx)?;
+                    let id = w.new_glue_cell(GlueKind::Space, sw, None, None);
+                    // Python: next_level from next content token, glue level = min(prev, next)
+                    let mut next_level = base_level;
+                    for j in (tok_idx + 1)..tokens.len() {
+                        let (nk, _, _) = &tokens[j];
+                        if matches!(*nk, T_SPACE | T_NBSP | T_TABULATOR | T_WORD | T_STACK) {
+                            next_level = levels.get(spans[j].0).copied().unwrap_or(base_level);
+                            break;
+                        }
+                    }
+                    if !cells.is_empty() {
+                        let prev = *cell_levels.last().unwrap_or(&base_level);
+                        let lvl = prev.min(next_level);
+                        w.set_cell_bidi_level(id, lvl);
+                        cell_levels.push(lvl);
+                    } else {
+                        // no previous cell; keep default level
+                        cell_levels.push(levels.get(start).copied().unwrap_or(base_level));
+                    }
+                    cells.push(id);
+                }
+                T_NBSP => {
+                    let sw = self.space_width(tctx)?;
+                    let id = w.new_glue_cell(GlueKind::NonBreakingSpace, sw, None, None);
+                    let lvl = levels.get(start).copied().unwrap_or(base_level);
+                    w.set_cell_bidi_level(id, lvl);
+                    cells.push(id);
+                    cell_levels.push(lvl);
+                }
+                T_TABULATOR => {
+                    let sw = self.space_width(tctx)?;
+                    let id = w.new_glue_cell(GlueKind::Tabulator, sw, None, None);
+                    let lvl = levels.get(start).copied().unwrap_or(base_level);
+                    w.set_cell_bidi_level(id, lvl);
+                    cells.push(id);
+                    cell_levels.push(lvl);
+                }
+                T_WORD => {
+                    if let Some(TokData::Str(s)) = data {
+                        let chars: Vec<char> = s.chars().collect();
+                        if chars.is_empty() {
+                            continue;
+                        }
+                        let mut run_start = 0usize;
+                        let mut run_level = levels.get(start).copied().unwrap_or(base_level);
+                        let mut idx = 1usize;
+                        while idx <= chars.len() {
+                            let at_end = idx == chars.len();
+                            let next_level = if at_end { run_level } else { levels.get(start + idx).copied().unwrap_or(base_level) };
+                            if at_end || next_level != run_level {
+                                let run: String = chars[run_start..idx].iter().collect();
+                                let sub = dxf_textlayout::bidi::strip_bidi_controls(&run);
+                                if !sub.is_empty() {
+                                    let sub = if run_level % 2 == 1 && !dxf_textlayout::bidi::has_strong_rtl(&sub) {
+                                        dxf_textlayout::bidi::mirror_neutral_rtl(&sub)
+                                    } else {
+                                        sub
+                                    };
+                                    if let Some(&last) = cells.last() {
+                                        if w.is_content_cell(last) {
+                                            let prev_level = *cell_levels.last().unwrap_or(&0);
+                                            let glue = w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0));
+                                            let gl = prev_level.min(run_level);
+                                            w.set_cell_bidi_level(glue, gl);
+                                            cells.push(glue);
+                                            cell_levels.push(gl);
+                                        }
+                                    }
+                                    let word_id = self.word(w, &sub, tctx)?;
+                                    w.set_cell_bidi_level(word_id, run_level);
+                                    cells.push(word_id);
+                                    cell_levels.push(run_level);
+                                }
+                                if !at_end {
+                                    run_start = idx;
+                                    run_level = next_level;
+                                }
+                            }
+                            idx += 1;
+                        }
+                    }
+                }
+                T_STACK => {
+                    if let Some(TokData::Stack(upr, lwr, kind)) = data {
+                        if kind.is_empty() {
+                            // degenerate stack -> word run
+                            let chars: Vec<char> = upr.chars().collect();
+                            if !chars.is_empty() {
+                                let mut run_start = 0usize;
+                                let mut run_level = levels.get(start).copied().unwrap_or(base_level);
+                                let mut idx = 1usize;
+                                while idx <= chars.len() {
+                                    let at_end = idx == chars.len();
+                                    let next_level = if at_end { run_level } else { levels.get(start + idx).copied().unwrap_or(base_level) };
+                                    if at_end || next_level != run_level {
+                                        let run: String = chars[run_start..idx].iter().collect();
+                                        let sub = dxf_textlayout::bidi::strip_bidi_controls(&run);
+                                        if !sub.is_empty() {
+                                            let sub = if run_level % 2 == 1 && !dxf_textlayout::bidi::has_strong_rtl(&sub) {
+                                                dxf_textlayout::bidi::mirror_neutral_rtl(&sub)
+                                            } else {
+                                                sub
+                                            };
+                                            if let Some(&last) = cells.last() {
+                                                if w.is_content_cell(last) {
+                                                    let prev_level = *cell_levels.last().unwrap_or(&0);
+                                                    let glue = w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0));
+                                                    let gl = prev_level.min(run_level);
+                                                    w.set_cell_bidi_level(glue, gl);
+                                                    cells.push(glue);
+                                                    cell_levels.push(gl);
+                                                }
+                                            }
+                                            let word_id = self.word(w, &sub, tctx)?;
+                                            w.set_cell_bidi_level(word_id, run_level);
+                                            cells.push(word_id);
+                                            cell_levels.push(run_level);
+                                        }
+                                        if !at_end {
+                                            run_start = idx;
+                                            run_level = next_level;
+                                        }
+                                    }
+                                    idx += 1;
+                                }
+                            }
+                        } else {
+                            let stack_level = levels.get(start).copied().unwrap_or(base_level);
+                            if let Some(&last) = cells.last() {
+                                if w.is_content_cell(last) {
+                                    let prev_level = *cell_levels.last().unwrap_or(&0);
+                                    let glue = w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0));
+                                    let gl = prev_level.min(stack_level);
+                                    w.set_cell_bidi_level(glue, gl);
+                                    cells.push(glue);
+                                    cell_levels.push(gl);
+                                }
+                            }
+                            let cleaned = (
+                                dxf_textlayout::bidi::strip_bidi_controls(upr),
+                                dxf_textlayout::bidi::strip_bidi_controls(lwr),
+                                kind.clone(),
+                            );
+                            let frac_id = self.fraction(w, &cleaned, tctx)?;
+                            w.set_cell_bidi_level(frac_id, stack_level);
+                            cells.push(frac_id);
+                            cell_levels.push(stack_level);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        self.new_paragraph(w, &cells, ctx, initial_cap_height, line_spacing, width, default_stops, base_level)
+    }
+
     fn layout_engine(&mut self, w: &mut World, spec: &Spec) -> Res<Id> {
         self.base = Attribs { true_color: None, ..spec.base.clone() };
         self.ttf = spec.ttf.as_ref().map(|t| TtfSpec { word: t.word.clone(), style: t.style.clone(), paths: t.paths.clone() });
@@ -537,55 +857,30 @@ impl MTextExplode {
         }
         let mut ctx = self.make_context(spec);
         let (tokens, _) = Parser::with_context(&content, ctx.clone(), false).parse().map_err(|e| e.name().to_string())?;
-        let mut cells: Vec<Id> = Vec::new();
-        let mut append = |this: &mut Self, w: &mut World, cells: &mut Vec<Id>, ctx: &MTextContext| -> Res<()> {
-            let p = this.new_paragraph(w, cells, ctx, initial_cap_height, spec.line_spacing, width, &default_stops)?;
-            w.layout_add_paragraphs(layout, &[p])?;
-            cells.clear();
-            Ok(())
-        };
+        let mut para_tokens: Vec<(i64, MTextContext, Option<TokData>)> = Vec::new();
         for (kind, tctx, data) in tokens {
-            ctx = tctx;
+            ctx = tctx.clone();
             match kind {
-                T_NEW_PARAGRAPH => append(self, w, &mut cells, &ctx)?,
+                T_NEW_PARAGRAPH => {
+                    let p = self.build_paragraph(w, &para_tokens, &ctx, initial_cap_height, spec.line_spacing, width, &default_stops)?;
+                    w.layout_add_paragraphs(layout, &[p])?;
+                    para_tokens.clear();
+                }
                 T_NEW_COLUMN => {
-                    append(self, w, &mut cells, &ctx)?;
+                    let p = self.build_paragraph(w, &para_tokens, &ctx, initial_cap_height, spec.line_spacing, width, &default_stops)?;
+                    w.layout_add_paragraphs(layout, &[p])?;
+                    para_tokens.clear();
                     w.layout_next_column(layout)?;
                 }
-                T_SPACE => {
-                    let sw = self.space_width(&ctx)?;
-                    cells.push(w.new_glue_cell(GlueKind::Space, sw, None, None));
-                }
-                T_NBSP => {
-                    let sw = self.space_width(&ctx)?;
-                    cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, sw, None, None));
-                }
-                T_TABULATOR => {
-                    let sw = self.space_width(&ctx)?;
-                    cells.push(w.new_glue_cell(GlueKind::Tabulator, sw, None, None));
-                }
-                T_WORD => {
-                    if cells.last().is_some_and(|c| w.is_content_cell(*c)) {
-                        cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0)));
-                    }
-                    if let Some(TokData::Str(s)) = &data {
-                        cells.push(self.word(w, s, &ctx)?);
-                    }
-                }
-                T_STACK => {
-                    if cells.last().is_some_and(|c| w.is_content_cell(*c)) {
-                        cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0)));
-                    }
-                    if let Some(TokData::Stack(a, b, c)) = &data {
-                        let cell = self.fraction(w, &(a.clone(), b.clone(), c.clone()), &ctx)?;
-                        cells.push(cell);
-                    }
+                T_SPACE | T_NBSP | T_TABULATOR | T_WORD | T_STACK => {
+                    para_tokens.push((kind, tctx, data));
                 }
                 _ => {}
             }
         }
-        if !cells.is_empty() {
-            append(self, w, &mut cells, &ctx)?;
+        if !para_tokens.is_empty() {
+            let p = self.build_paragraph(w, &para_tokens, &ctx, initial_cap_height, spec.line_spacing, width, &default_stops)?;
+            w.layout_add_paragraphs(layout, &[p])?;
         }
         Ok(layout)
     }
@@ -636,10 +931,13 @@ impl MTextExplode {
         line_spacing: f64,
         width: f64,
         default_stops: &[(f64, i64)],
+        base_bidi_level: i32,
     ) -> Res<Id> {
         let cap_height = valid_text_height(cap_height);
         if cells.is_empty() {
-            return Ok(w.new_empty_paragraph(ctx.cap_height, line_spacing));
+            let para = w.new_empty_paragraph(ctx.cap_height, line_spacing);
+            w.set_paragraph_base_bidi_level(para, base_bidi_level);
+            return Ok(para);
         }
         let p = &ctx.paragraph;
         let align = match p.align {
@@ -657,6 +955,7 @@ impl MTextExplode {
             make_tab_stops(cap_height, width, &p.tabs, default_stops)?
         };
         let para = w.new_paragraph_cell(align, [first, left, right], line_spacing, tabs);
+        w.set_paragraph_base_bidi_level(para, base_bidi_level);
         w.append_content(para, cells)?;
         Ok(para)
     }

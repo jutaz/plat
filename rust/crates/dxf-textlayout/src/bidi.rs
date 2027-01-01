@@ -1137,7 +1137,7 @@ static COMBINING_MARK_RANGES: &[(u32, u32)] = &[
     (0xE0100, 0xE01EF),
 ];
 
-fn bidi_class(ch: char) -> &'static str {
+pub fn bidi_class(ch: char) -> &'static str {
     let cp = ch as u32;
     // binary search in merged ranges
     let mut lo: usize = 0;
@@ -1474,7 +1474,7 @@ fn build_mirror_map() -> HashMap<char, char> {
 }
 
 /// Returns `true` when `text` should enter the bidirectional layout path.
-pub(super) fn has_rtl(text: &str) -> bool {
+pub fn has_rtl(text: &str) -> bool {
     if is_ascii(text) {
         return false;
     }
@@ -1490,7 +1490,7 @@ pub(super) fn has_rtl(text: &str) -> bool {
 }
 
 /// Returns `true` when `text` contains a strong RTL character.
-pub(super) fn has_strong_rtl(text: &str) -> bool {
+pub fn has_strong_rtl(text: &str) -> bool {
     if is_ascii(text) {
         return false;
     }
@@ -1506,7 +1506,7 @@ pub(super) fn has_strong_rtl(text: &str) -> bool {
 }
 
 /// Removes explicit Unicode bidirectional formatting controls from `text`.
-pub(super) fn strip_bidi_controls(text: &str) -> String {
+pub fn strip_bidi_controls(text: &str) -> String {
     if is_ascii(text) {
         return text.to_string();
     }
@@ -1525,7 +1525,7 @@ fn is_combining_or_variation(ch: char) -> bool {
 }
 
 /// Reverses neutral clusters and mirrors glyphs for standalone odd-level cells.
-pub(super) fn mirror_neutral_rtl(text: &str) -> String {
+pub fn mirror_neutral_rtl(text: &str) -> String {
     if text.is_empty() {
         return String::new();
     }
@@ -1607,7 +1607,7 @@ fn first_strong_level(
 }
 
 /// Resolves per-character bidirectional embedding levels for one paragraph.
-pub(super) fn resolve_levels(text: &str, base_level: Option<i32>) -> (i32, Vec<i32>) {
+pub fn resolve_levels(text: &str, base_level: Option<i32>) -> (i32, Vec<i32>) {
     let chars: Vec<char> = text.chars().collect();
     let n = chars.len();
     if n == 0 {
