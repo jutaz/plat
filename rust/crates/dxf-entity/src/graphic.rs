@@ -1813,6 +1813,9 @@ pub struct DimensionState {
 pub fn transform_dimension(state: DimensionState, m: &Matrix44) -> Result<DimensionState, String> {
     use dxf_math::{Ocs, OcsTransform};
     let ocs = OcsTransform::from_extrusion(state.extrusion, m).map_err(|e| e.name().to_string())?;
+    if !ocs.scale_uniform {
+        return Err("NonUniformScalingError".to_string());
+    }
     let vtx = |p: Vec3| ocs.transform_vertex(p);
     let wcs = |p: Vec3| {
         let t = m.transform(p.x, p.y, p.z);
@@ -3213,5 +3216,49 @@ mod text_raw_zero_extrusion_tests {
         let st = base_state(Vec3::new());
         let m = Matrix44::scale(0.0, Some(1.0), Some(1.0));
         assert!(transform_text(st, &m).is_err());
+    }
+}
+
+#[cfg(test)]
+mod dimension_transform_nonuniform_tests {
+    use super::*;
+
+    #[test]
+    fn dimension_transform_nonuniform_raises() {
+        let state = DimensionState {
+            text_midpoint: None,
+            defpoint5: None,
+            insert: None,
+            text_rotation: None,
+            horizontal_direction: None,
+            angle: None,
+            defpoint: None,
+            defpoint2: None,
+            defpoint3: None,
+            defpoint4: None,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+        };
+        let m = Matrix44::scale(1.0, Some(2.0), Some(1.0));
+        let err = transform_dimension(state, &m).unwrap_err();
+        assert_eq!(err, "NonUniformScalingError");
+    }
+
+    #[test]
+    fn dimension_transform_uniform_ok() {
+        let state = DimensionState {
+            text_midpoint: None,
+            defpoint5: None,
+            insert: None,
+            text_rotation: None,
+            horizontal_direction: None,
+            angle: None,
+            defpoint: None,
+            defpoint2: None,
+            defpoint3: None,
+            defpoint4: None,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+        };
+        let m = Matrix44::scale(2.0, Some(2.0), Some(2.0));
+        assert!(transform_dimension(state, &m).is_ok());
     }
 }
