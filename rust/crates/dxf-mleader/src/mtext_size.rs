@@ -263,6 +263,13 @@ pub fn mtext_size(spec: &SizeSpec, src: &FontSource) -> Res<MTextSize> {
 
         let mut ctx = make_context(spec);
         let (tokens, _) = Parser::with_context(&spec.content, ctx.clone(), false).parse().map_err(|e| e.name().to_string())?;
+        // Match Python AbstractMTextRenderer: bidi control handling runs only on
+        // the RTL path (has_rtl gate). Non-RTL path keeps token text as-is.
+        let has_rtl = tokens.iter().any(|(kind, _, data)| match *kind {
+            T_WORD => matches!(data, Some(TokData::Str(s)) if dxf_textlayout::bidi::has_rtl(s)),
+            T_STACK => matches!(data, Some(TokData::Stack(a, b, _)) if dxf_textlayout::bidi::has_rtl(a) || dxf_textlayout::bidi::has_rtl(b)),
+            _ => false,
+        });
         let mut cells: Vec<Id> = Vec::new();
         let append = |w: &mut World, cells: &mut Vec<Id>, ctx: &MTextContext| -> Res<()> {
             let p = make_paragraph(w, cells, ctx, initial_cap_height, spec.line_spacing, width, &default_stops)?;
@@ -283,20 +290,39 @@ pub fn mtext_size(spec: &SizeSpec, src: &FontSource) -> Res<MTextSize> {
                 T_NBSP => cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, space_width()?, None, None)),
                 T_TABULATOR => cells.push(w.new_glue_cell(GlueKind::Tabulator, space_width()?, None, None)),
                 T_WORD => {
-                    if cells.last().is_some_and(|c| w.is_content_cell(*c)) {
-                        cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0)));
-                    }
                     if let Some(TokData::Str(s)) = &data {
-                        cells.push(word(&mut w, src, s, &ctx)?);
+                        let text = if has_rtl {
+                            dxf_textlayout::bidi::strip_bidi_controls(s)
+                        } else {
+                            s.clone()
+                        };
+                        if !text.is_empty() {
+                            if cells.last().is_some_and(|c| w.is_content_cell(*c)) {
+                                cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0)));
+                            }
+                            cells.push(word(&mut w, src, &text, &ctx)?);
+                        }
                     }
                 }
                 T_STACK => {
-                    if cells.last().is_some_and(|c| w.is_content_cell(*c)) {
-                        cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0)));
-                    }
                     if let Some(TokData::Stack(a, b, c)) = &data {
-                        let cell = fraction(&mut w, src, &(a.clone(), b.clone(), c.clone()), &ctx)?;
-                        cells.push(cell);
+                        let (a, b) = if has_rtl {
+                            (
+                                dxf_textlayout::bidi::strip_bidi_controls(a),
+                                dxf_textlayout::bidi::strip_bidi_controls(b),
+                            )
+                        } else {
+                            (a.clone(), b.clone())
+                        };
+                        if a.is_empty() && b.is_empty() {
+                            // nothing to render
+                        } else {
+                            if cells.last().is_some_and(|c| w.is_content_cell(*c)) {
+                                cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0)));
+                            }
+                            let cell = fraction(&mut w, src, &(a, b, c.clone()), &ctx)?;
+                            cells.push(cell);
+                        }
                     }
                 }
                 _ => {}
@@ -317,4 +343,72 @@ pub fn mtext_size(spec: &SizeSpec, src: &FontSource) -> Res<MTextSize> {
     let count = column_heights.len() as f64;
     let total_height = column_heights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     Ok(MTextSize { total_width: column_width * count + gutter_width * (count - 1.0), total_height })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mono() -> FontSource {
+        FontSource::new(MONOSPACE, &[])
+    }
+
+    fn size(content: &str, width: f64) -> MTextSize {
+        let spec = SizeSpec {
+            content: content.to_string(),
+            char_height: 1.0,
+            style_width: 1.0,
+            style_oblique: 0.0,
+            attachment_point: 1,
+            width,
+            line_spacing: 1.0,
+            style_height: 0.0,
+        };
+        mtext_size(&spec, &mono()).unwrap()
+    }
+
+    #[test]
+    fn bidi_control_wrapping_matches_visible_counterpart() {
+        // Item 205: explicit-width wrapping must ignore bidi control chars,
+        // matching Python MTextSizeDetector (MonospaceFont, width=8).
+        let cases = [
+            ("visible_lri_pdi", "ABC שלום DEF", "ABC \u{2067}שלום\u{2069} DEF"),
+            ("stray_pdf", "ABC שלום DEF", "ABC \u{202C}שלום DEF"),
+        ];
+        for (name, visible, controlled) in cases {
+            let v = size(visible, 8.0);
+            let c = size(controlled, 8.0);
+            assert!((v.total_width - 8.0).abs() < 1e-6, "{name} visible width {}", v.total_width);
+            assert!((v.total_height - 2.667).abs() < 1e-6, "{name} visible height {}", v.total_height);
+            assert!((c.total_width - v.total_width).abs() < 1e-6, "{name} width {} vs visible {}", c.total_width, v.total_width);
+            assert!((c.total_height - v.total_height).abs() < 1e-6, "{name} height {} vs visible {}", c.total_height, v.total_height);
+        }
+
+        // Non-RTL / no-control cases remain unchanged.
+        let latin = size("ABC DEF GHI JKL", 6.0);
+        assert!((latin.total_width - 6.0).abs() < 1e-6);
+        assert!((latin.total_height - 6.001).abs() < 1e-6);
+
+        // Adjacent Hebrew words wrap the same with and without controls around them.
+        let hebrew_visible = size("שלום עולם שוב", 6.0);
+        let hebrew_control = size("\u{2067}שלום עולם\u{2069} שוב", 6.0);
+        assert!((hebrew_control.total_height - hebrew_visible.total_height).abs() < 1e-6);
+        assert!((hebrew_control.total_width - hebrew_visible.total_width).abs() < 1e-6);
+
+        // Leading spaces preserved (no control chars, RTL present in text).
+        let leading = size("  שלום עולם", 6.0);
+        assert!((leading.total_width - 6.0).abs() < 1e-6);
+        assert!((leading.total_height - 2.667).abs() < 1e-6);
+
+        // Mixed RTL/LTR wrapped.
+        let mixed = size("ABC שלום עולם DEF GHI", 8.0);
+        assert!((mixed.total_width - 8.0).abs() < 1e-6);
+        assert!((mixed.total_height - 4.334).abs() < 1e-6);
+
+        // Stray PDF in pure LTR (no RTL) keeps non-RTL path; width includes the char
+        // as Python does in the no-RTL path (control not stripped).
+        let pure_ltr_pdf = size("ABC \u{202C} DEF", 0.0);
+        let pure_ltr_plain = size("ABC DEF", 0.0);
+        assert!(pure_ltr_pdf.total_width >= pure_ltr_plain.total_width - 1e-6);
+    }
 }
