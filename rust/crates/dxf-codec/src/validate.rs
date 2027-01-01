@@ -380,6 +380,10 @@ pub fn is_transparency(value: &Value) -> bool {
 
 fn math_isclose(a: f64, b: f64) -> bool {
     // Mirrors math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12).
+    // Non-finite values are only close to themselves.
+    if !a.is_finite() || !b.is_finite() {
+        return a == b;
+    }
     let diff = (a - b).abs();
     diff <= (1e-9 * b.abs()).max(1e-9 * a.abs()).max(1e-12)
 }
@@ -392,8 +396,11 @@ pub fn is_not_null_vector(coords: &[f64; 3]) -> bool {
 /// Mirrors `is_not_zero`: not close to 0.0 with abs_tol=1e-12.
 pub fn is_not_zero(value: &Value) -> Result<bool, ()> {
     match value {
-        Value::Number(n) => n.as_f64().map(|x| x.abs() > 1e-12).ok_or(()),
+        Value::Number(n) => n.as_f64().map(|x| !math_isclose(x, 0.0)).ok_or(()),
         Value::Bool(b) => Ok(*b),
+        Value::String(s) => crate::pynum::py_float_parse(s)
+            .map(|x| !math_isclose(x, 0.0))
+            .ok_or(()),
         _ => Err(()),
     }
 }
