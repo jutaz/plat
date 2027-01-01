@@ -769,12 +769,28 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
                                                 .collect()
                                         })
                                         .unwrap_or_default();
+                                    let tangent = |idx: usize| -> Option<dxf_math::vec2::Vec2> {
+                                        ea.get(idx).and_then(|v| {
+                                            if v.is_null() {
+                                                None
+                                            } else {
+                                                v.as_array().map(|a| {
+                                                    dxf_math::vec2::Vec2::from_xy(
+                                                        f(&a[0]),
+                                                        f(&a[1]),
+                                                    )
+                                                })
+                                            }
+                                        })
+                                    };
                                     edges.push(h::EdgeSpec::Spline {
                                         control_points: cps,
                                         degree,
                                         knots,
                                         weights,
                                         fit_points,
+                                        start_tangent: tangent(6),
+                                        end_tangent: tangent(7),
                                     });
                                 }
                                 _ => {}

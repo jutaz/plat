@@ -101,6 +101,8 @@ pub enum EdgeSpec {
         knots: Vec<f64>,
         weights: Option<Vec<f64>>,
         fit_points: Vec<Vec3>,
+        start_tangent: Option<Vec2>,
+        end_tangent: Option<Vec2>,
     },
 }
 
@@ -1254,6 +1256,8 @@ fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Option<HPath>, Hatc
                         knots,
                         weights,
                         fit_points,
+                        start_tangent,
+                        end_tangent,
                     } => {
                         let spline = if !control_points.is_empty() {
                             dxf_math::bspline::BSpline::new(
@@ -1269,14 +1273,25 @@ fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Option<HPath>, Hatc
                                 _ => HatchError::ValueError,
                             })?
                         } else if !fit_points.is_empty() {
-                            dxf_math::bspline::fit_points_to_cad_cv(fit_points, None).map_err(
-                                |e| match e {
-                                    dxf_math::constructions::GeoError::DxfValue => {
-                                        HatchError::DXFValueError
-                                    }
-                                    _ => HatchError::ValueError,
-                                },
-                            )?
+                            let tangents = match (start_tangent.as_ref(), end_tangent.as_ref()) {
+                                (Some(st), Some(et)) if !st.is_null() && !et.is_null() => {
+                                    Some(vec![
+                                        Vec3::from_xyz(st.x, st.y, 0.0),
+                                        Vec3::from_xyz(et.x, et.y, 0.0),
+                                    ])
+                                }
+                                _ => None,
+                            };
+                            dxf_math::bspline::fit_points_to_cad_cv(
+                                fit_points,
+                                tangents.as_deref(),
+                            )
+                            .map_err(|e| match e {
+                                dxf_math::constructions::GeoError::DxfValue => {
+                                    HatchError::DXFValueError
+                                }
+                                _ => HatchError::ValueError,
+                            })?
                         } else {
                             continue;
                         };
@@ -2045,6 +2060,8 @@ mod tests {
                     knots: vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0],
                     weights: None,
                     fit_points: vec![],
+                    start_tangent: None,
+                    end_tangent: None,
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2088,6 +2105,8 @@ mod tests {
                     knots: vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
                     weights: None,
                     fit_points: vec![],
+                    start_tangent: None,
+                    end_tangent: None,
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2133,6 +2152,8 @@ mod tests {
                     knots: vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0],
                     weights: None,
                     fit_points: vec![],
+                    start_tangent: None,
+                    end_tangent: None,
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2177,6 +2198,8 @@ mod tests {
                     knots: vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
                     weights: None,
                     fit_points: vec![],
+                    start_tangent: None,
+                    end_tangent: None,
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2221,6 +2244,8 @@ mod tests {
                     knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
                     weights: None,
                     fit_points: vec![],
+                    start_tangent: None,
+                    end_tangent: None,
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2267,6 +2292,8 @@ mod tests {
                     knots: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
                     weights: None,
                     fit_points: vec![],
+                    start_tangent: None,
+                    end_tangent: None,
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2308,6 +2335,8 @@ mod tests {
                     knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
                     weights: Some(vec![1.0, 2.0, 1.0, 1.0]),
                     fit_points: vec![],
+                    start_tangent: None,
+                    end_tangent: None,
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2354,6 +2383,8 @@ mod tests {
                     knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
                     weights: Some(vec![1.0, 2.0, 1.0]),
                     fit_points: vec![],
+                    start_tangent: None,
+                    end_tangent: None,
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2395,6 +2426,8 @@ mod tests {
                     knots: vec![0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
                     weights: Some(vec![1.0, 2.0]),
                     fit_points: vec![],
+                    start_tangent: None,
+                    end_tangent: None,
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2435,6 +2468,8 @@ mod tests {
                         Vec3::from_xyz(2.0, 0.0, 0.0),
                         Vec3::from_xyz(3.0, 1.0, 0.0),
                     ],
+                    start_tangent: None,
+                    end_tangent: None,
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2479,6 +2514,8 @@ mod tests {
                         knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
                         weights: None,
                         fit_points,
+                        start_tangent: None,
+                        end_tangent: None,
                     }],
                 }],
                 max_intersections: i64::MAX,
@@ -2524,6 +2561,8 @@ mod tests {
                         Vec3::from_xyz(2.0, 0.0, 0.0),
                         Vec3::from_xyz(3.0, 1.0, 0.0),
                     ],
+                    start_tangent: None,
+                    end_tangent: None,
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2557,6 +2596,8 @@ mod tests {
                     knots: vec![],
                     weights: None,
                     fit_points: vec![],
+                    start_tangent: None,
+                    end_tangent: None,
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2590,6 +2631,8 @@ mod tests {
                     knots: vec![],
                     weights: None,
                     fit_points: vec![Vec3::from_xyz(0.0, 0.0, 0.0)],
+                    start_tangent: None,
+                    end_tangent: None,
                 }],
             }],
             max_intersections: i64::MAX,
@@ -2624,6 +2667,8 @@ mod tests {
                 Vec3::from_xyz(2.5, 0.75, 0.0),
                 Vec3::from_xyz(3.25, -0.125, 0.0),
             ],
+            start_tangent: None,
+            end_tangent: None,
         };
         let outcome = hatch_entity(&HatchEntitySpec {
             pattern_lines: &pattern,
@@ -2666,6 +2711,8 @@ mod tests {
                 Vec3::from_xyz(2.5, 0.75, 0.0),
                 Vec3::from_xyz(3.25, -0.125, 0.0),
             ],
+            start_tangent: None,
+            end_tangent: None,
         };
         let outcome = hatch_entity(&HatchEntitySpec {
             pattern_lines: &pattern,
@@ -2708,6 +2755,8 @@ mod tests {
                 Vec3::from_xyz(2.5, 0.75, 0.0),
                 Vec3::from_xyz(3.25, -0.125, 0.0),
             ],
+            start_tangent: None,
+            end_tangent: None,
         };
         let outcome = hatch_entity(&HatchEntitySpec {
             pattern_lines: &pattern,
@@ -2750,6 +2799,8 @@ mod tests {
             knots: vec![0.0, 0.0, 0.0, f64::NAN, 1.0, 1.0, 1.0, 1.0],
             weights: None,
             fit_points: vec![],
+            start_tangent: None,
+            end_tangent: None,
         };
         let outcome = hatch_entity(&HatchEntitySpec {
             pattern_lines: &pattern,
@@ -2792,6 +2843,8 @@ mod tests {
             knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
             weights: None,
             fit_points: vec![],
+            start_tangent: None,
+            end_tangent: None,
         };
         let outcome = hatch_entity(&HatchEntitySpec {
             pattern_lines: &pattern,
@@ -2812,5 +2865,214 @@ mod tests {
         assert_eq!(failure.phase, HatchPhase::Iteration, "{case_id}");
         assert_eq!(failure.error, HatchError::ValueError, "{case_id}");
         assert!(outcome.segments.is_empty(), "{case_id}");
+    }
+    type SegmentBits = [u64; 6];
+
+    const PAIRED_EXPECTED: [SegmentBits; 18] = [
+        [0x3fc21c54ac2684e7, 0x0000000000000000, 0x0000000000000000, 0x3fc999999999999a, 0x0000000000000000, 0x0000000000000000],
+        [0x3fd999999999999a, 0x0000000000000000, 0x0000000000000000, 0x3fe3333333333334, 0x0000000000000000, 0x0000000000000000],
+        [0x3fe999999999999a, 0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000],
+        [0x3ff3333333333334, 0x0000000000000000, 0x0000000000000000, 0x3ff6666666666667, 0x0000000000000000, 0x0000000000000000],
+        [0x3ff999999999999a, 0x0000000000000000, 0x0000000000000000, 0x3ffccccccccccccd, 0x0000000000000000, 0x0000000000000000],
+        [0x4000000000000000, 0x0000000000000000, 0x0000000000000000, 0x400199999999999a, 0x0000000000000000, 0x0000000000000000],
+        [0x4003333333333334, 0x0000000000000000, 0x0000000000000000, 0x4004ccccccccccce, 0x0000000000000000, 0x0000000000000000],
+        [0x4006666666666667, 0x0000000000000000, 0x0000000000000000, 0x4007d77db420d8f5, 0x0000000000000000, 0x0000000000000000],
+        [0x3fdd5f76bab0f60c, 0x3fe0000000000000, 0x0000000000000000, 0x3fe3333333333334, 0x3fe0000000000000, 0x0000000000000000],
+        [0x3fe999999999999a, 0x3fe0000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x3fe0000000000000, 0x0000000000000000],
+        [0x3ff3333333333334, 0x3fe0000000000000, 0x0000000000000000, 0x3ff6666666666667, 0x3fe0000000000000, 0x0000000000000000],
+        [0x3ff999999999999a, 0x3fe0000000000000, 0x0000000000000000, 0x3ffccccccccccccd, 0x3fe0000000000000, 0x0000000000000000],
+        [0x4000000000000000, 0x3fe0000000000000, 0x0000000000000000, 0x400199999999999a, 0x3fe0000000000000, 0x0000000000000000],
+        [0x4003333333333334, 0x3fe0000000000000, 0x0000000000000000, 0x4004ccccccccccce, 0x3fe0000000000000, 0x0000000000000000],
+        [0x3fe999999999999a, 0x3ff0000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x3ff0000000000000, 0x0000000000000000],
+        [0x3ff3333333333334, 0x3ff0000000000000, 0x0000000000000000, 0x3ff6666666666667, 0x3ff0000000000000, 0x0000000000000000],
+        [0x3ff999999999999a, 0x3ff0000000000000, 0x0000000000000000, 0x3ffccccccccccccd, 0x3ff0000000000000, 0x0000000000000000],
+        [0x4000000000000000, 0x3ff0000000000000, 0x0000000000000000, 0x400199999999999a, 0x3ff0000000000000, 0x0000000000000000],
+    ];
+
+    const NO_TANGENT_EXPECTED: [SegmentBits; 20] = [
+        [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x3fc999999999999a, 0x0000000000000000, 0x0000000000000000],
+        [0x3fd999999999999a, 0x0000000000000000, 0x0000000000000000, 0x3fe3333333333334, 0x0000000000000000, 0x0000000000000000],
+        [0x3fe999999999999a, 0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000],
+        [0x3ff3333333333334, 0x0000000000000000, 0x0000000000000000, 0x3ff6666666666667, 0x0000000000000000, 0x0000000000000000],
+        [0x3ff999999999999a, 0x0000000000000000, 0x0000000000000000, 0x3ffccccccccccccd, 0x0000000000000000, 0x0000000000000000],
+        [0x4000000000000000, 0x0000000000000000, 0x0000000000000000, 0x400199999999999a, 0x0000000000000000, 0x0000000000000000],
+        [0x4003333333333334, 0x0000000000000000, 0x0000000000000000, 0x4004ccccccccccce, 0x0000000000000000, 0x0000000000000000],
+        [0x4006666666666667, 0x0000000000000000, 0x0000000000000000, 0x4008000000000001, 0x0000000000000000, 0x0000000000000000],
+        [0x3fd999999999999a, 0x3fe0000000000000, 0x0000000000000000, 0x3fe3333333333334, 0x3fe0000000000000, 0x0000000000000000],
+        [0x3fe999999999999a, 0x3fe0000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x3fe0000000000000, 0x0000000000000000],
+        [0x3ff3333333333334, 0x3fe0000000000000, 0x0000000000000000, 0x3ff6666666666667, 0x3fe0000000000000, 0x0000000000000000],
+        [0x3ff999999999999a, 0x3fe0000000000000, 0x0000000000000000, 0x3ffccccccccccccd, 0x3fe0000000000000, 0x0000000000000000],
+        [0x4000000000000000, 0x3fe0000000000000, 0x0000000000000000, 0x400199999999999a, 0x3fe0000000000000, 0x0000000000000000],
+        [0x4003333333333334, 0x3fe0000000000000, 0x0000000000000000, 0x4004ccccccccccce, 0x3fe0000000000000, 0x0000000000000000],
+        [0x3fe144486d803087, 0x3ff0000000000000, 0x0000000000000000, 0x3fe3333333333334, 0x3ff0000000000000, 0x0000000000000000],
+        [0x3fe999999999999a, 0x3ff0000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x3ff0000000000000, 0x0000000000000000],
+        [0x3ff3333333333334, 0x3ff0000000000000, 0x0000000000000000, 0x3ff6666666666667, 0x3ff0000000000000, 0x0000000000000000],
+        [0x3ff999999999999a, 0x3ff0000000000000, 0x0000000000000000, 0x3ffccccccccccccd, 0x3ff0000000000000, 0x0000000000000000],
+        [0x4000000000000000, 0x3ff0000000000000, 0x0000000000000000, 0x400199999999999a, 0x3ff0000000000000, 0x0000000000000000],
+        [0x4003333333333334, 0x3ff0000000000000, 0x0000000000000000, 0x4003a32903f911d4, 0x3ff0000000000000, 0x0000000000000000],
+    ];
+
+    const CONTROL_EXPECTED: [SegmentBits; 10] = [
+        [0x3f98d56587aaf7bc, 0x3fe0000000000000, 0x0000000000000000, 0x3fc999999999999a, 0x3fe0000000000000, 0x0000000000000000],
+        [0x3fd999999999999a, 0x3fe0000000000000, 0x0000000000000000, 0x3fe3333333333334, 0x3fe0000000000000, 0x0000000000000000],
+        [0x3fe999999999999a, 0x3fe0000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x3fe0000000000000, 0x0000000000000000],
+        [0x3ff3333333333334, 0x3fe0000000000000, 0x0000000000000000, 0x3ff6666666666667, 0x3fe0000000000000, 0x0000000000000000],
+        [0x3ff999999999999a, 0x3fe0000000000000, 0x0000000000000000, 0x3ffb88927df639fb, 0x3fe0000000000000, 0x0000000000000000],
+        [0x3feaaaaaaaaaaaac, 0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000],
+        [0x3ff3333333333334, 0x0000000000000000, 0x0000000000000000, 0x3ff6666666666667, 0x0000000000000000, 0x0000000000000000],
+        [0x3ff999999999999a, 0x0000000000000000, 0x0000000000000000, 0x3ffccccccccccccd, 0x0000000000000000, 0x0000000000000000],
+        [0x4000000000000000, 0x0000000000000000, 0x0000000000000000, 0x400199999999999a, 0x0000000000000000, 0x0000000000000000],
+        [0x4003333333333334, 0x0000000000000000, 0x0000000000000000, 0x4004b49a7d16575c, 0x0000000000000000, 0x0000000000000000],
+    ];
+
+    fn outcome_segment_bits(outcome: &HatchEntityOutcome) -> Vec<SegmentBits> {
+        outcome
+            .segments
+            .iter()
+            .map(|(s, e)| {
+                [
+                    s.x.to_bits(),
+                    s.y.to_bits(),
+                    s.z.to_bits(),
+                    e.x.to_bits(),
+                    e.y.to_bits(),
+                    e.z.to_bits(),
+                ]
+            })
+            .collect()
+    }
+
+    fn run_fit4_edge(
+        start_tangent: Option<Vec2>,
+        end_tangent: Option<Vec2>,
+    ) -> HatchEntityOutcome {
+        let pattern = vec![PatternLine {
+            angle: 0.0,
+            base_point: Vec2::new(),
+            offset: Vec2::from_xy(0.0, 0.5),
+            dash_length_items: vec![0.2, -0.2],
+        }];
+        let edge = EdgeSpec::Spline {
+            control_points: vec![],
+            degree: 3,
+            knots: vec![],
+            weights: None,
+            fit_points: vec![
+                Vec3::from_xyz(-0.080423, -0.134217, 0.0),
+                Vec3::from_xyz(0.979466, 1.311378, 0.0),
+                Vec3::from_xyz(2.213031, 1.192329, 0.0),
+                Vec3::from_xyz(3.037237, -0.035667, 0.0),
+            ],
+            start_tangent,
+            end_tangent,
+        };
+        hatch_entity(&HatchEntitySpec {
+            pattern_lines: &pattern,
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("H1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath { edges: vec![edge] }],
+            max_intersections: i64::MAX,
+        })
+    }
+
+    fn run_control_edge(
+        start_tangent: Option<Vec2>,
+        end_tangent: Option<Vec2>,
+    ) -> HatchEntityOutcome {
+        let pattern = vec![PatternLine {
+            angle: 0.0,
+            base_point: Vec2::new(),
+            offset: Vec2::from_xy(0.0, 0.5),
+            dash_length_items: vec![0.2, -0.2],
+        }];
+        let edge = EdgeSpec::Spline {
+            control_points: vec![
+                Vec3::from_xyz(-0.2, 0.1, 0.0),
+                Vec3::from_xyz(0.4, 1.3, 0.0),
+                Vec3::from_xyz(1.7, 0.6, 0.0),
+                Vec3::from_xyz(2.9, -0.2, 0.0),
+            ],
+            degree: 3,
+            knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            weights: Some(vec![1.0, 2.0, 1.0, 1.5]),
+            fit_points: vec![],
+            start_tangent,
+            end_tangent,
+        };
+        hatch_entity(&HatchEntitySpec {
+            pattern_lines: &pattern,
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("H1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath { edges: vec![edge] }],
+            max_intersections: i64::MAX,
+        })
+    }
+
+    #[test]
+    fn fit_only_paired_tangents_match_python_exact_bits() {
+        let outcome = run_fit4_edge(
+            Some(Vec2::from_xy(1.019554, 0.35059)),
+            Some(Vec2::from_xy(0.717523, -0.398619)),
+        );
+        assert!(outcome.failure.is_none(), "failure {:?}", outcome.failure);
+        let got = outcome_segment_bits(&outcome);
+        assert_eq!(
+            got.len(),
+            PAIRED_EXPECTED.len(),
+            "paired tangents must keep the Python segment count"
+        );
+        assert_eq!(got, PAIRED_EXPECTED);
+    }
+
+    #[test]
+    fn fit_only_absent_single_zero_tangents_match_python_exact_bits() {
+        let start = Vec2::from_xy(1.019554, 0.35059);
+        let end = Vec2::from_xy(0.717523, -0.398619);
+        let variants = [
+            (None, None),
+            (Some(start), None),
+            (None, Some(end)),
+            (Some(start), Some(Vec2::from_xy(0.0, 0.0))),
+            (Some(Vec2::from_xy(0.0, 0.0)), Some(end)),
+            (Some(Vec2::from_xy(0.0, 0.0)), Some(Vec2::from_xy(0.0, 0.0))),
+            (Some(Vec2::from_xy(1e-13, 0.0)), Some(end)),
+            (Some(start), Some(Vec2::from_xy(0.0, -1e-13))),
+            (Some(Vec2::from_xy(1e-12, 0.0)), Some(end)),
+        ];
+        for (start_tangent, end_tangent) in variants {
+            let outcome = run_fit4_edge(start_tangent, end_tangent);
+            assert!(outcome.failure.is_none(), "failure {:?}", outcome.failure);
+            assert_eq!(outcome_segment_bits(&outcome), NO_TANGENT_EXPECTED);
+        }
+    }
+
+    #[test]
+    fn control_point_weights_and_explicit_knots_match_python_exact_bits() {
+        let expected = CONTROL_EXPECTED;
+        let without = run_control_edge(None, None);
+        assert!(without.failure.is_none(), "failure {:?}", without.failure);
+        assert_eq!(outcome_segment_bits(&without), expected);
+        let with_tangents = run_control_edge(
+            Some(Vec2::from_xy(1.019554, 0.35059)),
+            Some(Vec2::from_xy(0.717523, -0.398619)),
+        );
+        assert!(
+            with_tangents.failure.is_none(),
+            "failure {:?}",
+            with_tangents.failure
+        );
+        assert_eq!(outcome_segment_bits(&with_tangents), expected);
     }
 }
