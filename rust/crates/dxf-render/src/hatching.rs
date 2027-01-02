@@ -353,9 +353,7 @@ impl PatternRenderer {
             if !(next > s_index) {
                 return Err(HatchError::OverflowError);
             }
-            if s_offset.is_finite() {
-                self.render_offset_to_offset(s_index, s_offset, length, &mut out);
-            }
+            self.render_offset_to_offset(s_index, s_offset, length, &mut out);
             s_index = next;
         }
         if s_index < e_index && (!s_index.is_finite() || !e_index.is_finite()) {
@@ -3074,5 +3072,46 @@ mod tests {
             with_tangents.failure
         );
         assert_eq!(outcome_segment_bits(&with_tangents), expected);
+    }
+
+    #[test]
+    fn infinite_pattern_crossing_zero_keeps_crossing_partial_segment() {
+        let cases = [
+            (
+                vec![f64::INFINITY, -1.4437596794020715],
+                -0.7120445934385645,
+                4.2667480569271925,
+            ),
+            (
+                vec![f64::INFINITY, -1.0585185813368172],
+                -0.4447473440175109,
+                2.7937055159046755,
+            ),
+        ];
+        for (pattern, start_x, end_x) in cases {
+            let line = HatchLine {
+                origin: Vec2::new(),
+                direction: Vec2::from_xy(1.0, 0.0),
+                distance: 0.0,
+            };
+            let renderer =
+                PatternRenderer::new(&line, &pattern).expect("infinite pattern length");
+            assert_eq!(renderer.pattern_length, f64::INFINITY);
+            let segs = renderer
+                .render(
+                    Vec2::from_xy(start_x, 0.0),
+                    Vec2::from_xy(end_x, 0.0),
+                )
+                .expect("infinite pattern render must terminate");
+            assert_eq!(
+                segs.len(),
+                2,
+                "Python yields both crossing and trailing partial segments"
+            );
+            for (start, end) in segs {
+                assert!(start.x.is_nan() && start.y.is_nan());
+                assert!(end.x.is_nan() && end.y.is_nan());
+            }
+        }
     }
 }
