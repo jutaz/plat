@@ -911,9 +911,174 @@ fn json_to_hatch_paths(paths: &[Value]) -> Res<Vec<Path>> {
     Ok(out)
 }
 
+fn apply_dimension_post_transform(db: &mut EntityDb, id: Id, m: &dxf_math::Matrix44) -> Res<()> {
+    if m != &dxf_math::Matrix44::identity() {
+        let record = db.alive_mut(id)?;
+        if record.extra.proxy_graphic.is_some() {
+            record.extra.proxy_graphic = None;
+        }
+    }
+    let mut xdata = dxf_entity::xdata_api::XData {
+        data: db.alive(id)?.entity.xdata.clone(),
+    };
+    xdata
+        .transform(m)
+        .map_err(|name| crate::tables::py_err(&name))?;
+    db.alive_mut(id)?.entity.xdata = xdata.data;
+    Ok(())
+}
+
 /// Transform an entity in place through the shared entity transformation code.
 pub fn transform_entity(db: &mut crate::entitydb::EntityDb, id: crate::entitydb::Id, m: &dxf_math::Matrix44) -> Res<()> {
     let mut e = dump_entity(db, id)?;
     dxf_entity::explode::transform_entity(&mut e, m).map_err(|name| crate::tables::py_err(&name))?;
-    write_back_entity(db, id, &e)
+    write_back_entity(db, id, &e)?;
+    // Upstream DXFGraphic.post_transform after a successful Dimension transform.
+    let dxftype = db.alive(id)?.entity.dxftype.clone();
+    if matches!(dxftype.as_str(), "DIMENSION" | "ARC_DIMENSION" | "LARGE_RADIAL_DIMENSION") {
+        apply_dimension_post_transform(db, id, m)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod loaded_dimension_post_transform_tests {
+    use super::*;
+    use crate::entitydb::{EntityDb, Id};
+    use crate::pyval::PyErr;
+    use dxf_codec::tag::{DxfTag, DxfVertex, TagValue};
+    use dxf_codec::text::CompiledItem;
+    use dxf_math::Matrix44;
+    use serde_json::{json, Value};
+
+    const UNIFORM: [f64; 16] = [
+        2.0, 0.0, 0.0, 0.0,
+        0.0, 2.0, 0.0, 0.0,
+        0.0, 0.0, 2.0, 0.0,
+        3.0, -4.0, 6.0, 1.0,
+    ];
+    const NONUNIFORM: [f64; 16] = [
+        2.0, 0.0, 0.0, 0.0,
+        0.0, 3.0, 0.0, 0.0,
+        0.0, 0.0, 1.0, 0.0,
+        0.0, 0.0, 0.0, 1.0,
+    ];
+
+    fn dimension_db() -> (EntityDb, Id) {
+        let mut db = EntityDb::new("1").unwrap();
+        let id = crate::explode_doc::materialize_new_entity_from_json(
+            &mut db,
+            &json!({
+                "type": "DIMENSION",
+                "attribs": {
+                    "layer": "0",
+                    "version": 0,
+                    "dimstyle": "Standard",
+                    "dimtype": 0,
+                    "geometry": "*D1",
+                    "defpoint": [0.0, 0.0, 0.0],
+                    "defpoint2": [4.0, 0.0, 0.0],
+                    "defpoint3": [4.0, 2.0, 0.0],
+                    "text_midpoint": [2.0, 1.0, 0.0],
+                    "extrusion": [0.0, 0.0, 1.0]
+                }
+            }),
+        )
+        .unwrap();
+        (db, id)
+    }
+
+    fn standard_xdata() -> Vec<CompiledItem> {
+        vec![
+            CompiledItem::Tag(DxfTag::new(1001, TagValue::Str("APP".into()))),
+            CompiledItem::Tag(DxfTag::new(1000, TagValue::Str("tag".into()))),
+            CompiledItem::Vertex(DxfVertex::new(1011, vec![1.0, 2.0, 3.0])),
+            CompiledItem::Vertex(DxfVertex::new(1012, vec![1.0, 0.0, 0.0])),
+            CompiledItem::Tag(DxfTag::new(1041, TagValue::Float(2.0))),
+            CompiledItem::Tag(DxfTag::new(1042, TagValue::Float(3.0))),
+        ]
+    }
+
+    fn install_xdata(db: &mut EntityDb, id: Id, tags: Vec<CompiledItem>, proxy: Option<Vec<u8>>) {
+        db.records[id].entity.xdata = vec![("APP".to_string(), tags)];
+        db.records[id].extra.proxy_graphic = proxy;
+    }
+
+    fn snapshot(db: &EntityDb, id: Id) -> Value {
+        let rec = db.alive(id).unwrap();
+        json!({
+            "dump": dump_entity(db, id).unwrap(),
+            "xdata": rec
+                .entity
+                .xdata
+                .iter()
+                .map(|(k, group)| json!([k, group.iter().map(|item| item.to_json()).collect::<Vec<_>>()]))
+                .collect::<Vec<_>>(),
+            "proxy": rec.extra.proxy_graphic,
+        })
+    }
+
+    #[test]
+    fn identity_preserves_proxy_and_transforms_metadata_like_upstream() {
+        let (mut db, id) = dimension_db();
+        install_xdata(&mut db, id, standard_xdata(), Some(vec![1, 2, 3, 4]));
+        let before = snapshot(&db, id);
+        let identity = Matrix44::identity();
+        assert_eq!(transform_entity(&mut db, id, &identity), Ok(()));
+        let after = snapshot(&db, id);
+        assert_eq!(before, after);
+    }
+
+    #[test]
+    fn non_identity_drops_proxy_and_transforms_xdata_once() {
+        let (mut db, id) = dimension_db();
+        install_xdata(&mut db, id, standard_xdata(), Some(vec![1, 2, 3, 4]));
+        let m = Matrix44::from_slice(&UNIFORM).unwrap();
+        assert_eq!(transform_entity(&mut db, id, &m), Ok(()));
+        let after = snapshot(&db, id);
+        assert_eq!(after["proxy"], Value::Null);
+        assert_eq!(
+            after["xdata"][0][1],
+            json!([
+                ["tag", 1001, "APP"],
+                ["tag", 1000, "tag"],
+                ["vertex", 1011, [5.0, 0.0, 12.0]],
+                ["vertex", 1012, [2.0, 0.0, 0.0]],
+                ["tag", 1041, 4.0],
+                ["tag", 1042, 6.0]
+            ])
+        );
+        assert_eq!(after["dump"]["attribs"]["defpoint"], json!([3.0, -4.0, 6.0]));
+    }
+
+    #[test]
+    fn non_uniform_fails_before_any_mutation() {
+        let (mut db, id) = dimension_db();
+        install_xdata(&mut db, id, standard_xdata(), Some(vec![1, 2, 3, 4]));
+        let before = snapshot(&db, id);
+        let m = Matrix44::from_slice(&NONUNIFORM).unwrap();
+        assert_eq!(
+            transform_entity(&mut db, id, &m),
+            Err(PyErr::Named("NonUniformScalingError"))
+        );
+        assert_eq!(snapshot(&db, id), before);
+    }
+
+    #[test]
+    fn post_transform_failure_keeps_upstream_mutation_order() {
+        let (mut db, id) = dimension_db();
+        let mut tags = standard_xdata();
+        tags.push(CompiledItem::Tag(DxfTag::new(
+            1041,
+            TagValue::Str("bad".into()),
+        )));
+        install_xdata(&mut db, id, tags, Some(vec![1, 2, 3, 4]));
+        let before = snapshot(&db, id);
+        let m = Matrix44::from_slice(&UNIFORM).unwrap();
+        assert_eq!(transform_entity(&mut db, id, &m), Err(PyErr::TypeError));
+        let after = snapshot(&db, id);
+        assert_eq!(after["dump"]["attribs"]["defpoint"], json!([3.0, -4.0, 6.0]));
+        assert_eq!(after["proxy"], Value::Null);
+        assert_eq!(after["xdata"], before["xdata"]);
+    }
 }
