@@ -259,3 +259,30 @@ fn mtxpl_constructed_invalid_line_spacing_uses_dxf_fixer() {
 const EXPECTED_INVALID_LINE_SPACING_JSON: &str = r##"{"entities":[{"type":"TEXT","dxf":{"layer":"0","color":256,"height":1.0,"style":"MtXpl_Test","text":"שלום","insert":[0.0,-1.0,0.0],"halign":0,"valign":0,"align_point":[0.0,-1.0,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}},{"type":"TEXT","dxf":{"layer":"0","color":256,"height":1.0,"style":"MtXpl_Test","text":"אב","insert":[0.0,-1.41675,0.0],"halign":0,"valign":0,"align_point":[0.0,-1.41675,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}}],"styles":{"MtXpl_Test":["Test",false,false]}}"##;
 
 const EXPECTED_HALF_LINE_SPACING_JSON: &str = r##"{"entities":[{"type":"TEXT","dxf":{"layer":"0","color":256,"height":1.0,"style":"MtXpl_Test","text":"שלום","insert":[0.0,-1.0,0.0],"halign":0,"valign":0,"align_point":[0.0,-1.0,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}},{"type":"TEXT","dxf":{"layer":"0","color":256,"height":1.0,"style":"MtXpl_Test","text":"אב","insert":[0.0,-1.8335,0.0],"halign":0,"valign":0,"align_point":[0.0,-1.8335,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}}],"styles":{"MtXpl_Test":["Test",false,false]}}"##;
+
+#[test]
+fn mtxpl_inline_zero_height_uses_text_dxf_fixer() {
+    // \H0; and \H0x; parse to cap_height 0; Python MTextExplode creates TEXT
+    // through layout.add_text(..., dxfattribs={"height": 0}), whose Text height
+    // validator/fixer (is_greater_zero + RETURN_DEFAULT 2.5) reads back 2.5.
+    let expected_zero: Value = serde_json::from_str(EXPECTED_INLINE_ZERO_HEIGHT_JSON).unwrap();
+    for content in ["\\H0;שלום", "\\H0x;שלום"] {
+        let result = mtxpl::explode(&mono_spec(content)).expect("explode ok");
+        assert_eq!(result, expected_zero, "inline {content:?} entities differ");
+    }
+
+    // The TEXT DXF default is 2.5, not the MText char_height.
+    let mut ch4 = mono_spec("\\H0;שלום");
+    ch4["char_height"] = json!(4.0);
+    let result_ch4 = mtxpl::explode(&ch4).expect("explode ok");
+    assert_eq!(result_ch4, expected_zero, "inline zero height with char_height 4 differs");
+
+    // Positive inline heights are preserved (not blanket coercion).
+    let expected_pos: Value = serde_json::from_str(EXPECTED_INLINE_POS_HEIGHT_JSON).unwrap();
+    let result_pos = mtxpl::explode(&mono_spec("\\H2;שלום")).expect("explode ok");
+    assert_eq!(result_pos, expected_pos, "positive inline height entities differ");
+}
+
+const EXPECTED_INLINE_ZERO_HEIGHT_JSON: &str = r##"{"entities":[{"type":"TEXT","dxf":{"layer":"0","color":256,"height":2.5,"style":"MtXpl_Test","text":"שלום","insert":[0.0,0.0,0.0],"halign":0,"valign":0,"align_point":[0.0,0.0,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}}],"styles":{"MtXpl_Test":["Test",false,false]}}"##;
+
+const EXPECTED_INLINE_POS_HEIGHT_JSON: &str = r##"{"entities":[{"type":"TEXT","dxf":{"layer":"0","color":256,"height":2.0,"style":"MtXpl_Test","text":"שלום","insert":[0.0,-2.0,0.0],"halign":0,"valign":0,"align_point":[0.0,-2.0,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}}],"styles":{"MtXpl_Test":["Test",false,false]}}"##;

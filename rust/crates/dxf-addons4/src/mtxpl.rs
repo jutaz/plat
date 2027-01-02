@@ -193,6 +193,9 @@ struct TextRenderer {
 
 impl ContentRenderer for TextRenderer {
     fn render(&mut self, left: f64, bottom: f64, _right: f64, _top: f64, m: Option<&Matrix44>) -> Res<()> {
+        // Text DXFAttr height is_greater_zero validator with RETURN_DEFAULT fixer
+        // (layout.add_text(dxfattribs=...)), applied before transform as upstream does.
+        let height = if !(self.height > 0.0) { DEFAULT_CHAR_HEIGHT } else { self.height };
         let insert = Vec3::from_xyz(left, bottom, 0.0);
         let mut state = TextState {
             insert,
@@ -200,7 +203,7 @@ impl ContentRenderer for TextRenderer {
             rotation: 0.0,
             oblique: self.oblique.unwrap_or(0.0),
             width: self.width.unwrap_or(1.0),
-            height: self.height,
+            height,
             extrusion: z_axis(),
             thickness: None,
         };
