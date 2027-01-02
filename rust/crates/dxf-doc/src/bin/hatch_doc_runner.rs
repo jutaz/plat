@@ -267,7 +267,9 @@ fn run_step(st: &mut State, step: &Value) -> Res<Value> {
         }
         "pattern_lines" => {
             let id = target(st, step)?;
-            let lines = hatch_geom::render_pattern_lines(&mut st.doc, id)?;
+            let max_intersections = opt(step, "max_intersections")
+                .map_or(i64::MAX, |v| v.as_i64().expect("max_intersections"));
+            let lines = hatch_geom::render_pattern_lines_with_max_intersections(&mut st.doc, id, max_intersections)?;
             let mut z: Vec<f64> = lines.iter().flat_map(|(a, b)| [a.z, b.z]).collect();
             z.dedup();
             return Ok(json!({"count": lines.len(), "z": if opt(step, "z").map_or(true, |v| v.as_bool().expect("z")) { json!(z) } else { Value::Null }}));
@@ -437,5 +439,71 @@ mod tests {
             }),
         ]);
         assert_eq!(out[3], json!({"error": "ValueError"}));
+    }
+
+    #[test]
+    fn pattern_lines_applies_max_intersections_below_limit() {
+        let out = run_steps(vec![
+            json!({"op": "add_hatch", "layout": "msp", "as": "h", "color": 7}),
+            json!({
+                "op": "polyline_path",
+                "ref": "h",
+                "vertices": [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
+                "flags": 1,
+            }),
+            json!({
+                "op": "set_pattern_fill",
+                "ref": "h",
+                "name": "X",
+                "definition": [[0.0, [0.0, 0.0], [0.0, 1.0], [0.5, -0.5]]],
+            }),
+            json!({"op": "pattern_lines", "ref": "h", "z": true, "max_intersections": 3}),
+        ]);
+        assert_eq!(out[3], json!({"ok": {"count": 0, "z": []}}));
+    }
+
+    #[test]
+    fn pattern_lines_applies_max_intersections_partial_limit() {
+        let out = run_steps(vec![
+            json!({"op": "add_hatch", "layout": "msp", "as": "h", "color": 7}),
+            json!({
+                "op": "polyline_path",
+                "ref": "h",
+                "vertices": [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
+                "flags": 1,
+            }),
+            json!({
+                "op": "set_pattern_fill",
+                "ref": "h",
+                "name": "X",
+                "definition": [
+                    [0.0, [0.0, 0.0], [0.0, 1.0], [0.5, -0.5]],
+                    [90.0, [0.0, 0.0], [-1.0, 0.0], [0.4, -0.6]],
+                ],
+            }),
+            json!({"op": "pattern_lines", "ref": "h", "z": true, "max_intersections": 6}),
+        ]);
+        assert_eq!(out[3], json!({"ok": {"count": 4, "z": [0.0]}}));
+    }
+
+    #[test]
+    fn pattern_lines_without_max_intersections_keeps_default() {
+        let out = run_steps(vec![
+            json!({"op": "add_hatch", "layout": "msp", "as": "h", "color": 7}),
+            json!({
+                "op": "polyline_path",
+                "ref": "h",
+                "vertices": [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]],
+                "flags": 1,
+            }),
+            json!({
+                "op": "set_pattern_fill",
+                "ref": "h",
+                "name": "X",
+                "definition": [[0.0, [0.0, 0.0], [0.0, 1.0], [0.5, -0.5]]],
+            }),
+            json!({"op": "pattern_lines", "ref": "h", "z": true}),
+        ]);
+        assert_eq!(out[3], json!({"ok": {"count": 4, "z": [0.0]}}));
     }
 }
