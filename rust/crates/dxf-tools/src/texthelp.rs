@@ -146,6 +146,8 @@ pub fn fast_plain_mtext(text: &str, split: bool) -> Vec<String> {
                 } else if cmd == 'N' {
                     chars.push(' ');
                 }
+            } else if cmd == '~' {
+                chars.push(' ');
             } else {
                 let stacking = cmd == 'S';
                 let first = cmd;
@@ -423,4 +425,33 @@ pub fn valid_text_height(h: f64, default: f64) -> f64 {
 
 pub fn leading(cap_height: f64, line_spacing: f64) -> f64 {
     cap_height * 1.667 * line_spacing
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_plain_mtext_nbsp_escape_matches_python() {
+        assert_eq!(fast_plain_mtext(r"100\~mm", false), vec!["100 mm"]);
+        assert_eq!(fast_plain_mtext("שלום\\~אב", true), vec!["שלום אב"]);
+        assert_eq!(fast_plain_mtext(r"a\~b\C1;c", false), vec!["a bc"]);
+        assert_eq!(fast_plain_mtext(r"\~;", false), vec![" ;"]);
+        assert_eq!(fast_plain_mtext(r"שלום\\\~אב", false), vec!["שלום\\ אב"]);
+    }
+
+    #[test]
+    fn fast_plain_mtext_literal_nbsp_and_escaped_backslash_preserved() {
+        // Literal NBSP U+00A0 is preserved, not converted to an ASCII space.
+        assert_eq!(
+            fast_plain_mtext("שלום\u{00A0}אב", false),
+            vec!["שלום\u{00A0}אב"]
+        );
+        // Escaped backslash followed by a tilde stays backslash + tilde.
+        assert_eq!(fast_plain_mtext(r"שלום\\~אב", false), vec![r"שלום\~אב"]);
+        // A single invalid escape is printed verbatim; trailing backslash dropped.
+        assert_eq!(fast_plain_mtext(r"שלום\:אב", false), vec![r"שלום\:אב"]);
+        assert_eq!(fast_plain_mtext("a\\", false), vec!["a"]);
+        assert_eq!(fast_plain_mtext("a~b", false), vec!["a~b"]);
+    }
 }
