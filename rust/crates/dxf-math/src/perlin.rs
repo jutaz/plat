@@ -34,6 +34,50 @@ const GRAD3: [[f64; 3]; 16] = [
 ];
 
 const MAX_COORDINATE: f64 = 1e150;
+const TWO_POW_52: f64 = 4503599627370496.0;
+
+fn floor_mod_and_fraction(x: f64, repeat: i64) -> (i64, f64) {
+    if x.abs() < TWO_POW_52 {
+        let floor = x.floor();
+        let ix = floor as i64;
+        return (ix.rem_euclid(repeat), x - ix as f64);
+    }
+    (exact_integer_floor_mod(x, repeat), 0.0)
+}
+
+fn exact_integer_floor_mod(x: f64, modulus: i64) -> i64 {
+    debug_assert!(modulus > 0);
+    let bits = x.to_bits();
+    let negative = bits >> 63 != 0;
+    let abs_bits = bits & 0x7fff_ffff_ffff_ffff;
+    let exponent_field = ((abs_bits >> 52) & 0x7ff) as i32;
+    let exponent = exponent_field - 1023 - 52;
+    debug_assert!(exponent >= 0);
+    let mantissa = ((abs_bits & 0x000f_ffff_ffff_ffff) | 0x0010_0000_0000_0000) as u128;
+    let m = modulus as u128;
+    let remainder = ((mantissa % m) * pow2_mod(exponent as u32, m)) % m;
+    let result = if negative && remainder != 0 {
+        m - remainder
+    } else {
+        remainder
+    };
+    result as i64
+}
+
+fn pow2_mod(mut exponent: u32, modulus: u128) -> u128 {
+    let mut result = 1 % modulus;
+    let mut base = 2 % modulus;
+    while exponent > 0 {
+        if exponent & 1 == 1 {
+            result = (result * base) % modulus;
+        }
+        exponent >>= 1;
+        if exponent > 0 {
+            base = (base * base) % modulus;
+        }
+    }
+    result
+}
 
 #[derive(Debug, Clone)]
 pub struct Noise {
@@ -215,12 +259,12 @@ impl Noise {
             return Err("ValueError");
         }
 
-        let ix = x.floor() as i64;
-        let iy = y.floor() as i64;
-        let iz = z.floor() as i64;
-        let mut i = ix.rem_euclid(repeat);
-        let mut j = iy.rem_euclid(repeat);
-        let mut k = iz.rem_euclid(repeat);
+        let (i0, x_frac) = floor_mod_and_fraction(x, repeat);
+        let (j0, y_frac) = floor_mod_and_fraction(y, repeat);
+        let (k0, z_frac) = floor_mod_and_fraction(z, repeat);
+        let mut i = i0;
+        let mut j = j0;
+        let mut k = k0;
         let mut ii = (i + 1).rem_euclid(repeat);
         let mut jj = (j + 1).rem_euclid(repeat);
         let mut kk = (k + 1).rem_euclid(repeat);
@@ -233,9 +277,9 @@ impl Noise {
             kk += base;
         }
 
-        let x = x - ix as f64;
-        let y = y - iy as f64;
-        let z = z - iz as f64;
+        let x = x_frac;
+        let y = y_frac;
+        let z = z_frac;
         let fx = crate::euler::c_pow(x, 3) * (x * (x * 6.0 - 15.0) + 10.0);
         let fy = crate::euler::c_pow(y, 3) * (y * (y * 6.0 - 15.0) + 10.0);
         let fz = crate::euler::c_pow(z, 3) * (z * (z * 6.0 - 15.0) + 10.0);
@@ -296,4 +340,228 @@ pub fn snoise2(x: f64, y: f64) -> f64 {
 
 pub fn snoise3(x: f64, y: f64, z: f64) -> f64 {
     default_noise().noise3(x, y, z)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn table_a() -> Vec<usize> {
+        vec![5, 2, 7, 0, 3, 6, 1, 4]
+    }
+
+    fn table_b() -> Vec<usize> {
+        vec![3, 7, 1, 6, 0, 4, 2, 5]
+    }
+
+    fn check(
+        noise: &Noise,
+        label: &str,
+        x: f64,
+        y: f64,
+        z: f64,
+        repeat: i64,
+        base: i64,
+        want: u64,
+    ) {
+        let got = noise.tnoise3(x, y, z, repeat, base).expect(label);
+        assert_eq!(
+            got.to_bits(),
+            want,
+            "{label}: got bits {} value {}",
+            got.to_bits(),
+            got
+        );
+    }
+
+    #[test]
+    fn tnoise3_large_coordinate_reduction_matches_upstream() {
+        let na = Noise::from_table(&table_a());
+        let nb = Noise::from_table(&table_b());
+        let na_original = Noise::from_table(&[0, 1, 2, 3, 4, 5, 6, 7]);
+        check(
+            &na,
+            "limit_pos_mixed_ordinary",
+            1e+150,
+            0.5,
+            0.25,
+            7,
+            1,
+            0x3fd6580000000000u64,
+        );
+        check(
+            &na,
+            "limit_neg_mixed_ordinary",
+            -1e+150,
+            0.5,
+            0.25,
+            7,
+            1,
+            0x3fd5840000000000u64,
+        );
+        check(
+            &na,
+            "large_1e30_pos_mixed",
+            1e+30,
+            0.5,
+            0.25,
+            7,
+            1,
+            0x3fd6580000000000u64,
+        );
+        check(
+            &na,
+            "large_1e30_neg_mixed",
+            -1e+30,
+            0.5,
+            0.25,
+            7,
+            1,
+            0x3fd5840000000000u64,
+        );
+        check(
+            &na,
+            "2p63_pos_mixed",
+            9.223372036854776e+18,
+            0.5,
+            0.25,
+            7,
+            1,
+            0xbf8a800000000000u64,
+        );
+        check(
+            &na,
+            "2p63_neg_mixed",
+            -9.223372036854776e+18,
+            0.5,
+            0.25,
+            7,
+            1,
+            0xbfb0900000000000u64,
+        );
+        check(
+            &nb,
+            "limit_mixed_z_ordinary",
+            0.5,
+            0.25,
+            1e+150,
+            5,
+            2,
+            0xbfe1840000000000u64,
+        );
+        check(
+            &na,
+            "limit_neg_neg_neg",
+            -1e+150,
+            -1e+150,
+            -1e+150,
+            7,
+            1,
+            0x0000000000000000u64,
+        );
+        check(
+            &na,
+            "limit_neg_pos_neg",
+            -1e+150,
+            1e+150,
+            -1e+150,
+            5,
+            2,
+            0x0000000000000000u64,
+        );
+        check(
+            &nb,
+            "limit_pos_neg_neg",
+            1e+150,
+            -1e+150,
+            -1e+150,
+            6,
+            2,
+            0x0000000000000000u64,
+        );
+        check(
+            &nb,
+            "limit_neg_neg_pos",
+            -1e+150,
+            -1e+150,
+            1e+150,
+            8,
+            0,
+            0x0000000000000000u64,
+        );
+        check(
+            &na_original,
+            "original_limit_1e150",
+            1e+150,
+            1e+150,
+            1e+150,
+            4,
+            0,
+            0x0000000000000000u64,
+        );
+    }
+
+    #[test]
+    fn tnoise3_boundary_neighbors_and_validation_preserved() {
+        let na = Noise::from_table(&table_a());
+        let nb = Noise::from_table(&table_b());
+        let n_orig2 = Noise::from_table(&[3, 1, 0, 2, 7, 5, 6, 4]);
+        check(
+            &na,
+            "2p52_signed_mixed",
+            4503599627370496.0,
+            -4503599627370496.0,
+            4503599627370496.0,
+            4,
+            0,
+            0x0000000000000000u64,
+        );
+        check(
+            &nb,
+            "2p52_neighbor_half",
+            4503599627370495.5,
+            -4503599627370495.5,
+            0.125,
+            7,
+            1,
+            0xbf68a80000000000u64,
+        );
+        check(
+            &na,
+            "2p52_plus_one_mixed",
+            4503599627370497.0,
+            0.5,
+            0.25,
+            7,
+            1,
+            0xbfbcb00000000000u64,
+        );
+        check(
+            &nb,
+            "ordinary_custom_neighbor",
+            0.5,
+            0.25,
+            0.125,
+            4,
+            3,
+            0x3f99190f00000000u64,
+        );
+        check(
+            &n_orig2,
+            "original_negative_max_base",
+            -1.75,
+            2.5,
+            -0.125,
+            4,
+            4,
+            0xbfdc32b6d8000000u64,
+        );
+        assert_eq!(na.tnoise3(f64::NAN, 0.0, 0.0, 4, 0), Err("ValueError"));
+        assert_eq!(na.tnoise3(f64::INFINITY, 0.0, 0.0, 4, 0), Err("ValueError"));
+        assert_eq!(na.tnoise3(1e151, 0.0, 0.0, 4, 0), Err("ValueError"));
+        assert_eq!(na.tnoise3(0.0, 0.0, 0.0, 0, 0), Err("ValueError"));
+        assert_eq!(na.tnoise3(0.0, 0.0, 0.0, 4, -1), Err("ValueError"));
+        assert_eq!(na.tnoise3(0.0, 0.0, 0.0, 5, 4), Err("ValueError"));
+        assert_eq!(na.tnoise3(0.0, 0.0, 0.0, 9, 0), Err("ValueError"));
+    }
 }
