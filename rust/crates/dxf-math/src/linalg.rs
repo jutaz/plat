@@ -575,15 +575,20 @@ pub fn lu_decompose_band(a: &[Vec<f64>], m1: i64, m2: i64) -> Result<(Mat, Mat, 
         if i != k {
             upper.swap(ku, i as usize);
         }
-        for i in (k + 1)..l {
-            // Oracle: float division raises on a zero pivot.
-            let dum = fdiv(upper[i as usize][0], upper[ku][0])?;
-            lower[ku][(i - k - 1) as usize] = dum;
-            for j in 1..mm {
-                let ju = j as usize;
-                upper[i as usize][ju - 1] = upper[i as usize][ju] - dum * upper[ku][ju];
+        let pivot = upper[ku][0];
+        if pivot == 0.0 {
+            return Err(GeoError::ZeroDivision);
+        }
+        if k + 1 < l {
+            for i in (k + 1)..l {
+                let dum = upper[i as usize][0] / pivot;
+                lower[ku][(i - k - 1) as usize] = dum;
+                for j in 1..mm {
+                    let ju = j as usize;
+                    upper[i as usize][ju - 1] = upper[i as usize][ju] - dum * upper[ku][ju];
+                }
+                upper[i as usize][mm as usize - 1] = 0.0;
             }
-            upper[i as usize][mm as usize - 1] = 0.0;
         }
     }
     Ok((upper, lower, index))
@@ -808,4 +813,91 @@ pub fn binomial_coefficient(k: i64, i: i64) -> Result<f64, GeoError> {
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lu_decompose_band_valid_zero_diagonal_swapped_and_single_row() {
+        let (upper, lower, index) =
+            lu_decompose_band(&[vec![0.0, 0.0, 1.0], vec![2.0, 3.0, 0.0]], 1, 1)
+                .expect("pivot swap");
+        assert_eq!(upper, vec![vec![2.0, 3.0, 0.0], vec![1.0, 0.0, 0.0]]);
+        assert_eq!(lower, vec![vec![0.0], vec![0.0]]);
+        assert_eq!(index, vec![2, 2]);
+
+        let (upper, lower, index) =
+            lu_decompose_band(&[vec![0.0, 2.0]], 1, 0).expect("single row");
+        assert_eq!(upper, vec![vec![2.0, 0.0]]);
+        assert_eq!(lower, vec![vec![0.0]]);
+        assert_eq!(index, vec![1]);
+
+        let (upper, lower, index) = lu_decompose_band(
+            &[
+                vec![0.0, 2.0, 1.0],
+                vec![1.0, 2.0, 0.0],
+                vec![0.0, 3.0, 0.0],
+            ],
+            1,
+            1,
+        )
+        .expect("full band");
+        assert_eq!(
+            upper,
+            vec![
+                vec![2.0, 1.0, 0.0],
+                vec![1.5, 0.0, 0.0],
+                vec![3.0, 0.0, 0.0],
+            ]
+        );
+        assert_eq!(lower, vec![vec![0.5], vec![0.0], vec![0.0]]);
+        assert_eq!(index, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn lu_decompose_band_zero_pivot_single_and_final_rows_raise_zero_division() {
+        let cases: [(Vec<Vec<f64>>, i64, i64, &str); 9] = [
+            (vec![vec![0.0]], 0, 0, "single row m1=0"),
+            (vec![vec![0.0, 0.0]], 1, 0, "single row m1=1"),
+            (
+                vec![vec![0.0, 0.0, 0.0]],
+                1,
+                1,
+                "single row m1=1 m2=1",
+            ),
+            (vec![vec![1.0], vec![1.0], vec![0.0]], 0, 0, "final row m1=0"),
+            (
+                vec![vec![0.0, 1.0], vec![0.0, 1.0], vec![0.0, 0.0]],
+                1,
+                0,
+                "final row m1=1",
+            ),
+            (
+                vec![
+                    vec![0.0, 2.0, 1.0],
+                    vec![1.0, 2.0, 0.0],
+                    vec![0.0, 0.0, 0.0],
+                ],
+                1,
+                1,
+                "final row m1=1 m2=1",
+            ),
+            (vec![vec![0.0], vec![1.0], vec![1.0]], 0, 0, "first row"),
+            (vec![vec![1.0], vec![0.0], vec![1.0]], 0, 0, "middle row"),
+            (
+                vec![vec![0.0, 0.0], vec![0.0, 1.0], vec![1.0, 1.0]],
+                1,
+                0,
+                "zero pivot with elimination rows",
+            ),
+        ];
+        for (a, m1, m2, label) in cases {
+            assert!(
+                matches!(lu_decompose_band(&a, m1, m2), Err(GeoError::ZeroDivision)),
+                "{label}"
+            );
+        }
+    }
 }
