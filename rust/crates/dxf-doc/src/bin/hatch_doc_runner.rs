@@ -272,7 +272,12 @@ fn run_step(st: &mut State, step: &Value) -> Res<Value> {
             let lines = hatch_geom::render_pattern_lines_with_max_intersections(&mut st.doc, id, max_intersections)?;
             let mut z: Vec<f64> = lines.iter().flat_map(|(a, b)| [a.z, b.z]).collect();
             z.dedup();
-            return Ok(json!({"count": lines.len(), "z": if opt(step, "z").map_or(true, |v| v.as_bool().expect("z")) { json!(z) } else { Value::Null }}));
+            let mut out = json!({"count": lines.len(), "z": if opt(step, "z").map_or(true, |v| v.as_bool().expect("z")) { json!(z) } else { Value::Null }});
+            if opt(step, "lines").map_or(false, |v| v.as_bool().expect("lines")) {
+                let jf = |x: f64| if x.is_nan() { json!("nan") } else if x.is_infinite() { if x.is_sign_positive() { json!("inf") } else { json!("-inf") } } else { json!(x) };
+                out["lines"] = json!(lines.iter().map(|(a, b)| [[jf(a.x), jf(a.y), jf(a.z)], [jf(b.x), jf(b.y), jf(b.z)]]).collect::<Vec<_>>());
+            }
+            return Ok(out);
         }
         "boundary_path" => {
             let id = target(st, step)?;
