@@ -414,6 +414,12 @@ fn dimension_virtual_parts(doc: &Drawing, dim: Id) -> Res<Vec<Value>> {
 }
 
 fn dimension_virtual_parts_from_json(doc: &mut Drawing, entity: &Value) -> Res<Vec<Value>> {
+    // A nested virtual DIMENSION copy discards `geometry` during copy_data()
+    // and carries its WCS virtual block content in embedded `virtual_entities`
+    // (see `dump_virtual_copy`), so return those parts like `json_parts_of`.
+    if let Some(parts) = entity.get("virtual_entities").and_then(Value::as_array) {
+        return Ok(parts.clone());
+    }
     let id = materialize_new_entity_from_json(&mut doc.tables.db, entity)?;
     let res = dimension_virtual_parts(doc, id);
     let _ = doc.tables.db.destroy_tree(id);
@@ -1328,6 +1334,85 @@ mod dimension_virtual_copy_tests {
         assert_eq!(nested["type"], "DIMENSION");
         assert!(nested["attribs"].get("geometry").is_none());
         assert!(nested.get("geometry_block").is_none());
+        assert_eq!(dump(&doc, inner).unwrap(), before_inner);
+        assert_eq!(dump(&doc, source_outer).unwrap(), before_outer);
+    }
+
+    fn set_nonuniform_scale(doc: &mut Drawing, insert: Id) {
+        doc.tables.db.set_ns(insert, "xscale", json!(2.0)).unwrap();
+        doc.tables.db.set_ns(insert, "yscale", json!(3.0)).unwrap();
+    }
+
+    fn assert_nonuniform_nested_entities(entities: &[Value]) {
+        assert_eq!(entities.len(), 3);
+        assert_eq!(entities[0]["type"], "LINE");
+        assert_eq!(entities[1]["type"], "ELLIPSE");
+        assert_eq!(entities[2]["type"], "LINE");
+        assert_eq!(
+            entities[0]["attribs"]["start"],
+            json!([1.25, -0.75, 0.5])
+        );
+        assert_eq!(
+            entities[0]["attribs"]["end"],
+            json!([2.596975496268114, 0.24907808125955144, 0.5])
+        );
+        assert_eq!(
+            entities[1]["attribs"]["center"],
+            json!([1.6121677432559063, 0.07542990359262114, 0.5])
+        );
+        assert_eq!(
+            entities[1]["attribs"]["major_axis"],
+            json!([0.06511806662509889, -0.369302907379578, 0.0])
+        );
+        assert_eq!(entities[1]["attribs"]["ratio"], json!(0.6666666666666667));
+        assert_eq!(entities[1]["attribs"]["start_param"], json!(0.0));
+        assert_eq!(
+            entities[1]["attribs"]["end_param"],
+            json!(6.283185307179586)
+        );
+        assert_eq!(
+            entities[2]["attribs"]["start"],
+            json!([1.25, -0.75, 0.5])
+        );
+        assert_eq!(
+            entities[2]["attribs"]["end"],
+            json!([3.3213109827799268, 1.8999378884447937, 0.5])
+        );
+    }
+
+    #[test]
+    fn nested_nonuniform_scale_explode_expands_virtual_children_exact() {
+        let (mut doc, _msp, inner, source_outer, insert, _) =
+            build_nested_doc("INNER_G", true, false, true);
+        let before_inner = dump(&doc, inner).unwrap();
+        let before_outer = dump(&doc, source_outer).unwrap();
+        set_nonuniform_scale(&mut doc, insert);
+        let mut render: RenderDimensionFn<'_> = None;
+        let mut mleader: MLeaderVirtualEntitiesFn<'_> = None;
+        let result =
+            explode_block_reference(&mut doc, insert, None, false, &mut render, &mut mleader)
+                .unwrap();
+        let entities: Vec<Value> = result
+            .entity_ids
+            .iter()
+            .map(|id| dump(&doc, *id).unwrap())
+            .collect();
+        assert_nonuniform_nested_entities(&entities);
+        assert_eq!(dump(&doc, inner).unwrap(), before_inner);
+        assert_eq!(dump(&doc, source_outer).unwrap(), before_outer);
+    }
+
+    #[test]
+    fn nested_nonuniform_scale_virtual_expands_virtual_children_exact() {
+        let (mut doc, _msp, inner, source_outer, insert, _) =
+            build_nested_doc("INNER_G", true, false, true);
+        let before_inner = dump(&doc, inner).unwrap();
+        let before_outer = dump(&doc, source_outer).unwrap();
+        set_nonuniform_scale(&mut doc, insert);
+        let mut mleader: MLeaderVirtualEntitiesFn<'_> = None;
+        let ids = virtual_entities(&mut doc, insert, &mut mleader).unwrap();
+        let entities: Vec<Value> = ids.iter().map(|id| dump(&doc, *id).unwrap()).collect();
+        assert_nonuniform_nested_entities(&entities);
         assert_eq!(dump(&doc, inner).unwrap(), before_inner);
         assert_eq!(dump(&doc, source_outer).unwrap(), before_outer);
     }
