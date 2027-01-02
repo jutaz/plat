@@ -136,7 +136,12 @@ impl Noise {
     }
 
     fn cell(&self, index: f64) -> usize {
-        (index as i64).rem_euclid(self.period) as usize
+        if index.abs() < TWO_POW_52 {
+            (index as i64).rem_euclid(self.period) as usize
+        } else {
+            // A float-to-int cast saturates above i64; keep Python's exact floor modulo.
+            exact_integer_floor_mod(index, self.period) as usize
+        }
     }
 
     pub fn noise2(&self, x: f64, y: f64) -> Result<f64, &'static str> {
@@ -710,6 +715,54 @@ mod tests {
             noise.tnoise3(0.0, 0.0, pos_next, 4, 0),
             Err("ValueError"),
             "tnoise3 pos next z"
+        );
+    }
+
+    #[test]
+    fn simplex_large_coordinate_cell_modulo_matches_upstream() {
+        let mut rng = crate::pyrandom::Mt19937::seed_int(7, 128 - 7u128.leading_zeros());
+        let noise = Noise::randomized(16, &mut rng);
+        assert_eq!(
+            &noise.permutation[..16],
+            &[10, 3, 8, 13, 4, 6, 14, 2, 1, 7, 0, 15, 9, 12, 5, 11],
+            "matched upstream randomized permutation"
+        );
+        let pos_limit = 1e150_f64;
+        let neg_limit = -1e150_f64;
+        let pos_prev = f64::from_bits(pos_limit.to_bits() - 1);
+        let neg_prev = -pos_prev;
+        assert_eq!(
+            noise
+                .noise3(neg_limit, 0.5, pos_limit)
+                .expect("valid signed limits")
+                .to_bits(),
+            0x3fdb66e31b70989c,
+            "immutable failure noise3 signed limits"
+        );
+        assert_eq!(
+            noise
+                .noise3(pos_limit, 0.5, neg_limit)
+                .expect("valid signed limits")
+                .to_bits(),
+            0x3fdb66e31b70989c,
+            "opposite signed boundary noise3"
+        );
+        assert_eq!(
+            noise
+                .noise3(neg_prev, 0.25, pos_prev)
+                .expect("valid signed predecessors")
+                .to_bits(),
+            0x3fe61bde899bd6a5,
+            "signed predecessors noise3"
+        );
+        let identity = Noise::from_table(&[0, 1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(
+            identity
+                .noise3(neg_limit, 0.25, pos_limit)
+                .expect("valid identity table limits")
+                .to_bits(),
+            0x3fe408da4190fbb5,
+            "custom table noise3 signed limits"
         );
     }
 }
