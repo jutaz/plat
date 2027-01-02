@@ -158,6 +158,12 @@ fn revert_bulge_points(mut pts: BulgePoints) -> BulgePoints {
     pts.reverse();
     let mut bulges: Vec<f64> = pts.iter().map(|p| p.1).collect();
     if bulges.iter().any(|b| *b != 0.0) {
+        // the reversed direction inverts the orientation of the arcs
+        bulges = bulges
+            .iter()
+            .map(|b| if *b != 0.0 { -*b } else { 0.0 })
+            .collect();
+        // shift bulge values to previous vertex
         let first = bulges.remove(0);
         bulges.push(first);
         return pts.iter().zip(bulges).map(|(p, b)| (p.0, b)).collect();
@@ -311,5 +317,46 @@ pub fn run_inner(case: &Value) -> R<Value> {
             Ok(json!(hits.iter().map(|(i, d)| json!([i, d])).collect::<Vec<_>>()))
         }
         _ => Err("ValueError".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::run_inner;
+    use serde_json::{json, Value};
+
+    #[test]
+    fn reversed_open_lwpolyline_lw_points_negate_and_shift_bulges() {
+        let case = json!({
+            "id": "lw_points:lw_rev",
+            "lane": "edgesmith",
+            "ty": "lw_points",
+            "entities": [
+                {
+                    "type": "LWPOLYLINE",
+                    "attribs": {"flags": 0},
+                    "points": [
+                        [0.0, 0.0, 0.0, 0.0, 0.5],
+                        [4.0, 0.0, 0.0, 0.0, 0.0],
+                        [4.0, 4.0, 0.0, 0.0, 0.25]
+                    ],
+                    "reversed": true
+                },
+                {
+                    "type": "LINE",
+                    "attribs": {"start": [0.0, 0.0], "end": [-4.0, 0.0]}
+                }
+            ]
+        });
+        let got: Result<Value, String> = run_inner(&case);
+        assert_eq!(
+            got,
+            Ok(json!([
+                [4.0, 4.0, 0.0],
+                [4.0, 0.0, -0.5],
+                [0.0, 0.0, 0.0],
+                [-4.0, 0.0, 0.0]
+            ]))
+        );
     }
 }
