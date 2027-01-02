@@ -380,26 +380,6 @@ impl Registry {
                 return unsupported();
             }
             match dxftype.as_str() {
-                "DIMENSION" => {
-                    self.add_table_entry(sdoc, DIMSTYLE, &attr_str(db, id, "dimstyle")?)?;
-                    let geometry = attr_str(db, id, "geometry")?;
-                    if sdoc.tables.has(BLOCK_RECORD, &PyVal::Str(geometry.clone()))? {
-                        self.add_block_name(sdoc, &geometry)?;
-                    }
-                    let handles: Vec<String> = record
-                        .entity
-                        .xdata
-                        .iter()
-                        .filter(|(appid, _)| upper(appid) == "ACAD")
-                        .flat_map(|(_, tags)| dstyle_handles(tags))
-                        .collect();
-                    if sdoc.version == "AC1009" && !handles.is_empty() {
-                        return unsupported();
-                    }
-                    for handle in handles {
-                        self.add_handle(sdoc, Some(handle))?;
-                    }
-                }
                 "MULTILEADER" | "MLEADER" => {
                     for key in MLEADER_HANDLE_ATTRIBS {
                         self.add_handle(sdoc, opt_str(db, id, key)?)?;
@@ -443,6 +423,26 @@ impl Registry {
             self.add_layer(sdoc, &attr_str(db, id, "layer")?)?;
             self.add_linetype(sdoc, &attr_str(db, id, "linetype")?)?;
             self.add_handle(sdoc, opt_str(db, id, "material_handle")?)?;
+            if dimension {
+                self.add_table_entry(sdoc, DIMSTYLE, &attr_str(db, id, "dimstyle")?)?;
+                let geometry = attr_str(db, id, "geometry")?;
+                if sdoc.tables.has(BLOCK_RECORD, &PyVal::Str(geometry.clone()))? {
+                    self.add_block_name(sdoc, &geometry)?;
+                }
+                let handles: Vec<String> = record
+                    .entity
+                    .xdata
+                    .iter()
+                    .filter(|(appid, _)| upper(appid) == "ACAD")
+                    .flat_map(|(_, tags)| dstyle_handles(tags))
+                    .collect();
+                if sdoc.version == "AC1009" && !handles.is_empty() {
+                    return unsupported();
+                }
+                for handle in handles {
+                    self.add_handle(sdoc, Some(handle))?;
+                }
+            }
             if text_like && db.alive(id)?.entity.ns.hasattr("style") {
                 self.add_table_entry(sdoc, STYLE, &attr_str(db, id, "style")?)?;
             }
@@ -1673,5 +1673,76 @@ mod xref_copy_error_tests {
         assert!(!is_dxf_error(&PyErr::ValueError));
         assert!(!is_dxf_error(&PyErr::TypeError));
         assert!(!is_dxf_error(&PyErr::Named("RecursionError")));
+    }
+
+    #[test]
+    fn xref_dimension_registers_new_layer_before_dimstyle_and_geometry_block() {
+        let mut sdoc = Drawing::new("AC1027").unwrap();
+        sdoc.tables
+            .add_layer(
+                &pystr("DIM_NEW_LAYER"),
+                Some(PyVal::Int(7)),
+                None,
+                None,
+                None,
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+        let msp = model_record(&sdoc);
+        let geom = new_block(&mut sdoc, "DIM_GEOM");
+        add_entity(
+            &mut sdoc,
+            geom,
+            json!({
+                "type": "LINE",
+                "attribs": {"layer": "0", "start": [0.0, 0.0, 0.0], "end": [1.0, 0.5, 0.0]}
+            }),
+        );
+        let mut dim = Map::new();
+        dim.insert("layer".into(), json!("DIM_NEW_LAYER"));
+        dim.insert("dimtype".into(), json!(32));
+        dim.insert("geometry".into(), json!("DIM_GEOM"));
+        dim.insert("defpoint".into(), json!([1.0, 0.5, 0.0]));
+        dim.insert("defpoint2".into(), json!([0.25, 0.0, 0.0]));
+        dim.insert("defpoint3".into(), json!([2.0, 0.0, 0.0]));
+        dim.insert("extrusion".into(), json!([0.0, 0.0, 1.0]));
+        dim.insert("insert".into(), json!([0.25, -0.2, 0.1]));
+        dim.insert("text_midpoint".into(), json!([0.75, 0.5, 0.25]));
+        add_entity(
+            &mut sdoc,
+            msp,
+            json!({"type": "DIMENSION", "attribs": Value::Object(dim)}),
+        );
+        add_entity(
+            &mut sdoc,
+            msp,
+            json!({
+                "type": "LINE",
+                "attribs": {"layer": "0", "start": [5.0, 0.0, 0.0], "end": [6.0, 0.5, 0.0]}
+            }),
+        );
+
+        let mut tdoc = Drawing::new("AC1027").unwrap();
+        let result =
+            load_modelspace(&mut sdoc, &mut tdoc, ConflictPolicy::XrefPrefix, Some("src.dxf".into()));
+        assert_eq!(result, Ok(()));
+
+        let layer = tdoc.tables.get(LAYER, &pystr("src$0$DIM_NEW_LAYER")).unwrap()[0];
+        let dimstyle = tdoc.tables.get(DIMSTYLE, &pystr("src$0$Standard")).unwrap()[0];
+        let geometry = tdoc.tables.get(BLOCK_RECORD, &pystr("src$0$DIM_GEOM")).unwrap()[0];
+        let handle_num = |doc: &Drawing, id: Id| {
+            u64::from_str_radix(&handle_str(&doc.tables.db, id).unwrap(), 16).unwrap()
+        };
+        let (layer_handle, dimstyle_handle, geometry_handle) = (
+            handle_num(&tdoc, layer),
+            handle_num(&tdoc, dimstyle),
+            handle_num(&tdoc, geometry),
+        );
+        assert!(
+            layer_handle < dimstyle_handle && dimstyle_handle < geometry_handle,
+            "DIMENSION must register a new layer before dimstyle and geometry block: \
+             layer={layer_handle:X} dimstyle={dimstyle_handle:X} geometry={geometry_handle:X}"
+        );
     }
 }
