@@ -829,7 +829,14 @@ impl<'a> Frontend<'a> {
         if file.is_empty() {
             return Err(NOT_PORTED.to_string());
         }
-        let cap = num(a, "char_height", DEFAULT_CHAR_HEIGHT);
+        // Textstyle.make_font: auto height (0) uses style height, then 1.0.
+        let mut cap = num(a, "char_height", DEFAULT_CHAR_HEIGHT);
+        if cap == 0.0 {
+            cap = num(style, "height", 0.0);
+        }
+        if cap == 0.0 {
+            cap = 1.0;
+        }
         let font = self.font_manager.make_font(file, cap, num(style, "width", 1.0)).map_err(String::from)?;
         estimate_content_width(&font, content, width)
     }

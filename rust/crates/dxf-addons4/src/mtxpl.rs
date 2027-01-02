@@ -844,8 +844,7 @@ impl MTextExplode {
         if width >= 1e-6 {
             return Ok(width);
         }
-        // an invalid (0) char_height reads back as the DXF default 2.5
-        let cap = if spec.char_height == 0.0 { DEFAULT_CHAR_HEIGHT } else { spec.char_height };
+        let cap = spec.char_height;
         let style_font = self.ttf.as_ref().map(|t| t.style.clone()).unwrap_or_default();
         if let Some(f) = self.ttf_font(&style_font, cap, spec.style_width)? {
             return Ok(estimate_mtext_content_extents_cached(&spec.content, &f, width, spec.line_spacing)
@@ -971,6 +970,10 @@ pub fn explode(spec: &Value) -> Res<Value> {
     // the DXF validator replaces an invalid attachment point by the default
     if !(1..=9).contains(&spec.attachment_point) {
         spec.attachment_point = 1;
+    }
+    // DXFAttr is_greater_zero validator with RETURN_DEFAULT fixer (default 2.5)
+    if !(spec.char_height > 0.0) {
+        spec.char_height = DEFAULT_CHAR_HEIGHT;
     }
     let layout = ex.layout_engine(&mut world, &spec)?;
     world.layout_place(layout, 0.0, 0.0, spec.attachment_point)?;

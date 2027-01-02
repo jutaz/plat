@@ -211,3 +211,27 @@ fn mtxpl_middle_control_only_rtl_paragraph_matches_python_oracle() {
 }
 
 const EXPECTED_MIDDLE_CONTROL_PARA_JSON: &str = r##"{"entities":[{"type":"TEXT","dxf":{"layer":"0","color":256,"height":1.0,"style":"MtXpl_Test","text":"שלום","insert":[0.0,-1.0,0.0],"halign":0,"valign":0,"align_point":[0.0,-1.0,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}},{"type":"TEXT","dxf":{"layer":"0","color":256,"height":1.0,"style":"MtXpl_Test","text":"日","insert":[0.0,-4.334,0.0],"halign":0,"valign":0,"align_point":[0.0,-4.334,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}},{"type":"TEXT","dxf":{"layer":"0","color":256,"height":1.0,"style":"MtXpl_Test","text":"本","insert":[1.0,-4.334,0.0],"halign":0,"valign":0,"align_point":[1.0,-4.334,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}},{"type":"TEXT","dxf":{"layer":"0","color":256,"height":1.0,"style":"MtXpl_Test","text":"語","insert":[2.0,-4.334,0.0],"halign":0,"valign":0,"align_point":[2.0,-4.334,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}}],"styles":{"MtXpl_Test":["Test",false,false]}}"##;
+
+#[test]
+fn mtxpl_constructed_nonpositive_char_height_uses_dxf_fixer() {
+    // add_mtext(dxfattribs={"char_height": -5.0, "width": 0.0}) applies the
+    // MText char_height validator/fixer (is_greater_zero + RETURN_DEFAULT 2.5).
+    let mut spec = mono_spec("שלום");
+    spec["char_height"] = json!(-5.0);
+    spec["width"] = json!(0.0);
+    let result = mtxpl::explode(&spec).expect("explode ok");
+    let expected: Value = serde_json::from_str(EXPECTED_NONPOSITIVE_CHAR_HEIGHT_JSON).unwrap();
+    assert_eq!(result, expected, "nonpositive char_height entities differ");
+
+    // Positive heights are preserved (not valid_text_height coercion).
+    let mut pos = mono_spec("אב");
+    pos["char_height"] = json!(0.5);
+    pos["width"] = json!(0.0);
+    let pos_result = mtxpl::explode(&pos).expect("explode ok");
+    let pos_expected: Value = serde_json::from_str(EXPECTED_HALF_CHAR_HEIGHT_JSON).unwrap();
+    assert_eq!(pos_result, pos_expected, "positive char_height entities differ");
+}
+
+const EXPECTED_NONPOSITIVE_CHAR_HEIGHT_JSON: &str = r##"{"entities":[{"type":"TEXT","dxf":{"layer":"0","color":256,"height":2.5,"style":"MtXpl_Test","text":"שלום","insert":[0.0,-2.5,0.0],"halign":0,"valign":0,"align_point":[0.0,-2.5,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}}],"styles":{"MtXpl_Test":["Test",false,false]}}"##;
+
+const EXPECTED_HALF_CHAR_HEIGHT_JSON: &str = r##"{"entities":[{"type":"TEXT","dxf":{"layer":"0","color":256,"height":0.5,"style":"MtXpl_Test","text":"אב","insert":[0.0,-0.5,0.0],"halign":0,"valign":0,"align_point":[0.0,-0.5,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}}],"styles":{"MtXpl_Test":["Test",false,false]}}"##;
