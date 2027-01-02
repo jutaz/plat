@@ -1437,16 +1437,21 @@ fn run(case: &Value) -> Value {
             let seed = a[0].as_u64().expect("seed") as u128;
             let bits = 128 - seed.leading_zeros();
             let mut rng = dxf_math::pyrandom::Mt19937::seed_int(seed, bits);
-            let n = dxf_math::perlin::Noise::randomized(a[1].as_u64().expect("period") as usize, &mut rng);
-            match a[2].as_str().expect("dim") {
-                "2" => match n.noise2(num(&a[3]), num(&a[4])) {
-                    Ok(v) => json!(v),
-                    Err(e) => json!({"error": e}),
+            let Some(period) = a[1].as_i64() else {
+                return json!({"transport_error": "period not in signed 64-bit range"});
+            };
+            match dxf_math::perlin::Noise::randomized(period, &mut rng) {
+                Ok(n) => match a[2].as_str().expect("dim") {
+                    "2" => match n.noise2(num(&a[3]), num(&a[4])) {
+                        Ok(v) => json!(v),
+                        Err(e) => json!({"error": e}),
+                    },
+                    _ => match n.noise3(num(&a[3]), num(&a[4]), num(&a[5])) {
+                        Ok(v) => json!(v),
+                        Err(e) => json!({"error": e}),
+                    },
                 },
-                _ => match n.noise3(num(&a[3]), num(&a[4]), num(&a[5])) {
-                    Ok(v) => json!(v),
-                    Err(e) => json!({"error": e}),
-                },
+                Err(e) => json!({"error": e}),
             }
         }
         "tnoise3" => {

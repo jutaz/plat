@@ -123,21 +123,22 @@ impl Noise {
         })
     }
 
-    pub fn randomized(period: usize, rng: &mut crate::pyrandom::Mt19937) -> Noise {
+    pub fn randomized(
+        period: i64,
+        rng: &mut crate::pyrandom::Mt19937,
+    ) -> Result<Noise, &'static str> {
+        if period <= 0 {
+            return Err("ValueError");
+        }
+        let period = usize::try_from(period).expect("validated positive period fits usize");
         let mut perm: Vec<usize> = (0..period).collect();
         for i in 0..period.saturating_sub(1) {
             let width = (period - i) as u128;
             let j = i + rng.randbelow(width) as usize;
             perm.swap(i, j);
         }
-        if period == 0 {
-            return Noise {
-                permutation: Vec::new(),
-                period: 0,
-            };
-        }
         let table: Vec<i64> = perm.into_iter().map(|v| v as i64).collect();
-        Noise::from_table(&table).expect("randomized permutation is valid")
+        Ok(Noise::from_table(&table).expect("randomized permutation is valid"))
     }
 
     fn perm(&self, i: usize) -> usize {
@@ -875,7 +876,7 @@ mod tests {
     #[test]
     fn simplex_large_coordinate_cell_modulo_matches_upstream() {
         let mut rng = crate::pyrandom::Mt19937::seed_int(7, 128 - 7u128.leading_zeros());
-        let noise = Noise::randomized(16, &mut rng);
+        let noise = Noise::randomized(16, &mut rng).expect("valid randomized period");
         assert_eq!(
             &noise.permutation[..16],
             &[10, 3, 8, 13, 4, 6, 14, 2, 1, 7, 0, 15, 9, 12, 5, 11],
@@ -937,7 +938,7 @@ mod tests {
             "original floor-sum 1e40 default"
         );
         let mut rng = crate::pyrandom::Mt19937::seed_int(5, 128 - 5u128.leading_zeros());
-        let noise = Noise::randomized(11, &mut rng);
+        let noise = Noise::randomized(11, &mut rng).expect("valid randomized period");
         assert_eq!(
             noise
                 .noise3(1e30_f64, -0.5, -1e30_f64)
@@ -979,5 +980,60 @@ mod tests {
         let duplicates = Noise::from_table(&[0, 0, 1, 1]).expect("duplicate table allowed");
         assert_eq!(duplicates.period, 4);
         assert_eq!(duplicates.permutation, vec![0, 0, 1, 1, 0, 0, 1, 1]);
+    }
+
+    #[test]
+    fn randomized_period_validation_matches_upstream() {
+        let seed = |s: u128| crate::pyrandom::Mt19937::seed_int(s, 128 - s.leading_zeros());
+        let next_words = |rng: &mut crate::pyrandom::Mt19937| -> Vec<u32> {
+            (0..8).map(|_| rng.genrand_u32()).collect()
+        };
+        let mut rng = seed(7);
+        assert_eq!(
+            Noise::randomized(0, &mut rng).err(),
+            Some("ValueError"),
+            "period zero"
+        );
+        let mut baseline = seed(7);
+        assert_eq!(
+            next_words(&mut rng),
+            next_words(&mut baseline),
+            "zero RNG state"
+        );
+        let mut rng = seed(7);
+        assert_eq!(
+            Noise::randomized(-4, &mut rng).err(),
+            Some("ValueError"),
+            "period negative four"
+        );
+        let mut baseline = seed(7);
+        assert_eq!(
+            next_words(&mut rng),
+            next_words(&mut baseline),
+            "negative RNG state"
+        );
+        let mut rng = seed(7);
+        assert_eq!(
+            Noise::randomized(i64::MIN, &mut rng).err(),
+            Some("ValueError"),
+            "period i64 min"
+        );
+        let mut baseline = seed(7);
+        assert_eq!(
+            next_words(&mut rng),
+            next_words(&mut baseline),
+            "i64 min RNG state"
+        );
+        let mut rng = seed(7);
+        let noise = Noise::randomized(16, &mut rng).expect("valid period 16");
+        assert_eq!(
+            &noise.permutation[..16],
+            &[10, 3, 8, 13, 4, 6, 14, 2, 1, 7, 0, 15, 9, 12, 5, 11],
+            "valid randomized permutation"
+        );
+        let mut rng = seed(0);
+        let single = Noise::randomized(1, &mut rng).expect("valid period 1");
+        assert_eq!(single.period, 1);
+        assert_eq!(single.permutation, vec![0, 0]);
     }
 }
