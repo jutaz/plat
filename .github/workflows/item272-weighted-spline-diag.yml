@@ -1,0 +1,359 @@
+name: item272-weighted-spline-diag
+
+on:
+  push:
+    branches:
+      - lane/item272-weighted-spline-diag-76a975c-20270102
+
+permissions:
+  contents: read
+
+env:
+  DIAG_BRANCH: lane/item272-weighted-spline-diag-76a975c-20270102
+  BASE_COMMIT: 76a975c792d41c66f3ca062aaa72636361595fac
+  UPSTREAM_COMMIT: 5e3dc6c95cc0c010243dc56c20975f461d65e858
+  UPSTREAM_SRC_TREE: 4a5050cbee467dd7a100ced10b356664f9a8e267
+  UPSTREAM_PYPROJECT_BLOB: 098b51b3683bf64f77adc479c38020acaf9f276d
+  UPSTREAM_SETUP_BLOB: 77af636e551aa33bcb83a3f9129826ba8c615155
+  FIXTURE_SHA256: 45859e99305aeea0057af9d8e4b786aa030c7dde64eab02cadb7eb4b5fe0b12f
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+  PIP_NO_CACHE_DIR: "1"
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+
+jobs:
+  diagnostic:
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Checkout diagnostic branch without persisted credentials
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Rust 1.101.0
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: "1.101.0"
+
+      - name: Create diagnostic workspace
+        run: |
+          ulimit -v 12000000
+          set -eu
+          DIAG="$RUNNER_TEMP/item272-diag"
+          mkdir -p "$DIAG/status" "$DIAG/traces" "$DIAG/native"
+          echo "DIAG=$DIAG" >> "$GITHUB_ENV"
+
+      - name: Capture provenance and verify source identity
+        run: |
+          ulimit -v 12000000
+          set -u
+          set +e
+          {
+            echo "=== identity ==="
+            echo "event=${GITHUB_EVENT_NAME:-}"
+            echo "ref=${GITHUB_REF:-}"
+            echo "sha=${GITHUB_SHA:-}"
+            echo "runner_os=${RUNNER_OS:-} runner_arch=${RUNNER_ARCH:-} runner_name=${RUNNER_NAME:-}"
+            git rev-parse HEAD
+            git log -1 --format='commit=%H%nparent=%P%nsubject=%s'
+            git status --porcelain=v1
+            echo "src_ezdxf_tree=$(git rev-parse HEAD:src/ezdxf 2>&1)"
+            echo "pyproject_blob=$(git rev-parse HEAD:pyproject.toml 2>&1)"
+            echo "setup_blob=$(git rev-parse HEAD:setup.py 2>&1)"
+            echo "fixture_sha256=$(sha256sum .github/diag/item272/control_fixture.json | awk '{print $1}')"
+            echo "=== os/cpu/libm/compiler/python ==="
+            uname -a
+            cat /etc/os-release
+            echo "proc_version=$(cat /proc/version)"
+            echo "ImageOS=${ImageOS:-} ImageVersion=${ImageVersion:-}"
+            grep -m1 -E '^(model name|flags)' /proc/cpuinfo || true
+            grep -m1 '^flags' /proc/cpuinfo || true
+            lscpu || true
+            dpkg-query -W -f='${Package}=${Version}\n' libc6 2>&1 || true
+            ldd --version 2>&1 || true
+            readlink -f /lib/x86_64-linux-gnu/libm.so.6 /lib/x86_64-linux-gnu/libc.so.6 /lib64/ld-linux-x86-64.so.2 2>&1 || true
+            ls -l /lib/x86_64-linux-gnu/libm.so.6 /lib/x86_64-linux-gnu/libc.so.6 /lib64/ld-linux-x86-64.so.2 2>&1 || true
+            sha256sum /lib/x86_64-linux-gnu/libm.so.6 /lib/x86_64-linux-gnu/libc.so.6 2>&1 || true
+            python --version 2>&1 || true
+            command -v python || true
+            python -c 'import sys; print("python_executable=" + sys.executable)' 2>&1 || true
+            rustc -vV 2>&1 || true
+            cargo -V 2>&1 || true
+            gcc --version 2>&1 | head -1 || true
+            env | grep -E '^(LD_LIBRARY_PATH|LD_PRELOAD|RUSTFLAGS|CARGO_INCREMENTAL|CARGO_HOME|OPENBLAS_NUM_THREADS|OMP_NUM_THREADS|MKL_NUM_THREADS|ImageOS|ImageVersion|RUNNER_OS|RUNNER_ARCH)=' | sort || true
+          } > "$DIAG/provenance.txt" 2>&1
+          STATUS=0
+          PARENT="$(git rev-parse HEAD^1 2>/dev/null || true)"
+          SRC_TREE="$(git rev-parse HEAD:src/ezdxf 2>/dev/null || true)"
+          PYPROJECT="$(git rev-parse HEAD:pyproject.toml 2>/dev/null || true)"
+          SETUP="$(git rev-parse HEAD:setup.py 2>/dev/null || true)"
+          FIX_SHA="$(sha256sum .github/diag/item272/control_fixture.json | awk '{print $1}')"
+          RUSTC_VER="$(rustc --version 2>/dev/null || true)"
+          case "$RUSTC_VER" in
+            "rustc 1.101.0 "*) RUSTC_OK=1 ;;
+            *) RUSTC_OK=0 ;;
+          esac
+          if [ "${GITHUB_EVENT_NAME:-}" = "push" ] && [ "${GITHUB_REF:-}" = "refs/heads/$DIAG_BRANCH" ] && [ "$PARENT" = "$BASE_COMMIT" ] && [ "$SRC_TREE" = "$UPSTREAM_SRC_TREE" ] && [ "$PYPROJECT" = "$UPSTREAM_PYPROJECT_BLOB" ] && [ "$SETUP" = "$UPSTREAM_SETUP_BLOB" ] && [ "$FIX_SHA" = "$FIXTURE_SHA256" ] && [ "$RUSTC_OK" = "1" ]; then
+            echo "identity_check=PASS" >> "$DIAG/provenance.txt"
+          else
+            echo "identity_check=FAIL parent=$PARENT src=$SRC_TREE pyproject=$PYPROJECT setup=$SETUP fixture=$FIX_SHA rustc=$RUSTC_VER" >> "$DIAG/provenance.txt"
+            STATUS=1
+          fi
+          echo "$STATUS" > "$DIAG/status/precheck.rc"
+          echo "=== provenance.txt ==="
+          cat "$DIAG/provenance.txt"
+          echo "precheck_rc=$STATUS"
+          exit 0
+
+      - name: Build upstream 5e3dc6c95 compiled Python extension
+        run: |
+          ulimit -v 12000000
+          set -u
+          set +e
+          export CC="gcc -ffp-contract=off"
+          python -m pip install --no-cache-dir --disable-pip-version-check -e . > "$DIAG/python_build.out" 2> "$DIAG/python_build.err"
+          rc=$?
+          echo "$rc" > "$DIAG/status/python_build.rc"
+          echo "python_build_rc=$rc"
+          if [ "$rc" -ne 0 ]; then
+            echo "=== python_build.out ==="
+            cat "$DIAG/python_build.out"
+            echo "=== python_build.err ==="
+            cat "$DIAG/python_build.err"
+          else
+            echo "python_build_output_tail:"
+            tail -10 "$DIAG/python_build.out"
+            tail -10 "$DIAG/python_build.err"
+          fi
+          exit 0
+
+      - name: Build native test binaries with cargo test --workspace --no-run
+        run: |
+          ulimit -v 12000000
+          set -u
+          set +e
+          cd rust
+          cargo test --workspace --locked --no-run --message-format=json > "$DIAG/cargo_test_no_run.jsonl" 2> "$DIAG/cargo_test_no_run.err"
+          rc=$?
+          echo "$rc" > "$DIAG/status/rust_build.rc"
+          echo "rust_build_rc=$rc"
+          if [ "$rc" -ne 0 ]; then
+            echo "=== cargo_test_no_run.err ==="
+            tail -200 "$DIAG/cargo_test_no_run.err"
+            echo "=== cargo_test_no_run.jsonl tail ==="
+            tail -20 "$DIAG/cargo_test_no_run.jsonl"
+          else
+            echo "cargo_test_no_run.err tail:"
+            tail -5 "$DIAG/cargo_test_no_run.err"
+          fi
+          exit 0
+
+      - name: Resolve native test binary, Rust trace rlibs, and artifact dirs
+        run: |
+          ulimit -v 12000000
+          set -u
+          set +e
+          python .github/diag/item272/resolve_paths.py "$DIAG/cargo_test_no_run.jsonl" "$DIAG/resolved_paths.env" "$DIAG/rust_dependency_dirs.txt" > "$DIAG/resolve_paths.out" 2> "$DIAG/resolve_paths.err"
+          rc=$?
+          echo "$rc" > "$DIAG/status/resolve_paths.rc"
+          echo "resolve_paths_rc=$rc"
+          cat "$DIAG/resolve_paths.out"
+          if [ "$rc" -ne 0 ]; then
+            echo "=== resolve_paths.err ==="
+            cat "$DIAG/resolve_paths.err"
+          fi
+          exit 0
+
+      - name: Compile standalone Rust trace probe against resolved Cargo artifacts
+        run: |
+          ulimit -v 12000000
+          set -u
+          set +e
+          if [ ! -f "$DIAG/resolved_paths.env" ]; then
+            echo "missing resolved_paths.env" > "$DIAG/rust_trace_build.err"
+            echo "1" > "$DIAG/status/rust_trace_build.rc"
+            echo "rust_trace_build_rc=1"
+            exit 0
+          fi
+          . "$DIAG/resolved_paths.env"
+          if [ ! -s "$RUST_DEPENDENCY_DIRS_FILE" ]; then
+            echo "missing or empty dependency artifact dirs file: $RUST_DEPENDENCY_DIRS_FILE" > "$DIAG/rust_trace_build.err"
+            echo "1" > "$DIAG/status/rust_trace_build.rc"
+            echo "rust_trace_build_rc=1"
+            exit 0
+          fi
+          DEP_ARGS=()
+          while IFS= read -r dep_dir; do
+            if [ -n "$dep_dir" ]; then
+              DEP_ARGS+=("-L" "dependency=$dep_dir")
+            fi
+          done < "$RUST_DEPENDENCY_DIRS_FILE"
+          if [ "${#DEP_ARGS[@]}" -eq 0 ]; then
+            echo "no dependency artifact dirs resolved" > "$DIAG/rust_trace_build.err"
+            echo "1" > "$DIAG/status/rust_trace_build.rc"
+            echo "rust_trace_build_rc=1"
+            exit 0
+          fi
+          rustc --edition=2021 \
+            -C opt-level=0 -C debug-assertions=yes -C overflow-checks=yes \
+            .github/diag/item272/trace_rust.rs \
+            "${DEP_ARGS[@]}" \
+            -l m \
+            --extern dxf_math="$DXF_MATH_RLIB" \
+            --extern dxf_render="$DXF_RENDER_RLIB" \
+            -o "$DIAG/trace_rust" > "$DIAG/rust_trace_build.out" 2> "$DIAG/rust_trace_build.err"
+          rc=$?
+          echo "$rc" > "$DIAG/status/rust_trace_build.rc"
+          echo "rust_trace_build_rc=$rc"
+          cat "$DIAG/rust_trace_build.err"
+          exit 0
+
+      - name: Trace Python control_none in fresh isolated process
+        run: |
+          ulimit -v 12000000
+          set -u
+          set +e
+          echo "running: /usr/bin/timeout 10 /usr/bin/prlimit --as=536870912:536870912 env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1 python .github/diag/item272/trace_python.py control_none .github/diag/item272/control_fixture.json"
+          /usr/bin/timeout 10 /usr/bin/prlimit --as=536870912:536870912 env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1 python .github/diag/item272/trace_python.py control_none .github/diag/item272/control_fixture.json "$DIAG/traces/python_control_none.json" > "$DIAG/traces/python_control_none.stdout.txt" 2> "$DIAG/traces/python_control_none.stderr.txt"
+          rc=$?
+          echo "$rc" > "$DIAG/status/python_control_none.rc"
+          echo "python_control_none_rc=$rc"
+          if [ -s "$DIAG/traces/python_control_none.stderr.txt" ]; then
+            echo "=== python_control_none stderr ==="
+            cat "$DIAG/traces/python_control_none.stderr.txt"
+          fi
+          if [ -s "$DIAG/traces/python_control_none.json" ]; then
+            echo "=== python_control_none trace ==="
+            cat "$DIAG/traces/python_control_none.json"
+          else
+            echo "=== python_control_none trace MISSING ==="
+          fi
+          exit 0
+
+      - name: Trace Python control_tangents in fresh isolated process
+        run: |
+          ulimit -v 12000000
+          set -u
+          set +e
+          echo "running: /usr/bin/timeout 10 /usr/bin/prlimit --as=536870912:536870912 env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1 python .github/diag/item272/trace_python.py control_tangents .github/diag/item272/control_fixture.json"
+          /usr/bin/timeout 10 /usr/bin/prlimit --as=536870912:536870912 env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1 python .github/diag/item272/trace_python.py control_tangents .github/diag/item272/control_fixture.json "$DIAG/traces/python_control_tangents.json" > "$DIAG/traces/python_control_tangents.stdout.txt" 2> "$DIAG/traces/python_control_tangents.stderr.txt"
+          rc=$?
+          echo "$rc" > "$DIAG/status/python_control_tangents.rc"
+          echo "python_control_tangents_rc=$rc"
+          if [ -s "$DIAG/traces/python_control_tangents.stderr.txt" ]; then
+            echo "=== python_control_tangents stderr ==="
+            cat "$DIAG/traces/python_control_tangents.stderr.txt"
+          fi
+          if [ -s "$DIAG/traces/python_control_tangents.json" ]; then
+            echo "=== python_control_tangents trace ==="
+            cat "$DIAG/traces/python_control_tangents.json"
+          else
+            echo "=== python_control_tangents trace MISSING ==="
+          fi
+          exit 0
+
+      - name: Trace Rust control_none in fresh isolated process
+        run: |
+          ulimit -v 12000000
+          set -u
+          set +e
+          if [ ! -x "$DIAG/trace_rust" ]; then
+            echo "missing executable $DIAG/trace_rust" > "$DIAG/traces/rust_control_none.stderr.txt"
+            echo "1" > "$DIAG/status/rust_control_none.rc"
+            echo "rust_control_none_rc=1"
+            exit 0
+          fi
+          echo "running: /usr/bin/timeout 10 /usr/bin/prlimit --as=536870912:536870912 env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 $DIAG/trace_rust control_none .github/diag/item272/control_fixture.json"
+          /usr/bin/timeout 10 /usr/bin/prlimit --as=536870912:536870912 env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 "$DIAG/trace_rust" control_none .github/diag/item272/control_fixture.json "$DIAG/traces/rust_control_none.json" > "$DIAG/traces/rust_control_none.stdout.txt" 2> "$DIAG/traces/rust_control_none.stderr.txt"
+          rc=$?
+          echo "$rc" > "$DIAG/status/rust_control_none.rc"
+          echo "rust_control_none_rc=$rc"
+          if [ -s "$DIAG/traces/rust_control_none.stderr.txt" ]; then
+            echo "=== rust_control_none stderr ==="
+            cat "$DIAG/traces/rust_control_none.stderr.txt"
+          fi
+          if [ -s "$DIAG/traces/rust_control_none.json" ]; then
+            echo "=== rust_control_none trace ==="
+            cat "$DIAG/traces/rust_control_none.json"
+          else
+            echo "=== rust_control_none trace MISSING ==="
+          fi
+          exit 0
+
+      - name: Trace Rust control_tangents in fresh isolated process
+        run: |
+          ulimit -v 12000000
+          set -u
+          set +e
+          if [ ! -x "$DIAG/trace_rust" ]; then
+            echo "missing executable $DIAG/trace_rust" > "$DIAG/traces/rust_control_tangents.stderr.txt"
+            echo "1" > "$DIAG/status/rust_control_tangents.rc"
+            echo "rust_control_tangents_rc=1"
+            exit 0
+          fi
+          echo "running: /usr/bin/timeout 10 /usr/bin/prlimit --as=536870912:536870912 env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 $DIAG/trace_rust control_tangents .github/diag/item272/control_fixture.json"
+          /usr/bin/timeout 10 /usr/bin/prlimit --as=536870912:536870912 env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 "$DIAG/trace_rust" control_tangents .github/diag/item272/control_fixture.json "$DIAG/traces/rust_control_tangents.json" > "$DIAG/traces/rust_control_tangents.stdout.txt" 2> "$DIAG/traces/rust_control_tangents.stderr.txt"
+          rc=$?
+          echo "$rc" > "$DIAG/status/rust_control_tangents.rc"
+          echo "rust_control_tangents_rc=$rc"
+          if [ -s "$DIAG/traces/rust_control_tangents.stderr.txt" ]; then
+            echo "=== rust_control_tangents stderr ==="
+            cat "$DIAG/traces/rust_control_tangents.stderr.txt"
+          fi
+          if [ -s "$DIAG/traces/rust_control_tangents.json" ]; then
+            echo "=== rust_control_tangents trace ==="
+            cat "$DIAG/traces/rust_control_tangents.json"
+          else
+            echo "=== rust_control_tangents trace MISSING ==="
+          fi
+          exit 0
+
+      - name: Run untouched native assertion with individual --exact
+        run: |
+          ulimit -v 12000000
+          set -u
+          set +e
+          if [ ! -f "$DIAG/resolved_paths.env" ]; then
+            echo "missing resolved_paths.env" > "$DIAG/native/exact.stderr.txt"
+            echo "1" > "$DIAG/status/native.rc"
+            echo "native_rc=1"
+            exit 0
+          fi
+          . "$DIAG/resolved_paths.env"
+          TEST_NAME="hatching::tests::control_point_weights_and_explicit_knots_match_python_exact_bits"
+          echo "running: /usr/bin/timeout 10 /usr/bin/prlimit --as=536870912:536870912 env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 $TESTBIN --exact $TEST_NAME --test-threads=1" > "$DIAG/native/exact.command.txt"
+          cat "$DIAG/native/exact.command.txt"
+          /usr/bin/timeout 10 /usr/bin/prlimit --as=536870912:536870912 env OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 "$TESTBIN" --exact hatching::tests::control_point_weights_and_explicit_knots_match_python_exact_bits --test-threads=1 > "$DIAG/native/exact.stdout.txt" 2> "$DIAG/native/exact.stderr.txt"
+          rc=$?
+          echo "$rc" > "$DIAG/status/native.rc"
+          echo "native_rc=$rc"
+          echo "=== native exact stdout ==="
+          cat "$DIAG/native/exact.stdout.txt"
+          echo "=== native exact stderr ==="
+          cat "$DIAG/native/exact.stderr.txt"
+          exit 0
+
+      - name: Compare both traces, expected bits, and native assertion
+        if: always()
+        run: |
+          ulimit -v 12000000
+          set -u
+          set +e
+          python .github/diag/item272/compare_diag.py "$DIAG" rust/crates/dxf-render/src/hatching.rs > "$DIAG/compare.stdout.txt" 2> "$DIAG/compare.stderr.txt"
+          rc=$?
+          echo "$rc" > "$DIAG/status/compare.rc"
+          echo "compare_rc=$rc"
+          echo "=== compare report ==="
+          cat "$DIAG/compare.stdout.txt"
+          if [ -s "$DIAG/compare.stderr.txt" ]; then
+            echo "=== compare stderr ==="
+            cat "$DIAG/compare.stderr.txt"
+          fi
+          exit "$rc"
