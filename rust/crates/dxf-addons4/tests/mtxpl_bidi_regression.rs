@@ -235,3 +235,27 @@ fn mtxpl_constructed_nonpositive_char_height_uses_dxf_fixer() {
 const EXPECTED_NONPOSITIVE_CHAR_HEIGHT_JSON: &str = r##"{"entities":[{"type":"TEXT","dxf":{"layer":"0","color":256,"height":2.5,"style":"MtXpl_Test","text":"שלום","insert":[0.0,-2.5,0.0],"halign":0,"valign":0,"align_point":[0.0,-2.5,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}}],"styles":{"MtXpl_Test":["Test",false,false]}}"##;
 
 const EXPECTED_HALF_CHAR_HEIGHT_JSON: &str = r##"{"entities":[{"type":"TEXT","dxf":{"layer":"0","color":256,"height":0.5,"style":"MtXpl_Test","text":"אב","insert":[0.0,-0.5,0.0],"halign":0,"valign":0,"align_point":[0.0,-0.5,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}}],"styles":{"MtXpl_Test":["Test",false,false]}}"##;
+
+#[test]
+fn mtxpl_constructed_invalid_line_spacing_uses_dxf_fixer() {
+    // add_mtext(dxfattribs={"line_spacing_factor": 0.0}) and {-1.0} apply the
+    // MText line_spacing_factor validator/fixer (fit_into_float_range 0.25..4.0).
+    for raw in [0.0, -1.0] {
+        let mut spec = mono_spec("שלום\\Pאב");
+        spec["line_spacing_factor"] = json!(raw);
+        let result = mtxpl::explode(&spec).expect("explode ok");
+        let expected: Value = serde_json::from_str(EXPECTED_INVALID_LINE_SPACING_JSON).unwrap();
+        assert_eq!(result, expected, "line_spacing_factor {raw} entities differ");
+    }
+
+    // Positive in-range values are preserved (not blanket coercion).
+    let mut pos = mono_spec("שלום\\Pאב");
+    pos["line_spacing_factor"] = json!(0.5);
+    let pos_result = mtxpl::explode(&pos).expect("explode ok");
+    let pos_expected: Value = serde_json::from_str(EXPECTED_HALF_LINE_SPACING_JSON).unwrap();
+    assert_eq!(pos_result, pos_expected, "positive line_spacing_factor entities differ");
+}
+
+const EXPECTED_INVALID_LINE_SPACING_JSON: &str = r##"{"entities":[{"type":"TEXT","dxf":{"layer":"0","color":256,"height":1.0,"style":"MtXpl_Test","text":"שלום","insert":[0.0,-1.0,0.0],"halign":0,"valign":0,"align_point":[0.0,-1.0,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}},{"type":"TEXT","dxf":{"layer":"0","color":256,"height":1.0,"style":"MtXpl_Test","text":"אב","insert":[0.0,-1.41675,0.0],"halign":0,"valign":0,"align_point":[0.0,-1.41675,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}}],"styles":{"MtXpl_Test":["Test",false,false]}}"##;
+
+const EXPECTED_HALF_LINE_SPACING_JSON: &str = r##"{"entities":[{"type":"TEXT","dxf":{"layer":"0","color":256,"height":1.0,"style":"MtXpl_Test","text":"שלום","insert":[0.0,-1.0,0.0],"halign":0,"valign":0,"align_point":[0.0,-1.0,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}},{"type":"TEXT","dxf":{"layer":"0","color":256,"height":1.0,"style":"MtXpl_Test","text":"אב","insert":[0.0,-1.8335,0.0],"halign":0,"valign":0,"align_point":[0.0,-1.8335,0.0],"width":1.0,"rotation":0.0,"extrusion":[0.0,0.0,1.0]}}],"styles":{"MtXpl_Test":["Test",false,false]}}"##;

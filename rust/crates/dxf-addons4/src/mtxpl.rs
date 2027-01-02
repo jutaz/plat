@@ -39,6 +39,8 @@ const MTEXT_TEXT_FRAME: i64 = 16;
 const DEFAULT_BOX_FILL_SCALE: f64 = 1.5;
 const BYLAYER: i64 = 256;
 const DEFAULT_CHAR_HEIGHT: f64 = 2.5;
+const MIN_LINE_SPACING_FACTOR: f64 = 0.25;
+const MAX_LINE_SPACING_FACTOR: f64 = 4.0;
 
 type Sink = Rc<RefCell<Vec<Value>>>;
 
@@ -975,6 +977,8 @@ pub fn explode(spec: &Value) -> Res<Value> {
     if !(spec.char_height > 0.0) {
         spec.char_height = DEFAULT_CHAR_HEIGHT;
     }
+    // DXFAttr is_in_float_range(0.25, 4.0) validator with fit_into_float_range fixer
+    spec.line_spacing = spec.line_spacing.clamp(MIN_LINE_SPACING_FACTOR, MAX_LINE_SPACING_FACTOR);
     let layout = ex.layout_engine(&mut world, &spec)?;
     world.layout_place(layout, 0.0, 0.0, spec.attachment_point)?;
     let direction = match (spec.text_direction, spec.rotation) {
