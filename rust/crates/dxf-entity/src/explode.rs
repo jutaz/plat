@@ -877,8 +877,12 @@ fn tx_hatch(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> 
         let pa = gfd(a, "pattern_angle", 0.0)?;
         sf(a, "pattern_angle", pa + rotation);
     }
-    // Transform numeric XDATA tags (1011/1012/1013/1041/1042) in place,
-    // using the canonical xdata_api implementation.
+    Ok(())
+}
+
+/// Transform numeric top-level XDATA tags (1011/1012/1013/1041/1042) in place
+/// through the canonical `xdata_api` implementation.
+fn tx_top_level_xdata(e: &mut Value, m: &Matrix44) -> Result<(), String> {
     if let Some(xd) = e.get_mut("xdata") {
         if let Some(arr) = xd.as_array().cloned() {
             // Parse flat [code, value] pairs into CompiledItem, mirroring
@@ -1005,7 +1009,7 @@ pub fn transform_entity_with(e: &mut Value, m: &Matrix44, mleader_tx: &mut Optio
         _ => return Err("NotImplementedError".into()),
     }
     e["attribs"] = Value::Object(a);
-    // post_transform: drop proxy_graphic unless identity matrix; xdata handled by key presence.
+    // post_transform: drop proxy_graphic unless identity matrix, then transform XDATA once.
     if m != &Matrix44::default() {
         if let Some(obj) = e.as_object_mut() {
             if obj.contains_key("proxy_graphic") {
@@ -1013,6 +1017,7 @@ pub fn transform_entity_with(e: &mut Value, m: &Matrix44, mleader_tx: &mut Optio
             }
         }
     }
+    tx_top_level_xdata(e, m)?;
     Ok(())
 }
 
@@ -1708,5 +1713,231 @@ mod dimension_virtual_copy_tests {
         assert_eq!(entities[0]["type"], "DIMENSION");
         assert!(entities[0]["attribs"].get("geometry").is_none());
         assert!(entities[0]["attribs"].get("insert").is_none());
+    }
+}
+
+#[cfg(test)]
+mod direct_dimension_xdata_post_transform_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    const UNIFORM: [f64; 16] = [
+        1.25, 0.0, 0.0, 0.0,
+        0.0, 1.25, 0.0, 0.0,
+        0.0, 0.0, 1.25, 0.0,
+        1.5, -2.5, 0.75, 1.0,
+    ];
+    const NONUNIFORM: [f64; 16] = [
+        0.75, 0.0, 0.0, 0.0,
+        0.0, 1.5, 0.0, 0.0,
+        0.0, 0.0, 1.25, 0.0,
+        0.5, -1.25, 2.0, 1.0,
+    ];
+
+    fn uniform() -> Matrix44 {
+        Matrix44::from_slice(&UNIFORM).unwrap()
+    }
+
+    fn nonuniform() -> Matrix44 {
+        Matrix44::from_slice(&NONUNIFORM).unwrap()
+    }
+
+    fn dimension_base() -> Value {
+        json!({
+            "type": "DIMENSION",
+            "attribs": {
+                "layer": "0",
+                "dimtype": 0,
+                "defpoint": [10.5, -7.25, 1.75],
+                "defpoint2": [14.0, -7.25, 1.75],
+                "defpoint3": [14.0, -4.0, 1.75],
+                "text_midpoint": [12.25, -5.625, 1.75],
+                "geometry": "*D8"
+            },
+            "xdata": [
+                [1001, "APP"],
+                [1000, "fresh2"],
+                [1010, [1.25, -2.5, 3.75]],
+                [1011, [2.5, 1.75, -3.25]],
+                [1012, [0.0, 1.5, 0.0]],
+                [1013, [0.0, 0.0, 3.0]],
+                [1041, 2.75],
+                [1042, -1.5],
+                [1004, "cafe01"],
+                [1001, "ALT"],
+                [1070, 9],
+                [1000, "alt-fresh2"]
+            ],
+            "proxy_graphic": "10203040"
+        })
+    }
+
+    fn dimension_identity() -> Value {
+        json!({
+            "type": "DIMENSION",
+            "attribs": {
+                "layer": "0",
+                "dimtype": 0,
+                "defpoint": [7.5, 3.25, -2.5],
+                "defpoint2": [12.0, 3.25, -2.5],
+                "defpoint3": [12.0, 6.5, -2.5],
+                "text_midpoint": [9.75, 4.875, -2.5],
+                "geometry": "*D9"
+            },
+            "xdata": [
+                [1001, "APP"],
+                [1000, "ident2"],
+                [1010, [2.25, -1.5, 0.5]],
+                [1011, [-3.5, 4.25, 2.0]],
+                [1012, [1.0, 0.0, 0.0]],
+                [1013, [1.0, 1.0, 0.0]],
+                [1041, -2.25],
+                [1042, -4.75],
+                [1004, "beef02"],
+                [1001, "ALT"],
+                [1070, 5],
+                [1000, "alt-ident2"]
+            ],
+            "proxy_graphic": "55667788"
+        })
+    }
+
+    fn dimension_order() -> Value {
+        json!({
+            "type": "DIMENSION",
+            "attribs": {
+                "layer": "0",
+                "dimtype": 0,
+                "defpoint": [11.0, -8.0, 2.0],
+                "defpoint2": [15.0, -8.0, 2.0],
+                "defpoint3": [15.0, -5.0, 2.0],
+                "text_midpoint": [13.0, -6.5, 2.0],
+                "geometry": "*D11"
+            },
+            "xdata": [
+                [1001, "APP"],
+                [1000, "order2"],
+                [1011, [2.0, -1.0, 4.0]],
+                [1041, [1, 2]]
+            ],
+            "proxy_graphic": "deadbeef"
+        })
+    }
+
+    fn hatch_entity() -> Value {
+        json!({
+            "type": "HATCH",
+            "attribs": {
+                "layer": "0",
+                "extrusion": [0.0, 0.0, 1.0],
+                "elevation": [0.0, 0.0, 2.5]
+            },
+            "paths": [{
+                "type": "polyline",
+                "vertices": [
+                    [1.0, 2.0, 0.0],
+                    [4.0, 2.0, 0.0],
+                    [4.0, 5.0, 0.0],
+                    [1.0, 5.0, 0.0]
+                ],
+                "closed": true
+            }],
+            "xdata": [
+                [1001, "APP"],
+                [1000, "hatch2"],
+                [1011, [1.5, -2.0, 2.5]],
+                [1012, [0.0, 1.0, 0.0]],
+                [1041, 2.0],
+                [1042, -3.0]
+            ],
+            "proxy_graphic": "0a0b0c0d"
+        })
+    }
+
+    #[test]
+    fn direct_dimension_identity_preserves_proxy_and_transforms_xdata() {
+        let mut e = dimension_identity();
+        assert_eq!(transform_entity(&mut e, &Matrix44::identity()), Ok(()));
+        assert_eq!(e["attribs"]["defpoint"], json!([7.5, 3.25, -2.5]));
+        assert_eq!(e["attribs"]["extrusion"], json!([0.0, 0.0, 1.0]));
+        assert_eq!(e["proxy_graphic"], json!("55667788"));
+        let binary = DxfBinaryTag::from_hex(1004, "beef02").unwrap().to_hex_string();
+        assert_eq!(e["xdata"][3], json!([1011, [-3.5, 4.25, 2.0]]));
+        assert_eq!(e["xdata"][6], json!([1041, 2.25]));
+        assert_eq!(e["xdata"][7], json!([1042, 4.75]));
+        assert_eq!(e["xdata"][8], json!([1004, binary]));
+    }
+
+    #[test]
+    fn direct_dimension_non_identity_transforms_xdata_once() {
+        let mut e = dimension_base();
+        assert_eq!(transform_entity(&mut e, &uniform()), Ok(()));
+        assert_eq!(e["attribs"]["defpoint"], json!([14.625, -11.5625, 2.9375]));
+        assert_eq!(e["attribs"]["extrusion"], json!([0.0, 0.0, 1.0]));
+        assert_eq!(e["proxy_graphic"], Value::Null);
+        let binary = DxfBinaryTag::from_hex(1004, "cafe01").unwrap().to_hex_string();
+        assert_eq!(e["xdata"][3], json!([1011, [4.625, -0.3125, -3.3125]]));
+        assert_eq!(e["xdata"][4], json!([1012, [0.0, 1.875, 0.0]]));
+        assert_eq!(e["xdata"][5], json!([1013, [0.0, 0.0, 3.0]]));
+        assert_eq!(e["xdata"][6], json!([1041, 3.4375]));
+        assert_eq!(e["xdata"][7], json!([1042, 1.875]));
+        assert_eq!(e["xdata"][8], json!([1004, binary]));
+    }
+
+    #[test]
+    fn direct_dimension_non_uniform_fails_before_mutation() {
+        let mut e = dimension_base();
+        let before = e.clone();
+        assert_eq!(
+            transform_entity(&mut e, &nonuniform()),
+            Err("NonUniformScalingError".to_string())
+        );
+        assert_eq!(e, before);
+    }
+
+    #[test]
+    fn direct_dimension_post_transform_failure_keeps_upstream_mutation_order() {
+        let mut e = dimension_order();
+        let xdata_before = e["xdata"].clone();
+        assert_eq!(
+            transform_entity(&mut e, &uniform()),
+            Err("TypeError".to_string())
+        );
+        assert_eq!(e["attribs"]["defpoint"], json!([15.25, -12.5, 3.25]));
+        assert_eq!(e["attribs"]["defpoint2"], json!([20.25, -12.5, 3.25]));
+        assert_eq!(e["attribs"]["defpoint3"], json!([20.25, -8.75, 3.25]));
+        assert_eq!(e["attribs"]["text_midpoint"], json!([17.75, -10.625, 3.25]));
+        assert_eq!(e["attribs"]["extrusion"], json!([0.0, 0.0, 1.0]));
+        assert_eq!(e["proxy_graphic"], Value::Null);
+        assert_eq!(e["xdata"], xdata_before);
+    }
+
+    #[test]
+    fn hatch_xdata_transforms_once() {
+        let mut e = hatch_entity();
+        assert_eq!(transform_entity(&mut e, &uniform()), Ok(()));
+        assert_eq!(e["proxy_graphic"], Value::Null);
+        assert_eq!(e["xdata"][2], json!([1011, [3.375, -5.0, 3.875]]));
+        assert_eq!(e["xdata"][3], json!([1012, [0.0, 1.25, 0.0]]));
+        assert_eq!(e["xdata"][4], json!([1041, 2.5]));
+        assert_eq!(e["xdata"][5], json!([1042, 3.75]));
+    }
+
+    #[test]
+    fn hatch_xdata_failure_keeps_upstream_mutation_order() {
+        let mut e = hatch_entity();
+        e["xdata"] = json!([
+            [1001, "APP"],
+            [1000, "orderh"],
+            [1041, [1, 2]]
+        ]);
+        let xdata_before = e["xdata"].clone();
+        assert_eq!(
+            transform_entity(&mut e, &uniform()),
+            Err("TypeError".to_string())
+        );
+        assert_eq!(e["attribs"]["elevation"], json!([0.0, 0.0, 3.875]));
+        assert_eq!(e["proxy_graphic"], Value::Null);
+        assert_eq!(e["xdata"], xdata_before);
     }
 }
