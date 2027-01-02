@@ -198,7 +198,7 @@ impl Noise {
         let i = (x + s).floor();
         let j = (y + s).floor();
         let k = (z + s).floor();
-        let t = (i + j + k) * G3;
+        let t = floor_sum3(i, j, k) * G3;
         let x0 = (x - i) + t;
         let y0 = (y - j) + t;
         let z0 = (z - k) + t;
@@ -336,6 +336,141 @@ impl Noise {
         );
         Ok(lerp(fz, lo, hi))
     }
+}
+
+const FLOOR_SUM_LIMBS: usize = 8;
+
+fn floor_sum3(a: f64, b: f64, c: f64) -> f64 {
+    let mut positive = [0u64; FLOOR_SUM_LIMBS];
+    let mut negative = [0u64; FLOOR_SUM_LIMBS];
+    for value in [a, b, c] {
+        if value == 0.0 {
+            continue;
+        }
+        let bits = value.to_bits();
+        let sign = bits >> 63 != 0;
+        let exponent_field = ((bits >> 52) & 0x7ff) as i32;
+        debug_assert!(exponent_field != 0, "floor values are integral or zero");
+        let mantissa = (bits & 0x000f_ffff_ffff_ffff) | 0x0010_0000_0000_0000;
+        let shift = exponent_field - 1075;
+        let target = if sign { &mut negative } else { &mut positive };
+        if shift >= 0 {
+            add_shifted(target, mantissa, shift as u32);
+        } else {
+            let right = (-shift) as u32;
+            debug_assert!(right < 64, "integral floor below 2^-52");
+            debug_assert!(mantissa & ((1u64 << right) - 1) == 0, "integral floor");
+            add_u64(target, 0, mantissa >> right);
+        }
+    }
+    let (magnitude, negative) = match compare_magnitude(&positive, &negative) {
+        std::cmp::Ordering::Equal => return 0.0,
+        std::cmp::Ordering::Greater => (sub_magnitude(&positive, &negative), false),
+        std::cmp::Ordering::Less => (sub_magnitude(&negative, &positive), true),
+    };
+    let msb = match highest_bit(&magnitude) {
+        Some(msb) => msb,
+        None => return 0.0,
+    };
+    let sign_bit = if negative { 1u64 << 63 } else { 0 };
+    if msb <= 52 {
+        let value = magnitude[0] as f64;
+        return f64::from_bits(sign_bit | value.to_bits());
+    }
+    let shift = (msb - 52) as u32;
+    let mut mantissa = extract_high_bits(&magnitude, shift);
+    let guard = bit_at(&magnitude, shift - 1);
+    let sticky = any_bits_below(&magnitude, shift - 1);
+    let mut exponent = msb + 1023;
+    if guard && (sticky || (mantissa & 1) != 0) {
+        mantissa += 1;
+        if mantissa == 1u64 << 53 {
+            mantissa >>= 1;
+            exponent += 1;
+        }
+    }
+    let bits = sign_bit | ((exponent as u64) << 52) | (mantissa & ((1u64 << 52) - 1));
+    f64::from_bits(bits)
+}
+
+fn add_u64(acc: &mut [u64; FLOOR_SUM_LIMBS], index: usize, value: u64) {
+    let mut carry = value;
+    let mut i = index;
+    while carry != 0 && i < FLOOR_SUM_LIMBS {
+        let (sum, overflow) = acc[i].overflowing_add(carry);
+        acc[i] = sum;
+        carry = u64::from(overflow);
+        i += 1;
+    }
+    debug_assert!(carry == 0, "floor sum overflowed fixed-size accumulator");
+}
+
+fn add_shifted(acc: &mut [u64; FLOOR_SUM_LIMBS], mantissa: u64, shift: u32) {
+    let index = (shift / 64) as usize;
+    let bit = shift % 64;
+    add_u64(acc, index, mantissa << bit);
+    if bit != 0 {
+        add_u64(acc, index + 1, mantissa >> (64 - bit));
+    }
+}
+
+fn compare_magnitude(a: &[u64; FLOOR_SUM_LIMBS], b: &[u64; FLOOR_SUM_LIMBS]) -> std::cmp::Ordering {
+    for i in (0..FLOOR_SUM_LIMBS).rev() {
+        match a[i].cmp(&b[i]) {
+            std::cmp::Ordering::Equal => {}
+            other => return other,
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+fn sub_magnitude(a: &[u64; FLOOR_SUM_LIMBS], b: &[u64; FLOOR_SUM_LIMBS]) -> [u64; FLOOR_SUM_LIMBS] {
+    let mut out = [0u64; FLOOR_SUM_LIMBS];
+    let mut borrow = 0u64;
+    for i in 0..FLOOR_SUM_LIMBS {
+        let (d1, b1) = a[i].overflowing_sub(b[i]);
+        let (d2, b2) = d1.overflowing_sub(borrow);
+        out[i] = d2;
+        borrow = u64::from(b1 || b2);
+    }
+    debug_assert!(borrow == 0);
+    out
+}
+
+fn highest_bit(mag: &[u64; FLOOR_SUM_LIMBS]) -> Option<i32> {
+    for i in (0..FLOOR_SUM_LIMBS).rev() {
+        if mag[i] != 0 {
+            return Some(i as i32 * 64 + 63 - mag[i].leading_zeros() as i32);
+        }
+    }
+    None
+}
+
+fn extract_high_bits(mag: &[u64; FLOOR_SUM_LIMBS], shift: u32) -> u64 {
+    let index = (shift / 64) as usize;
+    let bit = shift % 64;
+    let low = mag[index] >> bit;
+    let high = if bit == 0 || index + 1 >= FLOOR_SUM_LIMBS {
+        0
+    } else {
+        mag[index + 1] << (64 - bit)
+    };
+    low | high
+}
+
+fn bit_at(mag: &[u64; FLOOR_SUM_LIMBS], position: u32) -> bool {
+    let index = (position / 64) as usize;
+    let bit = position % 64;
+    ((mag[index] >> bit) & 1) != 0
+}
+
+fn any_bits_below(mag: &[u64; FLOOR_SUM_LIMBS], position: u32) -> bool {
+    let full = (position / 64) as usize;
+    if mag[..full].iter().any(|&value| value != 0) {
+        return true;
+    }
+    let rem = position % 64;
+    rem != 0 && (mag[full] & ((1u64 << rem) - 1)) != 0
 }
 
 fn lerp(t: f64, a: f64, b: f64) -> f64 {
@@ -763,6 +898,34 @@ mod tests {
                 .to_bits(),
             0x3fe408da4190fbb5,
             "custom table noise3 signed limits"
+        );
+    }
+
+    #[test]
+    fn simplex_large_coordinate_floor_sum_matches_upstream() {
+        assert_eq!(
+            snoise3(1e150_f64, -0.5, -1e150_f64)
+                .expect("valid signed limits")
+                .to_bits(),
+            0xbfcebb98c7e2823f,
+            "original floor-sum 1e150 default"
+        );
+        assert_eq!(
+            snoise3(1e40_f64, -0.5, -1e40_f64)
+                .expect("valid large floor sum")
+                .to_bits(),
+            0xbfcebb98c7e2823f,
+            "original floor-sum 1e40 default"
+        );
+        let mut rng = crate::pyrandom::Mt19937::seed_int(5, 128 - 5u128.leading_zeros());
+        let noise = Noise::randomized(11, &mut rng);
+        assert_eq!(
+            noise
+                .noise3(1e30_f64, -0.5, -1e30_f64)
+                .expect("valid large floor sum randomized")
+                .to_bits(),
+            0x3fcebb98c7e2823f,
+            "original floor-sum 1e30 random seed5"
         );
     }
 }
