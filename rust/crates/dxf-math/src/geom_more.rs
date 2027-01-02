@@ -4,57 +4,11 @@ use crate::construct2d::MathError;
 use crate::Vec3;
 
 pub fn is_vertex_order_ccw_3d(vertices: &[Vec3], normal: Vec3) -> Result<bool, MathError> {
-    if vertices.len() < 3 {
-        return Err(MathError::Value);
-    }
-    let abs_axis = [normal.x.abs(), normal.y.abs(), normal.z.abs()];
-    let mut dom = 0;
-    for i in 1..3 {
-        if abs_axis[i] > abs_axis[dom] {
-            dom = i;
-        }
-    }
-    let proj = |v: &Vec3| match dom {
-        0 => (v.y, v.z),
-        1 => (v.x, v.z),
-        _ => (v.x, v.y),
-    };
-    let pts: Vec<(f64, f64)> = vertices.iter().map(proj).collect();
-    let n = pts.len();
-    let mut a = 0.0;
-    let mut b = 0.0;
-    for i in 0..n {
-        let next = pts[(i + 1) % n];
-        a += pts[i].0 * next.1;
-        b += pts[i].1 * next.0;
-    }
-    let ccw = a - b > 0.0;
-    let dom_axis = [normal.x, normal.y, normal.z][dom];
-    Ok(if ccw { dom_axis > 0.0 } else { dom_axis < 0.0 })
+    crate::construct3d::is_vertex_order_ccw_3d(vertices, normal)
 }
 
 pub fn subdivide_face(face: &[Vec3], quads: bool) -> Result<Vec<Vec<Vec3>>, MathError> {
-    if face.len() < 3 {
-        return Err(MathError::Value);
-    }
-    let n = face.len();
-    let mut sum = Vec3::from_xyz(0.0, 0.0, 0.0);
-    for v in face {
-        sum = sum.add(*v);
-    }
-    let mid = sum.div(n as f64);
-    let sub: Vec<Vec3> = (0..n).map(|i| face[i].lerp(face[(i + 1) % n], 0.5)).collect();
-    let mut out = Vec::new();
-    for (i, v) in face.iter().enumerate() {
-        let prev = sub[(i + n - 1) % n];
-        if quads {
-            out.push(vec![*v, sub[i], mid, prev]);
-        } else {
-            out.push(vec![prev, *v, mid]);
-            out.push(vec![*v, sub[i], mid]);
-        }
-    }
-    Ok(out)
+    crate::construct3d::subdivide_face(face, quads)
 }
 
 // --- Matrix44 leftovers (Cython `ezdxf.acc.matrix44` semantics) -------------
@@ -153,10 +107,22 @@ pub fn inverse(src: &Matrix44) -> Result<Matrix44, MathError> {
     Ok(mat(r))
 }
 
-/// Cython `is_cartesian`: `cross(uy, uz)` close to `ux`, no normalization.
-pub fn is_cartesian(m: &Matrix44) -> bool {
-    let (ux, uy, uz) = (v3(m.ux()), v3(m.uy()), v3(m.uz()));
-    uy.cross(uz).isclose(ux, 1e-9, 1e-12)
+/// Cython `is_cartesian`: normalized axes, ux perpendicular to uy/uz.
+pub fn is_cartesian(m: &Matrix44) -> Result<bool, MathError> {
+    if v3(m.ux()).magnitude() == 0.0 || v3(m.uy()).magnitude() == 0.0 || v3(m.uz()).magnitude() == 0.0 {
+        return Err(MathError::ZeroDivision);
+    }
+    let ux = v3(m.ux()).normalize(1.0);
+    let uy = v3(m.uy()).normalize(1.0);
+    let uz = v3(m.uz()).normalize(1.0);
+    if (ux.dot(uy)).abs() >= 1e-9
+        || (ux.dot(uz)).abs() >= 1e-9
+        || (uy.dot(uz)).abs() >= 1e-9
+    {
+        return Ok(false);
+    }
+    let x_axis = uy.cross(uz).normalize(1.0);
+    Ok(x_axis.isclose(ux, 1e-9, 1e-12))
 }
 
 /// Cython `is_orthogonal`: strict `< 1e-9`, zero rows raise ZeroDivisionError.
@@ -219,6 +185,33 @@ pub fn normalize_deg_angle(a: f64) -> f64 {
     if r < 0.0 { r + 360.0 } else { r }
 }
 
+fn v2_hypot(x: f64, y: f64) -> f64 {
+    if x.is_nan() || y.is_nan() { return x + y; }
+    let ax = x.abs();
+    let ay = y.abs();
+    let mut m = if ax > ay { ax } else { ay };
+    if m == 0.0 { return 0.0; }
+    if m.is_infinite() { return m; }
+    let x = x / m;
+    let y = y / m;
+    m * (x * x + y * y).sqrt()
+}
+
+fn v3_hypot(x: f64, y: f64, z: f64) -> f64 {
+    if x.is_nan() || y.is_nan() || z.is_nan() { return x + y + z; }
+    let ax = x.abs();
+    let ay = y.abs();
+    let az = z.abs();
+    let mut m = if ax > ay { ax } else { ay };
+    if az > m { m = az; }
+    if m == 0.0 { return 0.0; }
+    if m.is_infinite() { return m; }
+    let x = x / m;
+    let y = y / m;
+    let z = z / m;
+    m * (x * x + y * y + z * z).sqrt()
+}
+
 pub fn v2_angle(a: P2) -> f64 {
     a.1.atan2(a.0)
 }
@@ -240,7 +233,7 @@ pub fn v2_det(a: P2, b: P2) -> f64 {
 }
 
 pub fn v2_normalize(a: P2, length: f64) -> Result<P2, MathError> {
-    let h = a.0.hypot(a.1);
+    let h = v2_hypot(a.0,a.1);
     if h == 0.0 {
         return Err(MathError::ZeroDivision);
     }
@@ -258,7 +251,7 @@ pub fn v2_orthogonal(a: P2, ccw: bool) -> P2 {
 }
 
 pub fn v2_rotate(a: P2, angle: f64) -> P2 {
-    v2_from_angle(a.1.atan2(a.0) + angle, a.0.hypot(a.1))
+    v2_from_angle(a.1.atan2(a.0) + angle, v2_hypot(a.0, a.1))
 }
 
 pub fn v2_rotate_deg(a: P2, angle: f64) -> P2 {
@@ -279,8 +272,7 @@ pub fn v2_truediv(a: P2, f: f64) -> Result<P2, MathError> {
     if f == 0.0 {
         return Err(MathError::ZeroDivision);
     }
-    let r = 1.0 / f;
-    Ok((a.0 * r, a.1 * r))
+    Ok((a.0 / f, a.1 / f))
 }
 
 pub fn v3_orthogonal(a: Vec3, ccw: bool) -> Vec3 {
@@ -292,7 +284,7 @@ pub fn v3_orthogonal(a: Vec3, ccw: bool) -> Vec3 {
 }
 
 pub fn v3_rotate(a: Vec3, angle: f64) -> Vec3 {
-    let r = Vec3::from_angle(a.y.atan2(a.x) + angle, a.x.hypot(a.y));
+    let r = Vec3::from_angle(a.y.atan2(a.x) + angle, v2_hypot(a.x, a.y));
     Vec3::from_xyz(r.x, r.y, a.z)
 }
 
@@ -305,7 +297,7 @@ pub fn v3_unit(a: Vec3) -> Result<Vec3, MathError> {
 }
 
 pub fn v3_spatial_angle(a: Vec3) -> Result<f64, MathError> {
-    Ok(Vec3::from_xyz(1.0, 0.0, 0.0).dot(v3_unit(a)?).acos())
+    Ok(Vec3::from_xyz(1.0, 0.0, 0.0).dot(v3_unit(a)?).clamp(-1.0,1.0).acos())
 }
 
 pub fn v3_angle_between(a: Vec3, b: Vec3) -> Result<f64, MathError> {
@@ -327,4 +319,27 @@ impl ProjectChecked for Vec3 {
         let uv = v3_unit(self)?;
         Ok(uv.mul(uv.dot(other)))
     }
+}
+
+pub fn v3_normalize(a: Vec3, length: f64) -> Result<Vec3, MathError> {
+    if a.magnitude() == 0.0 {
+        return Err(MathError::ZeroDivision);
+    }
+    Ok(a.mul(length / a.magnitude()))
+}
+
+pub fn v3_project(a: Vec3, b: Vec3) -> Result<Vec3, MathError> {
+    let uv = v3_normalize(a, 1.0)?;
+    Ok(uv.mul(uv.dot(b)))
+}
+
+pub fn v3_truediv(a: Vec3, f: f64) -> Result<Vec3, MathError> {
+    if f == 0.0 {
+        return Err(MathError::ZeroDivision);
+    }
+    Ok(Vec3 {
+        x: a.x / f,
+        y: a.y / f,
+        z: a.z / f,
+    })
 }

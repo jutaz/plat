@@ -1,10 +1,15 @@
-# Copyright (c) 2010-2020 Manfred Moitzi
+# Copyright (c) 2010-2026 Manfred Moitzi
 # License: MIT License
+import math
+import warnings
+
+import numpy as np
 import pytest
 import random
 
 from ezdxf.math import (
     cubic_bezier_interpolation,
+    tangents_cubic_bezier_interpolation,
     Vec3,
     Vec2,
     Bezier3P,
@@ -14,11 +19,14 @@ from ezdxf.math import (
     bezier_to_bspline,
     split_bezier,
     quadratic_bezier_from_3p,
+    cubic_bezier_from_3p,
+    reverse_bezier_curves,
     close_vectors,
     cubic_bezier_bbox,
     quadratic_bezier_bbox,
     intersection_ray_cubic_bezier_2d,
 )
+from ezdxf.math.curvetools import intersection_params_ray_cubic_bezier
 
 
 def test_vertex_interpolation():
@@ -49,6 +57,227 @@ def test_invalid_bezier_interpolation():
     """At least 3 points are required."""
     assert len(list(cubic_bezier_interpolation([(0, 0)]))) == 0
     assert len(list(cubic_bezier_interpolation([(0, 0), (1, 0)]))) == 0
+
+
+class TestCubicBezierInterpolation:
+    def test_yields_no_curves_for_fewer_than_three_points(self):
+        assert list(cubic_bezier_interpolation([])) == []
+        assert list(cubic_bezier_interpolation([(0, 0)])) == []
+        assert list(cubic_bezier_interpolation([(0, 0), (1, 0)])) == []
+
+    @pytest.mark.parametrize(
+        "point",
+        [
+            (math.nan, 0),
+            (0, math.inf),
+            (0, -math.inf),
+            (10**400, 0),
+        ],
+    )
+    def test_rejects_non_finite_short_input(self, point):
+        with pytest.raises(ValueError):
+            list(cubic_bezier_interpolation([point, (1, 1)]))
+
+    @pytest.mark.parametrize(
+        "points",
+        [
+            ["12", "34", "56"],
+            [(0, 0, 0, 0), (1, 1, 1, 1), (2, 2, 2, 2)],
+        ],
+    )
+    def test_rejects_invalid_points(self, points):
+        with pytest.raises(TypeError):
+            list(cubic_bezier_interpolation(points))
+
+    def test_validates_points_before_first_yield(self):
+        gen = cubic_bezier_interpolation([(0, 0), (1, 1), (math.nan, 0)])
+        with pytest.raises(ValueError):
+            next(gen)
+
+    def test_validates_generator_input_before_first_yield(self):
+        def points():
+            yield (0, 0)
+            yield (1, 1)
+            yield (math.nan, 0)
+
+        gen = cubic_bezier_interpolation(points())
+        with pytest.raises(ValueError):
+            next(gen)
+
+    @pytest.mark.parametrize(
+        "fit_points",
+        [[], [(0, 0)], [(0, 0), (1, 1)]],
+    )
+    def test_tangents_require_at_least_three_points(self, fit_points):
+        with pytest.raises(ValueError, match="At least 3 points required"):
+            tangents_cubic_bezier_interpolation(fit_points)
+
+    def test_tangents_reject_non_finite_short_input(self):
+        with pytest.raises(ValueError):
+            tangents_cubic_bezier_interpolation([(math.nan, 0), (1, 1)])
+
+    def test_tangents_reject_invalid_points(self):
+        with pytest.raises(TypeError):
+            tangents_cubic_bezier_interpolation(["12", "34", "56"])
+
+    @pytest.mark.parametrize("dtype", [np.float64, np.float32, np.int64])
+    def test_accepts_2d_ndarray(self, dtype):
+        data = np.array([(0, 0), (3, 1), (5, 3)], dtype=dtype)
+        points = [(0, 0), (3, 1), (5, 3)]
+        curves = list(cubic_bezier_interpolation(data))
+        expected = list(cubic_bezier_interpolation(points))
+        assert len(curves) == 2
+        for curve, reference in zip(curves, expected):
+            assert close_vectors(curve.control_points, reference.control_points)
+        tangents = tangents_cubic_bezier_interpolation(data, normalize=False)
+        expected_tangents = tangents_cubic_bezier_interpolation(points, normalize=False)
+        assert close_vectors(tangents, expected_tangents)
+
+    def test_accepts_extra_columns_and_pads_2d_ndarrays(self):
+        data = np.array(
+            [(0, 0, 7, 100), (3, 1, 8, 200), (5, 3, 9, 300)],
+            dtype=np.float64,
+        )
+        curves = list(cubic_bezier_interpolation(data))
+        expected = list(cubic_bezier_interpolation([(0, 0, 7), (3, 1, 8), (5, 3, 9)]))
+        for curve, reference in zip(curves, expected):
+            assert close_vectors(curve.control_points, reference.control_points)
+
+        data = np.array([(0, 0), (3, 1), (5, 3)], dtype=np.int32)
+        curves = list(cubic_bezier_interpolation(data))
+        assert all(point.z == 0.0 for curve in curves for point in curve.control_points)
+
+    @pytest.mark.parametrize(
+        "array",
+        [
+            np.array([0.0, 1.0, 2.0]),
+            np.zeros((3, 1)),
+            np.zeros((3, 2, 2)),
+        ],
+    )
+    def test_rejects_invalid_ndarray_shapes(self, array):
+        with pytest.raises(ValueError):
+            list(cubic_bezier_interpolation(array))
+        with pytest.raises(ValueError):
+            tangents_cubic_bezier_interpolation(array)
+
+    @pytest.mark.parametrize(
+        "array",
+        [
+            np.array([("0", "0"), ("1", "1"), ("2", "2")]),
+            np.array([("0", "0"), ("1", "1"), ("2", "2")], dtype=object),
+            np.array([(True, False)] * 3, dtype=bool),
+        ],
+    )
+    def test_rejects_invalid_ndarray_dtypes(self, array):
+        with pytest.raises(TypeError):
+            list(cubic_bezier_interpolation(array))
+        with pytest.raises(TypeError):
+            tangents_cubic_bezier_interpolation(array)
+
+    @pytest.mark.parametrize(
+        "array",
+        [
+            np.array([(0, 0), (1, 1), (np.nan, 2)]),
+            np.array([(0, 0), (1, 1), (np.inf, 2)]),
+        ],
+    )
+    def test_rejects_non_finite_ndarray(self, array):
+        with pytest.raises(ValueError):
+            list(cubic_bezier_interpolation(array))
+        with pytest.raises(ValueError):
+            tangents_cubic_bezier_interpolation(array)
+
+    def test_tangents_preserve_unnormalized_magnitudes(self):
+        points = [(0, 0), (3, 1), (5, 3), (0, 8)]
+        curves = list(cubic_bezier_interpolation(points))
+        expected = [
+            curve.control_points[1] - curve.control_points[0] for curve in curves
+        ]
+        last_points = curves[-1].control_points
+        expected.append(last_points[3] - last_points[2])
+        assert close_vectors(
+            tangents_cubic_bezier_interpolation(points, normalize=False), expected
+        )
+        normalized = tangents_cubic_bezier_interpolation(points)
+        assert len(normalized) == len(points)
+        assert all(tangent.magnitude == pytest.approx(1.0) for tangent in normalized)
+
+    def test_duplicate_point_tangents(self):
+        points = [(0, 0), (1, 0), (0, 0)]
+        tangents = tangents_cubic_bezier_interpolation(points, normalize=False)
+        assert close_vectors(tangents, [(0.5, 0, 0), (0, 0, 0), (-0.5, 0, 0)])
+        with pytest.raises(ValueError, match="zero tangent"):
+            tangents_cubic_bezier_interpolation(points, normalize=True)
+
+    def test_all_identical_points(self):
+        point = Vec3(1, -1, 1)
+        points = [point, point, point]
+        curves = list(cubic_bezier_interpolation(points))
+        tangents = tangents_cubic_bezier_interpolation(points, normalize=False)
+        assert len(curves) == 2
+        for curve in curves:
+            assert curve.control_points == (point, point, point, point)
+        assert tangents == [Vec3(), Vec3(), Vec3()]
+        with pytest.raises(ValueError, match="zero tangent"):
+            tangents_cubic_bezier_interpolation(points, normalize=True)
+
+    def test_endpoint_exactness_and_c1_continuity(self):
+        points = [
+            Vec3(1, 2, 3),
+            Vec3(4, 1, 2),
+            Vec3(7, 5, 1),
+            Vec3(2, 8, 4),
+        ]
+        curves = list(cubic_bezier_interpolation(points))
+        assert len(curves) == 3
+        for index, curve in enumerate(curves):
+            assert curve.start_point == points[index]
+            assert curve.end_point == points[index + 1]
+            assert curve.control_points[0] == points[index]
+            assert curve.control_points[3] == points[index + 1]
+        for curve, next_curve in zip(curves, curves[1:]):
+            assert curve.tangent(1.0).isclose(next_curve.tangent(0.0))
+
+    @pytest.mark.parametrize("offset", [1e12, 1e15])
+    def test_far_from_origin_control_points_and_tangents(self, offset):
+        base_points = [
+            Vec3(0, 0, 0),
+            Vec3(3, 1, 0),
+            Vec3(5, 3, 0),
+            Vec3(0, 8, 0),
+        ]
+        shift = Vec3(offset, -offset, offset)
+        points = [point + shift for point in base_points]
+        local_points = [point - points[0] for point in points]
+        curves = list(cubic_bezier_interpolation(points))
+        local_curves = list(cubic_bezier_interpolation(local_points))
+        base_curves = list(cubic_bezier_interpolation(base_points))
+        tolerance = 4.0 * math.ulp(offset)
+        for curve, local_curve, base_curve in zip(curves, local_curves, base_curves):
+            for point, local_point in zip(
+                curve.control_points, local_curve.control_points
+            ):
+                assert point.isclose(
+                    points[0] + local_point, rel_tol=0.0, abs_tol=tolerance
+                )
+            for point, base_point in zip(
+                curve.control_points, base_curve.control_points
+            ):
+                assert point.isclose(base_point + shift, rel_tol=0.0, abs_tol=tolerance)
+
+        tangents = tangents_cubic_bezier_interpolation(points, normalize=False)
+        local_tangents = tangents_cubic_bezier_interpolation(
+            local_points, normalize=False
+        )
+        base_tangents = tangents_cubic_bezier_interpolation(
+            base_points, normalize=False
+        )
+        assert close_vectors(tangents, local_tangents, abs_tol=1e-12)
+        assert close_vectors(tangents, base_tangents, abs_tol=1e-12)
+        normalized = tangents_cubic_bezier_interpolation(points)
+        base_normalized = tangents_cubic_bezier_interpolation(base_points)
+        assert close_vectors(normalized, base_normalized, abs_tol=1e-12)
 
 
 def test_quadratic_to_cubic_bezier():
@@ -191,7 +420,7 @@ def test_quadratic_bezier_from_3_points():
 
 
 def test_cubic_bezier_from_3_points():
-    cbez = quadratic_bezier_from_3p((0, 0), (3, 2), (6, 0))
+    cbez = cubic_bezier_from_3p((0, 0), (3, 2), (6, 0))
     assert cbez.point(0.5).isclose((3, 2))
 
 
@@ -235,7 +464,7 @@ class TestBezierCurveBoundingBox:
 
 
 class TestRayCubicBezierCurve2dIntersection:
-    @pytest.fixture(scope="class")
+    @pytest.fixture
     def curve(self):
         return Bezier4P(Vec2.list([(0, -2), (2, 6), (4, -6), (6, 2)]))
 
@@ -283,3 +512,447 @@ class TestRayCubicBezierCurve2dIntersection:
         ip = intersection_ray_cubic_bezier_2d((x, 2), (x, 1), curve)
         assert len(ip) == 1
         assert ip[0].isclose((x, 0))
+
+
+class _MalformedCurve:
+    def __init__(self, points):
+        self.control_points = points
+
+
+def _non_finite_vec2() -> Vec2:
+    return Vec2(math.nan, 0.0)
+
+
+def _non_finite_vec3() -> Vec3:
+    return Vec3(math.inf, 0.0, 0.0)
+
+
+class TestCurveToolsValidation:
+    def test_quadratic_to_cubic_bezier_validation(self):
+        quadratic = Bezier3P(Vec2.list([(0, 0), (1, 2), (3, 0)]))
+        cubic = Bezier4P(Vec2.list([(0, 0), (1, 2), (2, 2), (3, 0)]))
+        with pytest.raises(TypeError):
+            quadratic_to_cubic_bezier(object())
+        with pytest.raises(ValueError):
+            quadratic_to_cubic_bezier(cubic)
+        malformed = Bezier3P([Vec3(), _non_finite_vec3(), Vec3(1, 0, 0)])
+        with pytest.raises(ValueError):
+            quadratic_to_cubic_bezier(malformed)
+        converted = quadratic_to_cubic_bezier(quadratic)
+        assert len(converted.control_points) == 4
+        assert converted.point(0.5).isclose(quadratic.point(0.5))
+
+    def test_bezier_to_bspline_validation(self):
+        cubic = Bezier4P(Vec2.list([(0, 0), (1, 2), (2, 2), (3, 0)]))
+        bad_points = _MalformedCurve((Vec3(), Vec3(1, 0, 0)))
+        with pytest.raises(TypeError):
+            bezier_to_bspline([object()])
+        with pytest.raises(ValueError):
+            bezier_to_bspline([bad_points])
+        non_finite = Bezier4P(
+            [Vec3(), _non_finite_vec3(), Vec3(2, 0, 0), Vec3(3, 0, 0)]
+        )
+        with pytest.raises(ValueError):
+            bezier_to_bspline([cubic, non_finite])
+        assert bezier_to_bspline([cubic]).degree == 3
+
+    def test_reverse_bezier_curves_validation(self):
+        cubic = Bezier4P(Vec2.list([(0, 0), (1, 2), (2, 2), (3, 0)]))
+        quadratic = Bezier3P(Vec2.list([(0, 0), (1, 2), (3, 0)]))
+        with pytest.raises(TypeError):
+            reverse_bezier_curves([object()])
+        with pytest.raises(TypeError):
+            reverse_bezier_curves(
+                [_MalformedCurve((Vec3(), Vec3(1, 0, 0), Vec3(2, 0, 0)))]
+            )
+        with pytest.raises(ValueError):
+            reverse_bezier_curves([_MalformedCurve((Vec3(), Vec3(1, 0, 0)))])
+        non_finite = Bezier3P([Vec3(), _non_finite_vec3(), Vec3(1, 0, 0)])
+        with pytest.raises(ValueError):
+            reverse_bezier_curves([non_finite])
+        result = reverse_bezier_curves([quadratic, cubic])
+        assert result[0].control_points == tuple(reversed(cubic.control_points))
+        assert result[1].control_points == tuple(reversed(quadratic.control_points))
+
+    def test_g1_continuity_validation(self):
+        b1 = Bezier4P(Vec2.list([(0, 0), (1, 1), (2, 1), (3, 0)]))
+        b2 = Bezier4P(Vec2.list([(3, 0), (4, -1), (5, -1), (6, 0)]))
+        with pytest.raises(TypeError):
+            have_bezier_curves_g1_continuity(object(), b2)
+        with pytest.raises(ValueError):
+            have_bezier_curves_g1_continuity(b1, b1, g1_tol=math.nan)
+        with pytest.raises(ValueError):
+            have_bezier_curves_g1_continuity(b1, b2, g1_tol=-1e-4)
+        with pytest.raises(ValueError):
+            have_bezier_curves_g1_continuity(b1, b2, g1_tol=math.inf)
+        with pytest.raises(TypeError):
+            have_bezier_curves_g1_continuity(b1, b2, g1_tol="1e-4")
+        malformed = Bezier4P([Vec3(), _non_finite_vec3(), Vec3(2, 0, 0), Vec3(3, 0, 0)])
+        with pytest.raises(ValueError):
+            have_bezier_curves_g1_continuity(b1, malformed)
+
+    @pytest.mark.parametrize("offset", [1e12, 1e15])
+    def test_g1_continuity_endpoint_tolerance_is_scale_independent(self, offset):
+        b1 = Bezier4P(
+            Vec3.list(
+                [
+                    (offset, offset, 0),
+                    (offset + 1, offset + 1, 0),
+                    (offset + 2, offset + 1, 0),
+                    (offset + 3, offset, 0),
+                ]
+            )
+        )
+        b2 = Bezier4P(
+            Vec3.list(
+                [
+                    (offset + 3, offset, 0),
+                    (offset + 4, offset - 1, 0),
+                    (offset + 5, offset - 1, 0),
+                    (offset + 6, offset, 0),
+                ]
+            )
+        )
+        gap = Bezier4P(
+            Vec3.list(
+                [
+                    (offset + 1003, offset, 0),
+                    (offset + 1004, offset - 1, 0),
+                    (offset + 1005, offset - 1, 0),
+                    (offset + 1006, offset, 0),
+                ]
+            )
+        )
+        assert have_bezier_curves_g1_continuity(b1, b2) is True
+        assert have_bezier_curves_g1_continuity(b1, gap) is False
+
+    def test_g1_continuity_accepts_short_tangents(self):
+        b1 = Bezier3P([Vec2(0, 0), Vec2(0, 0), Vec2(1e-13, 0)])
+        b2 = Bezier3P([Vec2(1e-13, 0), Vec2(2e-13, 0), Vec2(2e-13, 0)])
+        assert have_bezier_curves_g1_continuity(b1, b2) is True
+
+
+class TestSplitBezierValidation:
+    def test_parameter_validation(self):
+        points = Vec2.list([(0, 0), (0, 1), (1.5, 0.75), (2, 2)])
+        for value in (math.nan, math.inf, -math.inf, -1.0, 2.0):
+            with pytest.raises(ValueError):
+                split_bezier(points, value)
+        with pytest.raises(TypeError):
+            split_bezier(points, "0.5")
+        with pytest.raises(ValueError):
+            split_bezier([Vec2(0, 0)], 0.5)
+
+    def test_point_validation(self):
+        with pytest.raises(TypeError):
+            split_bezier([Vec2(0, 0), "invalid"], 0.5)
+        with pytest.raises(TypeError):
+            split_bezier([Vec2(0, 0), Vec3(1, 0, 0)], 0.5)
+        with pytest.raises(ValueError):
+            split_bezier([Vec2(0, 0), _non_finite_vec2()], 0.5)
+        with pytest.raises(ValueError):
+            split_bezier([Vec3(), _non_finite_vec3()], 0.5)
+
+    def test_preserves_vec2_and_vec3_types(self):
+        points2 = Vec2.list([(0, 0), (1, 2), (3, 0)])
+        left2, right2 = split_bezier(points2, 0.25)
+        assert all(isinstance(point, Vec2) for point in left2 + right2)
+        points3 = Vec3.list([(0, 0, 1), (1, 2, 1), (3, 0, 1)])
+        left3, right3 = split_bezier(points3, 0.25)
+        assert all(isinstance(point, Vec3) for point in left3 + right3)
+
+    def test_high_degree_curve_is_not_recursive(self):
+        points = [Vec2(float(index), float(index % 2)) for index in range(1050)]
+        left, right = split_bezier(points, 0.5)
+        assert len(left) == 1050
+        assert len(right) == 1050
+        assert all(point.is_finite for point in left + right)
+
+    def test_far_from_origin_split(self):
+        offset = 1e15
+        local = Vec2.list([(0, 0), (0, 4), (8, 4), (8, 0)])
+        local_left, local_right = split_bezier(local, 0.5)
+        far = [Vec2(offset + point.x, offset + point.y) for point in local]
+        left, right = split_bezier(far, 0.5)
+        tolerance = 4.0 * math.ulp(offset)
+        for point, reference in zip(left + right, local_left + local_right):
+            expected = Vec2(offset + reference.x, offset + reference.y)
+            assert point.isclose(expected, rel_tol=0.0, abs_tol=tolerance)
+
+
+class TestQuadraticAndCubicBezierFrom3P:
+    def test_input_validation(self):
+        with pytest.raises(TypeError):
+            quadratic_bezier_from_3p(("a", "b"), (3, 2), (6, 0))
+        with pytest.raises(ValueError):
+            quadratic_bezier_from_3p((math.nan, 0), (3, 2), (6, 0))
+        with pytest.raises(ValueError):
+            quadratic_bezier_from_3p((0, 0), (math.inf, 2), (6, 0))
+        with pytest.raises(ValueError):
+            cubic_bezier_from_3p((0, 0), (3, math.nan), (6, 0))
+        with pytest.raises(TypeError):
+            cubic_bezier_from_3p((0, 0), (3, 2), ("6", 0))
+
+    @pytest.mark.parametrize(
+        "p1,p2,p3,expected_control",
+        [
+            ((1, 1), (1, 1), (6, 0), (1, 1)),
+            ((0, 0), (3, 2), (3, 2), (3, 2)),
+            ((2, 2), (2, 2), (2, 2), (2, 2)),
+        ],
+    )
+    def test_degenerate_geometry_produces_finite_curve(
+        self, p1, p2, p3, expected_control
+    ):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            quadratic = quadratic_bezier_from_3p(p1, p2, p3)
+            cubic = cubic_bezier_from_3p(p1, p2, p3)
+        assert quadratic.control_points[1].isclose(expected_control)
+        assert all(point.is_finite for point in quadratic.control_points)
+        assert all(point.is_finite for point in cubic.control_points)
+
+
+class TestBezierCurveBoundingBoxValidation:
+    def test_input_validation(self):
+        cubic2 = Bezier4P(Vec2.list([(0, 0), (1, 1), (2, 1), (3, 0)]))
+        cubic3 = Bezier3P(Vec2.list([(0, 0), (1, 1), (2, 0)]))
+        with pytest.raises(TypeError):
+            cubic_bezier_bbox(object())
+        with pytest.raises(ValueError):
+            cubic_bezier_bbox(cubic3)
+        with pytest.raises(ValueError):
+            quadratic_bezier_bbox(cubic2)
+        non_finite_cubic = Bezier4P(
+            [Vec3(), _non_finite_vec3(), Vec3(2, 0, 0), Vec3(3, 0, 0)]
+        )
+        with pytest.raises(ValueError):
+            cubic_bezier_bbox(non_finite_cubic)
+        non_finite_quadratic = Bezier3P([Vec3(), _non_finite_vec3(), Vec3(1, 0, 0)])
+        with pytest.raises(ValueError):
+            quadratic_bezier_bbox(non_finite_quadratic)
+        for value in (math.nan, math.inf, -1e-12):
+            with pytest.raises(ValueError):
+                cubic_bezier_bbox(cubic2, abs_tol=value)
+            with pytest.raises(ValueError):
+                quadratic_bezier_bbox(cubic3, abs_tol=value)
+        with pytest.raises(TypeError):
+            cubic_bezier_bbox(cubic2, abs_tol="1e-12")
+        assert cubic_bezier_bbox(cubic2, abs_tol=0.0).has_data
+
+    def test_tiny_curve_keeps_extrema(self):
+        cubic = Bezier4P(Vec2.list([(0, 0), (0, 1e-13), (2e-13, 1e-13), (2e-13, 0)]))
+        quadratic = Bezier3P(Vec2.list([(0, 0), (1e-13, 1e-13), (2e-13, 0)]))
+        assert cubic_bezier_bbox(cubic).extmax.y == pytest.approx(0.75e-13, rel=1e-9)
+        assert quadratic_bezier_bbox(quadratic).extmax.y == pytest.approx(
+            0.5e-13, rel=1e-9
+        )
+
+    def test_far_from_origin_bbox(self):
+        offset = 1e15
+        local = Bezier4P(Vec2.list([(0, 0), (0, 4), (8, 4), (8, 0)]))
+        shifted = Bezier4P(
+            [
+                Vec3(point.x + offset, point.y + offset, 0)
+                for point in local.control_points
+            ]
+        )
+        local_bbox = cubic_bezier_bbox(local)
+        bbox = cubic_bezier_bbox(shifted)
+        tolerance = 4.0 * math.ulp(offset)
+        assert bbox.extmin.x == pytest.approx(offset, rel=0.0, abs=tolerance)
+        assert bbox.extmax.x == pytest.approx(
+            offset + local_bbox.extmax.x, rel=0.0, abs=tolerance
+        )
+        assert bbox.extmax.y == pytest.approx(
+            offset + local_bbox.extmax.y, rel=0.0, abs=tolerance
+        )
+
+    def test_quadratic_bbox_uses_linear_derivative(self):
+        quadratic = Bezier3P(Vec2.list([(0, 0), (0, 1), (2, 0)]))
+        bbox = quadratic_bezier_bbox(quadratic)
+        assert bbox.extmin.x == pytest.approx(0.0)
+        assert bbox.extmin.y == pytest.approx(0.0)
+        assert bbox.extmax.x == pytest.approx(2.0)
+        assert bbox.extmax.y == pytest.approx(0.5)
+
+
+class TestRayCubicBezierIntersectionValidation:
+    @pytest.fixture
+    def curve(self):
+        return Bezier4P(Vec2.list([(0, -2), (2, 6), (4, -6), (6, 2)]))
+
+    def test_input_validation(self, curve):
+        with pytest.raises(ValueError):
+            intersection_ray_cubic_bezier_2d((0, 0), (0, 0), curve)
+        with pytest.raises(ValueError):
+            intersection_ray_cubic_bezier_2d((math.nan, 0), (1, 0), curve)
+        with pytest.raises(ValueError):
+            intersection_ray_cubic_bezier_2d((0, 0), (math.inf, 0), curve)
+        with pytest.raises(TypeError):
+            intersection_ray_cubic_bezier_2d((0, 0), (1, 0), object())
+        with pytest.raises(ValueError):
+            intersection_ray_cubic_bezier_2d(
+                (0, 0), (1, 0), Bezier3P(Vec2.list([(0, 0), (1, 1), (2, 0)]))
+            )
+        non_finite = Bezier4P(
+            [Vec3(), _non_finite_vec3(), Vec3(2, 0, 0), Vec3(3, 0, 0)]
+        )
+        with pytest.raises(ValueError):
+            intersection_ray_cubic_bezier_2d((0, 0), (1, 0), non_finite)
+        with pytest.raises(ValueError):
+            intersection_params_ray_cubic_bezier(
+                (0, 0), (1, 0), [(0, 0), (1, 1), (2, 0)]
+            )
+        with pytest.raises(ValueError):
+            intersection_params_ray_cubic_bezier((0, 0), (0, 0), curve.control_points)
+        with pytest.raises(ValueError):
+            intersection_params_ray_cubic_bezier(
+                (0, 0), (1, 0), [(0, 0), (1, 1), (2, 0), (math.nan, 0)]
+            )
+
+    @pytest.mark.parametrize("scale", [1e-6, 1.0, 1e6])
+    def test_uniform_scale_preserves_intersections(self, curve, scale):
+        expected = (
+            (0.6762099922755492, 0.0),
+            (3.0, 0.0),
+            (5.323790007724451, 0.0),
+        )
+        scaled_curve = Bezier4P(
+            [
+                Vec3(point.x * scale, point.y * scale, 0)
+                for point in curve.control_points
+            ]
+        )
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            points = intersection_ray_cubic_bezier_2d((0, 0), (scale, 0), scaled_curve)
+        assert len(points) == 3
+        tolerance = abs(scale) * 1e-12
+        for point, reference in zip(points, expected):
+            assert point.x == pytest.approx(
+                reference[0] * scale, rel=1e-12, abs=tolerance
+            )
+            assert point.y == pytest.approx(0.0, abs=tolerance)
+
+    def test_far_from_origin_intersections(self, curve):
+        offset = 1e16
+        scale = 10.0
+        shifted_curve = Bezier4P(
+            [
+                Vec3(
+                    offset + point.x * scale,
+                    offset + point.y * scale,
+                    0,
+                )
+                for point in curve.control_points
+            ]
+        )
+        points = intersection_ray_cubic_bezier_2d(
+            (offset, offset), (offset + scale, offset), shifted_curve
+        )
+        assert len(points) == 3
+        expected_x = (0.6762099922755492, 3.0, 5.323790007724451)
+        tolerance = 2.0 * math.ulp(offset) / scale
+        for point, reference_x in zip(points, expected_x):
+            local_x = (point.x - offset) / scale
+            local_y = (point.y - offset) / scale
+            assert local_x == pytest.approx(reference_x, rel=0.0, abs=tolerance)
+            assert local_y == pytest.approx(0.0, rel=0.0, abs=tolerance)
+
+    def test_params_ignore_z_axis(self, curve):
+        params_2d = intersection_params_ray_cubic_bezier(
+            (0, 0), (1, 0), curve.control_points
+        )
+        params_3d = intersection_params_ray_cubic_bezier(
+            (0, 0, 5), (1, 0, -3), curve.control_points
+        )
+        assert params_2d == params_3d
+
+
+class TestCurveToolsReviewFollowUp:
+    @pytest.mark.parametrize("scale", [1e-6, 1e-3, 1.0, 1e3, 1e6])
+    def test_endpoint_intersection_roots_across_scales(self, scale):
+        control_points = [(0, 0), (1, 1), (2, -1), (3, 0)]
+        curve = Bezier4P([Vec2(scale * x, scale * y) for x, y in control_points])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            params = intersection_params_ray_cubic_bezier(
+                (0, 0), (scale, 0), curve.control_points
+            )
+            points = intersection_ray_cubic_bezier_2d((0, 0), (scale, 0), curve)
+        assert len(params) == 3
+        assert params[0] == 0.0
+        assert params[1] == pytest.approx(0.5)
+        assert params[-1] == 1.0
+        assert len(points) == 3
+        expected = ((0.0, 0.0), (1.5 * scale, 0.0), (3.0 * scale, 0.0))
+        tolerance = abs(scale) * 1e-12
+        for point, reference in zip(points, expected):
+            assert point.x == pytest.approx(reference[0], rel=1e-9, abs=tolerance)
+            assert point.y == pytest.approx(0.0, abs=tolerance)
+
+    @pytest.mark.parametrize("z_value", [math.nan, math.inf, -math.inf])
+    def test_2d_intersection_ignores_non_finite_z(self, z_value):
+        values = ((0, -2), (2, 6), (4, -6), (6, 2))
+        curve = Bezier4P([Vec3(x, y, z_value) for x, y in values])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            points = intersection_ray_cubic_bezier_2d((0, 0), (1, 0), curve)
+            params = intersection_params_ray_cubic_bezier(
+                Vec3(0, 0, z_value), Vec3(1, 0, z_value), curve.control_points
+            )
+        assert len(points) == 3
+        assert len(params) == 3
+        assert all(point.is_finite for point in points)
+        with pytest.raises(ValueError):
+            cubic_bezier_bbox(curve)
+
+    @pytest.mark.parametrize(
+        "points",
+        [
+            [(0, 0), (1, 1), (2, 0)],
+            [Vec2(0, 0), (1, 1), (2, 0)],
+            [Vec3(0, 0, 0), (1, 1, 0), (2, 0, 0)],
+            [Vec2(0, 0), Vec3(1, 1, 0)],
+            [Vec3(0, 0, 0), Vec2(1, 1)],
+        ],
+    )
+    def test_split_rejects_plain_and_mixed_points(self, points):
+        with pytest.raises(TypeError):
+            split_bezier(points, 0.5)
+
+    def test_g1_continuity_uses_absolute_tolerance(self):
+        angle = 3e-5
+        b1 = Bezier4P(Vec2.list([(-3, 0), (-2, 0), (-1, 0), (0, 0)]))
+        b2 = Bezier4P(
+            Vec2.list(
+                [
+                    (0, 0),
+                    (math.cos(angle), math.sin(angle)),
+                    (1, 1),
+                    (2, 0),
+                ]
+            )
+        )
+        assert have_bezier_curves_g1_continuity(b1, b2, g1_tol=1e-9) is True
+        assert have_bezier_curves_g1_continuity(b1, b2, g1_tol=1e-12) is False
+        same = Bezier4P(Vec2.list([(0, 0), (1, 0), (2, 1), (3, 0)]))
+        assert have_bezier_curves_g1_continuity(b1, same, g1_tol=1e-12) is True
+
+    def test_reverse_validates_callability_before_reversing(self):
+        calls = []
+
+        class CurveWithReverse:
+            control_points = (Vec3(), Vec3(1, 0, 0), Vec3(2, 0, 0))
+
+            def reverse(self):
+                calls.append("reverse")
+                return Bezier3P(self.control_points)
+
+        class CurveWithoutReverse:
+            control_points = (Vec3(), Vec3(1, 0, 0), Vec3(2, 0, 0))
+
+        with pytest.raises(TypeError):
+            reverse_bezier_curves([CurveWithReverse(), CurveWithoutReverse()])
+        assert calls == []

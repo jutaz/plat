@@ -698,14 +698,14 @@ class MeshBuilder:
     def render_3dsolid(self, layout: GenericLayoutType, dxfattribs=None) -> Solid3d:
         """Render mesh as :class:`~ezdxf.entities.Solid3d` entity into `layout`.
 
-        This is an **experimental** feature to create simple 3DSOLID entities from 
+        This is an **experimental** feature to create simple 3DSOLID entities from
         polyhedrons.
-        
-        The method supports closed and open shells.  A 3DSOLID entity can contain 
-        multiple shells.  Separate the meshes beforehand by the method 
-        :meth:`separate_meshes` if required.  The normals vectors of all faces should 
-        point outwards. Faces can have more than 3 vertices (ngons) but non-planar 
-        faces and concave faces will cause problems in some CAD applications.  The 
+
+        The method supports closed and open shells.  A 3DSOLID entity can contain
+        multiple shells.  Separate the meshes beforehand by the method
+        :meth:`separate_meshes` if required.  The normals vectors of all faces should
+        point outwards. Faces can have more than 3 vertices (ngons) but non-planar
+        faces and concave faces will cause problems in some CAD applications.  The
         method :meth:`mesh_tesselation` can help to break down the faces into triangles.
 
         Requires a valid DXF document for `layout` and DXF version R2000 or newer.
@@ -713,7 +713,7 @@ class MeshBuilder:
         Args:
             layout: :class:`~ezdxf.layouts.BaseLayout` object
             dxfattribs: dict of DXF attributes e.g. ``{'layer': 'mesh', 'color': 7}``
-        
+
         Raises:
             DXFValueError: valid DXF document required, if :attr:`layout.doc` is ``None``
             DXFVersionError: invalid DXF version
@@ -1154,9 +1154,9 @@ class MeshAverageVertexMerger(MeshBuilder):
     # can not support vertex transformation
     def __init__(self, precision: int = 6):
         super().__init__()
-        self.ledger: dict[
-            Vec3, tuple[int, int]
-        ] = {}  # each key points to a tuple (vertex index, vertex count)
+        self.ledger: dict[Vec3, tuple[int, int]] = (
+            {}
+        )  # each key points to a tuple (vertex index, vertex count)
         self.precision: int = precision
 
     def add_vertices(self, vertices: Iterable[UVec]) -> Face:
@@ -1382,56 +1382,50 @@ def merge_full_patch(path: Sequence[int], patch: Sequence[int]):
     return new_path
 
 
-class Lump:
-    def __init__(self, face: Face):
-        self.edges: set[Edge] = set()
-        self.faces: list[Face] = [face]
-        for a, b in face_edges(face):
-            # sort vertex indices to guarantee: edge a,b == edge b,a
-            self.edges.add((a, b) if a <= b else (b, a))
+def group_connected_faces(faces: Iterable[Face]) -> list[list[Face]]:
+    """Returns the faces grouped by shared edges, faces are in the same group if
+    they are connected directly or by other faces. (internal API)
+    """
+    all_faces = list(faces)
+    # sort vertex indices to guarantee: edge a,b == edge b,a
+    edges_by_face = [
+        [(a, b) if a <= b else (b, a) for a, b in face_edges(face)]
+        for face in all_faces
+    ]
+    linked_faces: dict[Edge, list[int]] = {}
+    for index, edges in enumerate(edges_by_face):
+        for edge in edges:
+            linked_faces.setdefault(edge, []).append(index)
 
-    def is_connected(self, other: Lump) -> bool:
-        return not self.edges.isdisjoint(other.edges)
-
-    def merge(self, other: Lump):
-        self.faces.extend(other.faces)
-        self.edges.update(other.edges)
-
-
-def merge_lumps(lumps: Iterable[Lump]) -> list[Lump]:
-    merged_lumps = _merge_lumps(lumps)
-    prior_len = 0
-    while 1 < len(merged_lumps) != prior_len:
-        prior_len = len(merged_lumps)
-        merged_lumps = _merge_lumps(merged_lumps)
-    return merged_lumps
-
-
-def _merge_lumps(lumps: Iterable[Lump]) -> list[Lump]:
-    merged_lumps: list[Lump] = []
-    for lump in lumps:
-        for base in merged_lumps:
-            if lump.is_connected(base):
-                base.merge(lump)
-                break
-        else:
-            merged_lumps.append(lump)
-    return merged_lumps
+    groups: list[list[Face]] = []
+    done: set[int] = set()
+    for start in range(len(all_faces)):
+        if start in done:
+            continue
+        done.add(start)
+        group = [start]
+        for index in group:  # the group grows while iterating
+            for edge in edges_by_face[index]:
+                # each edge has to be followed only once
+                for linked in linked_faces.pop(edge, ()):
+                    if linked not in done:
+                        done.add(linked)
+                        group.append(linked)
+        groups.append([all_faces[index] for index in sorted(group)])
+    return groups
 
 
 def separate_meshes(m: MeshBuilder) -> Iterator[MeshTransformer]:
     """Returns the separated meshes in a single :class:`MeshBuilder` instance
     as multiple :class:`MeshTransformer` instances.
     """
-    # At the beginning each face is a separated lump and all connected faces
-    # should be merged:
-    disconnected_lumps = list(merge_lumps(Lump(face) for face in open_faces(m.faces)))
-    if len(disconnected_lumps) > 1:
+    groups = group_connected_faces(open_faces(m.faces))
+    if len(groups) > 1:
         vertices = m.vertices
         # create new separated meshes:
-        for lump in disconnected_lumps:
+        for faces in groups:
             mesh = MeshVertexMerger()
-            for face in lump.faces:
+            for face in faces:
                 mesh.add_face(vertices[i] for i in face)
             yield MeshTransformer.from_builder(mesh)
     else:

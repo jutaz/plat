@@ -80,53 +80,14 @@ fn rect_path(vertices: &[V2]) -> Res<Vec<V2>> {
 
 /// Cython `Matrix44.determinant`.
 fn determinant(m: &[f64; 16]) -> f64 {
-    m[0] * m[5] * m[10] * m[15] - m[0] * m[5] * m[11] * m[14] + m[0] * m[6] * m[11] * m[13] - m[0] * m[6] * m[9] * m[15] + m[0] * m[7] * m[9] * m[14]
-        - m[0] * m[7] * m[10] * m[13]
-        - m[1] * m[6] * m[11] * m[12]
-        + m[1] * m[6] * m[8] * m[15]
-        - m[1] * m[7] * m[8] * m[14]
-        + m[1] * m[7] * m[10] * m[12]
-        - m[1] * m[4] * m[10] * m[15]
-        + m[1] * m[4] * m[11] * m[14]
-        + m[2] * m[7] * m[8] * m[13]
-        - m[2] * m[7] * m[9] * m[12]
-        + m[2] * m[4] * m[9] * m[15]
-        - m[2] * m[4] * m[11] * m[13]
-        + m[2] * m[5] * m[11] * m[12]
-        - m[2] * m[5] * m[8] * m[15]
-        - m[3] * m[4] * m[9] * m[14]
-        + m[3] * m[4] * m[10] * m[13]
-        - m[3] * m[5] * m[10] * m[12]
-        + m[3] * m[5] * m[8] * m[14]
-        - m[3] * m[6] * m[8] * m[13]
-        + m[3] * m[6] * m[9] * m[12]
+    let mat = dxf_math::Matrix44::from_slice(m).expect("matrix");
+    dxf_math::geom_more::determinant(&mat)
 }
 
-/// Cython `Matrix44.inverse`: `ZeroDivisionError` for a zero determinant.
 fn inverse(m: &[f64; 16]) -> Res<[f64; 16]> {
-    let det = determinant(m);
-    if det == 0.0 {
-        return Err(PyErr::Named("ZeroDivisionError"));
-    }
-    let f = 1.0 / det;
-    let mut r = [0.0; 16];
-        r[0] = (m[6] * m[11] * m[13] - m[7] * m[10] * m[13] + m[7] * m[9] * m[14] - m[5] * m[11] * m[14] - m[6] * m[9] * m[15] + m[5] * m[10] * m[15]) * f;
-        r[1] = (m[3] * m[10] * m[13] - m[2] * m[11] * m[13] - m[3] * m[9] * m[14] + m[1] * m[11] * m[14] + m[2] * m[9] * m[15] - m[1] * m[10] * m[15]) * f;
-        r[2] = (m[2] * m[7] * m[13] - m[3] * m[6] * m[13] + m[3] * m[5] * m[14] - m[1] * m[7] * m[14] - m[2] * m[5] * m[15] + m[1] * m[6] * m[15]) * f;
-        r[3] = (m[3] * m[6] * m[9] - m[2] * m[7] * m[9] - m[3] * m[5] * m[10] + m[1] * m[7] * m[10] + m[2] * m[5] * m[11] - m[1] * m[6] * m[11]) * f;
-        r[4] = (m[7] * m[10] * m[12] - m[6] * m[11] * m[12] - m[7] * m[8] * m[14] + m[4] * m[11] * m[14] + m[6] * m[8] * m[15] - m[4] * m[10] * m[15]) * f;
-        r[5] = (m[2] * m[11] * m[12] - m[3] * m[10] * m[12] + m[3] * m[8] * m[14] - m[0] * m[11] * m[14] - m[2] * m[8] * m[15] + m[0] * m[10] * m[15]) * f;
-        r[6] = (m[3] * m[6] * m[12] - m[2] * m[7] * m[12] - m[3] * m[4] * m[14] + m[0] * m[7] * m[14] + m[2] * m[4] * m[15] - m[0] * m[6] * m[15]) * f;
-        r[7] = (m[2] * m[7] * m[8] - m[3] * m[6] * m[8] + m[3] * m[4] * m[10] - m[0] * m[7] * m[10] - m[2] * m[4] * m[11] + m[0] * m[6] * m[11]) * f;
-        r[8] = (m[5] * m[11] * m[12] - m[7] * m[9] * m[12] + m[7] * m[8] * m[13] - m[4] * m[11] * m[13] - m[5] * m[8] * m[15] + m[4] * m[9] * m[15]) * f;
-        r[9] = (m[3] * m[9] * m[12] - m[1] * m[11] * m[12] - m[3] * m[8] * m[13] + m[0] * m[11] * m[13] + m[1] * m[8] * m[15] - m[0] * m[9] * m[15]) * f;
-        r[10] = (m[1] * m[7] * m[12] - m[3] * m[5] * m[12] + m[3] * m[4] * m[13] - m[0] * m[7] * m[13] - m[1] * m[4] * m[15] + m[0] * m[5] * m[15]) * f;
-        r[11] = (m[3] * m[5] * m[8] - m[1] * m[7] * m[8] - m[3] * m[4] * m[9] + m[0] * m[7] * m[9] + m[1] * m[4] * m[11] - m[0] * m[5] * m[11]) * f;
-        r[12] = (m[6] * m[9] * m[12] - m[5] * m[10] * m[12] - m[6] * m[8] * m[13] + m[4] * m[10] * m[13] + m[5] * m[8] * m[14] - m[4] * m[9] * m[14]) * f;
-        r[13] = (m[1] * m[10] * m[12] - m[2] * m[9] * m[12] + m[2] * m[8] * m[13] - m[0] * m[10] * m[13] - m[1] * m[8] * m[14] + m[0] * m[9] * m[14]) * f;
-        r[14] = (m[2] * m[5] * m[12] - m[1] * m[6] * m[12] - m[2] * m[4] * m[13] + m[0] * m[6] * m[13] + m[1] * m[4] * m[14] - m[0] * m[5] * m[14]) * f;
-        r[15] = (m[1] * m[6] * m[8] - m[2] * m[5] * m[8] + m[2] * m[4] * m[9] - m[0] * m[6] * m[9] - m[1] * m[4] * m[10] + m[0] * m[5] * m[10]) * f;
-    Ok(r)
+    let mat = dxf_math::Matrix44::from_slice(m).expect("matrix");
+    let inv = dxf_math::geom_more::inverse(&mat).map_err(|_| PyErr::Named("ZeroDivisionError"))?;
+    Ok(inv.as_array())
 }
 
 fn dict_get(db: &EntityDb, dict: Id, key: &str) -> Option<Id> {
@@ -451,7 +412,7 @@ impl Drawing {
         };
         let to3 = |v: &[V2]| -> Vec<[f64; 3]> { v.iter().map(|p| [p[0], p[1], 0.0]).collect() };
         let mut bbox = BBox::new(2, &to3(&extents));
-        bbox.extend(&to3(&current.vertices));
+        bbox.extend(&to3(&current.vertices)).map_err(geo_err)?;
         if !bbox.has_data() {
             return Err(PyErr::DxfValueError);
         }

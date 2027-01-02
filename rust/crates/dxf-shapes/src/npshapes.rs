@@ -9,6 +9,7 @@
 //! (`control_vertices()`, `command_codes()`, `start`).
 
 use dxf_math::bezier::Bezier;
+use dxf_math::construct2d::MathError;
 use dxf_math::constructions::GeoError;
 use dxf_math::{Matrix44, Vec3};
 
@@ -32,6 +33,7 @@ pub enum ShapeError {
     ZeroDivision,
     Recursion,
     Assertion,
+    Intersection,
 }
 
 impl ShapeError {
@@ -44,6 +46,7 @@ impl ShapeError {
             ShapeError::ZeroDivision => "ZeroDivisionError",
             ShapeError::Recursion => "RecursionError",
             ShapeError::Assertion => "AssertionError",
+            ShapeError::Intersection => "IntersectionError",
         }
     }
 }
@@ -54,7 +57,28 @@ impl From<GeoError> for ShapeError {
             GeoError::ZeroDivision => ShapeError::ZeroDivision,
             GeoError::Recursion => ShapeError::Recursion,
             GeoError::Assertion => ShapeError::Assertion,
+            GeoError::Intersection => ShapeError::Intersection,
             _ => ShapeError::Value,
+        }
+    }
+}
+
+impl From<MathError> for ShapeError {
+    fn from(e: MathError) -> Self {
+        match e {
+            MathError::ZeroDivision => ShapeError::ZeroDivision,
+            MathError::Value => ShapeError::Value,
+            MathError::Assertion => ShapeError::Assertion,
+            MathError::Intersection => ShapeError::Intersection,
+        }
+    }
+}
+
+impl From<dxf_math::mat4::Mat4Error> for ShapeError {
+    fn from(e: dxf_math::mat4::Mat4Error) -> Self {
+        match e {
+            dxf_math::mat4::Mat4Error::ValueError => ShapeError::Value,
+            dxf_math::mat4::Mat4Error::IndexError => ShapeError::Index,
         }
     }
 }
@@ -76,9 +100,7 @@ pub fn v2_isclose_abs(a: P2, b: P2, abs_tol: f64) -> bool {
 }
 
 fn matrix(values: &[f64]) -> Result<[f64; 16], ShapeError> {
-    Matrix44::from_slice(values)
-        .map(|m| m.as_array())
-        .map_err(|_| ShapeError::Value)
+    Ok(Matrix44::from_slice(values)?.as_array())
 }
 
 /// `Matrix44.transform_array_inplace(array, 2)` (Cython).
@@ -115,6 +137,25 @@ pub fn extents2(v: &[P2]) -> Result<(P2, P2), ShapeError> {
     Ok((lo, hi))
 }
 
+/// Bounding box of 2D extents: `None` when any coordinate is non-finite.
+pub fn bbox2d_of_extents(extents: Result<(P2, P2), ShapeError>) -> Result<Option<(P2, P2)>, ShapeError> {
+    let (lo, hi) = extents?;
+    if !lo.0.is_finite() || !lo.1.is_finite() || !hi.0.is_finite() || !hi.1.is_finite() {
+        return Ok(None);
+    }
+    Ok(Some((lo, hi)))
+}
+
+/// Bounding box of 3D extents: `None` when any coordinate is non-finite.
+pub fn bbox3d_of_extents(extents: Result<([f64; 3], [f64; 3]), ShapeError>) -> Result<Option<([f64; 3], [f64; 3])>, ShapeError> {
+    let (lo, hi) = extents?;
+    let vals = [lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]];
+    if vals.iter().any(|v| !v.is_finite()) {
+        return Ok(None);
+    }
+    Ok(Some((lo, hi)))
+}
+
 pub fn extents3(v: &[[f64; 3]]) -> Result<([f64; 3], [f64; 3]), ShapeError> {
     let first = *v.first().ok_or(ShapeError::EmptyShape)?;
     let (mut lo, mut hi) = (first, first);
@@ -131,6 +172,24 @@ pub fn extents3(v: &[[f64; 3]]) -> Result<([f64; 3], [f64; 3]), ShapeError> {
     Ok((lo, hi))
 }
 
+fn validate_finite2(points: &[P2]) -> Result<(), ShapeError> {
+    for p in points {
+        if !p.0.is_finite() || !p.1.is_finite() {
+            return Err(ShapeError::Value);
+        }
+    }
+    Ok(())
+}
+
+fn validate_finite3(points: &[[f64; 3]]) -> Result<(), ShapeError> {
+    for p in points {
+        if !p[0].is_finite() || !p[1].is_finite() || !p[2].is_finite() {
+            return Err(ShapeError::Value);
+        }
+    }
+    Ok(())
+}
+
 /// `NumpyPoints2d`: only the observable array is kept.
 #[derive(Debug, Clone, Default)]
 pub struct Points2d {
@@ -138,8 +197,14 @@ pub struct Points2d {
 }
 
 impl Points2d {
-    pub fn new(points: &[P2]) -> Self {
-        Points2d { v: points.to_vec() }
+    pub fn new(points: &[P2]) -> Result<Self, ShapeError> {
+        validate_finite2(points)?;
+        Ok(Points2d { v: points.to_vec() })
+    }
+
+    pub fn from_vec(v: Vec<P2>) -> Result<Self, ShapeError> {
+        validate_finite2(&v)?;
+        Ok(Points2d { v })
     }
 
     pub fn len(&self) -> usize {
@@ -152,6 +217,10 @@ impl Points2d {
 
     pub fn extents(&self) -> Result<(P2, P2), ShapeError> {
         extents2(&self.v)
+    }
+
+    pub fn bbox(&self) -> Result<Option<(P2, P2)>, ShapeError> {
+        bbox2d_of_extents(self.extents())
     }
 
     pub fn transform_inplace(&mut self, m: &[f64]) -> Result<(), ShapeError> {
@@ -169,8 +238,17 @@ pub struct Points3d {
 }
 
 impl Points3d {
+    pub fn new(points: &[[f64; 3]]) -> Result<Self, ShapeError> {
+        validate_finite3(points)?;
+        Ok(Points3d { v: points.to_vec() })
+    }
+
     pub fn extents(&self) -> Result<([f64; 3], [f64; 3]), ShapeError> {
         extents3(&self.v)
+    }
+
+    pub fn bbox(&self) -> Result<Option<([f64; 3], [f64; 3])>, ShapeError> {
+        bbox3d_of_extents(self.extents())
     }
 
     pub fn transform_inplace(&mut self, m: &[f64]) -> Result<(), ShapeError> {
@@ -205,13 +283,17 @@ impl Path2d {
 
     /// `NumpyPath2d(path)` from `path.control_vertices()`, `path.start`
     /// and `path.command_codes()`.
-    pub fn from_path_parts(control_vertices: &[P2], start: P2, codes: &[i8]) -> Self {
+    pub fn from_path_parts(control_vertices: &[P2], start: P2, codes: &[i8]) -> Result<Self, ShapeError> {
         let v = if control_vertices.is_empty() {
             vec![start]
         } else {
             control_vertices.to_vec()
         };
-        Path2d { v, c: codes.to_vec() }
+        if v.is_empty() {
+            return Ok(Path2d { v: vec![], c: codes.to_vec() });
+        }
+        validate_finite2(&v)?;
+        Ok(Path2d { v, c: codes.to_vec() })
     }
 
     /// `NumpyPath2d.from_vertices(vertices, close)`; `is_close(first, last)`
@@ -220,16 +302,17 @@ impl Path2d {
         vertices: &[P2],
         first_last_close: impl Fn() -> bool,
         close: bool,
-    ) -> Self {
+    ) -> Result<Self, ShapeError> {
+        validate_finite2(vertices)?;
         if vertices.is_empty() {
-            return Path2d::empty();
+            return Ok(Path2d::empty());
         }
         let mut v = vertices.to_vec();
         if close && !first_last_close() {
             v.push(v[0]);
         }
         let n = v.len() - 1;
-        Path2d { v, c: vec![CMD_LINE_TO; n] }
+        Ok(Path2d { v, c: vec![CMD_LINE_TO; n] })
     }
 
     pub fn len(&self) -> usize {
@@ -250,6 +333,10 @@ impl Path2d {
 
     pub fn extents(&self) -> Result<(P2, P2), ShapeError> {
         extents2(&self.v)
+    }
+
+    pub fn bbox(&self) -> Result<Option<(P2, P2)>, ShapeError> {
+        bbox2d_of_extents(self.extents())
     }
 
     pub fn transform_inplace(&mut self, m: &[f64]) -> Result<(), ShapeError> {
@@ -308,6 +395,16 @@ impl Path2d {
 
     pub fn has_curves(&self) -> bool {
         self.c.contains(&CMD_CURVE3_TO) || self.c.contains(&CMD_CURVE4_TO)
+    }
+
+    pub fn to_path(&self) -> dxf_path::Path {
+        let vertices = self
+            .v
+            .iter()
+            .map(|p| dxf_math::Vec3::from_xyz(p.0, p.1, 0.0))
+            .collect();
+        let commands = self.c.iter().map(|&c| c as u8).collect();
+        dxf_path::Path::from_vertices_and_commands(vertices, commands)
     }
 
     /// Owned copies; the oracle returns numpy views (and `self` for single
@@ -385,6 +482,12 @@ impl Path2d {
     }
 
     pub fn flattening(&self, distance: f64, segments: i64) -> Result<Vec<P2>, ShapeError> {
+        if !distance.is_finite() || distance <= 0.0 {
+            return Err(ShapeError::Value);
+        }
+        if segments < 1 {
+            return Err(ShapeError::Value);
+        }
         if self.c.is_empty() {
             return Ok(vec![]);
         }
@@ -426,18 +529,22 @@ impl Path2d {
 
     /// `NumpyPath2d.extend`; `self` is left untouched on error.
     pub fn extend(&mut self, paths: &[Path2d]) -> Result<(), ShapeError> {
-        if paths.is_empty() {
+        let non_empty: Vec<Path2d> = paths.iter().filter(|p| !p.c.is_empty()).cloned().collect();
+        if non_empty.is_empty() && self.c.is_empty() {
             return Ok(());
         }
-        let (first, rest): (Path2d, &[Path2d]) = if self.c.is_empty() {
-            (paths[0].clone(), &paths[1..])
+        let (first, rest): (Path2d, Vec<Path2d>) = if self.c.is_empty() {
+            (non_empty[0].clone(), non_empty[1..].to_vec())
         } else {
-            (self.clone(), paths)
+            (self.clone(), non_empty)
         };
+        if first.c.is_empty() {
+            return Ok(());
+        }
         let mut vertices = first.v.clone();
         let mut commands = first.c.clone();
         let mut end = first.end()?;
-        for next in rest {
+        for next in &rest {
             if next.c.is_empty() {
                 continue;
             }
@@ -445,7 +552,9 @@ impl Path2d {
                 commands.push(CMD_MOVE_TO);
                 vertices.extend_from_slice(&next.v);
             } else {
-                vertices.extend_from_slice(&next.v[1..]);
+                if next.v.len() > 1 {
+                    vertices.extend_from_slice(&next.v[1..]);
+                }
             }
             end = next.end()?;
             commands.extend_from_slice(&next.c);
@@ -473,11 +582,20 @@ pub fn clockwise_orientation(v: &[P2]) -> Result<bool, ShapeError> {
     let last = v.len() - 1;
     let closed = isclose(v[0].0, v[last].0, REL_TOL, ABS_TOL)
         && isclose(v[0].1, v[last].1, REL_TOL, ABS_TOL);
-    let (mut p1, start) = if closed { (v[0], 1) } else { (v[last], 0) };
+    let origin_x = v[0].0;
+    let origin_y = v[0].1;
+    let mut x1 = 0.0;
+    let mut y1 = 0.0;
     let mut s = 0.0;
-    for &p2 in &v[start..] {
-        s += (p2.0 - p1.0) * (p2.1 + p1.1);
-        p1 = p2;
+    for index in 1..v.len() {
+        let x2 = v[index].0 - origin_x;
+        let y2 = v[index].1 - origin_y;
+        s += (x2 - x1) * (y2 + y1);
+        x1 = x2;
+        y1 = y2;
+    }
+    if !closed {
+        s += (0.0 - x1) * (0.0 + y1);
     }
     Ok(s > 0.0)
 }
@@ -485,4 +603,37 @@ pub fn clockwise_orientation(v: &[P2]) -> Result<bool, ShapeError> {
 /// `single_paths()`.
 pub fn single_paths(paths: &[Path2d]) -> Vec<Path2d> {
     paths.iter().flat_map(|p| p.sub_paths()).collect()
+}
+
+/// `orient_paths()`: outer paths CCW, holes CW.
+pub fn orient_paths(paths: &[Path2d]) -> Result<Vec<Path2d>, ShapeError> {
+    let subs: Vec<Path2d> = single_paths(paths);
+    if subs.len() < 2 {
+        return Ok(paths.to_vec());
+    }
+
+    fn path2d_to_path(p: &Path2d) -> dxf_path::Path {
+        let v: Vec<Vec3> = p.v.iter().map(|q| Vec3::from_xyz(q.0, q.1, 0.0)).collect();
+        dxf_path::Path::from_vertices_and_commands(v, p.c.iter().map(|c| *c as u8).collect())
+    }
+    fn path_to_path2d(p: &dxf_path::Path) -> Result<Path2d, ShapeError> {
+        let cv: Vec<P2> = p.control_vertices().iter().map(|v| (v.x, v.y)).collect();
+        let st = p.start();
+        let codes: Vec<i8> = p.command_codes().iter().map(|c| *c as i8).collect();
+        Path2d::from_path_parts(&cv, (st.x, st.y), &codes)
+    }
+
+    let boxed: Vec<dxf_path::Path> = subs.iter().map(path2d_to_path).collect();
+    let polygons = dxf_path::nesting::make_polygon_structure(&boxed)?;
+    let (ccw, cw) = dxf_path::nesting::winding_deconstruction(&polygons);
+    let mut outer: Vec<Path2d> = ccw.iter().map(path_to_path2d).collect::<Result<_, _>>()?;
+    let mut holes: Vec<Path2d> = cw.iter().map(path_to_path2d).collect::<Result<_, _>>()?;
+    for p in &mut outer {
+        p.counter_clockwise()?;
+    }
+    for p in &mut holes {
+        p.clockwise()?;
+    }
+    outer.extend(holes);
+    Ok(outer)
 }

@@ -14,13 +14,6 @@ from __future__ import annotations
 import math
 import random
 
-from ezdxf.math.legacy import (
-    LUDecomposition,
-    gauss_jordan_inverse,
-    gauss_jordan_solver,
-    gauss_matrix_solver,
-    gauss_vector_solver,
-)
 from ezdxf.math.linalg import (
     BandedMatrixLU,
     banded_matrix,
@@ -83,28 +76,6 @@ def rvec(n):
     return [round(rnd.uniform(-9, 9), 3) for _ in range(n)]
 
 
-# --- legacy gauss / LU ---
-for b in (B1, B2, B3):
-    case("linalg_gauss_vector", A, b)
-case("linalg_gauss_matrix", A, [list(B1), list(B2), list(B3)])
-case("linalg_gauss_jordan", A, [[b] for b in B1])
-case("linalg_gauss_jordan", A, [list(B1), list(B2), list(B3)])
-case("linalg_gauss_jordan_inverse", A)
-for op, arg in (("matrix", None), ("index", None), ("nrows", None),
-                ("solve_vector", B1), ("solve_vector", B2),
-                ("solve_matrix", [list(B1), list(B2), list(B3)]), ("inverse", None), ("determinant", None)):
-    case("linalg_lu", A, op, arg)
-case("linalg_lu", [[2, 3, 2, 5], [5, 1, 4, 5], [1, 12, 3, 1], [7, 3, 2, 2]], "determinant", None)
-case("linalg_gauss_vector", [[1, 2], [2, 4]], [3, 6])
-case("linalg_gauss_vector", [[1, 2, 3], [4, 5, 6]], [1, 2])
-case("linalg_gauss_vector", A, [1, 2])
-case("linalg_lu", [[0, 0], [0, 0]], "matrix", None)
-case("linalg_lu", A, "solve_vector", [1, 2])
-for _ in range(6):
-    n = rnd.choice([2, 3, 4, 5])
-    case("linalg_gauss_vector", rmat(n), rvec(n))
-    case("linalg_gauss_jordan_inverse", rmat(n))
-
 # --- tridiagonal ---
 a = [0, 5, 9, 2, 4]
 b = [2, 1, 3, 2, 6]
@@ -138,31 +109,6 @@ for k, i in ((5, 2), (10, 3), (4, 5), (0, 0), (20, 10)):
 
 
 def _dispatch(fn, a):
-    if fn == "linalg_gauss_vector":
-        return list(gauss_vector_solver(a[0], a[1]))
-    if fn == "linalg_gauss_matrix":
-        return [list(r) for r in gauss_matrix_solver(a[0], [list(r) for r in a[1]]).rows()]
-    if fn == "linalg_gauss_jordan":
-        ra, rb = gauss_jordan_solver(a[0], a[1])
-        return [[list(r) for r in ra.rows()], [list(r) for r in rb.rows()]]
-    if fn == "linalg_gauss_jordan_inverse":
-        return [list(r) for r in gauss_jordan_inverse(a[0]).rows()]
-    if fn == "linalg_lu":
-        lu = LUDecomposition(a[0])
-        if a[1] == "matrix":
-            return [list(r) for r in lu.matrix]
-        if a[1] == "index":
-            return list(lu.index)
-        if a[1] == "nrows":
-            return lu.nrows
-        if a[1] == "solve_vector":
-            return list(lu.solve_vector(a[2]))
-        if a[1] == "solve_matrix":
-            return [list(r) for r in lu.solve_matrix(a[2]).rows()]
-        if a[1] == "inverse":
-            return [list(r) for r in lu.inverse().rows()]
-        if a[1] == "determinant":
-            return lu.determinant()
     if fn == "linalg_tridiag_vector":
         return list(tridiagonal_vector_solver([a[0], a[1], a[2]], a[3]))
     if fn == "linalg_tridiag_matrix":

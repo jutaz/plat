@@ -68,21 +68,22 @@ fn box_of_extents(r: Result<(P2, P2), ShapeError>) -> BBox {
 }
 
 impl Record {
-    fn bbox(&self) -> BBox {
+    fn bbox(&self) -> Result<BBox, ShapeError> {
         match &self.kind {
-            Kind::Points(p) | Kind::SolidLines(p) | Kind::Image(p) => box_of_extents(p.extents()),
-            Kind::Path(p) => box_of_extents(p.extents()),
+            Kind::Points(p) | Kind::SolidLines(p) | Kind::Image(p) => Ok(box_of_extents(p.extents())),
+            Kind::Path(p) => Ok(box_of_extents(p.extents())),
             Kind::FilledPaths(paths) => {
                 let mut bbox = BBox::empty(2);
                 for p in paths.iter() {
                     let p = p.borrow();
                     if p.len() > 0 {
                         if let Ok((lo, hi)) = p.extents() {
-                            bbox.extend(&[[lo.0, lo.1, 0.0], [hi.0, hi.1, 0.0]]);
+                            bbox.extend(&[[lo.0, lo.1, 0.0], [hi.0, hi.1, 0.0]])
+                                .map_err(|_| ShapeError::Value)?;
                         }
                     }
                 }
-                bbox
+                Ok(bbox)
             }
         }
     }
@@ -115,11 +116,11 @@ impl Recorder {
     }
 
     pub fn draw_point(&mut self, pos: P2, p: &RecProps) {
-        self.store(Kind::Points(Points2d::new(&[pos])), p);
+        self.store(Kind::Points(Points2d { v: vec![pos] }), p);
     }
 
     pub fn draw_line(&mut self, a: P2, b: P2, p: &RecProps) {
-        self.store(Kind::Points(Points2d::new(&[a, b])), p);
+        self.store(Kind::Points(Points2d { v: vec![a, b] }), p);
     }
 
     pub fn draw_solid_lines(&mut self, lines: &[(P2, P2)], p: &RecProps) {
@@ -148,15 +149,15 @@ impl Recorder {
         self.store(Kind::Image(Points2d { v: boundary.to_vec() }), p);
     }
 
-    pub fn bbox(&self) -> BBox {
+    pub fn bbox(&self) -> Result<BBox, ShapeError> {
         let mut bbox = BBox::empty(2);
         for r in &self.records {
-            let b = r.borrow().bbox();
+            let b = r.borrow().bbox()?;
             if b.has_data() {
-                bbox.extend(&[b.min, b.max]);
+                bbox.extend(&[b.min, b.max]).map_err(|_| ShapeError::Value)?;
             }
         }
-        bbox
+        Ok(bbox)
     }
 
     pub fn transform(&self, m: &[f64]) -> Result<(), PyErr> {
@@ -230,7 +231,7 @@ impl Recorder {
         max_sagitta: f64,
     ) -> Result<Option<Prepared>, PyErr> {
         let mut settings = *settings;
-        let bbox = self.bbox();
+        let bbox = self.bbox().map_err(shape)?;
         let (rb, has_data) = match render_box {
             Some(b) => (b, true),
             None => (box_tuple(&bbox), bbox.has_data()),
@@ -281,14 +282,13 @@ fn crop_records_rect(records: &[RecordRef], crop: &BBox, distance: f64) -> Resul
     let rect = crop.rect_vertices().map_err(|_| ShapeError::Value)?;
     let rect: Vec<P2> = rect.iter().map(|p| (p[0], p[1])).collect();
     let clipper = ClippingShape::rect(&rect)?;
-    let inside = |p: [f64; 3]| crop.inside(p);
 
     for record in records {
-        let rb = record.borrow().bbox();
+        let rb = record.borrow().bbox()?;
         if !crop.has_intersection(&rb) {
             continue;
         }
-        if inside(rb.min) && inside(rb.max) {
+        if crop.inside(rb.min).map_err(|_| ShapeError::Value)? && crop.inside(rb.max).map_err(|_| ShapeError::Value)? {
             out.push(Rc::clone(record));
             continue;
         }
@@ -306,7 +306,7 @@ fn crop_records_rect(records: &[RecordRef], crop: &BBox, distance: f64) -> Resul
                             continue;
                         }
                         let b3 = |q: P2| [q.0, q.1, 0.0];
-                        if inside(b3(lo)) && inside(b3(hi)) {
+                        if crop.inside(b3(lo)).map_err(|_| ShapeError::Value)? && crop.inside(b3(hi)).map_err(|_| ShapeError::Value)? {
                             inside_paths.push(Rc::clone(p));
                         } else {
                             to_crop.push(p.borrow().clone());
@@ -331,12 +331,12 @@ fn crop_records_rect(records: &[RecordRef], crop: &BBox, distance: f64) -> Resul
                 Kind::Points(points) => match points.len() {
                     1 => keep = true,
                     2 => {
-                        for (a, b) in clipper.clip_line(points.v[0], points.v[1]) {
-                            out.push(new_record(Kind::Points(Points2d::new(&[a, b])), &like));
+                        for (a, b) in clipper.clip_line(points.v[0], points.v[1])? {
+                            out.push(new_record(Kind::Points(Points2d { v: vec![a, b] }), &like));
                         }
                     }
                     _ => {
-                        for polygon in clipper.clip_polygon(&pts(points.v.clone()))? {
+                        for polygon in clipper.clip_polygon(&pts(points.v.clone())?)? {
                             let v = polygon.borrow().clone();
                             if v.is_empty() {
                                 continue;
@@ -348,7 +348,7 @@ fn crop_records_rect(records: &[RecordRef], crop: &BBox, distance: f64) -> Resul
                 Kind::SolidLines(lines) => {
                     let mut points: Vec<P2> = vec![];
                     for c in lines.v.chunks_exact(2) {
-                        for (a, b) in clipper.clip_line(c[0], c[1]) {
+                        for (a, b) in clipper.clip_line(c[0], c[1])? {
                             points.push(a);
                             points.push(b);
                         }

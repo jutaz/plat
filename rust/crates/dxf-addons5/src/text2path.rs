@@ -64,7 +64,7 @@ impl Font {
 
     fn text_path_ex(&mut self, s: &str, cap_height: f64) -> Result<Path2d, E> {
         match self {
-            Font::Mono(f) => Ok(f.text_path_ex(s, cap_height, 1.0)),
+            Font::Mono(f) => f.text_path_ex(s, cap_height, 1.0),
             Font::Lff(c, _) => c.get_text_path(s, cap_height, 1.0),
             Font::Shape(c, _) => c.get_text_path(s, cap_height, 1.0),
             Font::Ttf(f) => f.text_path_ex(s, cap_height, 1.0),
@@ -164,13 +164,13 @@ pub fn make_path_from_str(
         let f = cache.get_mut(font).expect("inserted");
         Ok((to_path(&f.text_path_ex(s, size)?), f.measurements()))
     })?;
-    let bb = bbox(std::slice::from_ref(&p), true);
+    let bb = bbox(std::slice::from_ref(&p), true)?;
     let fm = fm.scale_from_baseline(size)?;
     let mut matrix = alignment_transformation(&fm, &bb, align, length)?;
     if let Some(m) = m {
         matrix = matrix.mul(*m);
     }
-    Ok(p.transform(&matrix))
+    p.transform(&matrix)
 }
 
 pub fn make_paths_from_str(

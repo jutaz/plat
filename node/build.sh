@@ -1,8 +1,9 @@
-#!/bin/zsh
+# Shell-compatible version of the dts build script (bash/sh).
 # Build the addon once for the test suite: node/dxf_node.node + node/index.d.ts.
 # (node/spike/build.sh targets the retired spike API and is left alone.)
 set -e
-root=${0:A:h:h}
+script_dir=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$script_dir/.." && pwd)
 frag=$root/.scratch/dxf-node/typedef
 rm -rf $frag && mkdir -p $frag
 touch $root/rust/crates/dxf-node/src/lib.rs

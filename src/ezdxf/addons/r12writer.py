@@ -78,7 +78,7 @@ def r12writer(
 
     if fmt.startswith("asc"):
         if isinstance(stream, (str, Path)):
-            _stream = open(stream, "wt", encoding="cp1252")
+            _stream = open(stream, "wt", encoding="cp1252", errors="dxfreplace")
             stream = _stream
     elif fmt.startswith("bin"):
         if isinstance(stream, (str, Path)):
@@ -257,9 +257,7 @@ class R12FastStreamWriter:
             linetype: line type as string see :meth:`add_line`
 
         """
-        self._add_quadrilateral(
-            "3DFACE", vertices, invisible, layer, color, linetype
-        )
+        self._add_quadrilateral("3DFACE", vertices, invisible, layer, color, linetype)
 
     def add_solid(
         self,
@@ -298,8 +296,7 @@ class R12FastStreamWriter:
         elif len(vertices) == 3:
             vertices.append(vertices[-1])  # double last vertex
         dxf.extend(
-            dxf_vertex(vertex, code)
-            for code, vertex in enumerate(vertices, start=10)
+            dxf_vertex(vertex, code) for code, vertex in enumerate(vertices, start=10)
         )
         if flags:
             dxf.append(dxf_tag(70, str(flags)))
@@ -403,16 +400,15 @@ class R12FastStreamWriter:
         self.stream.write("".join(dxf))
 
         vertex_template = "0\nVERTEX\n" + dxf_attribs(layer) + dxf_tag(70, 0)
+        vertex_format = format.replace("v", "xy")
         for point in points:
             self.stream.write(vertex_template)
             attribs = vertex_attribs(point)
-            for format_code in format:
+            for format_code in vertex_format:
                 value = attribs.get(format_code, 0)
                 if value == 0 and format_code in "seb":
                     continue  # do not write default values
-                self.stream.write(
-                    dxf_tag(VERTEX_GROUP_CODES[format_code], value)
-                )
+                self.stream.write(dxf_tag(VERTEX_GROUP_CODES[format_code], value))
         self.stream.write("0\nSEQEND\n")
 
     def add_polyface(
@@ -626,9 +622,7 @@ def dxf_attribs(
         if 0 <= int(color) < 257:
             dxf.append("62\n%d\n" % color)
         else:
-            raise ValueError(
-                "color has to be an integer in the range from 0 to 256."
-            )
+            raise ValueError("color has to be an integer in the range from 0 to 256.")
     return "".join(dxf)
 
 

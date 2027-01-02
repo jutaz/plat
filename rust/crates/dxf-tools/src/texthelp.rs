@@ -9,7 +9,7 @@ use crate::mtext::{caret_decode, Parser, TokData};
 /// Python `f"{v:.{prec}g}"`: prec significant digits, fixed for
 /// -4 <= exp < prec else scientific. Verified against oracle probes
 /// at precisions 3 and 6.
-pub(crate) fn fmt_g_prec(v: f64, prec: usize) -> String {
+pub fn fmt_g_prec(v: f64, prec: usize) -> String {
     if v.is_nan() {
         return "nan".to_string();
     }
@@ -146,6 +146,8 @@ pub fn fast_plain_mtext(text: &str, split: bool) -> Vec<String> {
                 } else if cmd == 'N' {
                     chars.push(' ');
                 }
+            } else if cmd == '~' {
+                chars.push(' ');
             } else {
                 let stacking = cmd == 'S';
                 let first = cmd;
@@ -320,30 +322,107 @@ pub fn scale_mtext_inline_commands(content: &str, factor: f64) -> String {
         return content.to_string();
     }
     let factor = factor.abs();
-    let parts: Vec<&str> = content.split("\\H").collect();
-    let mut out = vec![parts[0].to_string()];
-    for part in &parts[1..] {
-        out.push(scale_leading_number(part, "\\H", factor));
+    if factor == 1.0 {
+        return content.to_string();
     }
-    out.join("")
-}
-
-fn scale_leading_number(substr: &str, prefix: &str, factor: f64) -> String {
-    let chars: Vec<char> = substr.chars().collect();
-    let mut index = 0;
-    while index < chars.len() && VALID_HEIGHT_CHARS.contains(chars[index]) {
-        index += 1;
+    let chars: Vec<char> = content.chars().collect();
+    let n = chars.len();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < n {
+        // escaped backslash: copy unchanged
+        if i + 1 < n && chars[i] == '\\' && chars[i + 1] == '\\' {
+            out.push('\\');
+            out.push('\\');
+            i += 2;
+            continue;
+        }
+        if i + 1 < n && chars[i] == '\\' && chars[i + 1] == 'H' {
+            let num_start = i + 2;
+            // parse float
+            let mut j = num_start;
+            if j < n && (chars[j] == '+' || chars[j] == '-') {
+                j += 1;
+            }
+            let mut has_digit = false;
+            while j < n && dxf_lldxf::recover::digit_val(chars[j], false).is_some() {
+                j += 1;
+                has_digit = true;
+            }
+            if j < n && chars[j] == '.' {
+                j += 1;
+                while j < n && dxf_lldxf::recover::digit_val(chars[j], false).is_some() {
+                    j += 1;
+                    has_digit = true;
+                }
+            }
+            if has_digit {
+                // exponent
+                if j < n && (chars[j] == 'e' || chars[j] == 'E') {
+                    let mut k = j + 1;
+                    if k < n && (chars[k] == '+' || chars[k] == '-') {
+                        k += 1;
+                    }
+                    let mut exp_digits = false;
+                    while k < n && dxf_lldxf::recover::digit_val(chars[k], false).is_some() {
+                        k += 1;
+                        exp_digits = true;
+                    }
+                    if exp_digits {
+                        j = k;
+                    }
+                }
+            }
+            if has_digit && j > num_start {
+                let num_str: String = chars[num_start..j]
+                    .iter()
+                    .map(|&c| {
+                        match dxf_lldxf::recover::digit_val(c, false).and_then(|d| char::from_digit(d, 10)) {
+                            Some(d) => d,
+                            None => c,
+                        }
+                    })
+                    .collect();
+                let relative = j < n && chars[j] == 'x';
+                if relative {
+                    // copy unchanged
+                    for k in i..=j {
+                        out.push(chars[k]);
+                    }
+                    i = j + 1;
+                    continue;
+                }
+                match num_str.parse::<f64>() {
+                    Ok(v) => {
+                        let height = v * factor;
+                        if height.is_finite() {
+                            out.push_str("\\H");
+                            out.push_str(&fmt_g_prec(height, 12));
+                        } else {
+                            for &c in &chars[i..j] {
+                                out.push(c);
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        for &c in &chars[i..j] {
+                            out.push(c);
+                        }
+                    }
+                }
+                i = j;
+                continue;
+            } else {
+                out.push('\\');
+                out.push('H');
+                i += 2;
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
     }
-    if index < chars.len() && chars[index] == 'x' {
-        return format!("{prefix}{substr}");
-    }
-    let num: String = chars[..index].iter().collect();
-    let value = match num.parse::<f64>() {
-        Ok(v) => fmt_g_prec(v * factor, 3),
-        Err(_) => String::new(),
-    };
-    let rest: String = chars[index..].iter().collect();
-    format!("{prefix}{value}{rest}")
+    out
 }
 
 pub fn valid_text_height(h: f64, default: f64) -> f64 {
@@ -356,4 +435,59 @@ pub fn valid_text_height(h: f64, default: f64) -> f64 {
 
 pub fn leading(cap_height: f64, line_spacing: f64) -> f64 {
     cap_height * 1.667 * line_spacing
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fast_plain_mtext_nbsp_escape_matches_python() {
+        assert_eq!(fast_plain_mtext(r"100\~mm", false), vec!["100 mm"]);
+        assert_eq!(fast_plain_mtext("שלום\\~אב", true), vec!["שלום אב"]);
+        assert_eq!(fast_plain_mtext(r"a\~b\C1;c", false), vec!["a bc"]);
+        assert_eq!(fast_plain_mtext(r"\~;", false), vec![" ;"]);
+        assert_eq!(fast_plain_mtext(r"שלום\\\~אב", false), vec!["שלום\\ אב"]);
+    }
+
+    #[test]
+    fn fast_plain_mtext_literal_nbsp_and_escaped_backslash_preserved() {
+        // Literal NBSP U+00A0 is preserved, not converted to an ASCII space.
+        assert_eq!(
+            fast_plain_mtext("שלום\u{00A0}אב", false),
+            vec!["שלום\u{00A0}אב"]
+        );
+        // Escaped backslash followed by a tilde stays backslash + tilde.
+        assert_eq!(fast_plain_mtext(r"שלום\\~אב", false), vec![r"שלום\~אב"]);
+        // A single invalid escape is printed verbatim; trailing backslash dropped.
+        assert_eq!(fast_plain_mtext(r"שלום\:אב", false), vec![r"שלום\:אב"]);
+        assert_eq!(fast_plain_mtext("a\\", false), vec!["a"]);
+        assert_eq!(fast_plain_mtext("a~b", false), vec!["a~b"]);
+    }
+}
+
+#[cfg(test)]
+mod unicode_digit_height_tests {
+    use super::scale_mtext_inline_commands;
+
+    #[test]
+    fn nonfinite_height_preserves_original_unicode_digits() {
+        // Non-finite results return the original matched text, including
+        // Unicode decimal digits, like upstream re.sub match[0].
+        assert_eq!(
+            scale_mtext_inline_commands("\\H\u{663}e400;", 2.0),
+            "\\H\u{663}e400;"
+        );
+        assert_eq!(
+            scale_mtext_inline_commands("\\H1\u{663}e400;", 2.0),
+            "\\H1\u{663}e400;"
+        );
+        assert_eq!(
+            scale_mtext_inline_commands("\\H\u{663}e400;", 0.0),
+            "\\H\u{663}e400;"
+        );
+        // Finite scaling still maps Unicode decimal digits to the value.
+        assert_eq!(scale_mtext_inline_commands("\\H\u{663};", 2.0), "\\H6;");
+        assert_eq!(scale_mtext_inline_commands("\\H\u{663};", 0.0), "\\H0;");
+    }
 }

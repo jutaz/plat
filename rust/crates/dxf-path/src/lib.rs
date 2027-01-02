@@ -27,10 +27,11 @@ pub fn geo_err(e: GeoError) -> PyErr {
     e.name()
 }
 
-fn math_err(e: MathError) -> PyErr {
+pub(crate) fn math_err(e: MathError) -> PyErr {
     match e {
         MathError::ZeroDivision => "ZeroDivisionError",
         MathError::Value => "ValueError",
+        MathError::Intersection => "IntersectionError",
         MathError::Assertion => "AssertionError",
     }
 }
@@ -77,13 +78,21 @@ pub struct Path {
 
 impl Default for Path {
     fn default() -> Self {
-        Path::new(Vec3::new())
+        Path::new_unchecked(Vec3::new())
     }
 }
 
+fn check_finite(v: Vec3) -> Result<Vec3, PyErr> {
+    if v.x.is_finite() && v.y.is_finite() && v.z.is_finite() { Ok(v) } else { Err("ValueError") }
+}
+
 impl Path {
-    pub fn new(start: Vec3) -> Path {
+    fn new_unchecked(start: Vec3) -> Path {
         Path { vertices: vec![start], start_index: vec![], commands: vec![], has_sub_paths: false, user_data: None }
+    }
+
+    pub fn new(start: Vec3) -> Result<Path, PyErr> {
+        Ok(Path::new_unchecked(check_finite(start)?))
     }
 
     pub fn from_vertices_and_commands(vertices: Vec<Vec3>, commands: Vec<u8>) -> Path {
@@ -95,7 +104,10 @@ impl Path {
         Path { vertices, start_index, commands, has_sub_paths, user_data: None }
     }
 
-    pub fn transform(&self, m: &Matrix44) -> Path {
+    pub fn transform(&self, m: &Matrix44) -> Result<Path, PyErr> {
+        if !m.is_finite() {
+            return Err("ValueError");
+        }
         let mut p = self.clone();
         p.vertices = self
             .vertices
@@ -105,7 +117,7 @@ impl Path {
                 Vec3::from_xyz(r[0], r[1], r[2])
             })
             .collect();
-        p
+        Ok(p)
     }
 
     /// `Path.user_data`: copied by value here (JSON data cannot alias).
@@ -149,7 +161,7 @@ impl Path {
         if !self.commands.is_empty() {
             return Err("ValueError");
         }
-        self.vertices[0] = location;
+        self.vertices[0] = check_finite(location)?;
         Ok(())
     }
 
@@ -169,7 +181,7 @@ impl Path {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.vertices.len() > 1 && self.vertices[0].isclose(*self.vertices.last().unwrap(), 1e-9, 1e-12)
+        self.vertices.len() > 1 && self.vertices[0].distance(*self.vertices.last().unwrap()) <= 1e-12
     }
 
     pub fn has_lines(&self) -> bool {
@@ -194,25 +206,28 @@ impl Path {
 
     pub fn append_element(&mut self, e: &Element) -> Result<(), PyErr> {
         match e.cmd {
-            LINE_TO => self.line_to(e.pts[0]),
-            MOVE_TO => self.move_to(e.pts[0]),
-            CURVE3_TO => self.curve3_to(e.pts[1], e.pts[0]),
-            CURVE4_TO => self.curve4_to(e.pts[2], e.pts[0], e.pts[1]),
+            LINE_TO => self.line_to(e.pts[0])?,
+            MOVE_TO => self.move_to(e.pts[0])?,
+            CURVE3_TO => self.curve3_to(e.pts[1], e.pts[0])?,
+            CURVE4_TO => self.curve4_to(e.pts[2], e.pts[0], e.pts[1])?,
             _ => return Err("ValueError"),
         }
         Ok(())
     }
 
-    pub fn line_to(&mut self, location: Vec3) {
+    pub fn line_to(&mut self, location: Vec3) -> Result<(), PyErr> {
+        let location = check_finite(location)?;
         self.commands.push(LINE_TO);
         self.start_index.push(self.vertices.len());
         self.vertices.push(location);
+        Ok(())
     }
 
-    pub fn move_to(&mut self, location: Vec3) {
+    pub fn move_to(&mut self, location: Vec3) -> Result<(), PyErr> {
+        let location = check_finite(location)?;
         if self.commands.is_empty() {
             self.vertices[0] = location;
-            return;
+            return Ok(());
         }
         self.has_sub_paths = true;
         if *self.commands.last().unwrap() == MOVE_TO {
@@ -223,38 +238,47 @@ impl Path {
         self.commands.push(MOVE_TO);
         self.start_index.push(self.vertices.len());
         self.vertices.push(location);
+        Ok(())
     }
 
-    pub fn curve3_to(&mut self, location: Vec3, ctrl: Vec3) {
+    pub fn curve3_to(&mut self, location: Vec3, ctrl: Vec3) -> Result<(), PyErr> {
+        let location = check_finite(location)?;
+        let ctrl = check_finite(ctrl)?;
         self.commands.push(CURVE3_TO);
         self.start_index.push(self.vertices.len());
         self.vertices.push(ctrl);
         self.vertices.push(location);
+        Ok(())
     }
 
-    pub fn curve4_to(&mut self, location: Vec3, ctrl1: Vec3, ctrl2: Vec3) {
+    pub fn curve4_to(&mut self, location: Vec3, ctrl1: Vec3, ctrl2: Vec3) -> Result<(), PyErr> {
+        let location = check_finite(location)?;
+        let ctrl1 = check_finite(ctrl1)?;
+        let ctrl2 = check_finite(ctrl2)?;
         self.commands.push(CURVE4_TO);
         self.start_index.push(self.vertices.len());
         self.vertices.push(ctrl1);
         self.vertices.push(ctrl2);
         self.vertices.push(location);
+        Ok(())
     }
 
-    pub fn close(&mut self) {
+    pub fn close(&mut self) -> Result<(), PyErr> {
         if !self.is_closed() {
-            self.line_to(self.start());
+            self.line_to(self.start())?;
         }
+        Ok(())
     }
 
-    pub fn close_sub_path(&mut self) {
+    pub fn close_sub_path(&mut self) -> Result<(), PyErr> {
         if !self.has_sub_paths {
-            self.close();
-            return;
+            return self.close();
         }
         let start_point = self.start_of_last_sub_path().expect("internal error: required MOVE_TO command not found");
-        if !self.end().isclose(start_point, 1e-9, 1e-12) {
-            self.line_to(start_point);
+        if self.end().distance(start_point) > 1e-12 {
+            self.line_to(start_point)?;
         }
+        Ok(())
     }
 
     fn start_of_last_sub_path(&self) -> Option<Vec3> {
@@ -294,16 +318,20 @@ impl Path {
     }
 
     pub fn approximate(&self, segments: i64) -> Result<Vec<Vec3>, PyErr> {
+        if segments < 1 || segments > 1_000_000 {
+            return Err("ValueError");
+        }
         self.approx(|b| b.approximate(segments))
     }
 
     pub fn flattening(&self, distance: f64, segments: i64) -> Result<Vec<Vec3>, PyErr> {
-        self.approx(|b| {
-            if distance == 0.0 {
-                return Err(GeoError::Value);
-            }
-            b.flattening(distance, segments)
-        })
+        if !distance.is_finite() || distance <= 0.0 {
+            return Err("ValueError");
+        }
+        if segments < 1 || segments > 1_000_000 {
+            return Err("ValueError");
+        }
+        self.approx(|b| b.flattening(distance, segments))
     }
 
     fn approx(&self, curve: impl Fn(&Bezier) -> Result<Vec<Vec3>, GeoError>) -> Result<Vec<Vec3>, PyErr> {
@@ -321,12 +349,24 @@ impl Path {
                 }
                 CURVE3_TO | CURVE4_TO => {
                     let n = cmd_size(cmd);
-                    let mut cps = vec![start];
-                    cps.extend_from_slice(&self.vertices[si..si + n]);
+                    end = self.vertices[si + n - 1];
+                    let mut cps = vec![Vec3::new()];
+                    for k in 0..(n - 1) {
+                        cps.push(self.vertices[si + k] - start);
+                    }
+                    cps.push(end - start);
                     let b = Bezier::new(&cps, n + 1).map_err(geo_err)?;
                     let pts = curve(&b).map_err(geo_err)?;
-                    out.extend_from_slice(&pts[1..]);
-                    end = self.vertices[si + n - 1];
+                    let mut prev: Option<Vec3> = None;
+                    for p in pts.into_iter().skip(1) {
+                        if let Some(q) = prev {
+                            out.push(q + start);
+                        }
+                        prev = Some(p);
+                    }
+                    if prev.is_some() {
+                        out.push(end);
+                    }
                 }
                 _ => return Err("ValueError"),
             }
@@ -335,51 +375,59 @@ impl Path {
         Ok(out)
     }
 
-    pub fn to_wcs(&mut self, ocs: &Ocs, elevation: f64) {
+    pub fn to_wcs(&mut self, ocs: &Ocs, elevation: f64) -> Result<(), PyErr> {
+        if !elevation.is_finite() {
+            return Err("ValueError");
+        }
         self.vertices = self.vertices.iter().map(|v| ocs.to_wcs(Vec3::from_xyz(v.x, v.y, elevation))).collect();
+        Ok(())
     }
 
     pub fn sub_paths(&self) -> Vec<Path> {
         let mut out = vec![];
-        let mut path = Path::new(self.start());
+        let mut path = Path::new_unchecked(self.start());
         path.user_data = self.user_data.clone();
         for e in self.elements() {
             if e.cmd == MOVE_TO {
                 out.push(path);
-                path = Path::new(e.end());
+                path = Path::new_unchecked(e.end());
                 path.user_data = self.user_data.clone();
             } else {
-                path.append_element(&e).unwrap();
+                path.commands.push(e.cmd);
+                path.start_index.push(path.vertices.len());
+                path.vertices.extend_from_slice(&e.pts);
             }
         }
         out.push(path);
         out
     }
 
-    pub fn extend_multi_path(&mut self, path: &Path) {
+    pub fn extend_multi_path(&mut self, path: &Path) -> Result<(), PyErr> {
         if path.len() == 0 {
-            return;
+            return Ok(());
         }
-        self.move_to(path.start());
+        self.move_to(path.start())?;
         for e in path.elements() {
-            self.append_element(&e).unwrap();
+            self.append_element(&e)?;
         }
+        Ok(())
     }
 
-    pub fn append_path(&mut self, path: &Path) {
+    pub fn append_path(&mut self, path: &Path) -> Result<(), PyErr> {
         if path.len() == 0 {
-            return;
+            return Ok(());
         }
         if !self.commands.is_empty() {
-            if !self.end().isclose(path.start(), 1e-9, 1e-12) {
-                self.line_to(path.start());
+            if self.end().distance(path.start()) > 1e-12 {
+                self.line_to(path.start())?;
             }
         } else {
             self.vertices[0] = path.start();
         }
         for e in path.elements() {
-            self.append_element(&e).unwrap();
+            self.append_element(&e)?;
         }
+        Ok(())
     }
 }
 
@@ -389,10 +437,30 @@ pub fn vec_to_json(v: Vec3) -> Value {
     json!([v.x, v.y, v.z])
 }
 
-pub fn vec_from_json(v: &Value) -> Vec3 {
-    let a = v.as_array().expect("vec");
-    let g = |i: usize| a.get(i).and_then(Value::as_f64).unwrap_or(0.0);
-    Vec3::from_xyz(g(0), g(1), g(2))
+fn f64_from_json(v: &Value) -> Result<f64, PyErr> {
+    if let Some(x) = v.as_f64() {
+        return Ok(x);
+    }
+    if let Some(s) = v.as_str() {
+        return match s {
+            "nan" => Ok(f64::NAN),
+            "inf" => Ok(f64::INFINITY),
+            "-inf" => Ok(f64::NEG_INFINITY),
+            _ => Err("ValueError"),
+        };
+    }
+    Err("ValueError")
+}
+
+pub fn vec_from_json(v: &Value) -> Result<Vec3, PyErr> {
+    let a = v.as_array().ok_or("TypeError")?;
+    let x = f64_from_json(a.get(0).ok_or("ValueError")?)?;
+    let y = f64_from_json(a.get(1).ok_or("ValueError")?)?;
+    let z = match a.get(2) {
+        None => 0.0,
+        Some(v) => f64_from_json(v)?,
+    };
+    Ok(Vec3::from_xyz(x, y, z))
 }
 
 pub fn path_to_json(p: &Path) -> Value {
@@ -419,19 +487,22 @@ pub fn path_to_json(p: &Path) -> Value {
     out
 }
 
-pub fn path_from_json(d: &Value) -> Path {
-    let mut p = Path::new(vec_from_json(&d["start"]));
-    for c in d["commands"].as_array().expect("commands") {
-        let v = |i: usize| vec_from_json(&c[i]);
-        match c[0].as_u64().expect("type") as u8 {
-            LINE_TO => p.line_to(v(1)),
-            MOVE_TO => p.move_to(v(1)),
-            CURVE3_TO => p.curve3_to(v(1), v(2)),
-            _ => p.curve4_to(v(1), v(2), v(3)),
+pub fn path_from_json(d: &Value) -> Result<Path, PyErr> {
+    let mut p = Path::new(vec_from_json(&d["start"])?)?;
+    for c in d.get("commands").and_then(|v| v.as_array()).ok_or("TypeError")? {
+        let ca = c.as_array().ok_or("TypeError")?;
+        let cmd = ca.get(0).and_then(|v| v.as_u64()).ok_or("TypeError")? as u8;
+        let v = |i: usize| -> Result<Vec3, PyErr> { vec_from_json(ca.get(i).ok_or("ValueError")?) };
+        match cmd {
+            LINE_TO => p.line_to(v(1)?)?,
+            MOVE_TO => p.move_to(v(1)?)?,
+            CURVE3_TO => p.curve3_to(v(1)?, v(2)?)?,
+            CURVE4_TO => p.curve4_to(v(1)?, v(2)?, v(3)?)?,
+            _ => return Err("ValueError"),
         }
     }
     if let Some(data) = d.get("user_data") {
         p.set_user_data(Some(data.clone()));
     }
-    p
+    Ok(p)
 }

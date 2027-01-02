@@ -1,17 +1,19 @@
-# Copyright (c) 2011-2024, Manfred Moitzi
+# Copyright (c) 2011-2026, Manfred Moitzi
 # License: MIT License
 from typing import Iterable
+
 # Using * imports to simplify namespace imports, therefore every module
 # has to have an export declaration: __all__ = [...]
 
 # Import base types as C-extensions if available:
 from ._ctypes import *
+from ._vector import ABS_TOL, REL_TOL
+
 # Everything else are pure Python imports:
 from .construct2d import *
 from .construct3d import *
 from .parametrize import *
 from .bspline import *
-from .bezier import *
 from .bezier_interpolation import *
 from .eulerspiral import *
 from .ucs import *
@@ -28,17 +30,14 @@ from .transformtools import *
 from .curvetools import *
 from .polyline import *
 
-ABS_TOL = 1e-12
-REL_TOL = 1e-9
+
+def close_vectors(
+    a: Iterable[AnyVec], b: Iterable[UVec], *, rel_tol=REL_TOL, abs_tol=ABS_TOL
+) -> bool:
+    return all(v1.isclose(v2, rel_tol=rel_tol, abs_tol=abs_tol) for v1, v2 in zip(a, b))
 
 
-def close_vectors(a: Iterable[AnyVec], b: Iterable[UVec], *,
-                  rel_tol=REL_TOL, abs_tol=ABS_TOL) -> bool:
-    return all(v1.isclose(v2, rel_tol=rel_tol, abs_tol=abs_tol)
-               for v1, v2 in zip(a, b))
-
-
-def xround(value: float, rounding: float = 0.) -> float:
+def xround(value: float, rounding: float = 0.0) -> float:
     """Extended rounding function.
 
     The argument `rounding` defines the rounding limit:
@@ -61,5 +60,5 @@ def xround(value: float, rounding: float = 0.) -> float:
     """
     if rounding == 0:
         return round(value)
-    factor = 1. / rounding
+    factor = 1.0 / rounding
     return round(value * factor) / factor

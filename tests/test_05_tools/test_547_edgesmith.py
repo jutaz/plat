@@ -8,7 +8,7 @@ import math
 from ezdxf import edgesmith as es
 from ezdxf import edgeminer as em
 from ezdxf.entities import Circle, Arc, Ellipse, LWPolyline, Spline
-from ezdxf.math import fit_points_to_cad_cv
+from ezdxf.math import BSpline, Vec2, close_vectors, fit_points_to_cad_cv
 from ezdxf.layouts import VirtualLayout
 
 
@@ -124,7 +124,8 @@ def test_empty_spline():
 
 class TestLineAndArcToPolyline:
     @pytest.fixture(scope="class")
-    def edges(self) -> Sequence[em.Edge]:
+    @classmethod
+    def edges(cls) -> Sequence[em.Edge]:
         layout = VirtualLayout()
         layout.add_line((0, 0), (6, 0))
         layout.add_arc((6, 3), radius=3, start_angle=270, end_angle=90)
@@ -175,6 +176,87 @@ class TestLineAndArcToPolyline:
         assert path.is_closed is True
         assert path.has_curves is True
         assert path.has_lines is True
+
+
+class TestReversedPolylineWithBulges:
+    """The same loop as in TestLineAndArcToPolyline, but the half circle is a
+    polyline with a bulge, drawn against the direction of the loop.
+    """
+
+    @pytest.fixture(scope="class", params=["LWPOLYLINE", "POLYLINE"])
+    @classmethod
+    def edges(cls, request) -> Sequence[em.Edge]:
+        layout = VirtualLayout()
+        layout.add_line((0, 0), (6, 0))
+        # clockwise half circle from (6, 6) to (6, 0), apex at (9, 3)
+        if request.param == "LWPOLYLINE":
+            layout.add_lwpolyline([(6, 6, -1), (6, 0, 0)], format="xyb")
+        else:
+            layout.add_polyline2d([(6, 6, -1), (6, 0, 0)], format="xyb")
+        layout.add_line((6, 6), (0, 6))
+        layout.add_line((0, 6), (0, 0))
+        edges = em.find_sequential_chain(list(es.edges_from_entities_2d(layout)))
+        assert len(edges) == 4
+        assert edges[1].is_reverse is True
+        return edges
+
+    def test_create_lwpolyline(self, edges: Sequence[em.Edge]):
+        pl = es.lwpolyline_from_chain(edges)
+        assert pl.get_points("xyb") == [
+            (0, 0, 0),
+            (6, 0, 1),  # counter-clockwise from (6, 0) to (6, 6)
+            (6, 6, 0),
+            (0, 6, 0),
+            (0, 0, 0),
+        ]
+
+    def test_create_polyline2d(self, edges: Sequence[em.Edge]):
+        pl = es.polyline2d_from_chain(edges)
+        vertices = [(*v.dxf.location.vec2, v.dxf.bulge) for v in pl.vertices]
+        assert vertices[1] == (6, 0, 1)
+        assert vertices[2] == (6, 6, 0)
+
+    def test_create_polyline_path(self, edges: Sequence[em.Edge]):
+        pl_path = es.polyline_path_from_chain(edges)
+        assert pl_path.vertices[1] == (6, 0, 1)
+        assert pl_path.vertices[2] == (6, 6, 0)
+
+    def test_reversed_polyline_with_more_bulges(self):
+        layout = VirtualLayout()
+        layout.add_lwpolyline([(0, 0, 0.5), (4, 0, -0.3), (4, 3, 0)], format="xyb")
+        edge = es.make_edge_2d(layout[0])
+        pl = es.lwpolyline_from_chain([edge.reversed()])
+        assert pl.get_points("xyb") == [(4, 3, 0.3), (4, 0, -0.5), (0, 0, 0)]
+
+
+class TestReversedSpline:
+    """A SPLINE drawn against the direction of the loop."""
+
+    CONTROL_POINTS = [(0, 0), (1, 6), (5, 8), (9, 4), (10, 0)]
+    KNOTS = [0, 0, 0, 0, 1, 4, 4, 4, 4]
+
+    def spline_edge(self, weights=None):
+        layout = VirtualLayout()
+        layout.add_line((0, 0), (10, 0))
+        spline = layout.add_open_spline(self.CONTROL_POINTS, knots=self.KNOTS)
+        if weights:
+            spline.weights = weights
+        edges = em.find_sequential_chain(list(es.edges_from_entities_2d(layout)))
+        assert edges[1].is_reverse is True
+        return es.edge_path_from_chain(edges).edges[1]
+
+    def test_knot_values_are_ascending(self):
+        edge = self.spline_edge()
+        assert edge.knot_values == pytest.approx([0, 0, 0, 0, 0.75, 1, 1, 1, 1])
+        assert edge.control_points == Vec2.list(reversed(self.CONTROL_POINTS))
+
+    def test_curve_is_the_same(self):
+        weights = [1, 2, 3, 4, 5]
+        edge = self.spline_edge(weights)
+        assert edge.weights == [5, 4, 3, 2, 1]
+        source = BSpline(self.CONTROL_POINTS, knots=self.KNOTS, weights=weights)
+        points = list(edge.construction_tool().approximate(10))
+        assert close_vectors(points, reversed(list(source.approximate(10))))
 
 
 class TestBoundingBox:

@@ -5,9 +5,9 @@
 //! affected functions return order-independent result sets (see the parity
 //! test docstring).
 
-use dxf_math::bbox::BBox;
 use dxf_math::construct3d::distance_point_line_3d;
 use dxf_math::Vec3;
+use dxf_math::rtree::RTree;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -16,7 +16,6 @@ use std::time::Instant;
 pub const GAP_TOL: f64 = 1e-9;
 pub const ABS_TOL: f64 = 1e-9;
 pub const TIMEOUT: f64 = 60.0;
-const MAX_NODE_SIZE: usize = 5;
 
 /// Python exception type the oracle would raise.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,227 +108,30 @@ pub fn isclose(a: Vec3, b: Vec3, gap_tol: f64) -> bool {
     a.distance(b) <= gap_tol
 }
 
-// ---------------------------------------------------------------------------
-// spatial index (copy of dxf_math::rtree with an edge-index payload per point)
-// ---------------------------------------------------------------------------
-
-type Pt = (Vec3, usize);
-
-fn arr(p: Vec3) -> [f64; 3] {
-    [p.x, p.y, p.z]
-}
-
-fn bbox_of(points: &[Pt]) -> BBox {
-    let v: Vec<[f64; 3]> = points.iter().map(|p| arr(p.0)).collect();
-    BBox::new(3, &v)
-}
-
-fn cython_lt(a: Vec3, b: Vec3) -> bool {
-    if a.x == b.x {
-        a.y < b.y
-    } else {
-        a.x < b.x
-    }
-}
-
-#[derive(Clone)]
-enum TNode {
-    Leaf { pts: Vec<Pt>, bbox: BBox },
-    Inner { children: Vec<TNode>, bbox: BBox },
-}
-
-impl TNode {
-    fn bbox(&self) -> &BBox {
-        match self {
-            TNode::Leaf { bbox, .. } | TNode::Inner { bbox, .. } => bbox,
-        }
-    }
-
-    fn make(points: Vec<Pt>, max_size: usize) -> TNode {
-        if points.len() > max_size {
-            let children = Self::box_split(points, max_size);
-            let mut bbox = BBox::empty(3);
-            for c in &children {
-                let b = c.bbox();
-                bbox.extend(&[b.min, b.max]);
-            }
-            TNode::Inner { children, bbox }
-        } else {
-            TNode::Leaf { bbox: bbox_of(&points), pts: points }
-        }
-    }
-
-    fn box_split(mut points: Vec<Pt>, max_size: usize) -> Vec<TNode> {
-        let s = bbox_of(&points).size();
-        let mut dim = 0usize;
-        if s[1] > s[dim] {
-            dim = 1;
-        }
-        if s[2] > s[dim] {
-            dim = 2;
-        }
-        match dim {
-            0 => points.sort_by(|a, b| a.0.x.partial_cmp(&b.0.x).unwrap()),
-            1 => points.sort_by(|a, b| a.0.y.partial_cmp(&b.0.y).unwrap()),
-            _ => points.sort_by(|a, b| a.0.z.partial_cmp(&b.0.z).unwrap()),
-        }
-        let n = points.len();
-        let k = (n + max_size - 1) / max_size;
-        points.chunks(k).map(|c| TNode::make(c.to_vec(), max_size)).collect()
-    }
-
-    fn collect(&self, out: &mut Vec<Pt>) {
-        match self {
-            TNode::Leaf { pts, .. } => out.extend_from_slice(pts),
-            TNode::Inner { children, .. } => {
-                for c in children {
-                    c.collect(out);
-                }
-            }
-        }
-    }
-
-    fn nearest(&self, target: Vec3, nn: &mut Option<Pt>, nn_dist: &mut f64) {
-        match self {
-            TNode::Leaf { pts, .. } => {
-                // oracle: `min((distance, p))` per leaf (ties by `Vec3.__lt__`),
-                // then a strict `distance < nn_dist` across leaves
-                let mut local: Option<(f64, Pt)> = None;
-                for p in pts {
-                    let d = target.distance(p.0);
-                    let replace = match local {
-                        None => true,
-                        Some((bd, q)) => d < bd || (d == bd && cython_lt(p.0, q.0)),
-                    };
-                    if replace {
-                        local = Some((d, *p));
-                    }
-                }
-                if let Some((d, p)) = local {
-                    if d < *nn_dist {
-                        *nn = Some(p);
-                        *nn_dist = d;
-                    }
-                }
-            }
-            TNode::Inner { children, .. } => {
-                let mut best = 0usize;
-                let mut best_d = f64::INFINITY;
-                for (k, c) in children.iter().enumerate() {
-                    let b = c.bbox();
-                    let ctr = Vec3::from_xyz(b.min[0], b.min[1], b.min[2])
-                        .lerp(Vec3::from_xyz(b.max[0], b.max[1], b.max[2]), 0.5);
-                    let d = target.distance(ctr);
-                    if d < best_d {
-                        best_d = d;
-                        best = k;
-                    }
-                }
-                children[best].nearest(target, nn, nn_dist);
-                for (k, c) in children.iter().enumerate() {
-                    if k == best {
-                        continue;
-                    }
-                    let mut grown = *c.bbox();
-                    grown.grow(*nn_dist).expect("grow");
-                    if grown.inside(arr(target)) {
-                        c.nearest(target, nn, nn_dist);
-                    }
-                }
-            }
-        }
-    }
-
-    fn sphere_hit(center: Vec3, radius: f64, b: &BBox) -> bool {
-        let c = b.center();
-        let s = b.size();
-        let dx = center.x - c[0];
-        let dy = center.y - c[1];
-        let dz = center.z - c[2];
-        if dx.abs() > s[0] * 0.5 + radius {
-            return false;
-        }
-        if dy.abs() > s[1] * 0.5 + radius {
-            return false;
-        }
-        if dz.abs() > s[2] * 0.5 + radius {
-            return false;
-        }
-        true
-    }
-
-    fn in_sphere(&self, center: Vec3, radius: f64, out: &mut Vec<Pt>) {
-        match self {
-            TNode::Leaf { pts, .. } => {
-                for p in pts {
-                    if center.distance(p.0) <= radius {
-                        out.push(*p);
-                    }
-                }
-            }
-            TNode::Inner { children, .. } => {
-                for c in children {
-                    if Self::sphere_hit(center, radius, c.bbox()) {
-                        c.in_sphere(center, radius, out);
-                    }
-                }
-            }
-        }
-    }
-}
-
-#[derive(Clone)]
-pub struct Tree {
-    root: TNode,
-}
-
-impl Tree {
-    /// RTree cannot be empty (ValueError in the oracle).
-    fn new(points: Vec<Pt>) -> Result<Tree, EmError> {
-        if points.is_empty() {
-            return Err(EmError::Value);
-        }
-        Ok(Tree { root: TNode::make(points, MAX_NODE_SIZE) })
-    }
-
-    fn points(&self) -> Vec<Pt> {
-        let mut out = vec![];
-        self.root.collect(&mut out);
-        out
-    }
-
-    fn in_sphere(&self, center: Vec3, radius: f64) -> Vec<Pt> {
-        let mut out = vec![];
-        self.root.in_sphere(center, radius, &mut out);
-        out
-    }
-
-    fn nearest(&self, target: Vec3) -> Pt {
-        let mut nn = None;
-        let mut d = f64::INFINITY;
-        self.root.nearest(target, &mut nn, &mut d);
-        nn.expect("non-empty")
-    }
-}
-
 /// `filter_close_vertices` over the points of a tree (set order of the oracle
 /// is not reproducible; the first-occurrence order is used instead).
 pub fn filter_close_vertices(points: &[Vec3], gap_tol: f64) -> Result<Vec<Vec3>, EmError> {
-    let tree = Tree::new(points.iter().map(|p| (*p, 0usize)).collect())?;
-    Ok(filter_tree(&tree, gap_tol))
+    if points.is_empty() {
+        return Err(EmError::Value);
+    }
+    let tree = RTree::new(points.to_vec(), 5).map_err(|_| EmError::Value)?;
+    filter_tree(&tree, gap_tol)
 }
 
-fn filter_tree(tree: &Tree, gap_tol: f64) -> Vec<Vec3> {
+fn filter_tree<T: Clone>(tree: &RTree<T>, gap_tol: f64) -> Result<Vec<Vec3>, EmError> {
     let mut todo: Vec<Vec3> = vec![];
-    for (p, _) in tree.points() {
+    for p in tree.iter_points() {
         if !todo.contains(&p) {
             todo.push(p);
         }
     }
-    let first = todo.pop().expect("non-empty");
+    if todo.is_empty() {
+        return Err(EmError::Value);
+    }
+    let first = todo.remove(0);
     let mut merged: Vec<Vec3> = vec![first];
     for vertex in &todo {
-        for (cand, _) in tree.in_sphere(*vertex, gap_tol) {
+        for cand in tree.points_in_sphere(*vertex, gap_tol).map_err(|_| EmError::Value)? {
             if merged.contains(&cand) {
                 continue;
             }
@@ -338,7 +140,7 @@ fn filter_tree(tree: &Tree, gap_tol: f64) -> Vec<Vec3> {
             }
         }
     }
-    merged
+    Ok(merged)
 }
 
 // ---------------------------------------------------------------------------
@@ -349,17 +151,17 @@ fn filter_tree(tree: &Tree, gap_tol: f64) -> Vec<Vec3> {
 pub struct Deposit {
     pub gap_tol: f64,
     edges: Vec<Edge>,
-    tree: Tree,
+    tree: RTree<usize>,
 }
 
 impl Deposit {
     pub fn new(edges: Vec<Edge>, gap_tol: f64) -> Result<Deposit, EmError> {
-        let mut pts: Vec<Pt> = Vec::with_capacity(edges.len() * 2);
+        let mut items: Vec<(Vec3, usize)> = Vec::with_capacity(edges.len() * 2);
         for (i, e) in edges.iter().enumerate() {
-            pts.push((e.start, i));
-            pts.push((e.end, i));
+            items.push((e.start, i));
+            items.push((e.end, i));
         }
-        let tree = Tree::new(pts)?;
+        let tree = RTree::new_items(items, 5).map_err(|_| EmError::Value)?;
         Ok(Deposit { gap_tol, edges, tree })
     }
 
@@ -367,8 +169,8 @@ impl Deposit {
         &self.edges
     }
 
-    fn vertices_in_sphere(&self, center: Vec3, radius: f64) -> Vec<Pt> {
-        self.tree.in_sphere(center, radius)
+    fn vertices_in_sphere(&self, center: Vec3, radius: f64) -> Result<Vec<Vec3>, EmError> {
+        self.tree.points_in_sphere(center, radius).map_err(|_| EmError::Value)
     }
 
     /// `Counter[degree] = count`; ZeroDivisionError when a vertex has degree 0
@@ -377,7 +179,7 @@ impl Deposit {
         let mut counter: BTreeMap<usize, usize> = BTreeMap::new();
         for e in &self.edges {
             for v in [e.start, e.end] {
-                *counter.entry(self.vertices_in_sphere(v, self.gap_tol).len()).or_insert(0) += 1;
+                *counter.entry(self.vertices_in_sphere(v, self.gap_tol)?.len()).or_insert(0) += 1;
             }
         }
         let mut out = BTreeMap::new();
@@ -395,49 +197,53 @@ impl Deposit {
         c.keys().max().copied().ok_or(EmError::Value)
     }
 
-    pub fn degree(&self, vertex: Vec3) -> usize {
-        self.vertices_in_sphere(vertex, self.gap_tol).len()
+    pub fn degree(&self, vertex: Vec3) -> Result<usize, EmError> {
+        Ok(self.vertices_in_sphere(vertex, self.gap_tol)?.len())
     }
 
-    pub fn unique_vertices(&self) -> Vec<Vec3> {
+    pub fn unique_vertices(&self) -> Result<Vec<Vec3>, EmError> {
         filter_tree(&self.tree, self.gap_tol)
     }
 
     /// Edges in rtree result order; `radius < 0` selects `gap_tol`.
-    pub fn edges_linked_to(&self, vertex: Vec3, radius: f64) -> Vec<&Edge> {
+    pub fn edges_linked_to(&self, vertex: Vec3, radius: f64) -> Result<Vec<&Edge>, EmError> {
         let radius = if radius < 0.0 { self.gap_tol } else { radius };
-        self.vertices_in_sphere(vertex, radius)
-            .into_iter()
-            .map(|(_, i)| &self.edges[i])
-            .collect()
+        let hits = self.tree.points_in_sphere_items(vertex, radius).map_err(|_| EmError::Value)?;
+        Ok(hits.into_iter().map(|(_, i)| &self.edges[i]).collect())
     }
 
-    pub fn find_nearest_edge(&self, vertex: Vec3) -> Option<&Edge> {
-        let (nearest, _) = self.tree.nearest(vertex);
-        let edges = self.edges_linked_to(nearest, -1.0);
-        let dist = |e: &Edge| match distance_point_line_3d(vertex, e.start, e.end) {
-            Ok(d) => d,
-            Err(_) => e.start.distance(vertex),
-        };
+    pub fn find_nearest_edge(&self, vertex: Vec3) -> Result<Option<&Edge>, EmError> {
+        if !vertex.x.is_finite() || !vertex.y.is_finite() || !vertex.z.is_finite() {
+            return Err(EmError::Value);
+        }
+        if self.edges.is_empty() {
+            return Ok(None);
+        }
+        let (nearest, _) = self.tree.nearest_neighbor(vertex).map_err(|_| EmError::Value)?;
+        let edges = self.edges_linked_to(nearest, -1.0)?;
         let mut best: Option<(&Edge, f64)> = None;
         for e in edges {
-            let d = dist(e);
+            let d = match distance_point_line_3d(vertex, e.start, e.end) {
+                Ok(d) => d,
+                Err(dxf_math::construct2d::MathError::ZeroDivision) => e.start.distance(vertex),
+                Err(_) => return Err(EmError::Value),
+            };
             if best.map_or(true, |(_, bd)| d < bd) {
                 best = Some((e, d));
             }
         }
-        best.map(|(e, _)| e)
+        Ok(best.map(|(e, _)| e))
     }
 
     /// Ids of the network containing `edge`; empty for a solitary edge.
-    pub fn find_network(&self, edge: &Edge) -> HashSet<usize> {
+    pub fn find_network(&self, edge: &Edge) -> Result<HashSet<usize>, EmError> {
         let mut todo: Vec<Edge> = vec![edge.clone()];
         let mut network: HashSet<usize> = HashSet::from([edge.id]);
         while let Some(e) = todo.pop() {
             for v in [e.start, e.end] {
                 let mut fresh: Vec<&Edge> = vec![];
                 let mut seen: HashSet<usize> = HashSet::new();
-                for l in self.edges_linked_to(v, -1.0) {
+                for l in self.edges_linked_to(v, -1.0)? {
                     if !network.contains(&l.id) && seen.insert(l.id) {
                         fresh.push(l);
                     }
@@ -449,37 +255,37 @@ impl Deposit {
             }
         }
         if network.len() > 1 {
-            network
+            Ok(network)
         } else {
-            HashSet::new()
+            Ok(HashSet::new())
         }
     }
 
-    pub fn find_all_networks(&self) -> Vec<HashSet<usize>> {
+    pub fn find_all_networks(&self) -> Result<Vec<HashSet<usize>>, EmError> {
         let mut edges: Vec<&Edge> = unique_by_id(&self.edges);
         let mut networks: Vec<HashSet<usize>> = vec![];
         while !edges.is_empty() {
             let edge = edges.remove(0);
-            let network = self.find_network(edge);
+            let network = self.find_network(edge)?;
             if !network.is_empty() {
                 edges.retain(|e| !network.contains(&e.id));
                 networks.push(network);
             }
         }
         networks.sort_by_key(|n| n.len());
-        networks
+        Ok(networks)
     }
 
-    pub fn find_leafs(&self) -> Vec<&Edge> {
+    pub fn find_leafs(&self) -> Result<Vec<&Edge>, EmError> {
         let mut out = vec![];
         for e in &self.edges {
-            if self.edges_linked_to(e.start, -1.0).len() == 1
-                || self.edges_linked_to(e.end, -1.0).len() == 1
+            if self.edges_linked_to(e.start, -1.0)?.len() == 1
+                || self.edges_linked_to(e.end, -1.0)?.len() == 1
             {
                 out.push(e);
             }
         }
-        out
+        Ok(out)
     }
 }
 
@@ -630,14 +436,14 @@ fn chain_key(edges: &[Edge], reverse: bool) -> Vec<usize> {
 // simple chains
 // ---------------------------------------------------------------------------
 
-fn simple_forward_chain(dep: &Deposit, edge: &Edge) -> Vec<Edge> {
+fn simple_forward_chain(dep: &Deposit, edge: &Edge) -> Result<Vec<Edge>, EmError> {
     let gap = dep.gap_tol;
     let mut chain = vec![edge.clone()];
     loop {
         let last = chain.last().unwrap().clone();
-        let linked = dep.edges_linked_to(last.end, gap);
+        let linked = dep.edges_linked_to(last.end, gap)?;
         if linked.len() != 2 {
-            return chain;
+            return Ok(chain);
         }
         let next = if linked[0].id == last.id { linked[1] } else { linked[0] };
         if isclose(last.end, next.start, gap) {
@@ -646,38 +452,38 @@ fn simple_forward_chain(dep: &Deposit, edge: &Edge) -> Vec<Edge> {
             chain.push(next.reversed());
         }
         if is_loop_fast(&chain, gap) {
-            return chain;
+            return Ok(chain);
         }
     }
 }
 
-pub fn find_simple_chain(dep: &Deposit, start: &Edge) -> Vec<Edge> {
-    let forward = simple_forward_chain(dep, start);
+pub fn find_simple_chain(dep: &Deposit, start: &Edge) -> Result<Vec<Edge>, EmError> {
+    let forward = simple_forward_chain(dep, start)?;
     if is_loop_fast(&forward, dep.gap_tol) {
-        return forward;
+        return Ok(forward);
     }
-    let mut backwards = simple_forward_chain(dep, &start.reversed());
+    let mut backwards = simple_forward_chain(dep, &start.reversed())?;
     if backwards.len() == 1 {
-        return forward;
+        return Ok(forward);
     }
     backwards.reverse();
     backwards.pop();
     let mut out: Vec<Edge> = backwards.iter().map(|e| e.reversed()).collect();
     out.extend(forward);
-    out
+    Ok(out)
 }
 
-pub fn find_all_simple_chains(dep: &Deposit) -> Vec<Vec<Edge>> {
+pub fn find_all_simple_chains(dep: &Deposit) -> Result<Vec<Vec<Edge>>, EmError> {
     let mut edges: Vec<Edge> = unique_by_id(dep.edges()).into_iter().cloned().collect();
     let mut out = vec![];
     while !edges.is_empty() {
         let first = edges.remove(0);
-        let chain = find_simple_chain(dep, &first);
+        let chain = find_simple_chain(dep, &first)?;
         let ids: HashSet<usize> = chain.iter().map(|e| e.id).collect();
         edges.retain(|e| !ids.contains(&e.id));
         out.push(chain);
     }
-    out
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -804,8 +610,7 @@ impl LoopFinder {
             let end_point = chain[chain.len() - 1].end;
             let chain_ids: HashSet<usize> = chain.iter().map(|e| e.id).collect();
             let mut seen: HashSet<usize> = HashSet::new();
-            let survivors: Vec<&Edge> = dep
-                .edges_linked_to(end_point, gap)
+            let survivors: Vec<&Edge> = dep.edges_linked_to(end_point, gap)?
                 .into_iter()
                 .filter(|e| !chain_ids.contains(&e.id) && seen.insert(e.id))
                 .collect();
@@ -841,7 +646,7 @@ impl LoopFinder {
 }
 
 pub fn find_loop(dep: &Deposit, timeout: f64) -> Result<Vec<Edge>, EmError> {
-    let chains = find_all_simple_chains(dep);
+    let chains = find_all_simple_chains(dep)?;
     if chains.is_empty() {
         return Ok(vec![]);
     }
@@ -867,7 +672,7 @@ pub fn find_loop(dep: &Deposit, timeout: f64) -> Result<Vec<Edge>, EmError> {
 }
 
 pub fn find_all_loops(dep: &Deposit, timeout: f64) -> Result<Vec<Vec<Edge>>, EmError> {
-    let chains = find_all_simple_chains(dep);
+    let chains = find_all_simple_chains(dep)?;
     if chains.is_empty() {
         return Ok(vec![]);
     }
@@ -912,15 +717,14 @@ struct OpenChainFinder<'a> {
 }
 
 impl<'a> OpenChainFinder<'a> {
-    fn unvisited(&self, point: Vec3, chain: &[Edge]) -> Vec<Edge> {
+    fn unvisited(&self, point: Vec3, chain: &[Edge]) -> Result<Vec<Edge>, EmError> {
         let ids: HashSet<usize> = chain.iter().map(|e| e.id).collect();
         let mut seen = HashSet::new();
-        self.dep
-            .edges_linked_to(point, -1.0)
+        Ok(self.dep.edges_linked_to(point, -1.0)?
             .into_iter()
             .filter(|e| !ids.contains(&e.id) && seen.insert(e.id))
             .cloned()
-            .collect()
+            .collect())
     }
 
     fn search(&mut self, edge: &Edge) -> Result<(), EmError> {
@@ -938,7 +742,7 @@ impl<'a> OpenChainFinder<'a> {
             }
             let chain = todo.pop().unwrap();
             let start_point = chain[chain.len() - 1].end;
-            let backwards = self.unvisited(start_point, &chain);
+            let backwards = self.unvisited(start_point, &chain)?;
             if backwards.is_empty() {
                 forward.push(chain);
                 continue;
@@ -965,7 +769,7 @@ impl<'a> OpenChainFinder<'a> {
             }
             let chain = todo.pop().unwrap();
             let start_point = chain[0].start;
-            let backwards = self.unvisited(start_point, &chain);
+            let backwards = self.unvisited(start_point, &chain)?;
             if backwards.is_empty() {
                 self.add_solution(chain);
                 continue;
@@ -1005,7 +809,7 @@ pub fn find_all_open_chains(dep: &Deposit, timeout: f64) -> Result<Vec<Vec<Edge>
         solutions: vec![],
         watchdog: Watchdog::new(timeout),
     };
-    for edge in dep.find_leafs() {
+    for edge in dep.find_leafs()? {
         finder.search(edge)?;
     }
     let mut sols = finder.solutions;
@@ -1024,13 +828,13 @@ pub fn line_checker(abs_tol: f64) -> impl Fn(&Edge, &Edge) -> bool {
     }
 }
 
-pub fn filter_coincident_edges(dep: &Deposit, eq_fn: &dyn Fn(&Edge, &Edge) -> bool) -> Vec<Edge> {
+pub fn filter_coincident_edges(dep: &Deposit, eq_fn: &dyn Fn(&Edge, &Edge) -> bool) -> Result<Vec<Edge>, EmError> {
     let mut edges: Vec<Edge> = unique_by_id(dep.edges()).into_iter().cloned().collect();
     let mut unique: Vec<Edge> = vec![];
     while !edges.is_empty() {
         let edge = edges.remove(0);
-        let mut candidates: Vec<&Edge> = dep.edges_linked_to(edge.start, -1.0);
-        candidates.extend(dep.edges_linked_to(edge.end, -1.0));
+        let mut candidates: Vec<&Edge> = dep.edges_linked_to(edge.start, -1.0)?;
+        candidates.extend(dep.edges_linked_to(edge.end, -1.0)?);
         let mut seen = HashSet::new();
         let candidates: Vec<&Edge> = candidates
             .into_iter()
@@ -1043,7 +847,7 @@ pub fn filter_coincident_edges(dep: &Deposit, eq_fn: &dyn Fn(&Edge, &Edge) -> bo
         }
         unique.push(edge);
     }
-    unique
+    Ok(unique)
 }
 
 // ---------------------------------------------------------------------------
@@ -1098,11 +902,9 @@ pub fn find_loop_by_edge(dep: &Deposit, start: &Edge, clockwise: bool) -> Result
         let last = chain.last().unwrap().clone();
         let end_point = last.end;
         let mut seen = HashSet::new();
-        let survivors: Vec<Edge> = dep
-            .edges_linked_to(end_point, gap)
+        let survivors: Vec<Edge> = dep.edges_linked_to(end_point, gap)?.into_iter().cloned().collect::<Vec<_>>()
             .into_iter()
             .filter(|e| !chain_set.contains(&e.id) && seen.insert(e.id))
-            .cloned()
             .collect();
         let mut next = match survivors.len() {
             0 => return Ok(vec![]),
@@ -1158,7 +960,7 @@ mod tests {
     #[test]
     fn deposit_degrees_and_loops() {
         let dep = Deposit::new(square(), GAP_TOL).unwrap();
-        assert_eq!(dep.degree(Vec3::from_xy(0.0, 0.0)), 2);
+        assert_eq!(dep.degree(Vec3::from_xy(0.0, 0.0)).unwrap(), 2);
         assert_eq!(dep.max_degree(), Ok(2));
         assert_eq!(find_all_loops(&dep, TIMEOUT).unwrap().len(), 1);
         assert_eq!(find_loop(&dep, TIMEOUT).unwrap().len(), 4);

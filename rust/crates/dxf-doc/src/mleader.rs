@@ -11,7 +11,7 @@ use dxf_codec::pynum::py_float_repr;
 use dxf_codec::tag::TagValue;
 use dxf_codec::text::CompiledItem;
 use dxf_entity::ns::Namespace;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 const BY_BLOCK_RAW_VALUE: i64 = -1056964608;
 const WINDOW_BG_RAW_VALUE: i64 = -939524096;
@@ -36,6 +36,24 @@ const NULLVEC: Vec3 = [0.0, 0.0, 0.0];
 const X_AXIS: Vec3 = [1.0, 0.0, 0.0];
 const Y_AXIS: Vec3 = [0.0, 1.0, 0.0];
 const Z_AXIS: Vec3 = [0.0, 0.0, 1.0];
+
+fn v3(v: Vec3) -> dxf_math::Vec3 { dxf_math::Vec3::from_xyz(v[0], v[1], v[2]) }
+fn a3(v: dxf_math::Vec3) -> Vec3 { [v.x, v.y, v.z] }
+fn a3a(v: [f64; 3]) -> Vec3 { [v[0], v[1], v[2]] }
+fn isclose(a: f64, b: f64) -> bool {
+    let diff = (a - b).abs();
+    diff <= 1e-9 * a.abs().max(b.abs())
+}
+
+fn geo_err(e: dxf_math::constructions::GeoError) -> PyErr {
+    PyErr::Named(e.name())
+}
+fn normalize_vec(v: dxf_math::Vec3, length: f64) -> Result<dxf_math::Vec3, PyErr> {
+    if v.magnitude() == 0.0 { return Err(geo_err(dxf_math::constructions::GeoError::ZeroDivision)); }
+    Ok(v.normalize(length))
+}
+
+
 
 #[derive(Debug, Clone)]
 pub struct Attrib {
@@ -185,6 +203,149 @@ impl Default for BlockData {
         }
     }
 }
+
+
+impl Context {
+    pub fn transform(&mut self, wcs: &dxf_math::ocs::WcsTransform) -> Result<(), PyErr> {
+        let m = &wcs.m;
+        let scale = wcs.uniform_scale;
+        self.scale *= scale;
+        let bp = m.transform(self.base_point[0], self.base_point[1], self.base_point[2]);
+        self.base_point = [bp[0], bp[1], bp[2]];
+        self.char_height *= scale;
+        self.arrow_head_size *= scale;
+        self.landing_gap_size *= scale;
+        let po = m.transform(self.plane_origin[0], self.plane_origin[1], self.plane_origin[2]);
+        self.plane_origin = [po[0], po[1], po[2]];
+        let px = m.transform_direction(self.plane_x_axis[0], self.plane_x_axis[1], self.plane_x_axis[2]);
+        let px = normalize_vec(dxf_math::Vec3::from_xyz(px[0], px[1], px[2]), 1.0)?;
+        let py = m.transform_direction(self.plane_y_axis[0], self.plane_y_axis[1], self.plane_y_axis[2]);
+        let py = normalize_vec(dxf_math::Vec3::from_xyz(py[0], py[1], py[2]), 1.0)?;
+        self.plane_x_axis = a3(px);
+        self.plane_y_axis = a3(py);
+        self.plane_normal_reversed = 0;
+        let z = m.transform_direction(0.0, 0.0, 1.0);
+        let z = normalize_vec(dxf_math::Vec3::from_xyz(z[0], z[1], z[2]), 1.0)?;
+        let plane_z = normalize_vec(v3(self.plane_x_axis).cross(v3(self.plane_y_axis)), 1.0)?;
+        if (z.x + plane_z.x).abs() <= 1e-9 && (z.y + plane_z.y).abs() <= 1e-9 && (z.z + plane_z.z).abs() <= 1e-9 {
+            self.plane_normal_reversed = 1;
+        }
+        for leader in &mut self.leaders {
+            leader.transform(wcs)?;
+        }
+        if let Some(mtext) = &mut self.mtext {
+            mtext.transform(wcs)?;
+        }
+        if let Some(block) = &mut self.block {
+            block.transform(wcs)?;
+        }
+        Ok(())
+    }
+}
+
+impl MTextData {
+    pub fn transform(&mut self, wcs: &dxf_math::ocs::WcsTransform) -> Result<(), PyErr> {
+        let m = &wcs.m;
+        let ext = v3(self.extrusion);
+        let ocs = dxf_math::ocs::OcsTransform::from_extrusion(ext, m).map_err(|e| geo_err(e))?;
+        self.extrusion = a3(ocs.new_extrusion());
+        let ins = m.transform(self.insert[0], self.insert[1], self.insert[2]);
+        self.insert = [ins[0], ins[1], ins[2]];
+        let td = m.transform_direction(self.text_direction[0], self.text_direction[1], self.text_direction[2]);
+        let td = normalize_vec(dxf_math::Vec3::from_xyz(td[0], td[1], td[2]), 1.0)?;
+        self.text_direction = a3(td);
+        self.rotation = ocs.transform_angle(self.rotation);
+        let scale = wcs.uniform_scale;
+        if isclose(scale, 1.0) || scale.abs() <= 1e-12 {
+            return Ok(());
+        }
+        self.width *= scale;
+        self.defined_height *= scale;
+        self.column_width *= scale;
+        self.column_gutter_width *= scale;
+        self.column_sizes = self.column_sizes.iter().map(|s| s * scale).collect();
+        self.default_content = dxf_tools::texthelp::scale_mtext_inline_commands(&self.default_content, scale);
+        Ok(())
+    }
+}
+
+impl BlockData {
+    pub fn transform(&mut self, wcs: &dxf_math::ocs::WcsTransform) -> Result<(), PyErr> {
+        let m = &wcs.m;
+        let ext = v3(self.extrusion);
+        let ocs = dxf_math::ocs::OcsTransform::from_extrusion(ext, m).map_err(geo_err)?;
+        self.extrusion = a3(ocs.new_extrusion());
+        let ins = m.transform(self.insert[0], self.insert[1], self.insert[2]);
+        self.insert = [ins[0], ins[1], ins[2]];
+        let sx = self.scale[0] * wcs.uniform_scale;
+        let sy = self.scale[1] * wcs.uniform_scale;
+        let sz = ocs.transform_thickness(self.scale[2]);
+        self.scale = [sx, sy, sz];
+        let rot = self.rotation.unwrap_or(0.0);
+        self.rotation = Some(ocs.transform_angle(rot));
+        let base = if self.matrix.len() == 16 {
+            let mut bm = dxf_math::Matrix44::from_slice(&self.matrix).map_err(|e| match e {
+                dxf_math::mat4::Mat4Error::ValueError => PyErr::ValueError,
+                dxf_math::mat4::Mat4Error::IndexError => PyErr::IndexError,
+            })?;
+            bm.transpose()
+        } else {
+            dxf_math::Matrix44::identity()
+        };
+        let mut result = base * (*m);
+        result = result.transpose();
+        self.matrix = result.as_array().to_vec();
+        Ok(())
+    }
+}
+
+impl LeaderData {
+    pub fn transform(&mut self, wcs: &dxf_math::ocs::WcsTransform) -> Result<(), PyErr> {
+        let m = &wcs.m;
+        let p = m.transform(self.last_leader_point[0], self.last_leader_point[1], self.last_leader_point[2]);
+        self.last_leader_point = [p[0], p[1], p[2]];
+        let dogleg_vec = v3(self.dogleg_vector);
+        let dogleg_len = self.dogleg_length;
+        let base = if dogleg_vec.magnitude() == 0.0 {
+            dxf_math::Vec3::from_xyz(dogleg_len, 0.0, 0.0)
+        } else {
+            dogleg_vec.normalize(dogleg_len)
+        };
+        let dog = m.transform_direction(base.x, base.y, base.z);
+        let dog = dxf_math::Vec3::from_xyz(dog[0], dog[1], dog[2]);
+        let mag = dog.magnitude();
+        let dv = normalize_vec(dog, 1.0)?;
+        self.dogleg_vector = a3(dv);
+        self.dogleg_length = mag;
+        self.breaks = self.breaks.iter().map(|p| {
+            let t = m.transform(p[0], p[1], p[2]);
+            [t[0], t[1], t[2]]
+        }).collect();
+        for line in &mut self.lines {
+            line.transform(wcs)?;
+        }
+        Ok(())
+    }
+}
+
+impl LeaderLine {
+    pub fn transform(&mut self, wcs: &dxf_math::ocs::WcsTransform) -> Result<(), PyErr> {
+        let m = &wcs.m;
+        self.vertices = self.vertices.iter().map(|p| a3a(m.transform(p[0], p[1], p[2]))).collect();
+        if !self.breaks.is_empty() {
+            let mut out = Vec::with_capacity(self.breaks.len());
+            for b in &self.breaks {
+                match b {
+                    Break::Vertex(p) => out.push(Break::Vertex(a3a(m.transform(p[0], p[1], p[2])))),
+                    Break::Index(i) => out.push(Break::Index(*i)),
+                }
+            }
+            self.breaks = out;
+        }
+        Ok(())
+    }
+}
+
 
 #[derive(Debug, Clone)]
 pub struct LeaderData {

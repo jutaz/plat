@@ -4,6 +4,10 @@
 
 Complements `test_perlin_parity.py` (default table). Python is the oracle;
 `randomize()` is reproduced through CPython's `random.seed(n)` + MT19937.
+
+The Rust port in `rust/crates/dxf-math/src/perlin.rs` matches ezdxf
+v1.5.0b1: gradient tables/rounding, the `randomized()` Fisher-Yates shuffle,
+and `TileableNoise.noise3` validation of `base + repeat <= period`.
 """
 
 from __future__ import annotations
@@ -64,7 +68,7 @@ for t in TNOISE_TABLES:
     for base in (1, 3):
         for x, y, z in points3(4):
             case("tnoise3", t, x, y, z, 4, base)
-# Out-of-range lookups raise IndexError in Python (small table, big base).
+# Out-of-range base + repeat raises ValueError in Python (small table, big base).
 case("tnoise3", TABLES[0], 1.5, 2.5, 3.5, 4, 100)
 
 
@@ -86,9 +90,26 @@ def python_expected(c: dict):
     n = TileableNoise(permutation_table=a[0])
     try:
         return n.noise3(a[1], a[2], a[3], a[4], a[5])
-    except IndexError:
-        return {"error": "IndexError"}
+    except (IndexError, ValueError) as e:
+        return {"error": type(e).__name__}
 
 
 def test_perlin_more_matches_python(tmp_path):
     assert_parity(CASES, python_expected, tmp_path, "dxf-math", "math_runner")
+
+
+def test_simplex_rejects_period_and_table():
+    with pytest.raises(ValueError):
+        SimplexNoise(period=8, permutation_table=list(range(8)))
+    with pytest.raises(ValueError):
+        SimplexNoise(permutation_table=[0, 2])
+
+
+def test_tileable_rejects_invalid_repeat_and_base():
+    n = TileableNoise(permutation_table=list(range(8)))
+    with pytest.raises(ValueError, match="repeat"):
+        n.noise3(0.0, 0.0, 0.0, 9)
+    with pytest.raises(ValueError, match="base"):
+        n.noise3(0.0, 0.0, 0.0, 4, -1)
+    with pytest.raises(ValueError, match=r"base \+ repeat"):
+        n.noise3(0.0, 0.0, 0.0, 4, 5)

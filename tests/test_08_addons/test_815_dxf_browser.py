@@ -118,9 +118,7 @@ class TestDXFDocument:
         entity = doc.get_entity("101")
         assert doc.get_entity_at_line(9) is entity
         assert doc.get_entity_at_line(10) is entity
-        assert (
-            doc.get_entity_at_line(99) is entity
-        ), "should return the last entity"
+        assert doc.get_entity_at_line(99) is entity, "should return the last entity"
 
 
 class TestTagCompiler:
@@ -221,7 +219,8 @@ EOF
 
 class TestEntityIndex:
     @pytest.fixture(scope="class")
-    def index(self):
+    @classmethod
+    def index(cls):
         data = {
             "ENTITIES": [
                 Tags([DXFTag(0, "ENTITY1"), DXFTag(5, "F001")]),
@@ -388,7 +387,8 @@ LayerName2
 
 class TestSearchIndex:
     @pytest.fixture(scope="class")
-    def entities(self):
+    @classmethod
+    def entities(cls):
         return [txt2tags(SEARCH_EXAMPLE1), txt2tags(SEARCH_EXAMPLE2)]
 
     @pytest.fixture
@@ -408,12 +408,8 @@ class TestSearchIndex:
     def test_valid_setup_and_default_settings(self, search):
         assert len(search.entities) == 2
         assert search.is_end_of_index is False
-        assert (
-            search.case_insensitive is True
-        ), "should be case insensitive by default"
-        assert (
-            search.numbers is False
-        ), "should not search in number tags by default"
+        assert search.case_insensitive is True, "should be case insensitive by default"
+        assert search.numbers is False, "should not search in number tags by default"
 
     def test_empty_search_index(self):
         search_index = SearchIndex([])

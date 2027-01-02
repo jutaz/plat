@@ -208,6 +208,7 @@ def _synthetic_cubic() -> str:
         g.program = __import__("fontTools.ttLib.tables.ttProgram", fromlist=["Program"]).Program()
         g.program.fromBytecode(b"")
         glyf[font.getBestCmap()[ord(char)]] = g
+    font["glyf"].extended = True
     path = SYN_DIR / "cubic.ttf"
     font.save(str(path))
     return str(path)

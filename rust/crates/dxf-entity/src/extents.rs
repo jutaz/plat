@@ -7,17 +7,16 @@
 
 use crate::ops;
 use dxf_math::bbox::BBox;
-use dxf_math::bezier::cubic_bezier_arc_parameters;
 use dxf_math::bspline::{round_knots, BSpline};
 use dxf_math::constructions::{linspace, Arc};
 use dxf_math::ellipse::{ellipse_minor_axis, mid_param, rytz, EllipseGeom};
 use dxf_math::ocs::{arc_angle_span_deg, arc_segment_count, InsertSystem};
 use dxf_math::ucs::axis_rotate;
-use dxf_math::{bulge, Matrix44, Ocs, OcsTransform, Vec3};
+use dxf_math::{Matrix44, Ocs, OcsTransform, Vec3};
 use dxf_tools::render_small::trace::{PolyPoint, TraceBuilder};
 use dxf_path::shapes::from_vertices;
 use dxf_path::spline::add_spline;
-use dxf_path::tools::{add_bezier4p, precise_bbox, reverse_bezier_curves};
+use dxf_path::tools::precise_bbox;
 use dxf_path::{path_to_json, Path};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
@@ -42,15 +41,6 @@ fn ge(e: dxf_math::constructions::GeoError) -> String {
 
 fn pe(e: &'static str) -> String {
     e.to_string()
-}
-
-fn py_mod(a: f64, b: f64) -> f64 {
-    let r = a % b;
-    if r != 0.0 && (r < 0.0) != (b < 0.0) {
-        r + b
-    } else {
-        r
-    }
 }
 
 fn arr(v: Vec3) -> [f64; 3] {
@@ -260,87 +250,13 @@ pub(crate) fn parse_blocks(case: &Value) -> R<Blocks> {
 // path construction (ezdxf.path.converter / tools)
 // ---------------------------------------------------------------------
 
-fn bezier_from_ellipse(g: &EllipseGeom, segments: i64) -> R<Vec<Vec<Vec3>>> {
-    let span = g.param_span();
-    if span.abs() < 1e-9 {
-        return Ok(vec![]);
-    }
-    let start = py_mod(g.start_param, TAU);
-    let mut end = start + span;
-    while start > end {
-        end += TAU;
-    }
-    let curves = cubic_bezier_arc_parameters(start, end, segments).map_err(ge)?;
-    Ok(curves
-        .iter()
-        .map(|c| c.iter().map(|p| g.center.add(g.major_axis.mul(p.x)).add(g.minor_axis.mul(p.y))).collect())
-        .collect())
-}
-
 fn add_ellipse(path: &mut Path, g: &EllipseGeom) -> R<()> {
-    if g.param_span().abs() < 1e-9 {
-        return Ok(());
-    }
-    if path.len() == 0 {
-        path.set_start(g.start_point().map_err(ge)?).map_err(pe)?;
-    }
-    add_bezier4p(path, &bezier_from_ellipse(g, 1)?);
-    Ok(())
-}
-
-fn bulge_to(path: &mut Path, p1: Vec3, p2: Vec3, b: f64) -> R<()> {
-    if p1.isclose(p2, 1e-10, 0.0) {
-        return Ok(());
-    }
-    let (c, sa, ea, r) = bulge::bulge_to_arc((p1.x, p1.y), (p2.x, p2.y), b).map_err(|_| "ZeroDivisionError".to_string())?;
-    let sa = py_mod(sa, TAU);
-    let mut ea = py_mod(ea, TAU);
-    if sa > ea {
-        ea += TAU;
-    }
-    let angles = linspace(sa, ea, 2);
-    let g = EllipseGeom::from_arc(Vec3::from_xyz(c.0, c.1, 0.0), r, Z_AXIS, angles[0].to_degrees(), angles[1].to_degrees(), true)
-        .map_err(ge)?;
-    let mut curves = bezier_from_ellipse(&g, 1)?;
-    let first = curves.first().ok_or("IndexError")?[0];
-    if first.isclose(p2, 1e-10, 0.0) {
-        curves = reverse_bezier_curves(&curves);
-    }
-    add_bezier4p(path, &curves);
-    Ok(())
+    dxf_path::tools::add_ellipse(path, g, 1, true).map_err(|e| e.to_string())
 }
 
 fn add_2d_polyline(path: &mut Path, points: &[(f64, f64, f64)], close: bool, ocs: &Ocs, elevation: f64) -> R<()> {
-    let mut prev: Option<Vec3> = None;
-    let mut prev_bulge = 0.0;
-    for &(x, y, b) in points {
-        let b = if b.abs() < 1e-6 { 0.0 } else { b };
-        let point = Vec3::from_xyz(x, y, 0.0);
-        let Some(p) = prev else {
-            path.set_start(point).map_err(pe)?;
-            prev = Some(point);
-            prev_bulge = b;
-            continue;
-        };
-        if prev_bulge != 0.0 {
-            bulge_to(path, p, point, prev_bulge)?;
-        } else {
-            path.line_to(point);
-        }
-        prev = Some(point);
-        prev_bulge = b;
-    }
-    if close && !path.start().isclose(path.end(), 1e-10, 0.0) {
-        if prev_bulge != 0.0 {
-            bulge_to(path, path.end(), path.start(), prev_bulge)?;
-        } else {
-            path.line_to(path.start());
-        }
-    }
-    if ocs.transform || elevation != 0.0 {
-        path.to_wcs(ocs, elevation);
-    }
-    Ok(())
+    let pts: Vec<[f64; 3]> = points.iter().map(|&(x, y, b)| [x, y, b]).collect();
+    dxf_path::tools::add_2d_polyline(path, &pts, close, ocs, elevation, 1).map_err(|e| e.to_string())
 }
 
 fn solid_ocs_vertices(vtx: &[Option<Vec3>; 4]) -> Vec<Vec3> {
@@ -367,8 +283,8 @@ fn bspline_of(cps: &[Vec3], degree: i64, knots: &[f64], weights: &[f64], tol: f6
 fn make_path(e: &Ent) -> R<Path> {
     match e {
         Ent::Line { start, end } => {
-            let mut p = Path::new(*start);
-            p.line_to(*end);
+            let mut p = Path::new(*start)?;
+            p.line_to(*end)?;
             Ok(p)
         }
         Ent::Circle { center, radius, ext } => {
@@ -397,7 +313,7 @@ fn make_path(e: &Ent) -> R<Path> {
         Ent::Solid { vtx, ext, .. } => {
             let ocs = Ocs::new(*ext);
             let pts: Vec<Vec3> = solid_ocs_vertices(vtx).into_iter().map(|v| ocs.to_wcs(v)).collect();
-            Ok(from_vertices(&pts, true))
+            from_vertices(&pts, true).map_err(|e| e.to_string())
         }
         Ent::Face { vtx } => {
             let g = |i: usize| vtx[i].unwrap_or_default();
@@ -407,7 +323,7 @@ fn make_path(e: &Ent) -> R<Path> {
                     v.push(v3);
                 }
             }
-            Ok(from_vertices(&v, true))
+            from_vertices(&v, true).map_err(|e| e.to_string())
         }
         Ent::Spline { degree, cps, knots, weights, tol } => {
             let s = bspline_of(cps, *degree, knots, weights, *tol)?;
@@ -431,7 +347,7 @@ fn make_path(e: &Ent) -> R<Path> {
             let closed = flags & 1 != 0;
             if flags & POLY_3D != 0 {
                 let pts: Vec<Vec3> = verts.iter().map(|v| v.loc).collect();
-                return Ok(from_vertices(&pts, closed));
+                return from_vertices(&pts, closed).map_err(|e| e.to_string());
             }
             let z = elevation.map(|e| e.z).unwrap_or(verts[0].loc.z);
             let xyb: Vec<(f64, f64, f64)> = verts.iter().map(|v| (v.loc.x, v.loc.y, v.bulge)).collect();
@@ -485,77 +401,6 @@ fn close_abs(a: f64, b: f64, abs_tol: f64) -> bool {
 /// Port of `ConstructionEllipse.transform`. `EllipseGeom::transform` in dxf-math
 /// direction-transforms the old start/end points but subtracts the fully
 /// transformed center, which differs from the oracle once `m` has a translation.
-fn ellipse_transform(g: &mut EllipseGeom, m: &Matrix44) -> R<()> {
-    let tp = |v: Vec3| {
-        let r = m.transform(v.x, v.y, v.z);
-        Vec3::from_xyz(r[0], r[1], r[2])
-    };
-    let new_center = tp(g.center);
-    let (old_start, old_end) = (g.start_param, g.end_param);
-    let (mut start, mut end) = (old_start, old_end);
-    let old_minor = ellipse_minor_axis(g.major_axis, g.extrusion, g.ratio).map_err(ge)?;
-    let (mut new_major, mut new_minor) = (tf_dir(m, g.major_axis), tf_dir(m, old_minor));
-    let dot = enorm(new_major, 1.0)?.dot(enorm(new_minor, 1.0)?);
-    let (mut new_ratio, new_ext, adjust);
-    if dot.abs() > 1e-6 {
-        let (maj, min, ratio) = rytz(new_major, new_minor).map_err(ge)?;
-        new_major = maj;
-        new_minor = min;
-        new_ratio = ratio;
-        new_ext = enorm(maj.cross(min), 1.0)?;
-        adjust = true;
-    } else {
-        new_ratio = new_minor.magnitude() / new_major.magnitude();
-        new_ext = enorm(new_major.cross(new_minor), 1.0)?;
-        new_minor = ellipse_minor_axis(new_major, new_ext, new_ratio).map_err(ge)?;
-        adjust = false;
-    }
-    if adjust && !close_abs(start, end, 1e-9) {
-        let x_axis = enorm(new_major, 1.0)?;
-        let y_axis = enorm(new_minor, 1.0)?;
-        let old_span = py_mod(old_end - old_start, TAU);
-        let param = |v: Vec3| py_mod((y_axis.dot(v) / new_ratio).atan2(x_axis.dot(v)), TAU);
-        let sp = tp(ellipse_vertex(start, g.major_axis, old_minor, g.center, g.ratio)?);
-        let ep = tp(ellipse_vertex(end, g.major_axis, old_minor, g.center, g.ratio)?);
-        start = param(sp.sub(new_center));
-        end = param(ep.sub(new_center));
-        if !close_abs(old_span, std::f64::consts::PI, 1e-9) {
-            let new_span = py_mod(end - start, TAU);
-            if !close_abs(old_span, new_span, 1e-9) {
-                std::mem::swap(&mut start, &mut end);
-            }
-        } else {
-            let old_chk = tp(ellipse_vertex(mid_param(old_start, old_end), g.major_axis, old_minor, g.center, g.ratio)?);
-            let new_chk = ellipse_vertex(mid_param(start, end), new_major, new_minor, new_center, new_ratio)?;
-            if !old_chk.isclose(new_chk, 1e-9, 1e-9) {
-                std::mem::swap(&mut start, &mut end);
-            }
-        }
-    }
-    if new_ratio > 1.0 {
-        new_major = ellipse_minor_axis(new_major, new_ext, new_ratio).map_err(ge)?;
-        new_ratio = 1.0 / new_ratio;
-        new_minor = ellipse_minor_axis(new_major, new_ext, new_ratio).map_err(ge)?;
-        if !(py_isclose(start, 0.0, 0.0) && py_isclose(end, TAU, 0.0)) {
-            start -= std::f64::consts::FRAC_PI_2;
-            end -= std::f64::consts::FRAC_PI_2;
-        }
-    }
-    start = py_mod(start, TAU);
-    end = py_mod(end, TAU);
-    if py_isclose(start, end, 0.0) {
-        start = 0.0;
-        end = TAU;
-    }
-    g.center = new_center;
-    g.major_axis = new_major;
-    g.minor_axis = new_minor;
-    g.extrusion = new_ext;
-    g.ratio = new_ratio;
-    g.start_param = start;
-    g.end_param = end;
-    Ok(())
-}
 
 fn ellipse_ent(g: &EllipseGeom) -> Ent {
     Ent::Ellipse {
@@ -609,7 +454,7 @@ fn transform(e: &Ent, m: &Matrix44) -> R<Ent> {
         }
         Ent::Ellipse { .. } => {
             let mut g = ellipse_geom(e)?;
-            ellipse_transform(&mut g, m)?;
+            g.transform(m).map_err(|e| e.name().to_string())?;
             ellipse_ent(&g.dxfattribs().map_err(ge)?)
         }
         Ent::Lw { pts, elevation, ext, flags, const_width } => {
@@ -794,7 +639,14 @@ fn transform_all(ents: Vec<Ent>, m: &Matrix44, blocks: &Blocks) -> R<Vec<Ent>> {
             },
             Err(err) if err == INSERT_TRANSFORMATION => {
                 let Ent::Insert(i) = &e else { return Err(err) };
-                out.extend(transform_all(virtual_block_reference_entities(i, blocks)?, m, blocks)?);
+                let mcount = (if i.row_spacing.abs() > 1e-9 { i.rows as f64 } else { 1.0 })
+                    * (if i.col_spacing.abs() > 1e-9 { i.cols as f64 } else { 1.0 });
+                let singles = if mcount > 1.0 { multi_insert(i) } else { vec![e.clone()] };
+                for s in &singles {
+                    if let Ent::Insert(ii) = s {
+                        out.extend(transform_all(virtual_block_reference_entities(ii, blocks)?, m, blocks)?);
+                    }
+                }
             }
             Err(err) => return Err(err),
         }
@@ -883,7 +735,7 @@ fn lw_mesh(e: &Ent) -> R<Vec<Vec3>> {
         .iter()
         .map(|p| {
             let (sw, ew) = if *const_width != 0.0 { (*const_width, *const_width) } else { (p[2], p[3]) };
-            PolyPoint { loc: (p[0], p[1]), start_width: sw, end_width: ew, bulge: p[4] }
+            PolyPoint { loc: dxf_math::Vec2::from_xy(p[0], p[1]), start_width: sw, end_width: ew, bulge: p[4], flags: 0 }
         })
         .collect();
     let tb = TraceBuilder::from_points(points, flags & 1 != 0, 64).map_err(ge)?;
@@ -914,10 +766,11 @@ fn poly_mesh(e: &Ent) -> R<Vec<Vec3>> {
             .iter()
             .filter(|v| v.flags & (VTX_EXTRA_VERTEX_CREATED | VTX_SPLINE_FRAME_CONTROL_POINT) == 0)
             .map(|v| PolyPoint {
-                loc: (v.loc.x, v.loc.y),
+                loc: dxf_math::Vec2::from_xy(v.loc.x, v.loc.y),
                 start_width: v.start_width.unwrap_or(default_widths.0),
                 end_width: v.end_width.unwrap_or(default_widths.1),
                 bulge: v.bulge,
+                flags: v.flags as i64,
             })
             .collect();
         let tb = TraceBuilder::from_points(points, flags & 1 != 0, 64).map_err(ge)?;
@@ -971,7 +824,7 @@ pub(crate) fn make_primitive(e: &Ent) -> R<Prim> {
     let with = |kind: Kind, path: Path| Prim { ent: e.clone(), kind, path: Some(path), mesh: vec![] };
     Ok(match e {
         Ent::Line { .. } => with(Kind::Line, make_path(e)?),
-        Ent::Point { location } => with(Kind::Point, Path::new(*location)),
+        Ent::Point { location } => with(Kind::Point, Path::new(*location)?),
         Ent::Circle { .. } | Ent::Arc { .. } | Ent::Ellipse { .. } | Ent::Spline { .. } => with(Kind::Curve, make_path(e)?),
         Ent::Solid { .. } | Ent::Face { .. } => with(Kind::Converted, make_path(e)?),
         Ent::Lw { .. } => {
@@ -1057,17 +910,17 @@ pub(crate) fn bbox_of(points: &[Vec3]) -> BBox {
     BBox::new(3, &pts)
 }
 
-pub(crate) fn prim_bbox(p: &Prim, fast: bool) -> BBox {
-    match (&p.kind, &p.ent) {
+pub(crate) fn prim_bbox(p: &Prim, fast: bool) -> Result<BBox, String> {
+    Ok(match (&p.kind, &p.ent) {
         (Kind::Line, Ent::Line { start, end }) => bbox_of(&[*start, *end]),
         (Kind::Point, Ent::Point { location }) => bbox_of(&[*location]),
         (Kind::Mesh, _) => bbox_of(&p.mesh),
         _ => match truthy(&p.path) {
             Some(path) if fast => bbox_of(&path.control_vertices()),
-            Some(path) => precise_bbox(path),
+            Some(path) => precise_bbox(path).map_err(|e| e.to_string())?,
             None => BBox::empty(3),
         },
-    }
+    })
 }
 
 pub(crate) fn multi_recursive(ents: Vec<Ent>, fast: bool, blocks: &Blocks) -> R<Vec<BBox>> {
@@ -1078,7 +931,7 @@ pub(crate) fn multi_recursive(ents: Vec<Ent>, fast: bool, blocks: &Blocks) -> R<
         if prim_is_empty(&p) {
             continue;
         }
-        let b = prim_bbox(&p, fast);
+        let b = prim_bbox(&p, fast)?;
         if b.has_data() {
             out.push(b);
         }
@@ -1086,18 +939,18 @@ pub(crate) fn multi_recursive(ents: Vec<Ent>, fast: bool, blocks: &Blocks) -> R<
     Ok(out)
 }
 
-pub(crate) fn union(boxes: &[BBox]) -> BBox {
+pub(crate) fn union(boxes: &[BBox]) -> R<BBox> {
     let mut acc = BBox::empty(3);
     for b in boxes {
-        acc.extend(&[b.min, b.max]);
+        acc.extend(&[b.min, b.max]).map_err(ge)?;
     }
-    acc
+    Ok(acc)
 }
 
 fn multi_flat(ents: &[Ent], fast: bool, blocks: &Blocks) -> R<Vec<BBox>> {
     let mut out = Vec::new();
     for e in ents {
-        let b = union(&multi_recursive(vec![e.clone()], fast, blocks)?);
+        let b = union(&multi_recursive(vec![e.clone()], fast, blocks)?)?;
         if b.has_data() {
             out.push(b);
         }
@@ -1185,7 +1038,7 @@ fn run_inner(case: &Value) -> R<Value> {
     let fast = case.get("fast").and_then(|f| f.as_bool()).unwrap_or(false);
     let ty = case.get("ty").and_then(|t| t.as_str()).unwrap_or("");
     match ty {
-        "extents" => Ok(box_json(&union(&multi_flat(&ents, fast, &blocks)?))),
+        "extents" => Ok(box_json(&union(&multi_flat(&ents, fast, &blocks)?)?)),
         "multi_flat" => Ok(boxes_json(&multi_flat(&ents, fast, &blocks)?)),
         "multi_recursive" => Ok(boxes_json(&multi_recursive(ents, fast, &blocks)?)),
         "recursive_decompose" => Ok(Value::Array(recursive_decompose(ents, &blocks)?.iter().map(dump).collect())),
@@ -1196,8 +1049,8 @@ fn run_inner(case: &Value) -> R<Value> {
                 "empty": prim_is_empty(&p),
                 "path": p.path.as_ref().map(path_to_json),
                 "vertices": vecs_json(&vertices(&p)?),
-                "bbox_fast": box_json(&prim_bbox(&p, true)),
-                "bbox": box_json(&prim_bbox(&p, false)),
+                "bbox_fast": box_json(&prim_bbox(&p, true)?),
+                "bbox": box_json(&prim_bbox(&p, false)?),
             }))
         }
         "to_vertices" | "to_control_vertices" | "to_paths" => {

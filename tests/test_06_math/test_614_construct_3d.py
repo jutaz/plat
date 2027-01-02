@@ -81,6 +81,35 @@ def test_subdivide_triangle():
     assert len(list(subdivide_face(t, quads=False))) == 6
 
 
+@pytest.mark.parametrize("quads", [True, False])
+def test_subdivide_closed_face(quads):
+    square = Vec3.list([(0, 0), (1, 0), (1, 1), (0, 1)])
+    closed = square + square[:1]
+    assert list(subdivide_face(closed, quads)) == list(subdivide_face(square, quads))
+
+
+def test_subdivide_closed_ngon():
+    hexagon = Vec3.list([(0, 0), (1, 0), (2, 1), (1, 2), (0, 2), (-1, 1)])
+    closed = hexagon + hexagon[:1]
+    assert list(subdivide_ngons([closed])) == list(subdivide_ngons([hexagon]))
+
+
+def test_subdivide_ngons_opens_small_closed_faces():
+    square = Vec3.list([(0, 0), (1, 0), (1, 1), (0, 1)])
+    closed = square + square[:1]
+    assert list(subdivide_ngons([closed])) == [tuple(square)]
+
+
+def test_subdivide_small_face_at_large_coordinates():
+    # The corners are close to each other relative to the size of the coordinates.
+    square = Vec3.list(
+        [(1e9, 1e9), (1e9 + 0.1, 1e9), (1e9 + 0.1, 1e9 + 0.1), (1e9, 1e9 + 0.1)]
+    )
+    assert square[0].isclose(square[-1]) is True
+    assert len(list(subdivide_face(square))) == 4
+    assert list(subdivide_ngons([square])) == [tuple(square)]
+
+
 def test_subdivide_ngons():
     hexagon = list(circle(6))
     result = list(subdivide_ngons([hexagon]))
@@ -138,6 +167,36 @@ class TestIntersectionRayRay3d:
             result = intersection_ray_ray_3d(ray1, ray2)
             assert len(result) == 1
             assert result[0].isclose(intersection_point)
+
+
+def _ray_ray_3d_implementations():
+    from ezdxf.math import _construct
+    from ezdxf.acc import USE_C_EXT
+
+    funcs = [pytest.param(_construct.intersection_ray_ray_3d, id="python")]
+    if USE_C_EXT:
+        from ezdxf.acc import construct
+
+        funcs.append(pytest.param(construct.intersection_ray_ray_3d, id="cython"))
+    return funcs
+
+
+@pytest.mark.parametrize("func", _ray_ray_3d_implementations())
+class TestIntersectionRayRay3dTolerance:
+    def test_abs_tol_is_not_used_as_relative_tolerance(self, func):
+        # The closest points are 0.5 units apart, far above abs_tol.
+        ray1 = (Vec3(0, 1000, 1000), Vec3(2000, 1000, 1000))
+        ray2 = (Vec3(1000, 0, 1000.5), Vec3(1000, 2000, 1000.5))
+        result = func(ray1, ray2, 1e-3)
+        assert len(result) == 2
+
+    def test_default_relative_tolerance_for_large_coordinates(self, func):
+        # The closest points are 5e-4 units apart, within the default relative
+        # tolerance of 1e-9 at coordinates of 1e6.
+        ray1 = (Vec3(0, 1e6, 1e6), Vec3(2e6, 1e6, 1e6))
+        ray2 = (Vec3(1e6, 0, 1e6 + 5e-4), Vec3(1e6, 2e6, 1e6 + 5e-4))
+        result = func(ray1, ray2)
+        assert len(result) == 1
 
 
 class TestIntersectingLines3d:
@@ -242,11 +301,11 @@ class TestBestFitNormal:
     def test_if_returns_right_handed_normals(self, a, b, c, r):
         assert best_fit_normal((a, b, c)) == r
 
-    @pytest.fixture(scope="class")
+    @pytest.fixture
     def vertices(self):
         return Vec3.list([(0, 0), (3, 0), (3, 4), (4, 8), (1, 5), (0, 2)])
 
-    @pytest.fixture(scope="class")
+    @pytest.fixture
     def matrix(self):
         return Matrix44.chain(
             Matrix44.x_rotate(0.75),
@@ -353,12 +412,12 @@ class TestIsVertexOrderCCW:
         assert is_vertex_order_ccw_3d(I_BEAM, Vec3(0, 0, -1)) is False
 
     def test_yz_plane_up(self):
-        m = Matrix44.x_rotate(math.pi / 2)
+        m = Matrix44.x_rotate(-math.pi / 2)
         vertices = list(m.transform_vertices(I_BEAM))
         assert is_vertex_order_ccw_3d(vertices, Vec3(0, 1, 0)) is True
 
     def test_yz_plane_inv(self):
-        m = Matrix44.x_rotate(math.pi / 2)
+        m = Matrix44.x_rotate(-math.pi / 2)
         vertices = list(m.transform_vertices(I_BEAM))
         assert is_vertex_order_ccw_3d(vertices, Vec3(0, -1, 0)) is False
 

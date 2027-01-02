@@ -440,12 +440,12 @@ pub fn wcs_to_crs(m: &Matrix44) -> impl Fn(Vec3) -> Vec3 + '_ {
 }
 
 pub fn wgs84_4326_to_3395(v: Vec3) -> Vec3 {
-    let (x, y) = gps_to_world_mercator(v.x, v.y);
+    let (x, y) = gps_to_world_mercator(v.x, v.y).unwrap_or((v.x, v.y));
     Vec3::from_xyz(x, y, 0.0)
 }
 
 pub fn wgs84_3395_to_4326(v: Vec3, tol: f64) -> Vec3 {
-    let (x, y) = world_mercator_to_gps(v.x, v.y, tol);
+    let (x, y) = world_mercator_to_gps(v.x, v.y, tol).unwrap_or((v.x, v.y));
     Vec3::from_xyz(x, y, 0.0)
 }
 
@@ -567,7 +567,7 @@ fn pe(e: String) -> Err {
 }
 
 fn path_vertices(mut path: Path, distance: f64) -> R<Vec<Vec3>> {
-    path.close();
+    path.close()?;
     path.flattening(distance, FLATTENING_SEGMENTS)
 }
 
@@ -629,7 +629,7 @@ fn hatch_mapping(spec: &Value, distance: f64, force_line_string: bool) -> R<Valu
         return join_multi_single_type_mappings(&geometries);
     }
     let mut polygons = vec![];
-    for node in make_polygon_structure(&boundaries) {
+    for node in make_polygon_structure(&boundaries).map_err(|_| "ValueError")? {
         let Node::List(l) = node else { return Err("TypeError") };
         let Some(Node::Path(ext)) = l.first() else { return Err("TypeError") };
         let mut holes = vec![];

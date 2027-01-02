@@ -1,5 +1,6 @@
 # Copyright (c) 2019-2020, Manfred Moitzi
 # License: MIT License
+import pytest
 from ezdxf.math import ConstructionLine, Vec2
 
 
@@ -61,6 +62,32 @@ class TestConstructionLine:
         assert line.intersect(ConstructionLine((-1, 0), (1, 0))) == (0, 0)
         assert line.intersect(ConstructionLine((-1, 10), (1, 10))) == (0, 10)
         assert line.intersect(ConstructionLine((-1, 11), (1, 11))) is None
+
+    def test_is_vertical_near_zero(self):
+        assert ConstructionLine((0.0, 0.0), (1e-11, 1.0)).is_vertical is True
+
+    def test_is_horizontal_near_zero(self):
+        assert ConstructionLine((0.0, 0.0), (1.0, 1e-11)).is_horizontal is True
+
+    def test_is_vertical_at_large_coordinates(self):
+        line = ConstructionLine((1e9, 0), (1e9 + 1, 1))
+        assert line.is_vertical is False
+
+    def test_is_horizontal_at_large_coordinates(self):
+        line = ConstructionLine((0, 1e9), (1, 1e9 + 1))
+        assert line.is_horizontal is False
+
+    def test_zero_length_line_has_no_ray(self):
+        line = ConstructionLine((1, 1), (1, 1))
+        with pytest.raises(ValueError):
+            _ = line.ray
+
+    def test_equality_with_other_types(self):
+        line = ConstructionLine((0, 0), (1, 1))
+        assert (line == 5) is False
+        assert (line != 5) is True
+        with pytest.raises(TypeError):
+            _ = line < 5
 
     def test_bounding_box(self):
         line = ConstructionLine((0, 0), (7, 10))

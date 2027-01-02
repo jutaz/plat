@@ -276,3 +276,162 @@ def expected(c):
 
 def test_hatching_parity(tmp_path):
     assert_parity(CASES, expected, tmp_path, **PKG)
+
+
+def _run_render_case(tmp_path, name, args, *, timeout=10):
+    import json
+    import resource
+    import shutil
+    import subprocess
+    from pathlib import Path
+
+    import pytest
+
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        pytest.skip("cargo not on PATH")
+    repo_root = Path(__file__).resolve().parent.parent.parent
+    case = {"id": name, "fn": "hatch_render", "args": args}
+    inp = tmp_path / f"{name}.json"
+    outp = tmp_path / f"{name}.out.json"
+    inp.write_text(json.dumps({"cases": [case]}))
+
+    # Build once (warm target), then run the binary with resource bounds.
+    build = subprocess.run(
+        [cargo, "build", "--quiet", "-p", "dxf-render", "--bin", "render_runner"],
+        cwd=repo_root / "rust",
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    assert build.returncode == 0, build.stderr[-500:]
+    binary = repo_root / "rust" / "target" / "debug" / "render_runner"
+
+    def _limit():
+        resource.setrlimit(resource.RLIMIT_AS, (512 * 1024 * 1024, 512 * 1024 * 1024))
+        resource.setrlimit(resource.RLIMIT_CPU, (10, 10))
+
+    proc = subprocess.run(
+        [str(binary), str(inp), str(outp)],
+        cwd=repo_root / "rust",
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        preexec_fn=_limit,
+    )
+    assert proc.returncode == 0, proc.stderr[-500:]
+    payload = json.loads(outp.read_text())["results"][0]
+    return payload
+
+
+def test_pattern_render_nonprogress_large_offset_positive(tmp_path):
+    """Tiny span at +2^53 with perpendicular separation must fail safely, not emit bogus geometry."""
+    payload = _run_render_case(
+        tmp_path,
+        "np_pos",
+        [
+            [[0, 0], [1, 0], [0, 1], [1.0], 1e-4],
+            0.0,
+            [9007199254740992.0, 0.0],
+            [9007199254740994.0, 10000000.0],
+        ],
+    )
+    # Upstream Python never returns (index increment stalls at 2^53).
+    # Deliberate termination safeguard: explicit safe failure, no fabricated geometry.
+    assert "error" in payload["value"]
+    assert payload["value"]["error"] in ("OverflowError", "ValueError")
+
+
+def test_pattern_render_nonprogress_large_offset_negative(tmp_path):
+    """Tiny span at a true negative stall index must fail safely, not emit bogus geometry."""
+    payload = _run_render_case(
+        tmp_path,
+        "np_neg_stall",
+        [
+            [[0, 0], [1, 0], [0, 1], [1.0], 1e-4],
+            0.0,
+            [-9007199254740996.0, 0.0],
+            [-9007199254740994.0, 10000000.0],
+        ],
+    )
+    # Upstream Python never returns (index increment stalls at -2^53-4).
+    # Deliberate termination safeguard: explicit safe failure, no fabricated geometry.
+    assert "error" in payload["value"]
+    assert payload["value"]["error"] in ("OverflowError", "ValueError")
+
+
+def test_pattern_render_advance_of_two_positive(tmp_path):
+    """Representable +2 advance at 2^53 magnitude: upstream terminates with one segment."""
+    payload = _run_render_case(
+        tmp_path,
+        "adv2_pos",
+        [
+            [[0, 0], [1, 0], [0, 1], [1.0], 1e-4],
+            0.0,
+            [9007199254740994.0, 0.0],
+            [9007199254740996.0, 10000000.0],
+        ],
+    )
+    value = payload["value"]
+    assert value == [1.0, [[[9007199254740994.0, 0.0], [9007199254740996.0, 0.0]]]]
+
+
+def test_pattern_render_advance_of_two_negative(tmp_path):
+    """Representable +2 advance at -2^53 magnitude: upstream terminates with one segment."""
+    payload = _run_render_case(
+        tmp_path,
+        "adv2_neg",
+        [
+            [[0, 0], [1, 0], [0, 1], [1.0], 1e-4],
+            0.0,
+            [-9007199254740994.0, 0.0],
+            [-9007199254740992.0, 10000000.0],
+        ],
+    )
+    value = payload["value"]
+    assert value == [1.0, [[[-9007199254740994.0, 0.0], [-9007199254740992.0, 0.0]]]]
+
+
+def test_pattern_render_ordinary_neighbors(tmp_path):
+    """Ordinary small offsets must render normally."""
+    payload = _run_render_case(
+        tmp_path,
+        "ordinary",
+        [[[0, 0], [1, 0], [0, 1], [1.0], 1e-4], 0.0, [0.0, 0.0], [3.5, 0.0]],
+    )
+    value = payload["value"]
+    assert value[0] == 1.0
+    segs = value[1]
+    assert len(segs) == 4
+    assert segs[0][0] == [0.0, 0.0]
+    assert segs[-1][1][0] == 3.5
+
+
+def test_pattern_render_nan_indices_terminate_empty(tmp_path):
+    """NaN indices terminate in upstream (comparisons false) with no output."""
+    payload = _run_render_case(
+        tmp_path,
+        "nan_idx",
+        [
+            [[0, 0], [1, 0], [0, 1], [1.0], 1e-4],
+            0.0,
+            ["nan", 0.0],
+            [1.0, 0.0],
+        ],
+    )
+    value = payload["value"]
+    # Upstream Python returns no segments for NaN indices (comparisons are false).
+    assert value == [1.0, []]
+
+
+def test_pattern_render_infinite_index_fails_safely(tmp_path):
+    """Infinite index would cause unbounded iteration upstream; fail safely."""
+    payload = _run_render_case(
+        tmp_path,
+        "inf_idx",
+        [[[0, 0], [1, 0], [0, 1], [1e-9], 1e-4], 0.0, [0.0, 0.0], [1e308, 0.0]],
+    )
+    # Upstream Python never returns (e_index is inf, loop unbounded).
+    # Deliberate termination safeguard: explicit safe failure, no fabricated geometry.
+    assert "error" in payload["value"]
+    assert payload["value"]["error"] in ("OverflowError", "ValueError")

@@ -27,6 +27,7 @@ pub fn me(e: MathError) -> Err {
     match e {
         MathError::ZeroDivision => ZERO_DIVISION,
         MathError::Value => VALUE_ERROR,
+        MathError::Intersection => "IntersectionError",
         MathError::Assertion => ASSERTION_ERROR,
     }
 }
@@ -269,6 +270,14 @@ impl MeshBuilder {
             _ => {
                 let mut indices = Vec::new();
                 for &vertex in vertices {
+                    if vertex.x.is_nan() || vertex.y.is_nan() || vertex.z.is_nan() {
+                        // NaN never compares equal (Python isclose returns False for NaN);
+                        // keep each NaN vertex distinct to preserve structure.
+                        let index = self.vertices.len();
+                        self.vertices.push(vertex);
+                        indices.push(index);
+                        continue;
+                    }
                     let key = key_bits(round_vec(vertex, self.precision));
                     match self.ledger.get(&key).copied() {
                         None => {
@@ -335,20 +344,11 @@ impl MeshBuilder {
     }
 
     pub fn subdivide_ngons(&self, max_vertex_count: usize) -> Result<Vec<Vec<Vec3>>, Err> {
-        let mut out = Vec::new();
+        let mut faces = Vec::new();
         for f in &self.faces {
-            let face = self.face_vertices_of(f)?;
-            if face.len() <= max_vertex_count {
-                out.push(face);
-            } else {
-                let mid = vsum(&face).div(face.len() as f64);
-                let n = face.len();
-                for (i, v) in face.iter().enumerate() {
-                    out.push(vec![face[(i + n - 1) % n], *v, mid]);
-                }
-            }
+            faces.push(self.face_vertices_of(f)?);
         }
-        Ok(out)
+        dxf_math::construct3d::subdivide_ngons(&faces, max_vertex_count as i64).map_err(me)
     }
 
     pub fn mesh_tessellation(&self, max_vertex_count: usize) -> Result<MeshBuilder, Err> {
@@ -451,25 +451,9 @@ impl MeshBuilder {
     }
 }
 
-/// Local copy of `ezdxf.math.subdivide_face`.
+/// Delegates to the canonical `dxf_math::construct3d::subdivide_face`.
 pub fn subdivide_face(face: &[Vec3], quads: bool) -> Result<Vec<Vec<Vec3>>, Err> {
-    if face.len() < 3 {
-        return Err(VALUE_ERROR);
-    }
-    let n = face.len();
-    let mid = vsum(face).div(n as f64);
-    let sub: Vec<Vec3> = (0..n).map(|i| face[i].lerp(face[(i + 1) % n], 0.5)).collect();
-    let mut out = Vec::new();
-    for (i, v) in face.iter().enumerate() {
-        let prev = sub[(i + n - 1) % n];
-        if quads {
-            out.push(vec![*v, sub[i], mid, prev]);
-        } else {
-            out.push(vec![prev, *v, mid]);
-            out.push(vec![*v, sub[i], mid]);
-        }
-    }
-    Ok(out)
+    dxf_math::construct3d::subdivide_face(face, quads).map_err(me)
 }
 
 fn subdivide_once(mesh: &MeshBuilder, quads: bool) -> Result<MeshBuilder, Err> {
@@ -502,7 +486,7 @@ pub fn is_closed_surface(stats: &EdgeStats) -> bool {
 pub fn has_non_planar_faces(m: &MeshBuilder) -> Result<bool, Err> {
     for f in &m.faces {
         let fv = m.face_vertices_of(f)?;
-        if !is_planar_face(&fv, 1e-9) {
+        if !is_planar_face(&fv, 1e-9).map_err(me)? {
             return Ok(true);
         }
     }
@@ -722,57 +706,69 @@ pub fn merge_full_patch(path: &[usize], patch: &[usize]) -> Vec<usize> {
 
 // --- separate meshes ----------------------------------------------------------
 
-struct Lump {
-    edges: HashSet<Edge>,
-    faces: Vec<Face>,
-}
-
-impl Lump {
-    fn new(face: Face) -> Self {
-        let edges = face_edges(&face).into_iter().map(|(a, b)| if a <= b { (a, b) } else { (b, a) }).collect();
-        Self { edges, faces: vec![face] }
-    }
-
-    fn is_connected(&self, o: &Lump) -> bool {
-        !self.edges.is_disjoint(&o.edges)
-    }
-}
-
-fn merge_lumps_once(lumps: Vec<Lump>) -> Vec<Lump> {
-    let mut merged: Vec<Lump> = Vec::new();
-    for lump in lumps {
-        match merged.iter().position(|b| lump.is_connected(b)) {
-            Some(i) => {
-                merged[i].faces.extend(lump.faces);
-                merged[i].edges.extend(lump.edges);
-            }
-            None => merged.push(lump),
+/// Returns the faces grouped by shared edges: faces are in the same group when
+/// they are connected directly or through other faces. Groups are ordered by
+/// the minimum original face index and faces inside each group keep ascending
+/// original index order. (internal API, mirrors upstream `group_connected_faces`)
+pub fn group_connected_faces(faces: &[Face]) -> Vec<Vec<Face>> {
+    let edges_by_face: Vec<Vec<Edge>> = faces
+        .iter()
+        .map(|face| {
+            face_edges(face)
+                .into_iter()
+                .map(|(a, b)| if a <= b { (a, b) } else { (b, a) })
+                .collect()
+        })
+        .collect();
+    let mut linked_faces: HashMap<Edge, Vec<usize>> = HashMap::new();
+    for (index, edges) in edges_by_face.iter().enumerate() {
+        for &edge in edges {
+            linked_faces.entry(edge).or_default().push(index);
         }
     }
-    merged
-}
-
-fn merge_lumps(lumps: Vec<Lump>) -> Vec<Lump> {
-    let mut merged = merge_lumps_once(lumps);
-    let mut prior = 0;
-    while 1 < merged.len() && merged.len() != prior {
-        prior = merged.len();
-        merged = merge_lumps_once(merged);
+    let mut groups: Vec<Vec<Face>> = Vec::new();
+    let mut done = vec![false; faces.len()];
+    for start in 0..faces.len() {
+        if done[start] {
+            continue;
+        }
+        done[start] = true;
+        let mut group = vec![start];
+        let mut cursor = 0;
+        while cursor < group.len() {
+            let index = group[cursor];
+            for &edge in &edges_by_face[index] {
+                if let Some(linked) = linked_faces.remove(&edge) {
+                    for other in linked {
+                        if !done[other] {
+                            done[other] = true;
+                            group.push(other);
+                        }
+                    }
+                }
+            }
+            cursor += 1;
+        }
+        group.sort_unstable();
+        groups.push(group.into_iter().map(|index| faces[index].clone()).collect());
     }
-    merged
+    groups
 }
 
 pub fn separate_meshes(m: &MeshBuilder) -> Result<Vec<MeshBuilder>, Err> {
-    let lumps = merge_lumps(open_faces(&m.faces).into_iter().map(Lump::new).collect());
-    if lumps.len() <= 1 {
+    let groups = group_connected_faces(&open_faces(&m.faces));
+    if groups.len() <= 1 {
         return Ok(vec![m.copy_plain()]);
     }
     let mut out = Vec::new();
-    for lump in lumps {
+    for group in &groups {
         let mut mesh = MeshBuilder::new(Kind::Merger, 6);
-        for face in &lump.faces {
-            let fv = m.face_vertices_of(face)?;
-            mesh.add_face(&fv);
+        for face in group {
+            let mut face_vertices = Vec::with_capacity(face.len());
+            for &index in face {
+                face_vertices.push(m.vertices.get(index).copied().ok_or(INDEX_ERROR)?);
+            }
+            mesh.add_face(&face_vertices);
         }
         out.push(mesh.copy_plain());
     }
@@ -1132,5 +1128,164 @@ impl MeshBuilder {
             out.push((center, center.add(n.mul(len))));
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(x: f64, y: f64, z: f64) -> Vec3 {
+        Vec3::from_xyz(x, y, z)
+    }
+
+    #[test]
+    fn group_connected_faces_matches_upstream_connectivity_and_order() {
+        let faces = vec![
+            vec![0, 1, 2],
+            vec![10, 11, 12],
+            vec![2, 1, 3],
+            vec![12, 11, 13],
+            vec![20, 21, 22],
+        ];
+        assert_eq!(
+            group_connected_faces(&faces),
+            vec![
+                vec![vec![0, 1, 2], vec![2, 1, 3]],
+                vec![vec![10, 11, 12], vec![12, 11, 13]],
+                vec![vec![20, 21, 22]],
+            ]
+        );
+        let chain = vec![
+            vec![0, 1, 2],
+            vec![10, 11, 12],
+            vec![2, 1, 3],
+            vec![2, 3, 6],
+        ];
+        assert_eq!(
+            group_connected_faces(&chain),
+            vec![
+                vec![vec![0, 1, 2], vec![2, 1, 3], vec![2, 3, 6]],
+                vec![vec![10, 11, 12]],
+            ]
+        );
+        let reindexed = vec![vec![5, 1, 4], vec![4, 1, 9], vec![10, 11, 12]];
+        assert_eq!(
+            group_connected_faces(&reindexed),
+            vec![
+                vec![vec![5, 1, 4], vec![4, 1, 9]],
+                vec![vec![10, 11, 12]],
+            ]
+        );
+        let closed = vec![vec![0, 1, 2, 0], vec![3, 4, 5], vec![2, 1, 3]];
+        assert_eq!(
+            group_connected_faces(&closed),
+            vec![
+                vec![vec![0, 1, 2, 0], vec![2, 1, 3]],
+                vec![vec![3, 4, 5]],
+            ]
+        );
+        let mixed = vec![vec![], vec![0, 1], vec![0, 1, 2], vec![1, 0, 3]];
+        assert_eq!(
+            group_connected_faces(&mixed),
+            vec![
+                vec![vec![]],
+                vec![vec![0, 1], vec![0, 1, 2], vec![1, 0, 3]],
+            ]
+        );
+        assert_eq!(group_connected_faces(&[]), Vec::<Vec<Face>>::new());
+    }
+
+    #[test]
+    fn separate_meshes_reordered_bridge_matches_upstream_sorted_grouping() {
+        let vertices = vec![
+            v(0.0, 0.0, 0.0),
+            v(1.0, 0.0, 0.0),
+            v(1.0, 1.0, 0.0),
+            v(4.0, 0.0, 0.5),
+            v(5.0, 0.0, 0.5),
+            v(5.0, 1.0, 0.5),
+            v(0.0, 4.0, 0.25),
+            v(1.0, 4.0, 0.25),
+            v(1.0, 5.0, 0.25),
+        ];
+        let faces = vec![vec![0, 1, 2], vec![3, 4, 5], vec![6, 7, 8], vec![1, 2, 7, 6]];
+        let m = MeshBuilder::from_parts(vertices, faces);
+        let parts = separate_meshes(&m).unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].faces, vec![vec![0, 1, 2], vec![3, 4, 5], vec![1, 2, 4, 3]]);
+        assert_eq!(
+            parts[0].vertices,
+            vec![
+                v(0.0, 0.0, 0.0),
+                v(1.0, 0.0, 0.0),
+                v(1.0, 1.0, 0.0),
+                v(0.0, 4.0, 0.25),
+                v(1.0, 4.0, 0.25),
+                v(1.0, 5.0, 0.25),
+            ]
+        );
+        assert_eq!(parts[1].faces, vec![vec![0, 1, 2]]);
+        assert_eq!(
+            parts[1].vertices,
+            vec![v(4.0, 0.0, 0.5), v(5.0, 0.0, 0.5), v(5.0, 1.0, 0.5)]
+        );
+    }
+
+    #[test]
+    fn separate_meshes_groups_by_shared_edges_not_shared_vertices() {
+        let vertices = vec![
+            v(0.0, 0.0, 0.0),
+            v(1.0, 0.0, 0.0),
+            v(0.0, 1.0, 0.0),
+            v(-1.0, 0.0, 0.0),
+            v(0.0, -1.0, 0.0),
+        ];
+        let faces = vec![vec![0, 1, 2], vec![0, 3, 4]];
+        let m = MeshBuilder::from_parts(vertices, faces);
+        let parts = separate_meshes(&m).unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].faces, vec![vec![0, 1, 2]]);
+        assert_eq!(
+            parts[0].vertices,
+            vec![v(0.0, 0.0, 0.0), v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0)]
+        );
+        assert_eq!(parts[1].faces, vec![vec![0, 1, 2]]);
+        assert_eq!(
+            parts[1].vertices,
+            vec![v(0.0, 0.0, 0.0), v(-1.0, 0.0, 0.0), v(0.0, -1.0, 0.0)]
+        );
+    }
+
+    #[test]
+    fn separate_meshes_single_group_preserves_original_mesh() {
+        let vertices = vec![
+            v(0.0, 0.0, 0.0),
+            v(1.0, 0.0, 0.0),
+            v(1.0, 1.0, 0.0),
+            v(0.0, 1.0, 0.0),
+            v(9.0, 9.0, 9.0),
+        ];
+        let faces = vec![vec![0, 1, 2, 0], vec![0, 2, 3]];
+        let m = MeshBuilder::from_parts(vertices.clone(), faces.clone());
+        let parts = separate_meshes(&m).unwrap();
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].faces, faces);
+        assert_eq!(parts[0].vertices, vertices);
+    }
+
+    #[test]
+    fn separate_meshes_missing_vertex_returns_index_error() {
+        let vertices = vec![
+            v(0.0, 0.0, 0.0),
+            v(1.0, 0.0, 0.0),
+            v(1.0, 1.0, 0.0),
+            v(4.0, 0.0, 0.5),
+            v(5.0, 0.0, 0.5),
+            v(5.0, 1.0, 0.5),
+        ];
+        let faces = vec![vec![0, 1, 2], vec![3, 4, 5], vec![1, 2, 99]];
+        let m = MeshBuilder::from_parts(vertices, faces);
+        assert_eq!(separate_meshes(&m).unwrap_err(), INDEX_ERROR);
     }
 }

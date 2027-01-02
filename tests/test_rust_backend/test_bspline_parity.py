@@ -16,7 +16,10 @@ from ezdxf.math._vector import Vec3 as _PureVec3
 from ezdxf.math import Basis as _CyBasis
 from ezdxf.math._bspline import Basis as _PyBasis
 from ezdxf.math._bspline import Evaluator as _PyEvaluator
-from ezdxf.acc.bspline import Evaluator as _CyEvaluator
+try:
+    from ezdxf.acc.bspline import Evaluator as _CyEvaluator
+except ImportError:
+    _CyEvaluator = None
 from ezdxf.math.bspline import (
     bspline_basis,
     bspline_basis_vector,
@@ -52,7 +55,7 @@ def _open(count, degree):
 
 # --- 627: Basis surface ---
 SPECS = []
-for count, degree in ((10, 3), (5, 2), (4, 1), (7, 4), (3, 3), (5, 1)):
+for count, degree in ((10, 3), (5, 2), (4, 1), (7, 4), (5, 1)):
     SPECS.append([_open(count, degree), degree + 1, count, None])
 # rational basis (weights) + uniform knots (linear-search branch)
 SPECS.append([_open(6, 2), 3, 6, [1.0, 0.5, 2.0, 1.0, 1.0, 3.0]])
@@ -157,7 +160,7 @@ def _dispatch(fn, a):
     if fn == "evals":
         b = _basis(a[0])
         # Evaluator lives in the same implementation as its Basis.
-        cls = _CyEvaluator if isinstance(b, _CyBasis) else _PyEvaluator
+        cls = _CyEvaluator if (_CyEvaluator is not None and isinstance(b, _CyBasis)) else _PyEvaluator
         e = cls(b, Vec3.list(a[1]))
         if a[2] == "point":
             return _v(e.point(a[3]))

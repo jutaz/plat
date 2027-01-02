@@ -27,7 +27,8 @@ impl BBox {
     }
 
     fn set_extents(&mut self, vertices: &[P]) {
-        if vertices.is_empty() {
+        // One coordinate that is not finite leaves the whole box empty.
+        if vertices.is_empty() || vertices.iter().any(|v| v[..self.dim].iter().any(|x| !x.is_finite())) {
             return;
         }
         let mut lo = [f64::INFINITY; 3];
@@ -47,7 +48,7 @@ impl BBox {
     }
 
     pub fn has_data(&self) -> bool {
-        self.min[0].is_finite()
+        (0..self.dim).all(|i| self.min[i].is_finite())
     }
 
     pub fn size(&self) -> P {
@@ -64,27 +65,54 @@ impl BBox {
             return true;
         }
         let s = self.size();
-        let prod = if self.dim == 2 { s[0] * s[1] } else { s[0] * s[1] * s[2] };
-        prod == 0.0
+        (0..self.dim).any(|i| s[i] == 0.0)
     }
 
-    pub fn extend(&mut self, vertices: &[P]) {
+    pub fn extend(&mut self, vertices: &[P]) -> Result<(), GeoError> {
         if vertices.is_empty() {
-            return;
+            return Ok(());
+        }
+        // Validate all vertices first; a failed call leaves the box unchanged.
+        for v in vertices {
+            for i in 0..self.dim {
+                if !v[i].is_finite() {
+                    return Err(GeoError::Value);
+                }
+            }
         }
         let mut v = vertices.to_vec();
         if self.has_data() {
             v.push(self.min);
             v.push(self.max);
         }
-        self.set_extents(&v);
+        // compute new corners first
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for pt in &v {
+            for i in 0..self.dim {
+                lo[i] = lo[i].min(pt[i]);
+                hi[i] = hi[i].max(pt[i]);
+            }
+        }
+        if self.dim == 2 {
+            lo[2] = 0.0;
+            hi[2] = 0.0;
+        }
+        self.min = lo;
+        self.max = hi;
+        Ok(())
     }
 
-    pub fn inside(&self, v: P) -> bool {
-        if !self.has_data() {
-            return false;
+    pub fn inside(&self, v: P) -> Result<bool, GeoError> {
+        for i in 0..self.dim {
+            if !v[i].is_finite() {
+                return Err(GeoError::Value);
+            }
         }
-        (0..self.dim).all(|i| self.min[i] <= v[i] && v[i] <= self.max[i])
+        if !self.has_data() {
+            return Ok(false);
+        }
+        Ok((0..self.dim).all(|i| self.min[i] <= v[i] && v[i] <= self.max[i]))
     }
 
     pub fn has_intersection(&self, o: &BBox) -> bool {
@@ -112,20 +140,43 @@ impl BBox {
             lo[i] = self.min[i].max(o.min[i]);
             hi[i] = self.max[i].min(o.max[i]);
         }
-        b.extend(&[lo, hi]);
+        b.min = lo;
+        b.max = hi;
         b
     }
 
     pub fn contains(&self, o: &BBox) -> bool {
-        self.inside(o.min) && self.inside(o.max)
+        if !self.has_data() || !o.has_data() {
+            return false;
+        }
+        (0..self.dim).all(|i| self.min[i] <= o.min[i] && o.min[i] <= self.max[i]
+            && self.min[i] <= o.max[i] && o.max[i] <= self.max[i])
     }
 
-    pub fn any_inside(&self, vs: &[P]) -> bool {
-        self.has_data() && vs.iter().any(|v| self.inside(*v))
+    pub fn any_inside(&self, vs: &[P]) -> Result<bool, GeoError> {
+        if !self.has_data() {
+            return Ok(false);
+        }
+        for v in vs {
+            if self.inside(*v)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
-    pub fn all_inside(&self, vs: &[P]) -> bool {
-        self.has_data() && !vs.is_empty() && vs.iter().all(|v| self.inside(*v))
+    pub fn all_inside(&self, vs: &[P]) -> Result<bool, GeoError> {
+        if !self.has_data() {
+            return Ok(false);
+        }
+        let mut has_any = false;
+        for v in vs {
+            has_any = true;
+            if !self.inside(*v)? {
+                return Ok(false);
+            }
+        }
+        Ok(has_any)
     }
 
     pub fn union(&self, o: &BBox) -> BBox {
@@ -167,20 +218,24 @@ impl BBox {
     }
 
     pub fn grow(&mut self, value: f64) -> Result<(), GeoError> {
+        if !value.is_finite() {
+            return Err(GeoError::Value);
+        }
         if !self.has_data() {
             return Ok(());
         }
-        if value < 0.0 {
-            let s = self.size();
-            let min_ext = s[..self.dim].iter().cloned().fold(f64::INFINITY, f64::min);
-            if -value >= min_ext / 2.0 {
-                return Err(GeoError::Value);
-            }
-        }
+        let delta = value;
+        let mut new_min = self.min;
+        let mut new_max = self.max;
         for i in 0..self.dim {
-            self.max[i] += value;
-            self.min[i] += -value;
+            new_max[i] += delta;
+            new_min[i] -= delta;
         }
+        if value < 0.0 && !(0..self.dim).all(|i| new_min[i] < new_max[i]) {
+            return Err(GeoError::Value);
+        }
+        self.min = new_min;
+        self.max = new_max;
         Ok(())
     }
 }

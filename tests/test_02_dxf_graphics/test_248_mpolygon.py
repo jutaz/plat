@@ -1,10 +1,13 @@
 #  Copyright (c) 2021, Manfred Moitzi
 #  License: MIT License
+import math
 import pytest
 
 import ezdxf
 from ezdxf.entities import MPolygon
 from ezdxf.lldxf.tagwriter import TagCollector, basic_tags_from_text
+from ezdxf.math import Matrix44
+from ezdxf.path import have_close_control_vertices, make_path
 
 
 # MPolygon is similar to Hatch
@@ -78,9 +81,7 @@ def test_write_dxf_no_fill(entity):
         (78, 0),  # pattern length tag must be presents
     ], "required pattern tags are not in expected order"
 
-    assert (
-        result.has_tag(450) is False
-    ), "gradient data is not supported for DXF R2000"
+    assert result.has_tag(450) is False, "gradient data is not supported for DXF R2000"
 
 
 def test_write_dxf_r2004_no_fill_requires_basic_gradient_data(entity):
@@ -103,21 +104,11 @@ def test_write_dxf_with_fill(entity):
     entity.dxf.fill_color = 163
     result = TagCollector.dxftags(entity, dxfversion=ezdxf.const.DXF2000)
     assert result.get_first_value(71) == 1  # solid_fill
-    assert (
-        result.has_tag(52) is False
-    ), "pattern_angle tag should not be presents"
-    assert (
-        result.has_tag(41) is False
-    ), "pattern_scale tag should not be presents"
-    assert (
-        result.has_tag(77) is False
-    ), "pattern_double tag should not be presents"
-    assert (
-        result.has_tag(78) is False
-    ), "pattern length tag should not be presents"
-    assert (
-        result.has_tag(63) is False
-    ), "fill color tag is not supported for DXF R2000"
+    assert result.has_tag(52) is False, "pattern_angle tag should not be presents"
+    assert result.has_tag(41) is False, "pattern_scale tag should not be presents"
+    assert result.has_tag(77) is False, "pattern_double tag should not be presents"
+    assert result.has_tag(78) is False, "pattern length tag should not be presents"
+    assert result.has_tag(63) is False, "fill color tag is not supported for DXF R2000"
 
 
 def test_write_dxf_R2004_with_fill(entity):
@@ -160,6 +151,25 @@ def test_do_not_export_mpolygon_with_edge_paths(entity):
     # Edge paths are not supported by MPOLYGON as far as I known!
     entity.paths.add_edge_path()
     assert entity.preprocess_export(TagCollector()) is False
+
+
+def test_transform_with_offset():
+    polygon = MPolygon.new(
+        dxfattribs={
+            "offset_vector": (10, 20),
+            "extrusion": (0, 1, 1),
+            "elevation": (0, 0, 5),
+        }
+    )
+    polygon.paths.add_polyline_path([(0, 0), (4, 0), (0, 2)])
+    matrix = Matrix44.chain(
+        Matrix44.scale(-2, 3, 4),
+        Matrix44.z_rotate(math.pi / 2),
+        Matrix44.translate(3, 7, 11),
+    )
+    expected = make_path(polygon).transform(matrix)
+    polygon.transform(matrix)
+    assert have_close_control_vertices(make_path(polygon), expected)
 
 
 MPOLYGON_NO_FILL = """0

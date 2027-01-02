@@ -4,6 +4,8 @@
 # Full testing and compatibility check with Python implementation
 # is located in test suite 632.
 
+import math
+
 import pytest
 
 bezier = pytest.importorskip("ezdxf.acc.bezier3p")
@@ -19,6 +21,40 @@ POINTS = Vec3.list([(0.0, 0.0), (5.0, 5.0), (10.0, 0.0)])
 def test_default_constructor():
     c = Bezier3P(POINTS)
     assert c.control_points == Vec3.tuple(POINTS)
+
+
+def test_rejects_tuple_points():
+    with pytest.raises(TypeError):
+        Bezier3P([(0.0, 0.0), (5.0, 5.0), (10.0, 0.0)])
+
+
+def test_rejects_mixed_vector_and_tuple_points():
+    with pytest.raises(TypeError):
+        Bezier3P([Vec3(0.0, 0.0), (5.0, 5.0), Vec3(10.0, 0.0)])
+
+
+def test_empty_constructor_raises_value_error():
+    with pytest.raises(ValueError):
+        Bezier3P([])
+
+
+def test_flattening_validation_and_recursion_limit():
+    curve = Bezier3P(POINTS)
+    for distance in (0.0, -0.1, math.nan, math.inf):
+        with pytest.raises(ValueError):
+            curve.flattening(distance)
+    for segments in (0, -1):
+        with pytest.raises(ValueError):
+            curve.flattening(0.1, segments)
+    for segments in (1.5, "2", None):
+        with pytest.raises(TypeError):
+            curve.flattening(0.1, segments)
+    for segments in (10**15, 10**16):
+        with pytest.raises(ValueError):
+            curve.flattening(0.1, segments)
+    bad_curve = Bezier3P(Vec3.list([(0, 0, 0), (math.inf, 0, 0), (1, 0, 0)]))
+    with pytest.raises(RecursionError):
+        bad_curve.flattening(0.1)
 
 
 @pytest.fixture

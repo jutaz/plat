@@ -298,7 +298,7 @@ fn apply(subject: &mut Subject, op: &Value) -> Res<()> {
     match name {
         "transform" => {
             let m = matrix(&op["m"])?;
-            let wcs = WcsTransform::new(&m);
+            let wcs = WcsTransform::new(&m).map_err(|e| e.name().to_string())?;
             match subject {
                 Subject::Context(c) => ml::transform_context(c, &wcs),
                 Subject::MText(x) => ml::transform_mtext(x, &wcs),

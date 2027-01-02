@@ -403,6 +403,14 @@ class BaseAttrib(Text):
             self._embedded_mtext.map_resources(clone._embedded_mtext, mapping)
         # todo: map handles in embedded XRECORD if a real world example shows up
 
+    def translate(self, dx: float, dy: float, dz: float) -> Self:
+        """Translate the attribute and its embedded MTEXT in WCS."""
+        super().translate(dx, dy, dz)
+        if self._embedded_mtext is not None:
+            # Unlike the attribute, MTEXT stores its insertion point in WCS.
+            self._embedded_mtext.dxf.insert += Vec3(dx, dy, dz)
+        return self
+
     def transform(self, m: Matrix44) -> Self:
         if self._embedded_mtext is None:
             super().transform(m)
@@ -436,18 +444,19 @@ def _update_content_from_mtext(text: Text, mtext: MText) -> None:
 def _update_location_from_mtext(text: Text, mtext: MText) -> None:
     # TEXT is an OCS entity, MTEXT is a WCS entity
     dxf = text.dxf
-    insert = Vec3(mtext.dxf.insert)
-    extrusion = Vec3(mtext.dxf.extrusion)
     text_direction = mtext.get_text_direction()
-    if extrusion.isclose(Z_AXIS):  # most common case
-        dxf.rotation = text_direction.angle_deg
-    else:
+    insert = Vec3(mtext.dxf.insert)
+    rotation = text_direction.angle_deg
+    extrusion = Vec3(mtext.dxf.extrusion).normalize()
+
+    if not extrusion.isclose(Z_AXIS):
         ocs = OCS(extrusion)
         insert = ocs.from_wcs(insert)
-        dxf.extrusion = extrusion.normalize()
-        dxf.rotation = ocs.from_wcs(text_direction).angle_deg
+        rotation = ocs.from_wcs(text_direction).angle_deg
 
     dxf.insert = insert
+    dxf.rotation = rotation
+    dxf.extrusion = extrusion
     dxf.align_point = insert  # the same point for all MTEXT alignments!
     dxf.halign, dxf.valign = MAP_MTEXT_ALIGN_TO_FLAGS.get(
         mtext.dxf.attachment_point, (TextHAlign.LEFT, TextVAlign.TOP)

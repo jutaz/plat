@@ -294,6 +294,7 @@ name = "dxf-math"
 version = "0.1.0"
 dependencies = [
  "dxf-codec",
+ "libc",
  "serde",
  "serde_json",
 ]
@@ -342,6 +343,7 @@ dependencies = [
  "dxf-math",
  "serde",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
@@ -365,6 +367,7 @@ version = "0.1.0"
 dependencies = [
  "dxf-codec",
  "dxf-math",
+ "dxf-path",
  "serde",
  "serde_json",
 ]
@@ -384,6 +387,7 @@ name = "dxf-tools"
 version = "0.1.0"
 dependencies = [
  "dxf-codec",
+ "dxf-lldxf",
  "dxf-math",
  "serde",
  "serde_json",

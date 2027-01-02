@@ -31,6 +31,7 @@ from ezdxf.entities import (
     LWPolyline,
     Polyline,
 )
+from ezdxf.entities.pattern import Pattern
 from ezdxf.entities.polygon import DXFPolygon
 from ezdxf.entities.boundary_paths import (
     PolylinePath,
@@ -151,6 +152,9 @@ def _flip_insert(insert: Insert) -> None:
     dxf.rotation = -dxf.rotation
     dxf.xscale = -dxf.xscale
     dxf.zscale = -dxf.zscale
+    if dxf.hasattr("column_spacing"):  # MINSERT
+        # The grid is defined in the OCS and xscale does not apply to the grid.
+        dxf.column_spacing = -dxf.column_spacing
     # Attached attributes cannot be flipped!
     dxf.discard("extrusion")
 
@@ -200,8 +204,25 @@ def _flip_polyline2d(polyline: Polyline) -> None:
 def _flip_polygon(polygon: DXFPolygon) -> None:
     for p in polygon.paths:
         _flip_boundary_path(p)
+    if polygon.pattern:
+        _flip_pattern(polygon.pattern)
+        polygon.dxf.pattern_angle = -polygon.dxf.pattern_angle % 360.0
+    if polygon.gradient:
+        polygon.gradient.rotation = _flip_deg_angle(polygon.gradient.rotation) % 360.0
+    if polygon.seeds:
+        polygon.seeds = [(-seed[0], seed[1]) for seed in polygon.seeds]
+    if polygon.dxf.hasattr("offset_vector"):  # MPOLYGON
+        polygon.dxf.offset_vector = _flip_2d_vertex(Vec2(polygon.dxf.offset_vector))
     _flip_elevation(polygon.dxf)
     polygon.dxf.discard("extrusion")
+
+
+def _flip_pattern(pattern: Pattern) -> None:
+    # The pattern lines are defined in OCS like the boundary paths.
+    for line in pattern.lines:
+        line.angle = _flip_deg_angle(line.angle) % 360.0
+        line.base_point = _flip_2d_vertex(line.base_point)
+        line.offset = _flip_2d_vertex(line.offset)
 
 
 @singledispatch
@@ -251,11 +272,18 @@ def _flip_arc_edge(edge: ArcEdge) -> None:
 def _flip_ellipse_edge(edge: EllipseEdge) -> None:
     edge.center = _flip_2d_vertex(edge.center)
     edge.major_axis = _flip_2d_vertex(edge.major_axis)
-    # Ellipse params as angles in degrees - not radians!
-    # Do not exchange start- and end angles!
-    # see exploration/upright_hatch.py
-    edge.start_angle = _flip_deg_angle(edge.start_angle)
-    edge.end_angle = _flip_deg_angle(edge.end_angle)
+    # Start- and end angles are in degrees, relative to the major axis, and
+    # always stored in counter-clockwise order. Flipping the major axis turns the
+    # angle "a" into "-a", therefore start- and end angle swap places.
+    start, end = edge.start_angle, edge.end_angle
+    if end != start and math.isclose(
+        math.remainder(end - start, 360.0), 0.0, abs_tol=1e-9
+    ):
+        # full ellipse: only 0 to 360 is safe for any start angle
+        edge.start_angle, edge.end_angle = 0.0, 360.0
+    else:
+        edge.start_angle = (360.0 - end) % 360.0
+        edge.end_angle = (360.0 - start) % 360.0
     edge.ccw = not edge.ccw
 
 

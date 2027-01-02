@@ -158,6 +158,12 @@ fn revert_bulge_points(mut pts: BulgePoints) -> BulgePoints {
     pts.reverse();
     let mut bulges: Vec<f64> = pts.iter().map(|p| p.1).collect();
     if bulges.iter().any(|b| *b != 0.0) {
+        // the reversed direction inverts the orientation of the arcs
+        bulges = bulges
+            .iter()
+            .map(|b| if *b != 0.0 { -*b } else { 0.0 })
+            .collect();
+        // shift bulge values to previous vertex
         let first = bulges.remove(0);
         bulges.push(first);
         return pts.iter().zip(bulges).map(|(p, b)| (p.0, b)).collect();
@@ -287,7 +293,7 @@ pub fn run_inner(case: &Value) -> R<Value> {
                 return Ok(json!(area(&poly)));
             }
             let point = p2(case.get("point").ok_or("TypeError")?)?;
-            Ok(json!(is_point_in_polygon_2d(point, &poly, GEOM_TOL) >= 0))
+            Ok(json!(is_point_in_polygon_2d(point, &poly, GEOM_TOL).map_err(|e| e.name().to_string())? >= 0))
         }
         "intersect" => {
             if edges.is_empty() {
@@ -311,5 +317,129 @@ pub fn run_inner(case: &Value) -> R<Value> {
             Ok(json!(hits.iter().map(|(i, d)| json!([i, d])).collect::<Vec<_>>()))
         }
         _ => Err("ValueError".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{revert_bulge_points, run_inner};
+    use serde_json::{json, Value};
+
+    #[test]
+    fn reversed_open_lwpolyline_lw_points_negate_and_shift_bulges() {
+        let case = json!({
+            "id": "lw_points:lw_rev",
+            "lane": "edgesmith",
+            "ty": "lw_points",
+            "entities": [
+                {
+                    "type": "LWPOLYLINE",
+                    "attribs": {"flags": 0},
+                    "points": [
+                        [0.0, 0.0, 0.0, 0.0, 0.5],
+                        [4.0, 0.0, 0.0, 0.0, 0.0],
+                        [4.0, 4.0, 0.0, 0.0, 0.25]
+                    ],
+                    "reversed": true
+                },
+                {
+                    "type": "LINE",
+                    "attribs": {"start": [0.0, 0.0], "end": [-4.0, 0.0]}
+                }
+            ]
+        });
+        let got: Result<Value, String> = run_inner(&case);
+        assert_eq!(
+            got,
+            Ok(json!([
+                [4.0, 4.0, 0.0],
+                [4.0, 0.0, -0.5],
+                [0.0, 0.0, 0.0],
+                [-4.0, 0.0, 0.0]
+            ]))
+        );
+    }
+
+    fn is_neg_zero(v: f64) -> bool {
+        v == 0.0 && v.is_sign_negative()
+    }
+
+    fn is_pos_zero(v: f64) -> bool {
+        v == 0.0 && v.is_sign_positive()
+    }
+
+    #[test]
+    fn revert_bulge_points_negates_and_shifts_bulges() {
+        // mirrors edgesmith.lwpolyline_from_chain on a reversed LWPOLYLINE edge:
+        // points (0,0,b=0.5),(4,0,b=0),(4,4,b=0.25) reversed -> bulge signs inverted then shifted
+        let pts = vec![((0.0, 0.0), 0.5), ((4.0, 0.0), 0.0), ((4.0, 4.0), 0.25)];
+        let got = revert_bulge_points(pts);
+        let want = vec![((4.0, 4.0), 0.0), ((4.0, 0.0), -0.5), ((0.0, 0.0), -0.25)];
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn revert_bulge_points_nan_and_inf_bulges_match_upstream() {
+        // Verified against Python upstream ezdxf.edgesmith._revert_bulge_points
+        // at the same private-helper boundary. NaN is truthy in Python and
+        // != 0.0 in Rust, so it takes the negate+shift branch (like ±inf).
+        let pts = vec![
+            ((0.0, 0.0), f64::NAN),
+            ((1.0, 0.0), f64::INFINITY),
+            ((2.0, 0.0), f64::NEG_INFINITY),
+            ((3.0, 0.0), 0.5),
+        ];
+        let got = revert_bulge_points(pts);
+        assert_eq!(got.len(), 4);
+        // Coordinates are reversed and passed through unchanged.
+        assert_eq!(got[0].0, (3.0, 0.0));
+        assert_eq!(got[1].0, (2.0, 0.0));
+        assert_eq!(got[2].0, (1.0, 0.0));
+        assert_eq!(got[3].0, (0.0, 0.0));
+        // Reversed bulges [0.5, -inf, +inf, nan] negated then shifted:
+        // [+inf, -inf, nan, -0.5].
+        assert_eq!(got[0].1, f64::INFINITY);
+        assert_eq!(got[1].1, f64::NEG_INFINITY);
+        assert!(got[2].1.is_nan());
+        assert_eq!(got[3].1, -0.5);
+    }
+
+    #[test]
+    fn revert_bulge_points_signed_zero_bulges_match_upstream() {
+        // Verified against Python upstream ezdxf.edgesmith._revert_bulge_points.
+        // Python's `if b` treats -0.0 as falsy; Rust's `!= 0.0` is also false.
+        // When all bulges are -0.0 the negate+shift branch is not taken, so
+        // points reverse but -0.0 bulge values are preserved.
+        let all_neg_zero = vec![((0.0, 0.0), -0.0), ((1.0, 0.0), -0.0)];
+        let got = revert_bulge_points(all_neg_zero);
+        assert_eq!(got[0].0, (1.0, 0.0));
+        assert_eq!(got[1].0, (0.0, 0.0));
+        assert!(is_neg_zero(got[0].1));
+        assert!(is_neg_zero(got[1].1));
+
+        // When a real bulge is present the branch is taken and -0.0 is
+        // normalized to +0.0 (same as Python's `-b if b else 0.0`).
+        let mixed = vec![((0.0, 0.0), -0.0), ((1.0, 0.0), 0.5)];
+        let got = revert_bulge_points(mixed);
+        assert_eq!(got[0].0, (1.0, 0.0));
+        assert_eq!(got[1].0, (0.0, 0.0));
+        assert!(is_pos_zero(got[0].1));
+        assert_eq!(got[1].1, -0.5);
+    }
+
+    #[test]
+    fn revert_bulge_points_signed_zero_coordinates_pass_through() {
+        // Verified against Python upstream ezdxf.edgesmith._revert_bulge_points:
+        // coordinates are not validated or rewritten by this helper, so signed
+        // zero coordinates keep their sign while order reverses.
+        let pts = vec![((-0.0, 0.0), 0.5), ((1.0, -0.0), 0.0)];
+        let got = revert_bulge_points(pts);
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].0 .0, 1.0);
+        assert!(is_neg_zero(got[0].0 .1));
+        assert_eq!(got[0].1, -0.5);
+        assert!(is_neg_zero(got[1].0 .0));
+        assert!(is_pos_zero(got[1].0 .1));
+        assert!(is_pos_zero(got[1].1));
     }
 }

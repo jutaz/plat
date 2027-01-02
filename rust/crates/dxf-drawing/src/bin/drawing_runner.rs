@@ -49,7 +49,7 @@ fn jprops(p: &BackendProps) -> Value {
     json!([p.color, p.lineweight, p.layer, p.pen, p.handle])
 }
 
-fn path_of(v: &Value) -> Path2d {
+fn path_of(v: &Value) -> Result<Path2d, &'static str> {
     if let Some(vs) = v.get("from_vertices") {
         let verts = pts_of(vs);
         let close = v["close"].as_bool().unwrap();
@@ -57,7 +57,7 @@ fn path_of(v: &Value) -> Path2d {
             let (a, b) = (verts[0], verts[verts.len() - 1]);
             dxf_shapes::npshapes::v2_isclose(a, b)
         };
-        return Path2d::from_vertices(&verts, first_last, close);
+        return Path2d::from_vertices(&verts, first_last, close).map_err(|e| e.name());
     }
     let ops: Vec<(char, Vec<P2>)> = v["ops"]
         .as_array()
@@ -68,7 +68,7 @@ fn path_of(v: &Value) -> Path2d {
             (a[0].as_str().unwrap().chars().next().unwrap(), a[1..].iter().map(p2).collect())
         })
         .collect();
-    build_path(p2(&v["start"]), &ops)
+    Ok(build_path(p2(&v["start"]), &ops))
 }
 
 fn jpath(p: &Path2d) -> Value {
@@ -193,7 +193,7 @@ fn script(ops: &[Value]) -> Value {
                     Ok(Value::Null)
                 }
                 "path" => {
-                    rec.draw_path(&path_of(&o[1]), &props(&o[2]));
+                    rec.draw_path(&path_of(&o[1])?, &props(&o[2]));
                     Ok(Value::Null)
                 }
                 "polygon" => {
@@ -201,8 +201,8 @@ fn script(ops: &[Value]) -> Value {
                     Ok(Value::Null)
                 }
                 "filled_paths" => {
-                    let ps: Vec<Path2d> = o[1].as_array().unwrap().iter().map(path_of).collect();
-                    rec.draw_filled_paths(&ps, &props(&o[2]));
+                    let ps: Result<Vec<Path2d>, _> = o[1].as_array().unwrap().iter().map(path_of).collect();
+                    rec.draw_filled_paths(&ps?, &props(&o[2]));
                     Ok(Value::Null)
                 }
                 "image" => {
@@ -211,7 +211,7 @@ fn script(ops: &[Value]) -> Value {
                         width: o[1].as_u64().unwrap() as usize,
                         height: o[2].as_u64().unwrap() as usize,
                         transform: m,
-                        pixel_boundary_path: pts(pts_of(&o[4])),
+                        pixel_boundary_path: pts(pts_of(&o[4])).map_err(|e| e.name())?,
                         use_clipping_boundary: false,
                         remove_outside: true,
                     };
@@ -263,7 +263,7 @@ fn script(ops: &[Value]) -> Value {
                     p.transform(&matrix_of(&o[1])).map_err(shape_err)?;
                     Ok(Value::Null)
                 }
-                "bbox" => Ok(jbbox(player.as_mut().unwrap().bbox())),
+                "bbox" => Ok(jbbox(player.as_mut().unwrap().bbox().map_err(shape_err)?)),
                 "records" => Ok(dump_records(player.as_ref().unwrap())),
                 "replay" => {
                     let p = player.as_ref().unwrap();

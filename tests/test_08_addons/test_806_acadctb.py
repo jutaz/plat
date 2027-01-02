@@ -4,6 +4,8 @@ import pytest
 
 import os
 import math
+import struct
+import zlib
 from ezdxf.addons.acadctb import *
 
 
@@ -139,6 +141,19 @@ class TestColorDependentPlotStyles:
     def test_get_lineweight_index(self, styles):
         assert styles.get_lineweight_index(0.50) == 13
 
+    def test_get_lineweight_index_of_inexact_float32_values(self, styles):
+        count = len(styles.lineweights)
+        assert styles.get_lineweight_index(0.35) == 10
+        assert styles.get_lineweight_index(0.13) == 4
+        assert len(styles.lineweights) == count
+
+    def test_set_lineweight_does_not_extend_table(self, styles):
+        count = len(styles.lineweights)
+        for aci in range(1, 11):
+            styles[aci].set_lineweight(0.35)
+        assert styles[1].lineweight == 10
+        assert len(styles.lineweights) == count
+
     def test_get_table_lineweight(self, styles):
         assert styles.get_table_lineweight(13) == 0.50
 
@@ -212,6 +227,12 @@ class TestNamedPlotStyles:
         stb.new_style("mozman", dict(description="ezdxf comment"))
         assert stb["mozman"].description == "ezdxf comment"
 
+    @pytest.mark.parametrize("name", ["Normal", "normal", "NORMAL"])
+    def test_can_not_replace_normal_style(self, stb, name):
+        with pytest.raises(ValueError):
+            stb.new_style(name, dict(description="replaced"))
+        assert stb["Normal"].description == ""
+
     def test_get_color(self, stb):
         style = stb.new_style("mozman2")
         style.color = (123, 17, 99)
@@ -229,6 +250,9 @@ class TestNamedPlotStyles:
         style = stb.new_style("mozman4")
         style.set_lineweight(0.0)
         assert stb.get_lineweight("mozman4") is None
+
+    def test_get_lineweight_of_normal_style(self, stb):
+        assert stb.get_lineweight("Normal") is None
 
     def test_get_lineweight_index(self, stb):
         assert stb.get_lineweight_index(0.50) == 13
@@ -280,7 +304,8 @@ class TestNamedPlotStyles:
 
 class TestCTBImport:
     @pytest.fixture(scope="class")
-    def ctb(self):
+    @classmethod
+    def ctb(cls):
         path, name = os.path.split(__file__)
         ctbfile = os.path.join(path, "ctbtest.ctb")
         return load(ctbfile)
@@ -343,7 +368,8 @@ class TestCTBExport:
 
 class TestSTBImport:
     @pytest.fixture(scope="class")
-    def stb(self):
+    @classmethod
+    def stb(cls):
         path, name = os.path.split(__file__)
         stb_file = os.path.join(path, "stbtest.stb")
         return load(stb_file)
@@ -391,6 +417,10 @@ class TestSTBImport:
         assert style.end_style == END_STYLE_SQUARE
         assert style.join_style == JOIN_STYLE_ROUND
         assert style.fill_style == FILL_STYLE_SOLID
+
+    def test_get_lineweight(self, stb):
+        assert stb.get_lineweight("Normal") is None
+        assert math.isclose(stb.get_lineweight("mozman"), 0.13, abs_tol=1e-6)
 
     def test_mozman(self, stb):
         """All attribs are user defined."""
@@ -452,6 +482,35 @@ def test_parser_ignores_unknown_appendix():
     assert table["7"] == "0.2"
     assert table["10"] == "0.35560000000"
     assert table["11"] == "0.4"
+
+
+@pytest.mark.parametrize("factory, extension", [(new_ctb, "ctb"), (new_stb, "stb")])
+@pytest.mark.parametrize("description", ["Test plot styles", "caf\u00e9"])
+def test_saved_plot_style_round_trip(factory, extension, description, tmp_path):
+    styles = factory()
+    styles.description = description
+    key = 1 if extension == "ctb" else "Cut"
+    style = styles[key] if extension == "ctb" else styles.new_style(key)
+    style.color = (12, 34, 56)
+    style.set_lineweight(0.5)
+    filename = tmp_path / f"round_trip.{extension}"
+    styles.save(filename)
+
+    data = filename.read_bytes()
+    fixture = os.path.join(os.path.dirname(__file__), f"{extension}test.{extension}")
+    with open(fixture, "rb") as fp:
+        assert data[:48] == fp.read(48)
+    compressed = data[60:]
+    payload = zlib.decompress(compressed)
+    checksum, raw_size, compressed_size = struct.unpack("<III", data[48:60])
+    assert checksum == zlib.adler32(compressed)
+    assert raw_size == len(payload)
+    assert compressed_size == len(compressed)
+
+    loaded = load(filename)
+    assert loaded.description == description
+    assert loaded[key].color == (12, 34, 56)
+    assert loaded.get_table_lineweight(loaded[key].lineweight) == pytest.approx(0.5)
 
 
 if __name__ == "__main__":

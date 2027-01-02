@@ -5,21 +5,15 @@ name: node-ci
 
 on:
   push:
-    branches: [main]
+    branches: [master]
     paths:
       - "node/**"
-      - "rust/crates/dxf-node/**"
-      - "rust/crates/dxf-facade/**"
-      - "rust/crates/dxf-doc/**"
-      - "rust/crates/dxf-entity/**"
+      - "rust/**"
       - ".github/workflows/node-ci.yml"
   pull_request:
     paths:
       - "node/**"
-      - "rust/crates/dxf-node/**"
-      - "rust/crates/dxf-facade/**"
-      - "rust/crates/dxf-doc/**"
-      - "rust/crates/dxf-entity/**"
+      - "rust/**"
       - ".github/workflows/node-ci.yml"
 
 permissions:
@@ -35,7 +29,7 @@ jobs:
         os:
           - ubuntu-22.04
           - ubuntu-22.04-arm
-          - macos-14
+          - macos-15
           - macos-15-intel
           - windows-latest
     defaults:
@@ -52,12 +46,33 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npm test
-      - run: npm run artifacts
       - uses: actions/upload-artifact@v4
         with:
           name: node-binding-${{ matrix.os }}
-          path: node/artifacts
+          path: node/*.node
           if-no-files-found: error
+
+  artifacts:
+    name: napi artifacts
+    needs: build
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        working-directory: node
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: node/package-lock.json
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: node-binding-*
+          path: node/artifacts
+          merge-multiple: true
+      - run: npx napi artifacts --output-dir ./artifacts
 
   pack-check:
     needs: build
@@ -70,12 +85,52 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+          cache: npm
+          cache-dependency-path: node/package-lock.json
+      - run: npm ci
       - uses: actions/download-artifact@v4
         with:
           pattern: node-binding-*
           path: node/artifacts
           merge-multiple: true
-      - run: npm pack --dry-run
+      - run: npx napi artifacts --output-dir ./artifacts
+      - name: pack main and all platform packages
+        run: |
+          npm pack
+          for d in npm/*/; do (cd "$d" && npm pack); done
+      - name: verify platform tarballs contain their .node file
+        run: |
+          for f in npm/*/*.tgz; do
+            if ! tar -tzf "$f" | grep -q '\.node$'; then echo "missing .node in $f"; exit 1; fi
+          done
+      - name: install and round-trip in an empty project
+        run: |
+          rm -rf "$RUNNER_TEMP/packcheck" && mkdir -p "$RUNNER_TEMP/packcheck"
+          cd "$RUNNER_TEMP/packcheck"
+          npm init -y >/dev/null
+          npm install "$GITHUB_WORKSPACE"/node/*.tgz "$GITHUB_WORKSPACE"/node/npm/linux-x64-gnu/*.tgz
+          cat > cjs.cjs <<'EOF'
+          const assert = require("node:assert/strict");
+          const m = require("@jutaz/plat");
+          const doc = m.newDxf();
+          const want = doc.layouts();
+          const s = doc.writeString();
+          const d2 = m.loadDxf(Buffer.from(s));
+          assert.deepEqual(d2.layouts(), want);
+          console.log("cjs roundtrip ok", d2.layouts());
+          EOF
+          node cjs.cjs
+          cat > esm.mjs <<'EOF'
+          import assert from "node:assert/strict";
+          import { newDxf, loadDxf } from "@jutaz/plat";
+          const doc = newDxf();
+          const want = doc.layouts();
+          const s = doc.writeString();
+          const d2 = loadDxf(new TextEncoder().encode(s));
+          assert.deepEqual(d2.layouts(), want);
+          console.log("esm roundtrip ok", d2.layouts());
+          EOF
+          node esm.mjs
 
   dts-drift:
     runs-on: ubuntu-22.04

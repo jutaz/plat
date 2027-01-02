@@ -491,6 +491,16 @@ def test_mesh_subdivide():
     assert len(c.faces) == 16 * 6
 
 
+@pytest.mark.parametrize("form", [forms.cylinder, forms.cone])
+def test_subdivide_closed_caps(form):
+    source = form(8)
+    mesh = source.subdivide(1)
+    assert mesh.diagnose().is_closed_surface is True
+    # the center of the bottom cap is a new vertex at the origin
+    assert any(v.isclose((0, 0, 0)) for v in mesh.vertices)
+    assert mesh.diagnose().volume() == pytest.approx(source.diagnose().volume())
+
+
 def test_debug_coplanar_faces():
     source = MeshBuilder()
     source.vertices = [
@@ -719,7 +729,8 @@ def test_all_edges_cube():
 
 class TestGetEdgeStats:
     @pytest.fixture(scope="class")
-    def edges(self):
+    @classmethod
+    def edges(cls):
         mesh = forms.cube()
         return get_edge_stats(mesh.faces)
 
@@ -786,10 +797,30 @@ class TestSeparateMeshes:
         assert cubes.diagnose().is_edge_balance_broken is False
         assert len(cubes.separate_meshes()) == 2
 
+    def test_last_face_connects_all_other_faces(self):
+        mesh = MeshBuilder()
+        mesh.vertices = Vec3.list([(x, y) for x in range(4) for y in range(2)])
+        mesh.faces = [(0, 2, 3, 1), (4, 6, 7, 5), (2, 4, 5, 3)]
+        assert len(mesh.separate_meshes()) == 1
+
+    def test_separated_meshes_keep_the_face_order(self):
+        cubes = MeshBuilder()
+        parts = [forms.cube().translate(x * 3, 0, 0) for x in range(3)]
+        for part in parts:
+            cubes.add_mesh(mesh=part)
+        # mix the faces of all cubes
+        cubes.faces = [cubes.faces[i * 6 + k] for k in range(6) for i in range(3)]
+
+        result = cubes.separate_meshes()
+        assert len(result) == 3
+        for mesh, part in zip(result, parts):
+            assert list(mesh.faces_as_vertices()) == list(part.faces_as_vertices())
+
 
 class TestNormals:
     @pytest.fixture(scope="class")
-    def normals(self):
+    @classmethod
+    def normals(cls):
         return list(forms.cube().face_normals())
 
     def test_cube_has_six_normals(self, normals):

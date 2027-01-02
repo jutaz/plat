@@ -314,7 +314,7 @@ fn insert_virtual_entities(doc: &Drawing, block_record: Id, name: &str, insert_a
     let case = json!({
         "id": 0, "ty": "virtual_block_ref",
         "insert": {"type": "INSERT", "attribs": attribs},
-        "blocks": {name: {"attribs": {"base_point": base_point}, "entities": entities}},
+        "blocks": {name: {"base_point": base_point, "entities": entities}},
     });
     let result = dxf_entity::explode::run(&case);
     if let Some(error) = result["value"]["error"].as_str() {
@@ -499,17 +499,16 @@ fn apply_mtext(doc: &mut Drawing, id: Id, mtext: Id, graphic: bool) -> Res<()> {
     if let Some(first) = lines.first() {
         db.set_ns(id, "text", json!(first))?;
     }
-    let (location, rotation, extra_extrusion) = if extrusion.isclose(z_axis, 1e-9, 1e-12) {
-        (insert, direction.angle_deg(), None)
+    let normalized_extrusion = extrusion.normalize(1.0);
+    let (location, rotation) = if extrusion.isclose(z_axis, 1e-9, 1e-12) {
+        (insert, direction.angle_deg())
     } else {
         let ocs = Ocs::new(extrusion);
-        (ocs.from_wcs(insert), ocs.from_wcs(direction).angle_deg(), Some(extrusion.normalize(1.0)))
+        (ocs.from_wcs(insert), ocs.from_wcs(direction).angle_deg())
     };
-    if let Some(e) = extra_extrusion {
-        db.set_ns(id, "extrusion", xyz(e))?;
-    }
-    db.set_ns(id, "rotation", json!(rotation))?;
     db.set_ns(id, "insert", xyz(location))?;
+    db.set_ns(id, "rotation", json!(rotation))?;
+    db.set_ns(id, "extrusion", xyz(normalized_extrusion))?;
     db.set_ns(id, "align_point", xyz(location))?;
     let (halign, valign) = ALIGN_FLAGS.get((attachment - 1).max(-1) as usize).copied().unwrap_or((0, 3));
     db.set_ns(id, "halign", json!(halign))?;
@@ -580,4 +579,245 @@ pub fn transform(doc: &mut Drawing, id: Id, m: &Matrix44) -> Res<()> {
     let text = entity["text"].as_str().unwrap_or("").to_string();
     let transformed = mtext_of(doc, &moved, &text)?;
     apply_mtext(doc, id, transformed, false)
+}
+
+#[cfg(test)]
+mod attdef_extrusion_tests {
+    use super::*;
+    use crate::tables::BLOCK_RECORD;
+
+    fn attdef_doc() -> (Drawing, Id) {
+        let mut doc = Drawing::new("R2018").unwrap();
+        let layout = doc.tables.get(BLOCK_RECORD, &PyVal::Str("*Model_Space".to_string())).unwrap()[0];
+        let id = crate::factories_more::add_attdef(&mut doc, layout, "T").unwrap();
+        (doc, id)
+    }
+
+    fn attr(doc: &Drawing, id: Id, key: &str) -> Value {
+        doc.tables.db.alive(id).unwrap().entity.ns.attr(key).unwrap_or(Value::Null)
+    }
+
+    fn mtext_attribs(pairs: &[(&str, Value)]) -> Vec<(String, Value)> {
+        pairs.iter().map(|(k, v)| (k.to_string(), v.clone())).collect()
+    }
+
+    fn set_host(doc: &mut Drawing, id: Id, pairs: &[(&str, Value)]) {
+        for (key, value) in pairs {
+            doc.tables.db.set_ns(id, key, value.clone()).unwrap();
+        }
+    }
+
+    #[test]
+    fn set_mtext_assigns_explicit_default_z_host_extrusion() {
+        let (mut doc, id) = attdef_doc();
+        set_mtext(
+            &mut doc,
+            id,
+            "a\\Pb",
+            &mtext_attribs(&[("insert", json!([1.0, 2.0, 3.0]))]),
+            true,
+        )
+        .unwrap();
+        let ns = &doc.tables.db.alive(id).unwrap().entity.ns;
+        assert!(ns.hasattr("extrusion"));
+        assert_eq!(attr(&doc, id, "extrusion"), json!([0.0, 0.0, 1.0]));
+        assert_eq!(attr(&doc, id, "insert"), json!([1.0, 2.0, 3.0]));
+        assert_eq!(attr(&doc, id, "align_point"), json!([1.0, 2.0, 3.0]));
+        assert_eq!(attr(&doc, id, "rotation"), json!(0.0));
+        assert_eq!(attr(&doc, id, "halign"), json!(0));
+        assert_eq!(attr(&doc, id, "valign"), json!(3));
+        assert_eq!(attr(&doc, id, "attribute_type"), json!(4));
+        assert_eq!(attr(&doc, id, "text"), json!("a"));
+
+        let (mut doc, id) = attdef_doc();
+        set_mtext(
+            &mut doc,
+            id,
+            "a\\Pb",
+            &mtext_attribs(&[("extrusion", json!([0.0, 0.0, 0.0])), ("insert", json!([1.0, 2.0, 3.0]))]),
+            true,
+        )
+        .unwrap();
+        assert_eq!(attr(&doc, id, "extrusion"), json!([0.0, 0.0, 1.0]));
+    }
+
+    #[test]
+    fn set_mtext_overwrites_existing_non_z_host_extrusion_with_default_z() {
+        let (mut doc, id) = attdef_doc();
+        set_host(
+            &mut doc,
+            id,
+            &[
+                ("extrusion", json!([0.0, 1.0, 0.0])),
+                ("insert", json!([1.25, -2.5, 3.75])),
+                ("rotation", json!(45.0)),
+                ("halign", json!(1)),
+                ("valign", json!(2)),
+                ("text", json!("host")),
+            ],
+        );
+        set_mtext(
+            &mut doc,
+            id,
+            "sem\\Pline",
+            &mtext_attribs(&[
+                ("insert", json!([4.5, 5.5, 6.5])),
+                ("rotation", json!(30.0)),
+                ("attachment_point", json!(5)),
+            ]),
+            true,
+        )
+        .unwrap();
+        assert_eq!(attr(&doc, id, "extrusion"), json!([0.0, 0.0, 1.0]));
+        assert_eq!(attr(&doc, id, "insert"), json!([4.5, 5.5, 6.5]));
+        assert_eq!(attr(&doc, id, "align_point"), json!([4.5, 5.5, 6.5]));
+        assert_eq!(attr(&doc, id, "rotation"), json!(29.999999999999996));
+        assert_eq!(attr(&doc, id, "halign"), json!(1));
+        assert_eq!(attr(&doc, id, "valign"), json!(2));
+    }
+
+    #[test]
+    fn set_mtext_normalizes_nonunit_and_preserves_ocs_geometry() {
+        let (mut doc, id) = attdef_doc();
+        set_mtext(
+            &mut doc,
+            id,
+            "sem\\Pline",
+            &mtext_attribs(&[
+                ("extrusion", json!([0.0, 0.0, 2.0])),
+                ("insert", json!([1.0, 2.0, 3.0])),
+                ("text_direction", json!([2.0, 0.0, 0.0])),
+            ]),
+            true,
+        )
+        .unwrap();
+        assert_eq!(attr(&doc, id, "extrusion"), json!([0.0, 0.0, 1.0]));
+        assert_eq!(attr(&doc, id, "insert"), json!([1.0, 2.0, 3.0]));
+        assert_eq!(attr(&doc, id, "rotation"), json!(0.0));
+
+        let (mut doc, id) = attdef_doc();
+        set_mtext(
+            &mut doc,
+            id,
+            "sem\\Pline",
+            &mtext_attribs(&[
+                ("extrusion", json!([0.0, 2.0, 0.0])),
+                ("insert", json!([1.0, 2.0, 3.0])),
+                ("text_direction", json!([1.0, 0.0, 0.0])),
+            ]),
+            true,
+        )
+        .unwrap();
+        assert_eq!(attr(&doc, id, "extrusion"), json!([0.0, 1.0, 0.0]));
+        assert_eq!(attr(&doc, id, "insert"), json!([-1.0, 3.0, 2.0]));
+        assert_eq!(attr(&doc, id, "align_point"), json!([-1.0, 3.0, 2.0]));
+        assert_eq!(attr(&doc, id, "rotation"), json!(180.0));
+
+        let (mut doc, id) = attdef_doc();
+        set_mtext(
+            &mut doc,
+            id,
+            "sem\\Pline",
+            &mtext_attribs(&[
+                ("extrusion", json!([0.0, 2.0, 0.0])),
+                ("insert", json!([1.0, 2.0, 3.0])),
+                ("rotation", json!(30.0)),
+                ("attachment_point", json!(5)),
+            ]),
+            true,
+        )
+        .unwrap();
+        assert_eq!(attr(&doc, id, "extrusion"), json!([0.0, 1.0, 0.0]));
+        assert_eq!(attr(&doc, id, "insert"), json!([-1.0, 3.0, 2.0]));
+        assert_eq!(attr(&doc, id, "rotation"), json!(29.999999999999996));
+        assert_eq!(attr(&doc, id, "halign"), json!(1));
+        assert_eq!(attr(&doc, id, "valign"), json!(2));
+
+        let (mut doc, id) = attdef_doc();
+        set_mtext(
+            &mut doc,
+            id,
+            "sem\\Pline",
+            &mtext_attribs(&[
+                ("extrusion", json!([0.0, 1.0, 0.0])),
+                ("insert", json!([1.0, 2.0, 3.0])),
+                ("rotation", json!(0.0)),
+            ]),
+            true,
+        )
+        .unwrap();
+        assert_eq!(attr(&doc, id, "extrusion"), json!([0.0, 1.0, 0.0]));
+        assert_eq!(attr(&doc, id, "insert"), json!([-1.0, 3.0, 2.0]));
+        assert_eq!(attr(&doc, id, "rotation"), json!(0.0));
+    }
+
+    #[test]
+    fn set_mtext_error_ordering_leaves_host_unchanged() {
+        for attribs in [
+            vec![("insert".to_string(), json!([1.5, 2.5, 0.0])), ("style".to_string(), json!("BAD/STYLE"))],
+            vec![("insert".to_string(), json!([1.5, 2.5, 0.0])), ("layer".to_string(), json!("BAD/LAYER"))],
+        ] {
+            let (mut doc, id) = attdef_doc();
+            let before = doc.tables.db.alive(id).unwrap().entity.ns.ordered_items();
+            let err = set_mtext(&mut doc, id, "sem", &attribs, true).unwrap_err();
+            assert_eq!(err, PyErr::DxfValueError);
+            let ns = &doc.tables.db.alive(id).unwrap().entity.ns;
+            assert_eq!(ns.ordered_items(), before);
+            assert!(!ns.hasattr("extrusion"));
+        }
+    }
+
+    #[test]
+    fn set_mtext_inserts_rotation_before_extrusion() {
+        fn check(attribs: &[(&str, Value)], extrusion: Value, insert: Value, rotation: Value) {
+            let (mut doc, id) = attdef_doc();
+            let ns = &mut doc.tables.db.alive_mut(id).unwrap().entity.ns;
+            ns.discard("rotation");
+            ns.discard("extrusion");
+            let before: Vec<String> = doc.tables.db.alive(id).unwrap().entity.ns.ordered_items().into_iter().map(|(k, _)| k).collect();
+            assert!(!before.contains(&"rotation".to_string()));
+            assert!(!before.contains(&"extrusion".to_string()));
+            set_mtext(&mut doc, id, "sem\\Pline", &mtext_attribs(attribs), true).unwrap();
+            let ns = &doc.tables.db.alive(id).unwrap().entity.ns;
+            let after: Vec<String> = ns.ordered_items().into_iter().map(|(k, _)| k).collect();
+            let rotation_index = after.iter().position(|k| k == "rotation").unwrap();
+            let extrusion_index = after.iter().position(|k| k == "extrusion").unwrap();
+            assert!(rotation_index < extrusion_index, "rotation must precede extrusion: {after:?}");
+            let retained: Vec<String> = after.into_iter().filter(|k| before.contains(k)).collect();
+            assert_eq!(retained, before);
+            assert_eq!(attr(&doc, id, "extrusion"), extrusion);
+            assert_eq!(attr(&doc, id, "insert"), insert);
+            assert_eq!(attr(&doc, id, "rotation"), rotation);
+        }
+        check(
+            &[("insert", json!([1.0, 2.0, 3.0]))],
+            json!([0.0, 0.0, 1.0]),
+            json!([1.0, 2.0, 3.0]),
+            json!(0.0),
+        );
+        check(
+            &[
+                ("extrusion", json!([0.0, 2.0, 0.0])),
+                ("insert", json!([1.0, 2.0, 3.0])),
+                ("text_direction", json!([1.0, 0.0, 0.0])),
+            ],
+            json!([0.0, 1.0, 0.0]),
+            json!([-1.0, 3.0, 2.0]),
+            json!(180.0),
+        );
+        for extrusion in [json!([0.0, 0.0, 1.0]), json!([0.0, 2.0, 0.0])] {
+            let (mut doc, id) = attdef_doc();
+            let before = doc.tables.db.alive(id).unwrap().entity.ns.ordered_items();
+            let attribs = mtext_attribs(&[
+                ("extrusion", extrusion),
+                ("insert", json!([1.5, 2.5, 0.0])),
+                ("layer", json!("BAD/LAYER")),
+            ]);
+            let err = set_mtext(&mut doc, id, "sem", &attribs, true).unwrap_err();
+            assert_eq!(err, PyErr::DxfValueError);
+            let ns = &doc.tables.db.alive(id).unwrap().entity.ns;
+            assert_eq!(ns.ordered_items(), before);
+            assert!(!ns.hasattr("extrusion"));
+        }
+    }
 }

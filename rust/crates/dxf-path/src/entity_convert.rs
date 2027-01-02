@@ -46,7 +46,7 @@ fn is_z_axis(v: Vec3) -> bool {
 
 fn get_ocs(extrusion: Vec3, reference: Vec3) -> Res<f64> {
     if extrusion.magnitude() == 0.0 {
-        return Err("ZeroDivisionError");
+        return Err("ValueError");
     }
     Ok(Ocs::new(extrusion).from_wcs(reference).z)
 }
@@ -133,23 +133,10 @@ pub fn to_lines(paths: &[Path], distance: f64, segments: i64) -> Res<Vec<Value>>
     Ok(out)
 }
 
-fn have_bezier_curves_g1_continuity(b1: &Bezier, b2: &Bezier, g1_tol: f64) -> bool {
+fn have_bezier_curves_g1_continuity(b1: &Bezier, b2: &Bezier, g1_tol: f64) -> Result<bool, PyErr> {
     let p1 = b1.control_points();
     let p2 = b2.control_points();
-    if !p1[p1.len() - 1].isclose(p2[0], 1e-9, 1e-12) {
-        return false;
-    }
-    let te = p1[p1.len() - 1].sub(p1[p1.len() - 2]);
-    if te.magnitude() == 0.0 {
-        return false;
-    }
-    let ts = p2[1].sub(p2[0]);
-    if ts.magnitude() == 0.0 {
-        return false;
-    }
-    let dot = te.normalize(1.0).dot(ts.normalize(1.0));
-    let diff = (dot - 1.0).abs();
-    diff <= (1e-9 * dot.abs()).max(1e-9).max(g1_tol)
+    dxf_math::bezier_more::have_bezier_curves_g1_continuity(&p1, &p2, g1_tol).map_err(|e| e.name())
 }
 
 enum Curve {
@@ -177,7 +164,7 @@ pub fn to_bsplines_and_vertices(path: &Path, g1_tol: f64) -> Res<Vec<PathParts>>
         let mut group = vec![bezier[0].clone()];
         let mut b1 = bezier[0].clone();
         for b2 in &bezier[1..] {
-            if have_bezier_curves_g1_continuity(&b1, b2, g1_tol) {
+            if have_bezier_curves_g1_continuity(&b1, b2, g1_tol)? {
                 group.push(b2.clone());
             } else {
                 out.push(PathParts::Spline(bezier_to_bspline(&group).map_err(geo_err)?));
@@ -243,8 +230,7 @@ fn parts_json(parts: &[PathParts]) -> Value {
     )
 }
 
-/// Mirrors `to_splines_and_polylines`. Oracle quirk kept: the 3D flag is put
-/// into a copy of the attribs that is never used, so the POLYLINE is 2D.
+/// Mirrors `to_splines_and_polylines`.
 pub fn to_splines_and_polylines(paths: &[Path], g1_tol: f64) -> Res<Vec<Value>> {
     let mut out = vec![];
     for path in single_paths(paths) {
@@ -260,7 +246,11 @@ pub fn to_splines_and_polylines(paths: &[Path], g1_tol: f64) -> Res<Vec<Value>> 
                         "weights": s.weight_list(),
                     }));
                 }
-                PathParts::Vertices(v) => out.push(polyline(&Map::new(), &v, 0)),
+                PathParts::Vertices(v) => {
+                    let mut a = Map::new();
+                    a.insert("flags".into(), json!(POLYLINE_3D_POLYLINE));
+                    out.push(polyline(&a, &v, VTX_3D_POLYLINE_VERTEX));
+                }
             }
         }
     }
@@ -325,17 +315,17 @@ fn polygon_converter(
     };
 
     let mut out = vec![];
-    for group in group_paths(&single_paths(&paths)) {
+    for group in group_paths(&single_paths(&paths)).map_err(|_| "ValueError")? {
         if group.is_empty() {
             continue;
         }
         let mut boundaries = vec![];
         let mut external = group[0].clone();
-        external.close();
+        external.close()?;
         boundaries.push(make(&external, 1)?);
         for hole in &group[1..] {
             let mut hole = hole.clone();
-            hole.close();
+            hole.close()?;
             boundaries.push(make(&hole, 0)?);
         }
         out.push(json!({"type": dxftype, "attribs": attribs, "paths": boundaries}));
@@ -353,45 +343,58 @@ pub fn to_mpolygons(paths: &[Path], distance: f64, segments: i64, extrusion: Vec
     polygon_converter("MPOLYGON", paths, &Boundary::Poly, distance, segments, extrusion, attribs)
 }
 
-fn paths_from(v: &Value) -> Vec<Path> {
-    v.as_array().expect("paths").iter().map(path_from_json).collect()
+fn paths_from(v: &Value) -> Res<Vec<Path>> {
+    v.as_array().expect("paths").iter().map(|x| path_from_json(x).map_err(|e| e)).collect()
 }
 
-fn vec_opt(v: &Value, default: Vec3) -> Vec3 {
+fn vec_opt(v: &Value, default: Vec3) -> Result<Vec3, PyErr> {
     if v.is_null() {
-        default
+        Ok(default)
     } else {
         vec_from_json(v)
     }
 }
 
 pub fn run(fn_: &str, a: &[Value]) -> Option<Res<Value>> {
-    let paths = a.first().map(paths_from).unwrap_or_default();
+    let supported = matches!(
+        fn_,
+        "to_lwpolylines"
+            | "to_polylines2d"
+            | "to_polylines3d"
+            | "to_lines"
+            | "to_hatches"
+            | "to_mpolygons"
+            | "to_splines_and_polylines"
+            | "to_bsplines_and_vertices"
+    );
+    if !supported {
+        return None;
+    }
     let o = a.get(1).cloned().unwrap_or(Value::Null);
     let distance = o["distance"].as_f64().unwrap_or(MAX_DISTANCE);
     let segments = o["segments"].as_i64().unwrap_or(MIN_SEGMENTS);
     let g1_tol = o["g1_tol"].as_f64().unwrap_or(G1_TOL);
-    let extrusion = vec_opt(&o["extrusion"], Z_AXIS);
-    let res = match fn_ {
-        "to_lwpolylines" => to_lwpolylines(&paths, distance, segments, extrusion),
-        "to_polylines2d" => to_polylines2d(&paths, distance, segments, extrusion),
-        "to_polylines3d" => to_polylines3d(&paths, distance, segments),
-        "to_lines" => to_lines(&paths, distance, segments),
-        "to_hatches" => to_hatches(&paths, o["edge_path"].as_bool().unwrap_or(true), distance, segments, g1_tol, extrusion),
-        "to_mpolygons" => to_mpolygons(&paths, distance, segments, extrusion, o["dxfattribs"].as_object().cloned().unwrap_or_default()),
-        "to_splines_and_polylines" => to_splines_and_polylines(&paths, g1_tol),
-        "to_bsplines_and_vertices" => paths.first().map(|p| to_bsplines_and_vertices(p, g1_tol).map(|parts| return_parts(&parts))).unwrap_or(Ok(vec![])),
-        _ => return None,
-    };
-    Some(res.map(|mut v| {
-        // `Entity.new()` always carries the default layer.
+    Some((|| -> Res<Value> {
+        let extrusion = vec_opt(&o["extrusion"], Z_AXIS)?;
+        let paths = match a.first() { Some(v) => paths_from(v)?, None => vec![] };
+        let mut v = match fn_ {
+            "to_lwpolylines" => to_lwpolylines(&paths, distance, segments, extrusion)?,
+            "to_polylines2d" => to_polylines2d(&paths, distance, segments, extrusion)?,
+            "to_polylines3d" => to_polylines3d(&paths, distance, segments)?,
+            "to_lines" => to_lines(&paths, distance, segments)?,
+            "to_hatches" => to_hatches(&paths, o["edge_path"].as_bool().unwrap_or(true), distance, segments, g1_tol, extrusion)?,
+            "to_mpolygons" => to_mpolygons(&paths, distance, segments, extrusion, o["dxfattribs"].as_object().cloned().unwrap_or_default())?,
+            "to_splines_and_polylines" => to_splines_and_polylines(&paths, g1_tol)?,
+            "to_bsplines_and_vertices" => paths.first().map(|p| to_bsplines_and_vertices(p, g1_tol).map(|parts| return_parts(&parts))).unwrap_or(Ok(vec![]))?,
+            _ => unreachable!("supported name"),
+        };
         if fn_ != "to_bsplines_and_vertices" {
             for e in v.iter_mut() {
                 e["attribs"].as_object_mut().expect("attribs").entry("layer").or_insert(json!("0"));
             }
         }
-        Value::Array(v)
-    }))
+        Ok(Value::Array(v))
+    })())
 }
 
 fn return_parts(parts: &[PathParts]) -> Vec<Value> {

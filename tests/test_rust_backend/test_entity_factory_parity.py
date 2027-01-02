@@ -115,7 +115,7 @@ def cases():
 
 
 def test_registered_python_count():
-    assert len(ENTITY_CLASSES) == 92
+    assert len(ENTITY_CLASSES) == 93
 
 
 def test_114_factory(tmp_path):

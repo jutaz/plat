@@ -6,8 +6,30 @@ A native Node addon (napi v3) over plat, the Rust port of the Python
 
 ## Install
 
-Not published to npm yet. Package metadata lives in `package.json`. For now,
-build the addon locally and `require` the resulting `dxf_node.node`.
+```sh
+npm install @jutaz/plat
+```
+
+```ts
+import { loadDxf, newDxf } from "@jutaz/plat";
+```
+
+The package loads its native binary automatically for the current platform.
+
+## Build from source
+
+Build the release addon:
+
+```sh
+npm ci
+npm run build
+```
+
+Build the development artifact used by the examples in `examples/`:
+
+```sh
+npm run dts
+```
 
 ## Quickstart
 
@@ -15,13 +37,10 @@ Run it with Node 26 (TypeScript type-stripping); the same code works with `.js`.
 
 ```ts
 import { readFileSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import type * as Dxf from "./index.d.ts";
-
-const dxf = createRequire(import.meta.url)("./dxf_node.node") as typeof Dxf;
+import { loadDxf, newDxf } from "@jutaz/plat";
 
 // load
-const doc = dxf.loadDxf(readFileSync("tests/fixture.dxf"));
+const doc = loadDxf(readFileSync("tests/fixture.dxf"));
 
 // query
 for (const line of doc.query('LINE[layer=="Walls"]')) {

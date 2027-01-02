@@ -104,7 +104,7 @@ fn vp_limits(a: &Value) -> R<[f64; 4]> {
     Ok([mx - w2, my - h2, mx + w2, my + h2])
 }
 
-fn clipping_rect_path(a: &Value) -> Path {
+fn clipping_rect_path(a: &Value) -> R<Path> {
     let c = vattr(a, "center", Vec3::new());
     let (w2, h2) = (num(a, "width", 1.0) / 2.0, num(a, "height", 1.0) / 2.0);
     let corners = [
@@ -113,7 +113,7 @@ fn clipping_rect_path(a: &Value) -> Path {
         Vec3::from_xyz(c.x + w2, c.y + h2, 0.0),
         Vec3::from_xyz(c.x - w2, c.y + h2, 0.0),
     ];
-    path_from_vertices(&corners, true)
+    path_from_vertices(&corners, true).map_err(|e| e.to_string())
 }
 
 impl<'a> Frontend<'a> {
@@ -160,8 +160,8 @@ impl<'a> Frontend<'a> {
         self.vp.scale = vp_scale(a);
         let m = vp_matrix(a);
         let path = match vp.get("clip_path").filter(|c| !c.is_null()) {
-            Some(j) => path_from_json(j),
-            None => clipping_rect_path(a),
+            Some(j) => path_from_json(j).map_err(|e| e.to_string())?,
+            None => clipping_rect_path(a)?,
         };
         if path.len() == 0 {
             return Ok(false);

@@ -304,6 +304,35 @@ def test_remove_commands_without_terminating_semicolon():
 
 
 @pytest.mark.parametrize("func", [fast_plain_mtext, plain_mtext])
+def test_plain_mtext_decodes_escaped_backslashes(func):
+    # Left side shows the form in which escaped backslashes are loaded from DXF files:
+    assert func(r"C:\\Stack") == r"C:\Stack"
+
+
+@pytest.mark.parametrize("func", [fast_plain_mtext, plain_mtext])
+def test_plain_mtext_keeps_unicode_escape_sequences(func):
+    # "\U+XXXX" has no terminating semicolon and must not swallow the text
+    # up to the next ";" of a following inline code
+    s = r"\U+05D0\U+05D1\P\fArial|b0;gh"
+    assert func(s) == "\\U+05D0\\U+05D1\ngh"
+
+
+@pytest.mark.parametrize("func", [fast_plain_mtext, plain_mtext])
+def test_plain_mtext_keeps_MIF_escape_sequences(func):
+    # "\M+XXXXX" has no terminating semicolon and must not swallow the text
+    # up to the next ";" of a following inline code
+    s = r"\M+4D065\M+48B69\P\fArial|b0;gh"
+    assert func(s) == "\\M+4D065\\M+48B69\ngh"
+
+
+@pytest.mark.parametrize("func", [fast_plain_mtext, plain_mtext])
+def test_plain_mtext_replaces_non_breaking_space(func):
+    # "\~" is a one-letter command without a terminating semicolon
+    assert func(r"100\~mm") == "100 mm"
+    assert func(r"a\~b\C1;c") == "a bc"
+
+
+@pytest.mark.parametrize("func", [fast_plain_mtext, plain_mtext])
 def test_plain_mtext_decoding_special_chars(func):
     assert func("%%C") == "Ø"  # alt-0216
     assert func("%%D") == "°"  # alt-0176
@@ -390,7 +419,8 @@ class TestIsTextVerticalStacked:
     """
 
     @pytest.fixture(scope="class")
-    def doc(self):
+    @classmethod
+    def doc(cls):
         d = ezdxf.new()
         style = d.styles.new("Stacked")
         style.is_vertical_stacked = True
@@ -497,6 +527,12 @@ class TestEstimateMTextContentExtents:
         assert height == pytest.approx(15.336)  # 5x line height + 4x spacing
         assert width == 8.0
         reset_estimation_safety_factor()
+
+    @pytest.mark.parametrize("content", ["XXX\n\nZ", "\nXXX\nZ", "XXX\nZ\n\\P"])
+    def test_column_width_preserves_the_height_of_empty_lines(self, font, content):
+        _, expected = estimate_mtext_content_extents(content, font)
+        _, height = estimate_mtext_content_extents(content, font, column_width=8.0)
+        assert height == pytest.approx(expected)
 
     def test_estimation_safety_factor(self, font):
         set_estimation_safety_factor(1.01)

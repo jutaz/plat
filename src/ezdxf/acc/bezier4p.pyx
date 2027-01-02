@@ -1,9 +1,9 @@
 # cython: language_level=3
-# Copyright (c) 2020-2024 Manfred Moitzi
+# Copyright (c) 2020-2026 Manfred Moitzi
 # License: MIT License
 from typing import TYPE_CHECKING, Sequence, Iterable, Iterator
 import cython
-import warnings
+import operator
 from .vector cimport (
     Vec3,
     Vec2,
@@ -16,7 +16,7 @@ from .vector cimport (
     normalize_rad_angle,
 )
 from .matrix44 cimport Matrix44
-from libc.math cimport ceil, tan, M_PI
+from libc.math cimport ceil, tan, M_PI, isfinite
 from .construct import arc_angle_span_deg
 
 if TYPE_CHECKING:
@@ -34,10 +34,71 @@ cdef extern from "constants.h":
     const double M_TAU
 
 cdef double DEG2RAD = M_PI / 180.0
-cdef double RECURSION_LIMIT = 1000
+cdef int RECURSION_LIMIT = 1000
+cdef Py_ssize_t MAX_SEGMENTS = 1_000_000
+
+
+cdef double _as_float(object value) except *:
+    cdef type value_type
+    if type(value) is float:
+        return <double> value
+    value_type = type(value)
+    if not (hasattr(value_type, "__float__") or hasattr(value_type, "__index__")):
+        raise TypeError(f"must be real number, not {value_type.__name__}")
+    return <double> value
+
+
+cdef Py_ssize_t _as_segment_count(object segments) except -1:
+    cdef object count = operator.index(segments)
+    if count < 1:
+        raise ValueError("segments must be >= 1")
+    if count > MAX_SEGMENTS:
+        raise ValueError(f"segments must be <= {MAX_SEGMENTS}")
+    return <Py_ssize_t> count
+
+
+cdef inline void _validate_point(object point) except *:
+    if not isinstance(point, (Vec2, Vec3)):
+        raise TypeError(f"invalid point type: {type(point).__name__}")
+
+
+cdef inline Vec3 _to_vec3(object point):
+    cdef Vec3 result = Vec3()
+    cdef Vec3 p3
+    cdef Vec2 p2
+    if isinstance(point, Vec3):
+        p3 = <Vec3> point
+        result.x = p3.x
+        result.y = p3.y
+        result.z = p3.z
+    else:
+        p2 = <Vec2> point
+        result.x = p2.x
+        result.y = p2.y
+        result.z = 0.0
+    return result
 
 
 cdef class Bezier4P:
+    """Implements an optimized cubic `Bézier curve`_ with four control points.
+
+    A `Bézier curve`_ is a parametric curve. The parameter `t` goes from 0 to
+    1. At 0 the curve passes the first control point, and at 1 it passes the
+    fourth control point. The class accepts :class:`Vec2` and :class:`Vec3`
+    objects as input and stores all control points as :class:`Vec3` objects.
+    Instances are immutable.
+
+    Args:
+        defpoints: sequence of exactly four control points as :class:`Vec2`
+            or :class:`Vec3` objects.
+
+    Raises:
+        ValueError: `defpoints` does not contain exactly four points.
+        TypeError: a control point is not a :class:`Vec2` or :class:`Vec3`
+            object.
+
+    """
+
     cdef:
         FastCubicCurve curve    # pyright: ignore
         readonly Vec3 start_point
@@ -46,66 +107,131 @@ cdef class Bezier4P:
         readonly Vec3 end_point
 
     def __cinit__(self, defpoints: Sequence[UVec]):
-        if not isinstance(defpoints[0], (Vec2, Vec3)):
-            warnings.warn(
-                DeprecationWarning, 
-                "Bezier4P requires defpoints of type Vec2 or Vec3 in the future",
-            )
-        if len(defpoints) == 4:
-            self.start_point = Vec3(defpoints[0])
-            self.cp1 = Vec3(defpoints[1])
-            self.cp2 = Vec3(defpoints[2])
-            self.end_point = Vec3(defpoints[3])
-
-            self.curve = FastCubicCurve(
-                self.start_point,
-                self.cp1,
-                self.cp2,
-                self.end_point
-            )
-        else:
+        cdef Py_ssize_t count = len(defpoints)
+        if count != 4:
             raise ValueError("Four control points required.")
+        p0, p1, p2, p3 = defpoints
+        cdef Vec3 v0, v1, v2, v3
+        _validate_point(p0)
+        _validate_point(p1)
+        _validate_point(p2)
+        _validate_point(p3)
+        v0 = _to_vec3(p0)
+        v1 = _to_vec3(p1)
+        v2 = _to_vec3(p2)
+        v3 = _to_vec3(p3)
+        self.start_point = v0
+        self.cp1 = v1
+        self.cp2 = v2
+        self.end_point = v3
+        self.curve = FastCubicCurve(v0, v1, v2, v3)
 
     @property
     def control_points(self) -> tuple[Vec3, Vec3, Vec3, Vec3]:
+        """Control points as tuple of four :class:`Vec3` objects."""
         return self.start_point, self.cp1, self.cp2, self.end_point
 
     def __reduce__(self):
         return Bezier4P, (self.control_points,)
 
     def point(self, double t) -> Vec3:
+        """Returns the curve point at parameter `t`.
+
+        Args:
+            t: curve parameter in the range [0, 1].
+
+        Raises:
+            TypeError: `t` is not a real number.
+            ValueError: `t` is outside the range [0, 1].
+
+        """
         if 0.0 <= t <= 1.0:
+            if t == 0.0:
+                return self.start_point
+            if t == 1.0:
+                return self.end_point
             return self.curve.point(t)
         else:
             raise ValueError("t not in range [0 to 1]")
 
     def tangent(self, double t) -> Vec3:
+        """Returns the direction vector of the tangent at parameter `t`.
+
+        Args:
+            t: curve parameter in the range [0, 1].
+
+        Raises:
+            TypeError: `t` is not a real number.
+            ValueError: `t` is outside the range [0, 1].
+
+        """
         if 0.0 <= t <= 1.0:
             return self.curve.tangent(t)
         else:
             raise ValueError("t not in range [0 to 1]")
 
-    def approximate(self, int segments) -> list[Vec3]:
-        cdef double delta_t
-        cdef int segment
+    def approximate(self, segments) -> list[Vec3]:
+        """Returns an approximation of the curve as a list of vertices.
+
+        The result contains `segments` + 1 :class:`Vec3` points.
+
+        Args:
+            segments: count of approximation segments in the range
+                [1, 1000000].
+
+        Returns:
+            List of :class:`Vec3` points.
+
+        Raises:
+            TypeError: `segments` is not an integer.
+            ValueError: `segments` is outside the range [1, 1000000].
+
+        """
+        cdef Py_ssize_t count = _as_segment_count(segments)
+        cdef double delta_t = 1.0 / count
+        cdef Py_ssize_t segment
         cdef list points = [self.start_point]
 
-        if segments < 1:
-            raise ValueError(segments)
-        delta_t = 1.0 / segments
-        for segment in range(1, segments):
+        for segment in range(1, count):
             points.append(self.curve.point(delta_t * segment))
         points.append(self.end_point)
         return points
 
-    def flattening(self, double distance, int segments = 4) -> list[Vec3]:
-        cdef double dt = 1.0 / segments
+    def flattening(self, double distance, segments = 4) -> list[Vec3]:
+        """Returns an adaptive recursive flattening of the curve.
+
+        The method subdivides each initial segment until the distance from the
+        curve midpoint to the chord midpoint is less than `distance`.
+
+        Args:
+            distance: maximum distance from the curve midpoint to the chord
+                midpoint, must be a positive finite number.
+            segments: minimum count of initial approximation segments in the
+                range [1, 1000000].
+
+        Returns:
+            List of :class:`Vec3` points.
+
+        Raises:
+            TypeError: a numeric argument has an invalid type.
+            ValueError: `distance` is not positive and finite, or `segments` is
+                outside the range [1, 1000000].
+            RecursionError: the subdivision depth exceeds the recursion limit.
+                Check the input coordinates for very large or non-finite values.
+
+        """
+        if not isfinite(distance) or distance <= 0.0:
+            raise ValueError("distance must be a positive finite number")
+        cdef Py_ssize_t count = _as_segment_count(segments)
+        cdef double dt = 1.0 / count
         cdef double t0 = 0.0, t1
         cdef _Flattening f = _Flattening(self, distance)
         cdef Vec3 start_point = self.start_point
         cdef Vec3 end_point
         while t0 < 1.0:
             t1 = t0 + dt
+            if t1 <= t0:
+                t1 = 1.0
             if isclose(t1, 1.0, REL_TOL, ABS_TOL):
                 end_point = self.end_point
                 t1 = 1.0
@@ -119,26 +245,49 @@ cdef class Bezier4P:
                 )
             t0 = t1
             start_point = end_point
-        
+
         return f.points
 
-    def approximated_length(self, segments: int = 128) -> float:
-        cdef double length = 0.0
-        cdef bint start_flag = 0
-        cdef Vec3 prev_point, point
+    def approximated_length(self, segments = 128) -> float:
+        """Returns the estimated curve length as polyline approximation.
 
-        for point in self.approximate(segments):
-            if start_flag:
-                length += v3_dist(prev_point, point)
-            else:
-                start_flag = 1
+        Args:
+            segments: count of approximation segments in the range
+                [1, 1000000]. The default is 128.
+
+        Returns:
+            Estimated curve length.
+
+        Raises:
+            TypeError: `segments` is not an integer.
+            ValueError: `segments` is outside the range [1, 1000000].
+
+        """
+        cdef Py_ssize_t count = _as_segment_count(segments)
+        cdef double delta_t = 1.0 / count
+        cdef double length = 0.0
+        cdef Vec3 prev_point = self.start_point
+        cdef Vec3 point
+        cdef Py_ssize_t segment
+
+        for segment in range(1, count):
+            point = self.curve.point(delta_t * segment)
+            length += v3_dist(prev_point, point)
             prev_point = point
+        length += v3_dist(prev_point, self.end_point)
         return length
 
     def reverse(self) -> Bezier4P:
+        """Returns a new curve with the control points in reverse order."""
         return Bezier4P((self.end_point, self.cp2, self.cp1, self.start_point))
 
     def transform(self, Matrix44 m) -> Bezier4P:
+        """Returns a new transformed curve as 3D curve.
+
+        Args:
+            m: 4x4 transformation matrix (:class:`~ezdxf.math.Matrix44`).
+
+        """
         return Bezier4P(tuple(m.transform_vertices(self.control_points)))
 
 
@@ -156,23 +305,24 @@ cdef class _Flattening:
         self._recursion_level = 0
         self._recursion_error = 0
 
-    cdef has_recursion_error(self):
-        return self._recursion_error
+    cdef bint has_recursion_error(self):
+        return self._recursion_error != 0
 
-    cdef reset_recursion_check(self):
+    cdef void reset_recursion_check(self):
         self._recursion_level = 0
         self._recursion_error = 0
 
-    cdef flatten(
+    cdef void flatten(
         self,
         Vec3 start_point,
         Vec3 end_point,
         double start_t,
         double end_t
-    ):
-        # Keep in sync with CPython implementation: ezdxf/math/_bezier4p.py
-        # Test suite: 630a
-        if self._recursion_level > RECURSION_LIMIT:
+    ) except *:
+        # Keep in sync with CPython implementation: ezdxf/math/_bezier_utils.py
+        if self._recursion_error:
+            return
+        if self._recursion_level >= RECURSION_LIMIT:
             self._recursion_error = 1
             return
         self._recursion_level += 1
@@ -183,30 +333,65 @@ cdef class _Flattening:
             self.points.append(end_point)
         else:
             self.flatten(start_point, mid_point, start_t, mid_t)
-            self.flatten(mid_point, end_point, mid_t, end_t)
+            if not self._recursion_error:
+                self.flatten(mid_point, end_point, mid_t, end_t)
         self._recursion_level -= 1
 
 cdef double DEFAULT_TANGENT_FACTOR = 4.0 / 3.0  # 1.333333333333333333
 cdef double OPTIMIZED_TANGENT_FACTOR = 1.3324407374108935
 cdef double TANGENT_FACTOR = DEFAULT_TANGENT_FACTOR
 
-@cython.cdivision(True)
 def cubic_bezier_arc_parameters(
-    double start_angle, 
-    double end_angle,
-    int segments = 1,
+    start_angle,
+    end_angle,
+    segments = 1,
 ) -> Iterator[tuple[Vec3, Vec3, Vec3, Vec3]]:
-    if segments < 1:
-        raise ValueError('Invalid argument segments (>= 1).')
-    cdef double delta_angle = end_angle - start_angle
-    cdef int arc_count
-    if delta_angle > 0:
-        arc_count = <int> ceil(delta_angle / M_PI * 2.0)
-        if segments > arc_count:
-            arc_count = segments
-    else:
-        raise ValueError('Delta angle from start- to end angle has to be > 0.')
+    """Yields the control points of cubic Bézier curves for a circular 2D arc.
 
+    The arc has its center at (0, 0) and a radius of 1. Each tuple contains
+    the start point, the first control point, the second control point and
+    the end point.
+
+    Args:
+        start_angle: start angle in radians.
+        end_angle: end angle in radians, must be greater than `start_angle`.
+        segments: count of Bézier curve segments in the range
+            [1, 1000000]. The arc uses at least one segment for each quarter
+            (π/2).
+
+    Returns:
+        Iterator of control point tuples.
+
+    Raises:
+        TypeError: a numeric argument has an invalid type.
+        ValueError: an angle is not finite, `segments` is outside the range
+            [1, 1000000], the angle span requires more than 1000000 curve
+            segments, or `end_angle` is not greater than `start_angle`.
+
+    """
+    cdef double start = _as_float(start_angle)
+    cdef double end = _as_float(end_angle)
+    cdef Py_ssize_t count = _as_segment_count(segments)
+    if not isfinite(start) or not isfinite(end):
+        raise ValueError("start_angle and end_angle must be finite numbers")
+    cdef double delta_angle = end - start
+    if not isfinite(delta_angle) or delta_angle <= 0.0:
+        raise ValueError("Delta angle from start- to end angle has to be > 0.")
+    cdef double arc_count_double = ceil(delta_angle / M_PI * 2.0)
+    if arc_count_double > MAX_SEGMENTS:
+        raise ValueError(f"arc segment count must be <= {MAX_SEGMENTS}")
+    cdef Py_ssize_t arc_count = <Py_ssize_t> arc_count_double
+    if count > arc_count:
+        arc_count = count
+    return _cubic_bezier_arc_parameters(start, delta_angle, arc_count)
+
+
+@cython.cdivision(True)
+def _cubic_bezier_arc_parameters(
+    double start_angle,
+    double delta_angle,
+    Py_ssize_t arc_count,
+) -> Iterator[tuple[Vec3, Vec3, Vec3, Vec3]]:
     cdef double segment_angle = delta_angle / arc_count
     cdef double tangent_length = TANGENT_FACTOR * tan(segment_angle / 4.0)
     cdef double angle = start_angle
@@ -225,61 +410,133 @@ def cubic_bezier_arc_parameters(
         cp2.y = end_point.y - end_point.x * tangent_length
         yield start_point, cp1, cp2, end_point
 
+
 def cubic_bezier_from_arc(
-    center = (0, 0), 
-    double radius = 1.0, 
-    double start_angle = 0.0,
-    double end_angle = 360.0, 
-    int segments = 1
+    center = (0, 0, 0),
+    radius = 1.0,
+    start_angle = 0.0,
+    end_angle = 360.0,
+    segments = 1
 ) -> Iterable[Bezier4P]:
+    """Returns an approximation of a circular 2D arc as cubic Bézier curves.
+
+    The function normalizes the start angle to the range [0, 2π) and measures
+    the arc counter-clockwise from the start angle to the end angle.
+
+    Args:
+        center: circle center as :class:`Vec3` compatible object.
+        radius: circle radius.
+        start_angle: start angle in degrees.
+        end_angle: end angle in degrees.
+        segments: count of Bézier curve segments in the range
+            [1, 1000000]. The arc uses at least one segment for each quarter
+            (90 deg).
+
+    Returns:
+        Iterator of :class:`Bezier4P` objects.
+
+    Raises:
+        TypeError: a point or numeric argument has an invalid type.
+        ValueError: `radius` or an angle is not finite, or `segments` is
+            outside the range [1, 1000000].
+
+    """
+    cdef double radius_
+    cdef double start
+    cdef double end
+    cdef Py_ssize_t count
     cdef Vec3 center_ = Vec3(center)
-    cdef Vec3 tmp
-    cdef list res
-    cdef int i
+    radius_ = _as_float(radius)
+    start = _as_float(start_angle)
+    end = _as_float(end_angle)
+    count = _as_segment_count(segments)
+    if not isfinite(radius_):
+        raise ValueError("radius must be finite")
+    if not isfinite(start) or not isfinite(end):
+        raise ValueError("start_angle and end_angle must be finite numbers")
+    return _cubic_bezier_from_arc(center_, radius_, start, end, count)
+
+
+def _cubic_bezier_from_arc(
+    Vec3 center,
+    double radius,
+    double start_angle,
+    double end_angle,
+    Py_ssize_t segments,
+) -> Iterator[Bezier4P]:
     cdef double angle_span = arc_angle_span_deg(start_angle, end_angle)
     if abs(angle_span) < 1e-9:
         return
 
-    cdef double s = start_angle
-    start_angle = (s * DEG2RAD) % M_TAU
-    end_angle = (s + angle_span) * DEG2RAD
-    while start_angle > end_angle:
-        end_angle += M_TAU
+    cdef double start = (start_angle * DEG2RAD) % M_TAU
+    cdef double end = start + angle_span * DEG2RAD
+    cdef Vec3 cp0, cp1, cp2, cp3
+    for control_points in cubic_bezier_arc_parameters(start, end, segments):
+        cp0 = <Vec3> control_points[0]
+        cp1 = <Vec3> control_points[1]
+        cp2 = <Vec3> control_points[2]
+        cp3 = <Vec3> control_points[3]
+        yield Bezier4P((
+            v3_add(center, v3_mul(cp0, radius)),
+            v3_add(center, v3_mul(cp1, radius)),
+            v3_add(center, v3_mul(cp2, radius)),
+            v3_add(center, v3_mul(cp3, radius)),
+        ))
 
-    for control_points in cubic_bezier_arc_parameters(start_angle, end_angle, segments):
-        res = []
-        for i in range(4):
-            tmp = <Vec3> control_points[i]
-            res.append(v3_add(center_, v3_mul(tmp, radius)))
-        yield Bezier4P(res)
 
 def cubic_bezier_from_ellipse(
     ellipse: ConstructionEllipse,
-    int segments = 1
+    segments = 1
 ) -> Iterator[Bezier4P]:
-    cdef double param_span = ellipse.param_span
+    """Returns an approximation of an elliptic arc as cubic Bézier curves.
+
+    Args:
+        ellipse: ellipse parameters as :class:`~ezdxf.math.ConstructionEllipse`
+            object.
+        segments: count of Bézier curve segments in the range
+            [1, 1000000]. The arc uses at least one segment for each quarter
+            (π/2).
+
+    Returns:
+        Iterator of :class:`Bezier4P` objects.
+
+    Raises:
+        TypeError: `segments` is not an integer.
+        ValueError: `segments` is outside the range [1, 1000000].
+
+    """
+    cdef Py_ssize_t count = _as_segment_count(segments)
+    return _cubic_bezier_from_ellipse(ellipse, count)
+
+
+def _cubic_bezier_from_ellipse(
+    ellipse: ConstructionEllipse,
+    Py_ssize_t segments,
+) -> Iterator[Bezier4P]:
+    cdef double param_span = _as_float(ellipse.param_span)
     if abs(param_span) < 1e-9:
         return
 
-    cdef double start_angle = normalize_rad_angle(ellipse.start_param)
+    cdef double start_angle = normalize_rad_angle(_as_float(ellipse.start_param))
     cdef double end_angle = start_angle + param_span
-
     while start_angle > end_angle:
         end_angle += M_TAU
 
     cdef Vec3 center = Vec3(ellipse.center)
     cdef Vec3 x_axis = Vec3(ellipse.major_axis)
     cdef Vec3 y_axis = Vec3(ellipse.minor_axis)
-    cdef Vec3 cp
-    cdef Vec3 c_res
-    cdef list res
+    cdef Vec3 cp0, cp1, cp2, cp3
+    cdef Vec3 c0, c1, c2, c3
     for control_points in cubic_bezier_arc_parameters(start_angle, end_angle, segments):
-        res = list()
-        for i in range(4):
-            cp = <Vec3> control_points[i]
-            c_res = v3_add_3(center, v3_mul(x_axis, cp.x), v3_mul(y_axis, cp.y))
-            res.append(c_res)
-        yield Bezier4P(res)
+        cp0 = <Vec3> control_points[0]
+        cp1 = <Vec3> control_points[1]
+        cp2 = <Vec3> control_points[2]
+        cp3 = <Vec3> control_points[3]
+        c0 = v3_add_3(center, v3_mul(x_axis, cp0.x), v3_mul(y_axis, cp0.y))
+        c1 = v3_add_3(center, v3_mul(x_axis, cp1.x), v3_mul(y_axis, cp1.y))
+        c2 = v3_add_3(center, v3_mul(x_axis, cp2.x), v3_mul(y_axis, cp2.y))
+        c3 = v3_add_3(center, v3_mul(x_axis, cp3.x), v3_mul(y_axis, cp3.y))
+        yield Bezier4P((c0, c1, c2, c3))
 
 
 cdef Vec3 v3_add_3(Vec3 a, Vec3 b, Vec3 c):
@@ -321,7 +578,7 @@ cdef class FastCubicCurve:
         self.p3[0] = p3.x - x
         self.p3[1] = p3.y - y
         self.p3[2] = p3.z - z
-        
+
 
     cdef Vec3 point(self, double t):
         # 1st control point (p0) is always (0, 0, 0)
@@ -334,7 +591,7 @@ cdef class FastCubicCurve:
             double b = 3.0 * _1_minus_t * _1_minus_t * t
             double c = 3.0 * _1_minus_t * t2
             double d = t2 * t
-            
+
         iadd_mul(result, self.p1, b)
         iadd_mul(result, self.p2, c)
         iadd_mul(result, self.p3, d)
@@ -368,4 +625,3 @@ cdef void iadd_mul(Vec3 a, double[3] b, double c):
     a.x += b[0] * c
     a.y += b[1] * c
     a.z += b[2] * c
-

@@ -29,7 +29,7 @@ pub fn dispatch(name: &str, a: &[Value]) -> Option<R> {
         "fix_lineweight" => fix_lineweight(&a[0]),
         "is_valid_aci_color" => cmp(&a[0]).map(|x| Value::Bool((0.0..=257.0).contains(&x))),
         "is_valid_rgb" => Ok(Value::Bool(is_valid_rgb(&a[0]))),
-        "is_not_zero" => cmp(&a[0]).map(|x| Value::Bool(x.abs() > 1e-12)),
+        "is_not_zero" => cmp(&a[0]).map(|x| Value::Bool(if !x.is_finite() { true } else { x.abs() > 1e-12 })),
         "is_not_negative" | "is_greater_or_equal_zero" => cmp(&a[0]).map(|x| Value::Bool(x >= 0.0)),
         "is_positive" | "is_greater_zero" => cmp(&a[0]).map(|x| Value::Bool(x > 0.0)),
         "is_integer_bool" => Ok(Value::Bool(matches!(number(&a[0]), Some(x) if x == 0.0 || x == 1.0))),

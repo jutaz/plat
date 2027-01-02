@@ -17,7 +17,7 @@ fn copy_matrix(a: &[Vec<f64>]) -> Mat {
 
 fn check_square(a: &[Vec<f64>]) -> Result<usize, GeoError> {
     let n = a.len();
-    if n == 0 || a.iter().any(|r| r.len() != n) {
+    if a.iter().any(|r| r.len() != n) {
         return Err(GeoError::Value);
     }
     Ok(n)
@@ -86,6 +86,9 @@ fn fdiv(x: f64, y: f64) -> Result<f64, GeoError> {
 
 /// Mirrors `legacy.gauss_vector_solver`.
 pub fn gauss_vector_solver(a: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, GeoError> {
+    if a.is_empty() {
+        return Err(GeoError::Index);
+    }
     let num = check_square(a)?;
     if b.len() != num {
         return Err(GeoError::Value);
@@ -98,6 +101,9 @@ pub fn gauss_vector_solver(a: &[Vec<f64>], b: &[f64]) -> Result<Vec<f64>, GeoErr
 
 /// Mirrors `legacy.gauss_matrix_solver`.
 pub fn gauss_matrix_solver(a: &[Vec<f64>], b: &[Vec<f64>]) -> Result<Mat, GeoError> {
+    if a.is_empty() {
+        return Err(GeoError::Index);
+    }
     let num = check_square(a)?;
     if b.len() != num || b.iter().any(|r| r.is_empty()) {
         return Err(GeoError::Value);
@@ -122,6 +128,9 @@ pub fn gauss_matrix_solver(a: &[Vec<f64>], b: &[Vec<f64>]) -> Result<Mat, GeoErr
 
 /// Mirrors `legacy.gauss_jordan_solver`. Returns `(A, x)`.
 pub fn gauss_jordan_solver(a: &[Vec<f64>], b: &[Vec<f64>]) -> Result<(Mat, Mat), GeoError> {
+    if a.is_empty() {
+        return Err(GeoError::Index);
+    }
     let n = check_square(a)?;
     if b.len() != n || b.iter().any(|r| r.is_empty()) {
         return Err(GeoError::Value);
@@ -192,6 +201,9 @@ pub fn gauss_jordan_solver(a: &[Vec<f64>], b: &[Vec<f64>]) -> Result<(Mat, Mat),
 
 /// Mirrors `legacy.gauss_jordan_inverse`.
 pub fn gauss_jordan_inverse(a: &[Vec<f64>]) -> Result<Mat, GeoError> {
+    if a.is_empty() {
+        return Err(GeoError::Index);
+    }
     let n = check_square(a)?;
     let eye: Mat = (0..n)
         .map(|r| (0..n).map(|c| if r == c { 1.0 } else { 0.0 }).collect())
@@ -361,6 +373,23 @@ fn solve_tridiag(a: &[f64], b: &[f64], c: &[f64], r: &[f64]) -> Result<Vec<f64>,
 /// Mirrors `linalg.tridiagonal_vector_solver`. Diagonals as
 /// `[a0..an-1], [b0..bn-1], [c0..cn-2]` (a0 unused, cn-1 absent).
 pub fn tridiagonal_vector_solver(a: &[f64], b: &[f64], c: &[f64], r: &[f64]) -> Result<Vec<f64>, GeoError> {
+    let n = b.len();
+    if a.len() != n {
+        return Err(GeoError::Value);
+    }
+    if c.len() != n && c.len() != n.saturating_sub(1) {
+        return Err(GeoError::Value);
+    }
+    if r.len() != n {
+        return Err(GeoError::Value);
+    }
+    if a.iter().any(|v| !v.is_finite())
+        || b.iter().any(|v| !v.is_finite())
+        || c.iter().any(|v| !v.is_finite())
+        || r.iter().any(|v| !v.is_finite())
+    {
+        return Err(GeoError::Value);
+    }
     solve_tridiag(a, b, c, r)
 }
 
@@ -371,19 +400,35 @@ pub fn tridiagonal_matrix_solver(
     c: &[f64],
     mat: &[Vec<f64>],
 ) -> Result<Mat, GeoError> {
-    if mat.len() != b.len() {
+    let n = b.len();
+    if a.len() != n {
         return Err(GeoError::Value);
     }
-    let cols = mat[0].len();
+    if c.len() != n && c.len() != n.saturating_sub(1) {
+        return Err(GeoError::Value);
+    }
+    if mat.len() != n {
+        return Err(GeoError::Value);
+    }
+    let cols = if mat.is_empty() { 0 } else { mat[0].len() };
     if mat.iter().any(|r| r.len() != cols) {
         return Err(GeoError::Value);
+    }
+    if a.iter().any(|v| !v.is_finite())
+        || b.iter().any(|v| !v.is_finite())
+        || c.iter().any(|v| !v.is_finite())
+        || mat.iter().flatten().any(|v| !v.is_finite())
+    {
+        return Err(GeoError::Value);
+    }
+    if cols == 0 {
+        return Ok(vec![]);
     }
     let mut solved: Mat = Vec::with_capacity(cols);
     for col in 0..cols {
         let rhs: Vec<f64> = mat.iter().map(|r| r[col]).collect();
         solved.push(solve_tridiag(a, b, c, &rhs)?);
     }
-    let n = b.len();
     Ok((0..n).map(|r| solved.iter().map(|c| c[r]).collect()).collect())
 }
 
@@ -430,6 +475,11 @@ pub fn detect_banded_matrix(a: &[Vec<f64>], check_all: bool) -> (i64, i64) {
 /// Mirrors `linalg.compact_banded_matrix`.
 pub fn compact_banded_matrix(a: &[Vec<f64>], m1: i64, m2: i64) -> Result<Mat, GeoError> {
     let n = check_square(a)?;
+    if m1 < 0 || m2 < 0 {
+        return Err(GeoError::Value);
+    }
+    let m1 = m1.min(n as i64);
+    let m2 = m2.min(n as i64);
     let diag = |d: i64| -> Vec<f64> {
         let mut out = vec![];
         if d >= 0 {
@@ -447,6 +497,24 @@ pub fn compact_banded_matrix(a: &[Vec<f64>], m1: i64, m2: i64) -> Result<Mat, Ge
         }
         out
     };
+    // validate out-of-band entries like Python
+    for row_index in 0..n {
+        if row_index > m1 as usize {
+            for c in 0..(row_index - m1 as usize) {
+                if a[row_index][c] != 0.0 {
+                    return Err(GeoError::Value);
+                }
+            }
+        }
+        let upper_start = row_index + m2 as usize + 1;
+        if upper_start < n {
+            for c in upper_start..n {
+                if a[row_index][c] != 0.0 {
+                    return Err(GeoError::Value);
+                }
+            }
+        }
+    }
     let mut cols: Mat = vec![];
     for d in (1..=m1).rev() {
         let mut col = vec![0.0; d as usize];
@@ -464,13 +532,36 @@ pub fn compact_banded_matrix(a: &[Vec<f64>], m1: i64, m2: i64) -> Result<Mat, Ge
     Ok((0..nrows).map(|r| cols.iter().map(|c| c[r]).collect()).collect())
 }
 
+const MAX_C_INT: i64 = 2_147_483_647;
+
+/// Mirrors `np_support._as_band_width` and the band-width bounds checks.
+fn validate_band_widths(m1: i64, m2: i64, n: i64) -> Result<(), GeoError> {
+    if m1 < 0 || m1 > MAX_C_INT || m2 < 0 || m2 > MAX_C_INT {
+        return Err(GeoError::Value);
+    }
+    if m1 > n {
+        return Err(GeoError::Value);
+    }
+    if m1 + m2 + 1 > MAX_C_INT {
+        return Err(GeoError::Value);
+    }
+    Ok(())
+}
+
 /// Mirrors `linalg._lu_decompose` (pure-Python version; the Cython
 /// `np_support` twin is op-identical). Compact banded matrix in, upper /
 /// lower / 1-based index out.
 pub fn lu_decompose_band(a: &[Vec<f64>], m1: i64, m2: i64) -> Result<(Mat, Mat, Vec<i64>), GeoError> {
+    validate_band_widths(m1, m2, a.len() as i64)?;
     let n = a.len() as i64;
-    let (m1u, m2u) = (m1.max(0) as usize, m2.max(0) as usize);
     let mm = m1 + m2 + 1;
+    if a.iter().any(|row| row.len() as i64 != mm) {
+        return Err(GeoError::Value);
+    }
+    if a.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(GeoError::Value);
+    }
+    let (m1u, m2u) = (m1.max(0) as usize, m2.max(0) as usize);
     let mut upper = copy_matrix(a);
     let mut lower = vec![vec![0.0; m1u]; n as usize];
     let mut index = vec![0i64; n as usize];
@@ -507,15 +598,20 @@ pub fn lu_decompose_band(a: &[Vec<f64>], m1: i64, m2: i64) -> Result<(Mat, Mat, 
         if i != k {
             upper.swap(ku, i as usize);
         }
-        for i in (k + 1)..l {
-            // Oracle: float division raises on a zero pivot.
-            let dum = fdiv(upper[i as usize][0], upper[ku][0])?;
-            lower[ku][(i - k - 1) as usize] = dum;
-            for j in 1..mm {
-                let ju = j as usize;
-                upper[i as usize][ju - 1] = upper[i as usize][ju] - dum * upper[ku][ju];
+        let pivot = upper[ku][0];
+        if pivot == 0.0 {
+            return Err(GeoError::ZeroDivision);
+        }
+        if k + 1 < l {
+            for i in (k + 1)..l {
+                let dum = upper[i as usize][0] / pivot;
+                lower[ku][(i - k - 1) as usize] = dum;
+                for j in 1..mm {
+                    let ju = j as usize;
+                    upper[i as usize][ju - 1] = upper[i as usize][ju] - dum * upper[ku][ju];
+                }
+                upper[i as usize][mm as usize - 1] = 0.0;
             }
-            upper[i as usize][mm as usize - 1] = 0.0;
         }
     }
     Ok((upper, lower, index))
@@ -530,16 +626,39 @@ pub fn solve_banded_vector(
     m1: i64,
     m2: i64,
 ) -> Result<Vec<f64>, GeoError> {
+    validate_band_widths(m1, m2, upper.len() as i64)?;
     let n = upper.len() as i64;
+    let mm = m1 + m2 + 1;
+    if upper.iter().any(|row| row.len() as i64 != mm) {
+        return Err(GeoError::Value);
+    }
+    if lower.len() as i64 != n || lower.iter().any(|row| row.len() as i64 != m1) {
+        return Err(GeoError::Value);
+    }
+    if index.len() as i64 != n {
+        return Err(GeoError::Value);
+    }
+    if upper.iter().flatten().any(|v| !v.is_finite())
+        || lower.iter().flatten().any(|v| !v.is_finite())
+    {
+        return Err(GeoError::Value);
+    }
     if x.len() as i64 != n {
         return Err(GeoError::Value);
     }
+    if x.iter().any(|v| !v.is_finite()) {
+        return Err(GeoError::Value);
+    }
     let mut x = x.to_vec();
-    let mm = m1 + m2 + 1;
     let mut l = m1;
     for k in 0..n {
         let ku = k as usize;
-        let j = index[ku] - 1;
+        let pivot_index = index[ku];
+        // Mirrors linalg._solve_banded_vector_data pivot-index validation.
+        if pivot_index <= k || pivot_index > n || pivot_index - k - 1 > m1 {
+            return Err(GeoError::Value);
+        }
+        let j = pivot_index - 1;
         if j != k {
             x.swap(ku, j as usize);
         }
@@ -568,85 +687,561 @@ pub fn solve_banded_vector(
 }
 
 /// Mirrors `linalg.quadratic_equation`.
-pub fn quadratic_equation(a: f64, b: f64, c: f64, abs_tol: f64) -> Vec<f64> {
-    if a.abs() < abs_tol {
-        if b.abs() < abs_tol {
-            return vec![-c];
+pub fn quadratic_equation(a: f64, b: f64, c: f64, abs_tol: f64) -> Result<Vec<f64>, GeoError> {
+    if !a.is_finite() || !b.is_finite() || !c.is_finite() || !abs_tol.is_finite() || abs_tol < 0.0 {
+        return Err(GeoError::Value);
+    }
+    let a_value = a;
+    let b_value = b;
+    let c_value = c;
+    let tolerance = abs_tol;
+    let scale = a_value.abs().max(b_value.abs()).max(c_value.abs());
+    if scale == 0.0 {
+        return Ok(vec![0.0]);
+    }
+    let a_norm = a_value / scale;
+    let b_norm = b_value / scale;
+    let c_norm = c_value / scale;
+    if a_norm.abs() < tolerance || a_norm == 0.0 {
+        if b_norm.abs() < tolerance || b_norm == 0.0 {
+            return Ok(vec![]);
         }
-        return vec![-c / b];
+        return Ok(vec![-c_norm / b_norm]);
     }
-    // Oracle: `b**2` is C pow; use it directly for bit parity.
-    let disc = crate::euler::c_pow(b, 2) - 4.0 * a * c;
-    if disc < 0.0 {
-        // Oracle: math.sqrt raises ValueError -> empty tuple.
-        return vec![];
+    let discriminant = b_norm * b_norm - 4.0 * a_norm * c_norm;
+    if discriminant < 0.0 {
+        return Ok(vec![]);
     }
-    let d = disc.sqrt();
-    vec![(-b + d) / (2.0 * a), (-b - d) / (2.0 * a)]
+    let sqrt_disc = discriminant.sqrt();
+    if sqrt_disc == 0.0 {
+        let root = -b_norm / (2.0 * a_norm);
+        return Ok(vec![root, root]);
+    }
+    let q = -0.5 * (b_norm + sqrt_disc.copysign(b_norm));
+    if 1.0_f64.copysign(b_norm) > 0.0 {
+        return Ok(vec![c_norm / q, q / a_norm]);
+    }
+    Ok(vec![q / a_norm, c_norm / q])
 }
 
 /// Mirrors `linalg.cubic_equation`.
-pub fn cubic_equation(a: f64, b: f64, c: f64, d: f64) -> Vec<f64> {
-    if a.abs() < 1e-12 {
-        return quadratic_equation(b, c, d, 1e-12);
+pub fn cubic_equation(a: f64, b: f64, c: f64, d: f64) -> Result<Vec<f64>, GeoError> {
+    if !a.is_finite() || !b.is_finite() || !c.is_finite() || !d.is_finite() {
+        return Err(GeoError::Value);
     }
-    let (aa, bb, cc) = (b / a, c / a, d / a);
-    let (aaa, a3) = (aa * aa, aa / 3.0);
+    // normalize like Python
+    let scale = a.abs().max(b.abs()).max(c.abs()).max(d.abs());
+    if scale == 0.0 {
+        return Ok(vec![0.0]);
+    }
+    let a_norm = a / scale;
+    let b_norm = b / scale;
+    let c_norm = c / scale;
+    let d_norm = d / scale;
+    if a_norm.abs() < 1e-12 || a_norm == 0.0 {
+        return Ok(quadratic_equation(b_norm, c_norm, d_norm, 1e-12)?);
+    }
+    let a_value = a_norm;
+    let b_value = b_norm;
+    let c_value = c_norm;
+    let d_value = d_norm;
+    let aa = b_value / a_value;
+    let bb = c_value / a_value;
+    let cc = d_value / a_value;
+    let aaa = aa * aa;
+    let a3 = aa / 3.0;
     let q = (3.0 * bb - aaa) / 9.0;
     let r = (9.0 * aa * bb - 27.0 * cc - 2.0 * (aaa * aa)) / 54.0;
     let qqq = q * q * q;
     let disc = qqq + r * r;
-    if disc >= 0.0 {
+    if disc > 0.0 {
         let sq = disc.sqrt();
-        let exp = 1.0 / 3.0;
-        // Oracle: copysign * pow(abs, 1/3) — C pow, not cbrt.
-        // Oracle: `copysign(1.0, v) * pow(abs(v), 1/3)` via C pow.
-        // `math.pow` == C pow, bit-identical to euler::c_pow(v, n) only
-        // for integer n; here the exponent is fractional so call libm
-        // pow directly through a local FFI (same as c_pow does).
-        let s = (r + sq).signum() * c_pow_frac((r + sq).abs(), exp);
-        let t = (r - sq).signum() * c_pow_frac((r - sq).abs(), exp);
-        let st = s + t;
-        if s - t != 0.0 {
-            return vec![-a3 + st];
-        }
-        let st2 = st / 2.0;
-        return vec![-a3 + st, -a3 - st2, -a3 - st2];
+        let s = cbrt_ffi(r + sq);
+        let t = cbrt_ffi(r - sq);
+        return Ok(vec![-a3 + s + t]);
     }
-    // Oracle: acos domain is guarded by disc < 0 (R/sqrt(-QQQ) in [-1, 1]).
-    let th = (r / (-qqq).sqrt()).acos();
-    let sq2 = (-q).sqrt() * 2.0;
+    if disc == 0.0 {
+        let s = cbrt_ffi(r);
+        let root = -a3 + 2.0 * s;
+        let duplicate = -a3 - s;
+        return Ok(vec![root, duplicate, duplicate]);
+    }
+    let argument = (r / (-qqq).sqrt()).max(-1.0).min(1.0);
+    let th = argument.acos();
+    let sqrtq2 = (-q).sqrt() * 2.0;
     let pi = std::f64::consts::PI;
-    vec![
-        sq2 * (th / 3.0).cos() - a3,
-        sq2 * ((th + 2.0 * pi) / 3.0).cos() - a3,
-        sq2 * ((th + 4.0 * pi) / 3.0).cos() - a3,
-    ]
+    Ok(vec![
+        sqrtq2 * (th / 3.0).cos() - a3,
+        sqrtq2 * ((th + 2.0 * pi) / 3.0).cos() - a3,
+        sqrtq2 * ((th + 4.0 * pi) / 3.0).cos() - a3,
+    ])
 }
 
-/// C `pow` with a fractional exponent (mirrors `math.pow`).
-#[link(name = "m")]
+// Resolve the system libm `cbrt` at runtime instead of linking it at build
+// time. A library crate's `extern "C" { fn cbrt }` (even with
+// `link(name = "m")`) is not guaranteed to be pulled into the final binary,
+// and on Linux the linker may otherwise bind the inlined
+// `compiler_builtins` copy, which differs from glibc's `cbrt` in the last
+// digit. `dlsym(RTLD_DEFAULT, "cbrt")` finds the libc implementation that
+// Python's `math.cbrt` uses. (A symbol version such as `cbrt@GLIBC_2.2.5`
+// exists only on x86_64 Linux, so look the plain name up instead.)
+#[cfg(unix)]
+fn system_cbrt_ptr() -> Option<extern "C" fn(f64) -> f64> {
+    use std::sync::OnceLock;
+    static PTR: OnceLock<usize> = OnceLock::new();
+    let v = *PTR.get_or_init(|| unsafe {
+        let p = libc::dlsym(libc::RTLD_DEFAULT, b"cbrt\0".as_ptr() as *const libc::c_char);
+        p as usize
+    });
+    if v == 0 {
+        None
+    } else {
+        Some(unsafe { std::mem::transmute(v) })
+    }
+}
+
+#[cfg(windows)]
 extern "C" {
-    fn pow(x: f64, y: f64) -> f64;
+    fn cbrt(x: f64) -> f64;
 }
 
-fn c_pow_frac(x: f64, e: f64) -> f64 {
-    // SAFETY: pure function.
-    unsafe { pow(x, std::hint::black_box(e)) }
+fn cbrt_ffi(x: f64) -> f64 {
+    // `_cbrt` in linalg.py returns the value itself when it is 0.
+    if x == 0.0 {
+        return x;
+    }
+    #[cfg(unix)]
+    {
+        if let Some(f) = system_cbrt_ptr() {
+            return f(x);
+        }
+    }
+    #[cfg(windows)]
+    {
+        return unsafe { cbrt(x) };
+    }
+    // Fallback (no system cbrt available): should not happen on supported
+    // targets.
+    x.cbrt()
 }
 
-/// Mirrors `linalg.binomial_coefficient` (exact-int factorials, float divide).
-pub fn binomial_coefficient(k: i64, i: i64) -> f64 {
-    if i > k {
-        return 0.0;
+/// `a / b` for whole numbers `0 < b <= a < 2**63`, rounded once like Python's
+/// int division. Converting both to f64 first would round up to three times.
+fn div_round_once(a: i128, b: i128) -> f64 {
+    let scaled = a << 64;
+    let sticky = i128::from(scaled % b != 0);
+    ((scaled / b) | sticky) as f64 / 2f64.powi(64)
+}
+
+/// Mirrors `linalg.binomial_coefficient`.
+pub fn binomial_coefficient(k: i64, i: i64) -> Result<f64, GeoError> {
+    if k < 0 || i < 0 {
+        return Err(GeoError::Value);
     }
-    // Oracle: math.factorial exact ints, then true float division.
-    fn fact(n: i64) -> u128 {
-        (1..=n.max(1) as u128).product::<u128>().max(1)
+    let mut k_value: i128 = k as i128;
+    let mut i_value: i128 = i as i128;
+    if i_value > k_value {
+        return Ok(0.0);
     }
-    // Guard: factorial overflow would panic; inputs here are tiny.
-    if k > 34 || i < 0 {
-        return 0.0;
+    i_value = i_value.min(k_value - i_value);
+    let mut result = 1.0;
+    for j in 1..=i_value {
+        let factor = div_round_once(k_value - i_value + j, j);
+        if !factor.is_finite() {
+            return Err(GeoError::Overflow);
+        }
+        result *= factor;
+        if !result.is_finite() {
+            return Err(GeoError::Overflow);
+        }
     }
-    fact(k) as f64 / (fact(k - i) as f64 * fact(i) as f64)
+    Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lu_decompose_band_valid_zero_diagonal_swapped_and_single_row() {
+        let (upper, lower, index) =
+            lu_decompose_band(&[vec![0.0, 0.0, 1.0], vec![2.0, 3.0, 0.0]], 1, 1)
+                .expect("pivot swap");
+        assert_eq!(upper, vec![vec![2.0, 3.0, 0.0], vec![1.0, 0.0, 0.0]]);
+        assert_eq!(lower, vec![vec![0.0], vec![0.0]]);
+        assert_eq!(index, vec![2, 2]);
+
+        let (upper, lower, index) =
+            lu_decompose_band(&[vec![0.0, 2.0]], 1, 0).expect("single row");
+        assert_eq!(upper, vec![vec![2.0, 0.0]]);
+        assert_eq!(lower, vec![vec![0.0]]);
+        assert_eq!(index, vec![1]);
+
+        let (upper, lower, index) = lu_decompose_band(
+            &[
+                vec![0.0, 2.0, 1.0],
+                vec![1.0, 2.0, 0.0],
+                vec![0.0, 3.0, 0.0],
+            ],
+            1,
+            1,
+        )
+        .expect("full band");
+        assert_eq!(
+            upper,
+            vec![
+                vec![2.0, 1.0, 0.0],
+                vec![1.5, 0.0, 0.0],
+                vec![3.0, 0.0, 0.0],
+            ]
+        );
+        assert_eq!(lower, vec![vec![0.5], vec![0.0], vec![0.0]]);
+        assert_eq!(index, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn lu_decompose_band_zero_pivot_single_and_final_rows_raise_zero_division() {
+        let cases: [(Vec<Vec<f64>>, i64, i64, &str); 9] = [
+            (vec![vec![0.0]], 0, 0, "single row m1=0"),
+            (vec![vec![0.0, 0.0]], 1, 0, "single row m1=1"),
+            (
+                vec![vec![0.0, 0.0, 0.0]],
+                1,
+                1,
+                "single row m1=1 m2=1",
+            ),
+            (vec![vec![1.0], vec![1.0], vec![0.0]], 0, 0, "final row m1=0"),
+            (
+                vec![vec![0.0, 1.0], vec![0.0, 1.0], vec![0.0, 0.0]],
+                1,
+                0,
+                "final row m1=1",
+            ),
+            (
+                vec![
+                    vec![0.0, 2.0, 1.0],
+                    vec![1.0, 2.0, 0.0],
+                    vec![0.0, 0.0, 0.0],
+                ],
+                1,
+                1,
+                "final row m1=1 m2=1",
+            ),
+            (vec![vec![0.0], vec![1.0], vec![1.0]], 0, 0, "first row"),
+            (vec![vec![1.0], vec![0.0], vec![1.0]], 0, 0, "middle row"),
+            (
+                vec![vec![0.0, 0.0], vec![0.0, 1.0], vec![1.0, 1.0]],
+                1,
+                0,
+                "zero pivot with elimination rows",
+            ),
+        ];
+        for (a, m1, m2, label) in cases {
+            assert!(
+                matches!(lu_decompose_band(&a, m1, m2), Err(GeoError::ZeroDivision)),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn lu_decompose_band_nonfinite_inputs_raise_value_error() {
+        let cases: [(Vec<Vec<f64>>, i64, i64, &str); 5] = [
+            (vec![vec![f64::NAN]], 0, 0, "single nan"),
+            (vec![vec![f64::INFINITY]], 0, 0, "single inf"),
+            (vec![vec![f64::NEG_INFINITY]], 0, 0, "single neg inf"),
+            (
+                vec![
+                    vec![0.0, 4.0, 1.0],
+                    vec![f64::NAN, 5.0, 3.0],
+                    vec![1.0, 6.0, 0.0],
+                ],
+                1,
+                1,
+                "band nan m1=1 m2=1",
+            ),
+            (
+                vec![vec![0.0, 5.0], vec![1.0, f64::INFINITY], vec![2.0, 7.0]],
+                1,
+                0,
+                "band inf m1=1 m2=0",
+            ),
+        ];
+        for (a, m1, m2, label) in cases {
+            assert!(
+                matches!(lu_decompose_band(&a, m1, m2), Err(GeoError::Value)),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn solve_banded_vector_nonfinite_inputs_raise_value_error() {
+        let x = [1.0, 2.0, 3.0];
+        let lower: Vec<Vec<f64>> = vec![vec![], vec![], vec![]];
+        let index = [1, 2, 3];
+        let upper_cases: [(Vec<Vec<f64>>, &str); 3] = [
+            (vec![vec![2.0], vec![f64::NAN], vec![6.0]], "upper nan"),
+            (vec![vec![2.0], vec![f64::INFINITY], vec![6.0]], "upper inf"),
+            (
+                vec![vec![2.0], vec![f64::NEG_INFINITY], vec![6.0]],
+                "upper neg inf",
+            ),
+        ];
+        for (upper, label) in upper_cases {
+            assert!(
+                matches!(
+                    solve_banded_vector(&x, &upper, &lower, &index, 0, 0),
+                    Err(GeoError::Value)
+                ),
+                "{label}"
+            );
+        }
+        let x2 = [1.0, 2.0];
+        let index2 = [1, 2];
+        let upper2: [Vec<f64>; 2] = [vec![4.0, 1.0], vec![2.0, 5.0]];
+        let lower_cases: [(Vec<Vec<f64>>, &str); 2] = [
+            (vec![vec![f64::NAN], vec![0.5]], "lower nan"),
+            (vec![vec![f64::INFINITY], vec![0.25]], "lower inf"),
+        ];
+        for (lower, label) in lower_cases {
+            assert!(
+                matches!(
+                    solve_banded_vector(&x2, &upper2, &lower, &index2, 1, 0),
+                    Err(GeoError::Value)
+                ),
+                "{label}"
+            );
+        }
+        let finite_upper = [vec![2.0], vec![4.0], vec![6.0]];
+        assert!(
+            matches!(
+                solve_banded_vector(
+                    &[1.0, f64::INFINITY, 3.0],
+                    &finite_upper,
+                    &lower,
+                    &index,
+                    0,
+                    0
+                ),
+                Err(GeoError::Value)
+            ),
+            "vector inf"
+        );
+        // Finite validation precedes pivot-index access and back-substitution zero division.
+        let nan_pivot = [vec![2.0], vec![f64::NAN]];
+        assert!(
+            matches!(
+                solve_banded_vector(&[1.0, 2.0], &nan_pivot, &[vec![], vec![]], &[0, 2], 0, 0),
+                Err(GeoError::Value)
+            ),
+            "upper nan precedes invalid pivot index"
+        );
+        let nan_and_zero = [vec![0.0], vec![f64::NAN]];
+        assert!(
+            matches!(
+                solve_banded_vector(
+                    &[1.0, 2.0],
+                    &nan_and_zero,
+                    &[vec![], vec![]],
+                    &[1, 2],
+                    0,
+                    0
+                ),
+                Err(GeoError::Value)
+            ),
+            "upper nan precedes zero diagonal back-substitution"
+        );
+    }
+
+    #[test]
+    fn lu_decompose_band_invalid_band_widths_raise_value_error() {
+        let cases: [(Vec<Vec<f64>>, i64, i64, &str); 5] = [
+            (vec![vec![5.0]], -1, 0, "negative m1"),
+            (vec![vec![5.0]], 0, -1, "negative m2"),
+            (vec![vec![5.0]], 2, 0, "m1 greater than n"),
+            (vec![vec![5.0]], 0, 2147483648, "m2 above MAX_C_INT"),
+            (vec![vec![5.0]], 0, 2147483647, "band width above MAX_C_INT"),
+        ];
+        for (a, m1, m2, label) in cases {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                lu_decompose_band(&a, m1, m2)
+            }));
+            assert!(matches!(result, Ok(Err(GeoError::Value))), "{label}");
+        }
+    }
+
+    #[test]
+    fn solve_banded_vector_invalid_band_widths_raise_value_error() {
+        let x = [10.0];
+        let upper = [vec![5.0]];
+        let lower: Vec<Vec<f64>> = vec![vec![]];
+        let index = [1];
+        let cases: [(i64, i64, &str); 6] = [
+            (-1, 0, "negative m1"),
+            (0, -1, "negative m2"),
+            (2, 0, "m1 greater than n"),
+            (2147483648, 0, "m1 above MAX_C_INT"),
+            (0, 2147483648, "m2 above MAX_C_INT"),
+            (0, 2147483647, "band width above MAX_C_INT"),
+        ];
+        for (m1, m2, label) in cases {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                solve_banded_vector(&x, &upper, &lower, &index, m1, m2)
+            }));
+            assert!(matches!(result, Ok(Err(GeoError::Value))), "{label}");
+        }
+    }
+
+    #[test]
+    fn lu_decompose_band_invalid_shapes_raise_value_error() {
+        let cases: [(Vec<Vec<f64>>, i64, i64, &str); 4] = [
+            (vec![vec![2.0]], 1, 0, "single row wrong width"),
+            (
+                vec![vec![2.0, 1.0], vec![1.0, 2.0], vec![0.0, 1.0]],
+                1,
+                1,
+                "three rows wrong width",
+            ),
+            (vec![vec![f64::NAN]], 1, 0, "shape precedes nonfinite"),
+            (vec![vec![2.0]], 2, 0, "band width precedes shape"),
+        ];
+        for (a, m1, m2, label) in cases {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                lu_decompose_band(&a, m1, m2)
+            }));
+            assert!(matches!(result, Ok(Err(GeoError::Value))), "{label}");
+        }
+    }
+
+    #[test]
+    fn solve_banded_vector_invalid_shapes_raise_value_error() {
+        let x = [1.0];
+        let upper = [vec![2.0]];
+        let lower: Vec<Vec<f64>> = vec![vec![]];
+        let cases: [(Vec<Vec<f64>>, Vec<Vec<f64>>, Vec<i64>, &str); 5] = [
+            (vec![vec![2.0, 3.0]], lower.clone(), vec![1], "upper wrong width"),
+            (upper.to_vec(), vec![vec![], vec![]], vec![1], "lower wrong row count"),
+            (upper.to_vec(), vec![vec![0.0, 1.0]], vec![1], "lower wrong width"),
+            (upper.to_vec(), lower.clone(), vec![1, 1], "index wrong length"),
+            (
+                vec![vec![2.0, 3.0]],
+                vec![vec![f64::NAN]],
+                vec![1, 1],
+                "upper shape precedes lower shape and finite",
+            ),
+        ];
+        for (u, l, idx, label) in cases {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                solve_banded_vector(&x, &u, &l, &idx, 0, 0)
+            }));
+            assert!(matches!(result, Ok(Err(GeoError::Value))), "{label}");
+        }
+    }
+
+    #[test]
+    fn solve_banded_vector_pivot_index_validation_and_boundaries() {
+        let invalid_cases: [(
+            Vec<f64>,
+            Vec<Vec<f64>>,
+            Vec<Vec<f64>>,
+            Vec<i64>,
+            i64,
+            i64,
+            &str,
+        ); 7] = [
+            (
+                vec![1.0],
+                vec![vec![2.0]],
+                vec![vec![]],
+                vec![2],
+                0,
+                0,
+                "pivot greater than n",
+            ),
+            (
+                vec![1.0],
+                vec![vec![2.0]],
+                vec![vec![]],
+                vec![0],
+                0,
+                0,
+                "pivot at or before row",
+            ),
+            (
+                vec![1.0],
+                vec![vec![0.0]],
+                vec![vec![]],
+                vec![0],
+                0,
+                0,
+                "pivot validation precedes zero pivot",
+            ),
+            (
+                vec![1.0],
+                vec![vec![2.0]],
+                vec![vec![]],
+                vec![-1],
+                0,
+                0,
+                "negative pivot",
+            ),
+            (
+                vec![1.0, 2.0, 3.0],
+                vec![vec![2.0, 0.0], vec![4.0, 0.0], vec![5.0, 0.0]],
+                vec![vec![0.0], vec![0.25], vec![0.0]],
+                vec![1, 1, 3],
+                1,
+                0,
+                "pivot at or before row one",
+            ),
+            (
+                vec![4.0, 5.0],
+                vec![vec![2.0, 0.0], vec![1.0, 0.0]],
+                vec![vec![0.0], vec![0.5]],
+                vec![1, 3],
+                1,
+                0,
+                "pivot above n at row one",
+            ),
+            (
+                vec![1.0, 2.0, 3.0, 4.0],
+                vec![
+                    vec![2.0, 1.0, 0.0],
+                    vec![4.0, 3.0, 0.0],
+                    vec![5.0, 1.0, 0.0],
+                    vec![6.0, 0.0, 0.0],
+                ],
+                vec![vec![0.0], vec![0.25], vec![0.5], vec![0.0]],
+                vec![1, 4, 3, 4],
+                1,
+                1,
+                "pivot outside lower band at row one",
+            ),
+        ];
+        for (x, upper, lower, index, m1, m2, label) in invalid_cases {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                solve_banded_vector(&x, &upper, &lower, &index, m1, m2)
+            }));
+            assert!(matches!(result, Ok(Err(GeoError::Value))), "{label}");
+        }
+
+        // Valid pivot boundaries: pivot at k + m1 + 1 and pivot equal to n.
+        let x = vec![1.0, 2.0, 3.0];
+        let upper = vec![vec![2.0, 0.0], vec![4.0, 0.0], vec![4.0, 0.0]];
+        let lower = vec![vec![0.0], vec![0.25], vec![0.0]];
+        let index = [2, 3, 3];
+        assert_eq!(
+            solve_banded_vector(&x, &upper, &lower, &index, 1, 0).expect("band edge pivots"),
+            vec![1.0, 0.75, 0.0625]
+        );
+        let x = vec![2.0, 4.0];
+        let upper = vec![vec![2.0, 1.0, 0.0], vec![4.0, 0.0, 0.0]];
+        let lower = vec![vec![0.0, 0.0], vec![0.5, 0.0]];
+        let index = [2, 2];
+        assert_eq!(
+            solve_banded_vector(&x, &upper, &lower, &index, 2, 0).expect("pivot equal n"),
+            vec![1.75, 0.5]
+        );
+    }
 }

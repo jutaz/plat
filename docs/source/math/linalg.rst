@@ -6,7 +6,10 @@
 Linear Algebra
 ==============
 
-Linear algebra module **for internal usage**: :mod:`ezdxf.math.linalg`
+Linear algebra module for internal usage: :mod:`ezdxf.math.linalg`
+
+All functions and classes reject non-finite real numbers with
+:class:`ValueError` unless a function documents different behavior.
 
 Functions
 ---------
@@ -21,6 +24,16 @@ Functions
 
 .. autofunction:: compact_banded_matrix
 
+.. autofunction:: numpy_matrix_solver
+
+.. autofunction:: numpy_vector_solver
+
+.. autofunction:: quadratic_equation
+
+.. autofunction:: cubic_equation
+
+.. autofunction:: binomial_coefficient
+
 
 Matrix Class
 ------------
@@ -32,6 +45,8 @@ Matrix Class
     .. autoattribute:: ncols
 
     .. autoattribute:: shape
+
+    .. autoattribute:: abs_tol
 
     .. automethod:: append_col
 
@@ -97,23 +112,23 @@ BandedMatrixLU Class
 
     .. attribute:: upper
 
-        Upper triangle
+        Upper triangular matrix as ``float64`` NumPy array.
 
     .. attribute:: lower
 
-        Lower triangle
+        Lower triangular matrix as ``float64`` NumPy array.
 
     .. attribute:: m1
 
-        Lower band count, excluding main matrix diagonal
+        Lower band count, excluding the main matrix diagonal.
 
     .. attribute:: m2
 
-        Upper band count, excluding main matrix diagonal
+        Upper band count, excluding the main matrix diagonal.
 
     .. attribute:: index
 
-        Swapped indices
+        1-based pivot row indices as ``int32`` NumPy array.
 
     .. autoattribute:: nrows
 

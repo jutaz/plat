@@ -11,7 +11,15 @@ use std::fs;
 type R = Result<Value, &'static str>;
 
 fn f(v: &Value) -> f64 {
-    v.as_f64().expect("number")
+    if let Some(x) = v.as_f64() {
+        return x;
+    }
+    match v.as_str() {
+        Some("nan") => f64::NAN,
+        Some("inf") => f64::INFINITY,
+        Some("-inf") => f64::NEG_INFINITY,
+        _ => panic!("number"),
+    }
 }
 
 fn i(v: &Value) -> i64 {
@@ -35,8 +43,18 @@ fn pvs(v: &Value) -> Vec<Vec3> {
     v.as_array().expect("vecs").iter().map(pv).collect()
 }
 
+fn jf(x: f64) -> Value {
+    if x.is_nan() {
+        return json!("nan");
+    }
+    if x.is_infinite() {
+        return if x.is_sign_positive() { json!("inf") } else { json!("-inf") };
+    }
+    json!(x)
+}
+
 fn jv(v: &Vec3) -> Value {
-    json!([v.x, v.y, v.z])
+    json!([jf(v.x), jf(v.y), jf(v.z)])
 }
 
 fn jvs(vs: &[Vec3]) -> Value {
@@ -48,7 +66,7 @@ fn jmesh(m: &MeshBuilder) -> Value {
 }
 
 fn jdefs(d: &[(Vec3, f64)]) -> Value {
-    Value::Array(d.iter().map(|(l, n)| json!([jv(l), n])).collect())
+    Value::Array(d.iter().map(|(l, n)| json!([jv(l), jf(*n)])).collect())
 }
 
 fn jprofiles(ps: &[Vec<Vec3>]) -> Value {
@@ -59,9 +77,9 @@ fn pprofiles(v: &Value) -> Vec<Vec<Vec3>> {
     v.as_array().expect("profiles").iter().map(pvs).collect()
 }
 
-fn pframe(v: &Value) -> Ucs {
+fn pframe(v: &Value) -> Result<Ucs, &'static str> {
     let a = v.as_array().expect("frame");
-    Ucs::new(pv(&a[3]), Some(pv(&a[0])), Some(pv(&a[1])), Some(pv(&a[2]))).expect("frame")
+    Ucs::new(pv(&a[3]), Some(pv(&a[0])), Some(pv(&a[1])), Some(pv(&a[2]))).map_err(gerr)
 }
 
 fn jframe(u: &Ucs) -> Value {
@@ -73,7 +91,10 @@ fn gerr(e: dxf_math::constructions::GeoError) -> &'static str {
 }
 
 fn b(v: &Value) -> bool {
-    v.as_bool().expect("bool")
+    if let Some(x) = v.as_bool() { return x; }
+    if let Some(x) = v.as_i64() { return x != 0; }
+    if let Some(x) = v.as_f64() { return x != 0.0; }
+    panic!("bool")
 }
 
 fn wrap(r: R) -> Value {
@@ -250,8 +271,8 @@ fn run_inner(fn_: &str, a: &[Value]) -> R {
         "euler_spiral" => forms::euler_spiral(i(&a[0]), f(&a[1]), f(&a[2]), f(&a[3])).map(|v| jvs(&v)),
         "square" => Ok(jvs(&forms::square(f(&a[0]), a[1].as_bool().unwrap()))),
         "box" => Ok(jvs(&forms::boxf(f(&a[0]), f(&a[1]), a[2].as_bool().unwrap()))),
-        "open_arrow" => Ok(jvs(&forms::open_arrow(f(&a[0]), f(&a[1])))),
-        "arrow2" => Ok(jvs(&forms::arrow2(f(&a[0]), f(&a[1]), f(&a[2])))),
+        "open_arrow" => forms::open_arrow(f(&a[0]), f(&a[1])).map(|v| jvs(&v)),
+        "arrow2" => forms::arrow2(f(&a[0]), f(&a[1]), f(&a[2])).map(|v| jvs(&v)),
         "ngon" => forms::ngon(i(&a[0]), opt_f(&a[1]), opt_f(&a[2]), f(&a[3]), f(&a[4]), a[5].as_bool().unwrap())
             .map(|v| jvs(&v)),
         "star" => forms::star(i(&a[0]), f(&a[1]), f(&a[2]), f(&a[3]), f(&a[4]), a[5].as_bool().unwrap())
@@ -261,13 +282,13 @@ fn run_inner(fn_: &str, a: &[Value]) -> R {
         "turtle" => {
             let st = a[1].as_array().unwrap();
             forms::turtle(a[0].as_str().unwrap(), (f(&st[0]), f(&st[1])), f(&a[2]))
-                .map(|v| Value::Array(v.iter().map(|p| json!([p.0, p.1])).collect()))
+                .map(|v| Value::Array(v.iter().map(|p| json!([jf(p.0), jf(p.1)])).collect()))
         }
         "translate" => Ok(jvs(&forms::translate(&pvs(&a[0]), pv(&a[1])))),
         "rotate" => Ok(jvs(&forms::rotate(&pvs(&a[0]), f(&a[1]), a[2].as_bool().unwrap()))),
         "scale" => Ok(jvs(&forms::scale(&pvs(&a[0]), pv(&a[1])))),
         "close_polygon" => forms::close_polygon(&pvs(&a[0]), f(&a[1]), f(&a[2])).map(|v| jvs(&v)),
-        "helix" => Ok(jvs(&forms::helix(f(&a[0]), f(&a[1]), f(&a[2]), i(&a[3]), a[4].as_bool().unwrap()))),
+        "helix" => forms::helix(f(&a[0]), f(&a[1]), f(&a[2]), i(&a[3]), a[4].as_bool().unwrap()).map(|v| jvs(&v)),
         "script" => script(a[0].as_array().expect("ops")),
         "merge_connected_paths" => mesh::merge_connected_paths(&idx(&a[0]), &idx(&a[1])).map(|v| json!(v)),
         "merge_full_patch" => Ok(json!(mesh::merge_full_patch(&idx(&a[0]), &idx(&a[1])))),
@@ -282,7 +303,7 @@ fn run_inner(fn_: &str, a: &[Value]) -> R {
         "away" => mesh::have_away_pointing_normals(&pvs(&a[0]), &pvs(&a[1])).map(|v| json!(v)),
         "cube" => Ok(jmesh(&forms::cube(b(&a[0])))),
         "extrude" => forms::extrude(&pvs(&a[0]), &pvs(&a[1]), b(&a[2]), b(&a[3])).map(|m| jmesh(&m)),
-        "partial_path_factors" => forms::partial_path_factors(&pvs(&a[0])).map(|v| json!(v)),
+        "partial_path_factors" => forms::partial_path_factors(&pvs(&a[0])).map(|v| Value::Array(v.iter().map(|x| jf(*x)).collect())),
         "divide_path" => forms::divide_path_into_steps(&pvs(&a[0]), f(&a[1])).map(|v| jvs(&v)),
         "extrude_twist_scale" => forms::extrude_twist_scale(
             &pvs(&a[0]), &pvs(&a[1]), f(&a[2]), f(&a[3]), f(&a[4]), b(&a[5]), b(&a[6]), b(&a[7]),
@@ -308,9 +329,13 @@ fn run_inner(fn_: &str, a: &[Value]) -> R {
         "sphere" => forms::sphere(i(&a[0]), i(&a[1]), f(&a[2]), b(&a[3])).map(|m| jmesh(&m)),
         "torus" => forms::torus(i(&a[0]), i(&a[1]), f(&a[2]), f(&a[3]), f(&a[4]), f(&a[5]), b(&a[6])).map(|m| jmesh(&m)),
         "reference_frame_z" => forms::reference_frame_z(pv(&a[0]), pv(&a[1])).map(|u| jframe(&u)).map_err(gerr),
-        "reference_frame_ext" => forms::reference_frame_ext(&pframe(&a[0]), pv(&a[1])).map(|u| jframe(&u)).map_err(gerr),
+        "reference_frame_ext" => {
+            let frame = pframe(&a[0])?;
+            forms::reference_frame_ext(&frame, pv(&a[1])).map(|u| jframe(&u)).map_err(gerr)
+        }
         "make_next_reference_frame" => {
-            forms::make_next_reference_frame(&pframe(&a[0]), pv(&a[1]), pv(&a[2])).map(|u| jframe(&u)).map_err(gerr)
+            let frame = pframe(&a[0])?;
+            forms::make_next_reference_frame(&frame, pv(&a[1]), pv(&a[2])).map(|u| jframe(&u)).map_err(gerr)
         }
         "intersection_profiles" => forms::intersection_profiles(&pprofiles(&a[0]), &pprofiles(&a[1])).map(|p| jprofiles(&p)),
         "sweep_profile" => forms::sweep_profile(&pvs(&a[0]), &pvs(&a[1])).map(|p| jprofiles(&p)),
@@ -341,7 +366,9 @@ fn run_inner(fn_: &str, a: &[Value]) -> R {
         "connection_faces" => forms::connection_faces(&pvs(&a[0]), &pvs(&a[1]), b(&a[2]))
             .map(|fs| Value::Array(fs.iter().map(|f| jvs(f)).collect())),
         name if name.starts_with("mesh_") => mesh_dispatch(name, a),
-        name if name.starts_with("hatch_") => hatch_dispatch(name, a),
+        name if name.starts_with("hatch_")
+            || matches!(name, "signed_distance" | "intersect_line" | "intersect_cubic_bezier_curve" | "intersect_polygon" | "intersect_path" | "pattern_render" | "pattern_render_full" | "pattern_render_offset" | "pattern_baselines")
+            => hatch_dispatch(name, a),
         other => panic!("unknown fn {other}"),
     }
 }
@@ -356,7 +383,7 @@ fn fs_of(v: &Value) -> Vec<f64> {
 }
 
 fn j2(v: dxf_math::vec2::Vec2) -> Value {
-    json!([v.x, v.y])
+    json!([jf(v.x), jf(v.y)])
 }
 
 fn baseline_of(v: &Value) -> Result<hatching::HatchBaseLine, &'static str> {
@@ -365,7 +392,7 @@ fn baseline_of(v: &Value) -> Result<hatching::HatchBaseLine, &'static str> {
 }
 
 fn jlines(ls: &[hatching::Line]) -> Value {
-    Value::Array(ls.iter().map(|l| json!([j2(l.start), j2(l.end), l.distance])).collect())
+    Value::Array(ls.iter().map(|l| json!([j2(l.start), j2(l.end), jf(l.distance)])).collect())
 }
 
 fn jsegs(ls: &[hatching::Seg]) -> Value {
@@ -373,7 +400,15 @@ fn jsegs(ls: &[hatching::Seg]) -> Value {
 }
 
 fn jip(ip: &hatching::Intersection) -> Value {
-    json!([ip.kind as i32, if ip.kind == hatching::IntersectionType::None { Value::Null } else { j2(ip.p0) }])
+    json!([ip.kind as i32, j2(ip.p0), j2(ip.p1)])
+}
+
+fn jip_legacy(ip: &hatching::Intersection) -> Value {
+    if ip.kind == hatching::IntersectionType::None {
+        json!([ip.kind as i32, Value::Null])
+    } else {
+        json!([ip.kind as i32, j2(ip.p0)])
+    }
 }
 
 fn hpath_of(v: &Value) -> hatching::HPath {
@@ -395,12 +430,13 @@ fn hpath_of(v: &Value) -> hatching::HPath {
     hatching::HPath { start: pv(&a[0]), cmds }
 }
 
+
 fn hatch_dispatch(name: &str, a: &[Value]) -> R {
     use hatching as h;
     match name {
         "hatch_baseline" => {
             let b = baseline_of(&a[0])?;
-            Ok(json!([b.normal_distance, j2(b.direction)]))
+            Ok(json!([jf(b.normal_distance), j2(b.direction)]))
         }
         "hatch_intersect_line" => {
             let b = baseline_of(&a[0])?;
@@ -410,64 +446,415 @@ fn hatch_dispatch(name: &str, a: &[Value]) -> R {
                 (Some(x), Some(y)) => (x, y),
                 _ => (b.signed_distance(pa), b.signed_distance(pb)),
             };
-            Ok(jip(&hl.intersect_line(pa, pb, da, db)))
+            Ok(jip_legacy(&hl.intersect_line(pa, pb, da, db)))
         }
         "hatch_intersect_bezier" => {
             let b = baseline_of(&a[0])?;
             let cp: Vec<Vec3> = pvs(&a[2]);
             let cp: [Vec3; 4] = [cp[0], cp[1], cp[2], cp[3]];
-            Ok(Value::Array(b.hatch_line(f(&a[1])).intersect_cubic_bezier_curve(&cp).iter().map(jip).collect()))
+            Ok(Value::Array(match b.hatch_line(f(&a[1])).intersect_cubic_bezier_curve(&cp) {
+                Ok(v) => v.iter().map(jip_legacy).collect(),
+                Err(e) => return Ok(json!({"error": e.name()})),
+            }))
         }
         "hatch_polygons" => {
             let b = baseline_of(&a[0])?;
             let polys: Vec<Vec<_>> = a[1].as_array().unwrap().iter().map(|p| p.as_array().unwrap().iter().map(p2).collect()).collect();
-            Ok(jlines(&h::hatch_polygons(&b, &polys)))
+            let max_i = if a.len() > 2 && !a[2].is_null() { a[2].as_i64().or_else(|| a[2].as_f64().map(|v| v as i64)).unwrap_or(i64::MAX) } else { i64::MAX };
+            let term_after = if a.len() > 3 && !a[3].is_null() { a[3].as_i64().or_else(|| a[3].as_f64().map(|v| v as i64)) } else { None };
+            let mut term_count = term_after;
+            let mut term_fn = || -> bool {
+                match term_count.as_mut() {
+                    None => false,
+                    Some(n) => { if *n <= 0 { return true; } *n -= 1; false }
+                }
+            };
+            let mut term_opt: Option<&mut dyn FnMut() -> bool> = if term_after.is_some() { Some(&mut term_fn) } else { None };
+            let mut lines: Vec<h::Line> = Vec::new();
+            match h::hatch_polygons(&b, &polys, term_opt, max_i, &mut lines) {
+                Ok(_rem) => {
+                    if a.len() <= 2 { Ok(jlines(&lines)) } else { Ok(json!({"out": jlines(&lines)})) }
+                }
+                Err(e) => {
+                    if a.len() <= 2 { Ok(json!({"error": e.name()})) } else { Ok(json!({"out": jlines(&lines), "error": e.name()})) }
+                }
+            }
         }
         "hatch_paths" => {
             let b = baseline_of(&a[0])?;
             let paths: Vec<_> = a[1].as_array().unwrap().iter().map(hpath_of).collect();
-            Ok(jlines(&h::hatch_paths(&b, &paths)))
+            let max_i = if a.len() > 2 && !a[2].is_null() { a[2].as_i64().or_else(|| a[2].as_f64().map(|v| v as i64)).unwrap_or(i64::MAX) } else { i64::MAX };
+            let term_after = if a.len() > 3 && !a[3].is_null() { a[3].as_i64().or_else(|| a[3].as_f64().map(|v| v as i64)) } else { None };
+            let mut term_count = term_after;
+            let mut term_fn = || -> bool {
+                match term_count.as_mut() {
+                    None => false,
+                    Some(n) => { if *n <= 0 { return true; } *n -= 1; false }
+                }
+            };
+            let mut term_opt: Option<&mut dyn FnMut() -> bool> = if term_after.is_some() { Some(&mut term_fn) } else { None };
+            let mut lines: Vec<h::Line> = Vec::new();
+            match h::hatch_paths(&b, &paths, term_opt, max_i, &mut lines) {
+                Ok(_rem) => {
+                    if a.len() <= 2 { Ok(jlines(&lines)) } else { Ok(json!({"out": jlines(&lines)})) }
+                }
+                Err(e) => {
+                    if a.len() <= 2 { Ok(json!({"error": e.name()})) } else { Ok(json!({"out": jlines(&lines), "error": e.name()})) }
+                }
+            }
         }
         "hatch_render" => {
             let b = baseline_of(&a[0])?;
-            let r = b.pattern_renderer(f(&a[1]));
-            Ok(json!([r.pattern_length, jsegs(&r.render(p2(&a[2]), p2(&a[3])))]))
+            let r = b.pattern_renderer(f(&a[1])).map_err(|e| e.name())?;
+            let segs = r.render(p2(&a[2]), p2(&a[3])).map_err(|e| e.name())?;
+            Ok(json!([jf(r.pattern_length), jsegs(&segs)]))
         }
         "hatch_render_full" => {
             let b = baseline_of(&a[0])?;
-            let r = b.pattern_renderer(f(&a[1]));
+            let r = b.pattern_renderer(f(&a[1])).map_err(|e| e.name())?;
             let mut out = Vec::new();
             r.render_full_pattern(f(&a[2]), &mut out);
             Ok(jsegs(&out))
         }
         "hatch_render_o2o" => {
             let b = baseline_of(&a[0])?;
-            let r = b.pattern_renderer(f(&a[1]));
+            let r = b.pattern_renderer(f(&a[1])).map_err(|e| e.name())?;
             let mut out = Vec::new();
             r.render_offset_to_offset(f(&a[2]), f(&a[3]), f(&a[4]), &mut out);
             Ok(jsegs(&out))
         }
-        "hatch_entity" => {
-            // [pattern_lines, polyline vertices, elevation, extrusion]
-            let lines: Vec<h::PatternLine> = a[0]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|l| {
-                    let l = l.as_array().unwrap();
-                    h::PatternLine { angle: f(&l[0]), base_point: p2(&l[1]), offset: p2(&l[2]), dash_length_items: fs_of(&l[3]) }
-                })
-                .collect();
-            let verts: Vec<Vec3> = a[1].as_array().unwrap().iter().map(|p| { let p = p2(p); Vec3::from_xyz(p.x, p.y, 0.0) }).collect();
-            let mut cmds: Vec<h::PathCmd> = verts.iter().skip(1).map(|p| h::PathCmd::Line(*p)).collect();
-            if !verts.is_empty() && !h::isclose3_pub(verts[0], *verts.last().unwrap()) {
-                cmds.push(h::PathCmd::Line(verts[0]));
+        "signed_distance" => {
+            let b = baseline_of(&a[0])?;
+            Ok(jf(b.signed_distance(p2(&a[1]))))
+        }
+        "hatch_line_distances" => {
+            let dists = fs_of(&a[0]);
+            let nd = f(&a[1]);
+            match hatching::hatch_line_distances(&dists, nd) {
+                Ok(out) => Ok(Value::Array(out.into_iter().map(|v| json!(v)).collect())),
+                Err(e) => Ok(json!({"error": e.name()})),
             }
-            let path = h::HPath { start: verts[0], cmds };
-            let bl = h::pattern_baselines(&lines, h::MIN_HATCH_LINE_DISTANCE, dxf_math::vec2::Vec2::new()).map_err(|e| e.name())?;
-            let ocs = dxf_math::ocs::Ocs::new(pv(&a[3]));
-            let out = h::hatch_entity_lines(&bl, &[path], &ocs, f(&a[2]));
-            Ok(Value::Array(out.iter().map(|(s, e)| json!([jv(s), jv(e)])).collect()))
+        }
+        "intersect_line" => {
+            let b = baseline_of(&a[0])?;
+            let hl = b.hatch_line(f(&a[1]));
+            let (pa, pb) = (p2(&a[2]), p2(&a[3]));
+            let (da, db) = match (opt_f(&a[4]), opt_f(&a[5])) {
+                (Some(x), Some(y)) => (x, y),
+                _ => (b.signed_distance(pa), b.signed_distance(pb)),
+            };
+            Ok(jip(&hl.intersect_line(pa, pb, da, db)))
+        }
+        "intersect_cubic_bezier_curve" => {
+            let b = baseline_of(&a[0])?;
+            let cp: Vec<Vec3> = pvs(&a[2]);
+            let cp: [Vec3; 4] = [cp[0], cp[1], cp[2], cp[3]];
+            Ok(Value::Array(match b.hatch_line(f(&a[1])).intersect_cubic_bezier_curve(&cp) {
+                Ok(v) => v.iter().map(jip).collect(),
+                Err(e) => return Ok(json!({"error": e.name()})),
+            }))
+        }
+        "intersect_polygon" => {
+            let b = baseline_of(&a[0])?;
+            let poly: Vec<_> = a[1].as_array().unwrap().iter().map(p2).collect();
+            let (items, r) = hatching::intersect_polygon(&b, &poly);
+            let out: Vec<Value> = items.into_iter().map(|(ip, d)| json!([jip(&ip), jf(d)])).collect();
+            match r {
+                Ok(()) => Ok(json!({"out": out})),
+                Err(e) => Ok(json!({"out": out, "error": e.name()})),
+            }
+        }
+        "intersect_path" => {
+            let b = baseline_of(&a[0])?;
+            let path = hpath_of(&a[1]);
+            let (items, r) = hatching::intersect_path(&b, &path);
+            let out: Vec<Value> = items.into_iter().map(|(ip, d)| json!([jip(&ip), jf(d)])).collect();
+            match r {
+                Ok(()) => Ok(json!({"out": out})),
+                Err(e) => Ok(json!({"out": out, "error": e.name()})),
+            }
+        }
+        "pattern_render" => {
+            let b = baseline_of(&a[0])?;
+            let r = b.pattern_renderer(f(&a[1])).map_err(|e| e.name())?;
+            let segs = r.render(p2(&a[2]), p2(&a[3])).map_err(|e| e.name())?;
+            Ok(json!([jf(r.pattern_length), jsegs(&segs)]))
+        }
+        "pattern_render_offset" => {
+            let b = baseline_of(&a[0])?;
+            let r = b.pattern_renderer(f(&a[1])).map_err(|e| e.name())?;
+            let mut out = Vec::new();
+            r.render_offset_to_offset(f(&a[2]), f(&a[3]), f(&a[4]), &mut out);
+            Ok(jsegs(&out))
+        }
+        "pattern_render_full" => {
+            let b = baseline_of(&a[0])?;
+            let r = b.pattern_renderer(f(&a[1])).map_err(|e| e.name())?;
+            let mut out = Vec::new();
+            r.render_full_pattern(f(&a[2]), &mut out);
+            Ok(jsegs(&out))
+        }
+        "hatch_pattern_lines" => {
+            // [baselines, paths, max_intersections?, terminate_after?]
+            let baselines: Vec<h::HatchBaseLine> = a[0].as_array().unwrap().iter().map(|v| baseline_of(v)).collect::<Result<_,_>>()?;
+            let paths: Vec<_> = a[1].as_array().unwrap().iter().map(hpath_of).collect();
+            let max_i = if a.len() > 2 && !a[2].is_null() { a[2].as_i64().or_else(|| a[2].as_f64().map(|v| v as i64)).unwrap_or(i64::MAX) } else { i64::MAX };
+            let term_after = if a.len() > 3 && !a[3].is_null() { a[3].as_i64().or_else(|| a[3].as_f64().map(|v| v as i64)) } else { None };
+            let mut term_count = term_after;
+            let mut term_fn = || -> bool {
+                match term_count.as_mut() {
+                    None => false,
+                    Some(n) => { if *n <= 0 { return true; } *n -= 1; false }
+                }
+            };
+            let mut term_opt: Option<&mut dyn FnMut() -> bool> = if term_after.is_some() { Some(&mut term_fn) } else { None };
+            let mut out: Vec<h::Seg> = Vec::new();
+            match h::hatch_pattern_lines_into(&baselines, &paths, term_opt, max_i, &mut out) {
+                Ok(()) => Ok(json!({"out": jsegs(&out)})),
+                Err(e) => Ok(json!({"out": jsegs(&out), "error": e.name()})),
+            }
+        }
+        "pattern_baselines" => {
+            let d = &a[0];
+            let lines: Vec<h::PatternLine> = d["pattern_lines"].as_array().unwrap().iter().map(|l| {
+                let l = l.as_array().unwrap();
+                h::PatternLine { angle: f(&l[0]), base_point: p2(&l[1]), offset: p2(&l[2]), dash_length_items: fs_of(&l[3]) }
+            }).collect();
+            let min_d = f(&d["min_hatch_line_distance"]);
+            let jiggle = d["jiggle_origin"].as_bool().unwrap_or(false);
+            let handle = d.get("handle").and_then(|v| if v.is_null() { None } else { v.as_str() });
+            let (bls, res) = h::pattern_baselines_from_entity_partial(&lines, min_d, jiggle, handle);
+            let out: Vec<Value> = bls.iter().map(|b| json!({
+                "origin": j2(b.origin),
+                "direction": j2(b.direction),
+                "offset": j2(b.offset),
+                "normal_distance": jf(b.normal_distance),
+                "line_pattern": b.line_pattern.iter().map(|x| jf(*x)).collect::<Vec<_>>(),
+            })).collect();
+            match res {
+                Ok(()) => Ok(json!({"out": out})),
+                Err(e) => Ok(json!({"out": out, "error": e.name()})),
+            }
+        }
+        "hatch_entity" => {
+            if a.len() == 1 && a[0].is_object() {
+                let d = &a[0];
+                let lines: Vec<h::PatternLine> = d
+                    .get("pattern_lines")
+                    .and_then(|v| v.as_array())
+                    .unwrap_or(&vec![])
+                    .iter()
+                    .map(|l| {
+                        let l = l.as_array().unwrap();
+                        h::PatternLine {
+                            angle: f(&l[0]),
+                            base_point: p2(&l[1]),
+                            offset: p2(&l[2]),
+                            dash_length_items: fs_of(&l[3]),
+                        }
+                    })
+                    .collect();
+                let elevation = f(d.get("elevation_z").unwrap_or(&json!(0.0)));
+                let extrusion = pv(d.get("extrusion").unwrap_or(&json!([0.0, 0.0, 1.0])));
+                let solid = d
+                    .get("solid_fill")
+                    .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|x| x as i64)))
+                    .unwrap_or(0)
+                    != 0;
+                let has_pattern = d.get("has_pattern").and_then(|v| v.as_bool()).unwrap_or(true);
+                let offset = d
+                    .get("offset_vector")
+                    .map(|ov| {
+                        let p = p2(ov);
+                        dxf_math::vec2::Vec2::from_xy(p.x, p.y)
+                    });
+                let entity_kind = match d.get("entity_type").and_then(|v| v.as_str()) {
+                    Some("MPOLYGON") => h::HatchEntityKind::MPolygon,
+                    _ => h::HatchEntityKind::Hatch,
+                };
+                let mut boundary_paths: Vec<h::BoundaryPathSpec> = Vec::new();
+                for bp in d.get("boundary_paths").and_then(|v| v.as_array()).unwrap_or(&vec![]) {
+                    let kind = bp.get("kind").and_then(|v| v.as_str()).unwrap_or("poly");
+                    if kind == "poly" {
+                        let pts: Vec<Vec3> = bp
+                            .get("points")
+                            .and_then(|v| v.as_array())
+                            .unwrap_or(&vec![])
+                            .iter()
+                            .map(|p| {
+                                let a = p.as_array().unwrap();
+                                Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0)
+                            })
+                            .collect();
+                        boundary_paths.push(h::BoundaryPathSpec::Polyline {
+                            points: pts,
+                            closed: bp.get("closed").and_then(|v| v.as_bool()).unwrap_or(true),
+                        });
+                    } else if kind == "edge" {
+                        let mut edges: Vec<h::EdgeSpec> = Vec::new();
+                        for e in bp.get("edges").and_then(|v| v.as_array()).unwrap_or(&vec![]) {
+                            let ea = e.as_array().unwrap();
+                            let et = ea[0].as_str().unwrap_or("");
+                            match et {
+                                "line" => {
+                                    let s = {
+                                        let a = ea[1].as_array().unwrap();
+                                        dxf_math::vec2::Vec2::from_xy(f(&a[0]), f(&a[1]))
+                                    };
+                                    let en = {
+                                        let a = ea[2].as_array().unwrap();
+                                        dxf_math::vec2::Vec2::from_xy(f(&a[0]), f(&a[1]))
+                                    };
+                                    edges.push(h::EdgeSpec::Line { start: s, end: en });
+                                }
+                                "arc" => {
+                                    let ca = ea[1].as_array().unwrap();
+                                    edges.push(h::EdgeSpec::Arc {
+                                        center: dxf_math::vec2::Vec2::from_xy(f(&ca[0]), f(&ca[1])),
+                                        radius: f(&ea[2]),
+                                        start_deg: f(&ea[3]),
+                                        end_deg: f(&ea[4]),
+                                        ccw: ea.get(5).and_then(|v| v.as_bool()).unwrap_or(true),
+                                    });
+                                }
+                                "ellipse" => {
+                                    let ca = ea[1].as_array().unwrap();
+                                    let ma = ea[2].as_array().unwrap();
+                                    edges.push(h::EdgeSpec::Ellipse {
+                                        center: dxf_math::vec2::Vec2::from_xy(f(&ca[0]), f(&ca[1])),
+                                        major_axis: dxf_math::vec2::Vec2::from_xy(f(&ma[0]), f(&ma[1])),
+                                        ratio: f(&ea[3]),
+                                        start_deg: f(&ea[4]),
+                                        end_deg: f(&ea[5]),
+                                        ccw: ea.get(6).and_then(|v| v.as_bool()).unwrap_or(true),
+                                    });
+                                }
+                                "spline" => {
+                                    let cps: Vec<Vec3> = ea
+                                        .get(1)
+                                        .and_then(|v| v.as_array())
+                                        .map(|arr| {
+                                            arr.iter()
+                                                .map(|p| {
+                                                    let a = p.as_array().unwrap();
+                                                    Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0)
+                                                })
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    let degree =
+                                        ea.get(2).and_then(|v| v.as_i64()).unwrap_or(3) as usize;
+                                    let knots: Vec<f64> = ea
+                                        .get(3)
+                                        .and_then(|v| v.as_array())
+                                        .map(|arr| arr.iter().map(|v| f(v)).collect())
+                                        .unwrap_or_default();
+                                    let weights = ea.get(4).and_then(|v| {
+                                        if v.is_null() {
+                                            None
+                                        } else {
+                                            v.as_array()
+                                                .map(|arr| arr.iter().map(|x| f(x)).collect())
+                                        }
+                                    });
+                                    let fit_points: Vec<Vec3> = ea
+                                        .get(5)
+                                        .and_then(|v| v.as_array())
+                                        .map(|arr| {
+                                            arr.iter()
+                                                .map(|p| {
+                                                    let a = p.as_array().unwrap();
+                                                    Vec3::from_xyz(f(&a[0]), f(&a[1]), 0.0)
+                                                })
+                                                .collect()
+                                        })
+                                        .unwrap_or_default();
+                                    let tangent = |idx: usize| -> Option<dxf_math::vec2::Vec2> {
+                                        ea.get(idx).and_then(|v| {
+                                            if v.is_null() {
+                                                None
+                                            } else {
+                                                v.as_array().map(|a| {
+                                                    dxf_math::vec2::Vec2::from_xy(
+                                                        f(&a[0]),
+                                                        f(&a[1]),
+                                                    )
+                                                })
+                                            }
+                                        })
+                                    };
+                                    edges.push(h::EdgeSpec::Spline {
+                                        control_points: cps,
+                                        degree,
+                                        knots,
+                                        weights,
+                                        fit_points,
+                                        start_tangent: tangent(6),
+                                        end_tangent: tangent(7),
+                                    });
+                                }
+                                _ => {}
+                            }
+                        }
+                        boundary_paths.push(h::BoundaryPathSpec::EdgePath { edges });
+                    }
+                }
+                let jiggle_origin = d.get("jiggle_origin").and_then(|v| v.as_bool()).unwrap_or(false);
+                let handle = d.get("handle").and_then(|v| if v.is_null() { None } else { v.as_str() });
+                let max_intersections = d.get("max_intersections").and_then(|v| v.as_i64()).unwrap_or(i64::MAX);
+                let outcome = h::hatch_entity(&h::HatchEntitySpec {
+                    pattern_lines: &lines,
+                    elevation,
+                    extrusion,
+                    solid_fill: solid,
+                    has_pattern,
+                    jiggle_origin,
+                    handle,
+                    entity_kind,
+                    offset,
+                    boundary_paths: &boundary_paths,
+                    max_intersections,
+                });
+                let out_json = || {
+                    Value::Array(
+                        outcome
+                            .segments
+                            .iter()
+                            .map(|(s, e)| json!([jv(s), jv(e)]))
+                            .collect(),
+                    )
+                };
+                match outcome.failure {
+                    None => Ok(json!({"out": out_json()})),
+                    Some(f) => match f.phase {
+                        h::HatchPhase::Construction => Ok(json!({"error": f.error.name()})),
+                        h::HatchPhase::Iteration => {
+                            Ok(json!({"out": out_json(), "error": f.error.name()}))
+                        }
+                    },
+                }
+            } else {
+                // old format [pattern_lines, polyline vertices, elevation, extrusion]
+                let lines: Vec<h::PatternLine> = a[0]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|l| {
+                        let l = l.as_array().unwrap();
+                        h::PatternLine { angle: f(&l[0]), base_point: p2(&l[1]), offset: p2(&l[2]), dash_length_items: fs_of(&l[3]) }
+                    })
+                    .collect();
+                let verts: Vec<Vec3> = a[1].as_array().unwrap().iter().map(|p| { let p = p2(p); Vec3::from_xyz(p.x, p.y, 0.0) }).collect();
+                let mut cmds: Vec<h::PathCmd> = verts.iter().skip(1).map(|p| h::PathCmd::Line(*p)).collect();
+                if !verts.is_empty() && !h::isclose3_pub(verts[0], *verts.last().unwrap()) {
+                    cmds.push(h::PathCmd::Line(verts[0]));
+                }
+                let path = h::HPath { start: verts[0], cmds };
+                let bl = h::pattern_baselines(&lines, h::MIN_HATCH_LINE_DISTANCE, dxf_math::vec2::Vec2::new()).map_err(|e| e.name())?;
+                let ocs = dxf_math::ocs::Ocs::new(pv(&a[3]));
+                let out = h::hatch_entity_lines_simple(&bl, &[path], &ocs, f(&a[2])).map_err(|e| e.name())?;
+                Ok(Value::Array(out.iter().map(|(s, e)| json!([jv(s), jv(e)])).collect()))
+            }
         }
         other => panic!("unknown fn {other}"),
     }
@@ -491,7 +878,7 @@ fn mesh_dispatch(name: &str, a: &[Value]) -> R {
     // [vertices, faces, matrix|null, ucs|null, ...]
     let m = MeshBuilder::from_parts(pvs(&a[0]), faces_of(&a[1]));
     let mat = if a[2].is_null() { None } else { Some(matrix(&a[2])) };
-    let ucs = if a[3].is_null() { None } else { Some(pframe(&a[3])) };
+    let ucs = if a[3].is_null() { None } else { Some(pframe(&a[3])?) };
     match name {
         "mesh_render_mesh" => {
             let (v, f) = m.render_mesh(mat.as_ref(), ucs.as_ref());
@@ -521,4 +908,98 @@ fn main() {
     let cases = doc.get("cases").and_then(Value::as_array).expect("cases");
     let results: Vec<Value> = cases.iter().map(|c| json!({"id": c["id"], "value": run(c)})).collect();
     fs::write(&args[2], serde_json::to_string_pretty(&json!({"results": results})).expect("serialize")).expect("write output");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Canonical wire replays from
+    // .scratch/hatch-entity-triage-20270102-986c2e90c/replay/wire/, preserving
+    // the real bridge encoding "nan", "inf" and "-inf".
+
+    #[test]
+    fn nonfinite_hatch_entity_replay_fit_nan_fails_in_iteration_with_empty_out() {
+        let case_id = "fresh:invalid_fit_nan_numeric";
+        let payload = r#"{"cases":[{"id":"fresh:invalid_fit_nan_numeric","fn":"hatch_entity","args":[{"handle":"F1","solid_fill":0,"elevation_z":0.0,"extrusion":[0,0,1],"pattern_lines":[[0.0,[0.0,0.0],[0.0,2.0],[0.4,-0.4]]],"boundary_paths":[{"kind":"edge","edges":[["spline",[],3,[],null,[[0.25,-0.5],[1.0,"nan"],[2.5,0.75],[3.25,-0.125]]]]}],"jiggle_origin":false}]}]}"#;
+        let doc: Value =
+            serde_json::from_str(payload).expect("canonical replay must be strict JSON");
+        let cases = doc["cases"].as_array().expect("cases");
+        assert_eq!(cases.len(), 1, "{case_id}");
+        assert_eq!(cases[0]["id"].as_str(), Some(case_id));
+        let value = run(&cases[0]);
+        assert_eq!(
+            value,
+            json!({"out": [], "error": "ValueError"}),
+            "{case_id}"
+        );
+    }
+
+    #[test]
+    fn nonfinite_hatch_entity_replay_fit_inf_fails_in_iteration_with_empty_out() {
+        let case_id = "fresh:invalid_fit_inf_numeric";
+        let payload = r#"{"cases":[{"id":"fresh:invalid_fit_inf_numeric","fn":"hatch_entity","args":[{"handle":"F1","solid_fill":0,"elevation_z":0.0,"extrusion":[0,0,1],"pattern_lines":[[0.0,[0.0,0.0],[0.0,2.0],[0.4,-0.4]]],"boundary_paths":[{"kind":"edge","edges":[["spline",[],3,[],null,[[0.25,-0.5],[1.0,"inf"],[2.5,0.75],[3.25,-0.125]]]]}],"jiggle_origin":false}]}]}"#;
+        let doc: Value =
+            serde_json::from_str(payload).expect("canonical replay must be strict JSON");
+        let cases = doc["cases"].as_array().expect("cases");
+        assert_eq!(cases.len(), 1, "{case_id}");
+        assert_eq!(cases[0]["id"].as_str(), Some(case_id));
+        let value = run(&cases[0]);
+        assert_eq!(
+            value,
+            json!({"out": [], "error": "ValueError"}),
+            "{case_id}"
+        );
+    }
+
+    #[test]
+    fn nonfinite_hatch_entity_replay_fit_ninf_fails_in_iteration_with_empty_out() {
+        let case_id = "fresh:invalid_fit_ninf_numeric";
+        let payload = r#"{"cases":[{"id":"fresh:invalid_fit_ninf_numeric","fn":"hatch_entity","args":[{"handle":"F1","solid_fill":0,"elevation_z":0.0,"extrusion":[0,0,1],"pattern_lines":[[0.0,[0.0,0.0],[0.0,2.0],[0.4,-0.4]]],"boundary_paths":[{"kind":"edge","edges":[["spline",[],3,[],null,[[0.25,-0.5],[1.0,"-inf"],[2.5,0.75],[3.25,-0.125]]]]}],"jiggle_origin":false}]}]}"#;
+        let doc: Value =
+            serde_json::from_str(payload).expect("canonical replay must be strict JSON");
+        let cases = doc["cases"].as_array().expect("cases");
+        assert_eq!(cases.len(), 1, "{case_id}");
+        assert_eq!(cases[0]["id"].as_str(), Some(case_id));
+        let value = run(&cases[0]);
+        assert_eq!(
+            value,
+            json!({"out": [], "error": "ValueError"}),
+            "{case_id}"
+        );
+    }
+
+    #[test]
+    fn nonfinite_hatch_entity_replay_cp_knot_nan_fails_in_iteration_with_empty_out() {
+        let case_id = "fresh:invalid_cp_knot_nan_numeric";
+        let payload = r#"{"cases":[{"id":"fresh:invalid_cp_knot_nan_numeric","fn":"hatch_entity","args":[{"handle":"F1","solid_fill":0,"elevation_z":0.0,"extrusion":[0,0,1],"pattern_lines":[[0.0,[0.0,0.0],[0.0,2.0],[0.4,-0.4]]],"boundary_paths":[{"kind":"edge","edges":[["spline",[[-1.5,0.0],[0.0,2.5],[2.0,2.0],[3.5,-0.5]],3,[0.0,0.0,0.0,"nan",1.0,1.0,1.0,1.0],null,null]]}],"jiggle_origin":false}]}]}"#;
+        let doc: Value =
+            serde_json::from_str(payload).expect("canonical replay must be strict JSON");
+        let cases = doc["cases"].as_array().expect("cases");
+        assert_eq!(cases.len(), 1, "{case_id}");
+        assert_eq!(cases[0]["id"].as_str(), Some(case_id));
+        let value = run(&cases[0]);
+        assert_eq!(
+            value,
+            json!({"out": [], "error": "ValueError"}),
+            "{case_id}"
+        );
+    }
+
+    #[test]
+    fn nonfinite_hatch_entity_replay_cp_inf_fails_in_iteration_with_empty_out() {
+        let case_id = "fresh:invalid_cp_inf_numeric";
+        let payload = r#"{"cases":[{"id":"fresh:invalid_cp_inf_numeric","fn":"hatch_entity","args":[{"handle":"F1","solid_fill":0,"elevation_z":0.0,"extrusion":[0,0,1],"pattern_lines":[[0.0,[0.0,0.0],[0.0,2.0],[0.4,-0.4]]],"boundary_paths":[{"kind":"edge","edges":[["spline",[["inf",2.0],[1.0,1.5],[2.5,0.5],[3.0,-0.5]],3,[0.0,0.0,0.0,0.0,1.0,1.0,1.0,1.0],null,null]]}],"jiggle_origin":false}]}]}"#;
+        let doc: Value =
+            serde_json::from_str(payload).expect("canonical replay must be strict JSON");
+        let cases = doc["cases"].as_array().expect("cases");
+        assert_eq!(cases.len(), 1, "{case_id}");
+        assert_eq!(cases[0]["id"].as_str(), Some(case_id));
+        let value = run(&cases[0]);
+        assert_eq!(
+            value,
+            json!({"out": [], "error": "ValueError"}),
+            "{case_id}"
+        );
+    }
 }

@@ -31,7 +31,6 @@ __all__ = [
     "ClippingRect",
     "ConvexClippingPolygon",
     "InvertedClippingPolygon",
-    "MultiClip",
     "find_best_clipping_shape",
     "make_inverted_clipping_shape",
 ]
@@ -337,7 +336,7 @@ class ClippingRect(ClippingPolygon):
         size: Vec2 = bbox.size
         self.remove_all = size.x * size.y < 1e-9
 
-        super().__init__(bbox, ClippingRect2d(bbox.extmin, bbox.extmax))
+        super().__init__(bbox, ClippingRect2d(bbox.extmin, bbox.extmax, abs_tol=0.0))
 
     def is_completely_inside(self, other: BoundingBox2d) -> bool:
         return self._bbox.contains(other)
@@ -422,8 +421,8 @@ class InvertedClippingPolygon(ClippingPolygon):
     """Represents an arbitrary inverted clipping polygon.  Removes the geometry
     inside the clipping polygon.
 
-    .. Important:: 
-    
+    .. Important::
+
         The `outer_bounds` must be larger than the content to clip to work correctly.
 
     """

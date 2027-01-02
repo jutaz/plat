@@ -2,7 +2,10 @@
 # License: MIT License
 
 import math
+import warnings
 from math import isclose
+
+import pytest
 
 from ezdxf.math import (
     rational_bspline_from_arc,
@@ -183,6 +186,42 @@ def test_nurbs_arc_parameter_full_circle():
     ]
 
 
+@pytest.mark.parametrize("segments", [6, 7, 10, 13])
+def test_nurbs_arc_parameters_produces_clamped_knots(segments):
+    control_points, weights, knots = nurbs_arc_parameters(
+        start_angle=0.0, end_angle=2.0 * math.pi, segments=segments
+    )
+    arc_count = max(math.ceil(math.tau / (math.pi / 2.0)), segments)
+    assert len(control_points) == 2 * arc_count + 1
+    assert len(knots) == required_knot_values(len(control_points), 3)
+    expected_knots = [0.0, 0.0, 0.0]
+    for index in range(1, arc_count):
+        knot = index / arc_count
+        expected_knots.extend((knot, knot))
+    expected_knots.extend([1.0, 1.0, 1.0])
+    assert knots == expected_knots
+    assert knots[-3:] == [1.0, 1.0, 1.0]
+    assert all(weight > 0.0 for weight in weights)
+    spline = BSpline(control_points, order=3, knots=knots, weights=weights)
+    assert spline.is_clamped is True
+
+
+def test_nurbs_arc_parameters_negative_angle_span():
+    control_points, weights, knots = nurbs_arc_parameters(
+        start_angle=math.pi / 2.0,
+        end_angle=-math.pi / 2.0,
+        segments=1,
+    )
+    assert len(control_points) == 5
+    assert len(knots) == required_knot_values(5, 3)
+    assert knots == [0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0]
+    assert all(weight > 0.0 for weight in weights)
+    assert control_points[0].isclose((0.0, 1.0, 0.0))
+    assert control_points[-1].isclose((0.0, -1.0, 0.0))
+    spline = BSpline(control_points, order=3, knots=knots, weights=weights)
+    assert spline.is_clamped is True
+
+
 RBSPLINE = [
     [0.0, 0.0, 0.0],
     [6.523511823865181, 12.435444414243, 12.618918184289209],
@@ -270,6 +309,55 @@ RBSPLINEU = [
     [40.6499313989532, 9.304334569846029, 25.347832715076986],
     [40.90909090909091, 9.09090909090909, 25.454545454545453],
 ]
+
+
+def test_nurbs_arc_parameters_validation():
+    with pytest.raises(ValueError):
+        nurbs_arc_parameters(math.nan, 1.0)
+    with pytest.raises(ValueError):
+        nurbs_arc_parameters(0.0, math.inf)
+    with pytest.raises(ValueError):
+        nurbs_arc_parameters(0.0, 1.0, segments=0)
+    with pytest.raises(ValueError):
+        nurbs_arc_parameters(0.0, 1.0, segments=-1)
+    with pytest.raises(TypeError):
+        nurbs_arc_parameters(0.0, 1.0, segments=1.5)
+    with pytest.raises(TypeError):
+        nurbs_arc_parameters("0", 1.0)
+
+
+def test_rational_bspline_from_arc_validation():
+    with pytest.raises(ValueError):
+        rational_bspline_from_arc(center=(math.nan, 0))
+    with pytest.raises(ValueError):
+        rational_bspline_from_arc(radius=math.nan)
+    with pytest.raises(ValueError):
+        rational_bspline_from_arc(radius=math.inf)
+    with pytest.raises(ValueError):
+        rational_bspline_from_arc(radius=0)
+    with pytest.raises(ValueError):
+        rational_bspline_from_arc(radius=-1)
+    with pytest.raises(ValueError):
+        rational_bspline_from_arc(start_angle=math.nan)
+    with pytest.raises(ValueError):
+        rational_bspline_from_arc(end_angle=math.inf)
+    with pytest.raises(ValueError):
+        rational_bspline_from_arc(segments=0)
+    with pytest.raises(TypeError):
+        rational_bspline_from_arc(segments=1.5)
+
+
+def test_rational_bspline_from_ellipse_validation():
+    ellipse = ConstructionEllipse()
+    with pytest.raises(ValueError):
+        rational_bspline_from_ellipse(ellipse, segments=0)
+    with pytest.raises(TypeError):
+        rational_bspline_from_ellipse(ellipse, segments=1.5)
+
+
+def test_nurbs_arc_parameters_rejects_impractical_arc():
+    with pytest.raises(ValueError, match="too large"):
+        nurbs_arc_parameters(0.0, 1.0, segments=1_000_001)
 
 
 def test_flattening_issue():

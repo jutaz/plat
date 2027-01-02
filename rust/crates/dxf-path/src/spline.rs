@@ -16,8 +16,15 @@ fn wrap(len: usize, i: i64) -> Result<usize, PyErr> {
     Ok(j as usize)
 }
 
-fn isclose(a: f64, b: f64) -> bool {
-    a == b || (a - b).abs() <= 1e-9 * a.abs().max(b.abs())
+fn knot_tolerance(knots: &[f64]) -> f64 {
+    if knots.is_empty() {
+        return 0.0;
+    }
+    (knots[knots.len() - 1] - knots[0]) * 1e-12
+}
+
+fn is_equal_knot(a: f64, b: f64, tol: f64) -> bool {
+    (a - b).abs() <= tol
 }
 
 pub fn bezier_decomposition(s: &BSpline) -> Result<Vec<Vec<Vec3>>, PyErr> {
@@ -37,12 +44,13 @@ pub fn bezier_decomposition(s: &BSpline) -> Result<Vec<Vec<Vec3>>, PyErr> {
     let mut b = p + 1;
     let mut bezier: Vec<Vec3> = cps[..((p + 1) as usize).min(cps.len())].to_vec();
     let mut out = vec![];
+    let knot_tol = knot_tolerance(&knots);
     let ku = |i: i64| -> Result<f64, PyErr> { knots.get(wrap(knots.len(), i)?).copied().ok_or("IndexError") };
 
     while b < m {
         let mut next = vec![Vec3::new(); (p + 1) as usize];
         let i = b;
-        while b < m && isclose(ku(b + 1)?, ku(b)?) {
+        while b < m && is_equal_knot(ku(b + 1)?, ku(b)?, knot_tol) {
             b += 1;
         }
         let mult = b - i + 1;
@@ -66,7 +74,9 @@ pub fn bezier_decomposition(s: &BSpline) -> Result<Vec<Vec<Vec3>>, PyErr> {
                 while k >= sidx {
                     let alpha = alphas[wrap(alphas.len(), k - sidx)?];
                     let (ik, ik1) = (wrap(bezier.len(), k)?, wrap(bezier.len(), k - 1)?);
-                    bezier[ik] = bezier[ik].mul(alpha).add(bezier[ik1].mul(1.0 - alpha));
+                    let prev = bezier[ik1];
+                    let cur = bezier[ik];
+                    bezier[ik] = prev.add(cur.sub(prev).mul(alpha));
                     k -= 1;
                 }
                 if b < m {
@@ -92,16 +102,20 @@ pub fn bezier_decomposition(s: &BSpline) -> Result<Vec<Vec<Vec3>>, PyErr> {
 pub fn cubic_bezier_approximation(s: &BSpline, level: i64) -> Result<Vec<Vec<Vec3>>, PyErr> {
     let mut params = create_t_vector(&s.control_points(), "chord").map_err(geo_err)?;
     if !params.is_empty() {
-        let max_t = s.max_t().map_err(geo_err)?;
-        if max_t != 1.0 {
-            params = params.iter().map(|p| p * max_t).collect();
+        let knots = s.knot_list();
+        let order = s.order() as usize;
+        let count = s.count() as usize;
+        let (start_t, end_t) = (knots[order - 1], knots[count]);
+        if start_t != 0.0 || end_t != 1.0 {
+            let span = end_t - start_t;
+            params = params.iter().map(|p| start_t + p * span).collect();
         }
         for _ in 0..(level - 1).max(0) {
             params = subdivide_params(&params).map_err(geo_err)?;
         }
     }
-    let points: Result<Vec<Vec3>, PyErr> = params.iter().map(|t| s.point(*t).map_err(geo_err)).collect();
-    let curves = dxf_math::parametrize::cubic_bezier_curves(&points?).map_err(geo_err)?;
+    let points: Vec<Vec3> = params.iter().map(|t| s.point(*t).map_err(geo_err)).collect::<Result<_, _>>()?;
+    let curves = dxf_math::parametrize::cubic_bezier_curves(&points).map_err(geo_err)?;
     Ok(curves.iter().map(|c| c.control_points()).collect())
 }
 
@@ -114,12 +128,13 @@ pub fn add_spline(path: &mut Path, spline: &BSpline, level: i64, reset: bool) ->
     } else {
         cubic_bezier_approximation(spline, level)?
     };
-    add_bezier4p(path, &curves);
+    add_bezier4p(path, &curves)?;
     Ok(())
 }
 
 pub fn spline_from_json(v: &Value) -> Result<BSpline, PyErr> {
-    let cps: Vec<Vec3> = v["cps"].as_array().expect("cps").iter().map(vec_from_json).collect();
+    let cps: Result<Vec<Vec3>, PyErr> = v["cps"].as_array().expect("cps").iter().map(vec_from_json).collect();
+    let cps = cps?;
     let fl = |k: &str| v[k].as_array().map(|a| a.iter().map(|x| x.as_f64().unwrap()).collect::<Vec<f64>>());
     BSpline::new(cps, v["order"].as_i64().expect("order"), fl("knots"), fl("weights")).map_err(geo_err)
 }
@@ -127,7 +142,7 @@ pub fn spline_from_json(v: &Value) -> Result<BSpline, PyErr> {
 pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
     Some(match fn_ {
         "add_spline" => (|| {
-            let mut p = path_from_json(&a[0]);
+            let mut p = path_from_json(&a[0])?;
             let s = spline_from_json(&a[1])?;
             add_spline(&mut p, &s, a[2].as_i64().unwrap(), a[3].as_bool().unwrap())?;
             Ok(path_to_json(&p))

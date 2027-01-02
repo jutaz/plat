@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import type * as Api from "../index.d.ts";
 
-export const addon = createRequire(import.meta.url)("../dxf_node.node") as typeof Api;
+export const addon = createRequire(import.meta.url)("../index.js") as typeof Api;
 
 const here = (name: string) => new URL(name, import.meta.url);
 

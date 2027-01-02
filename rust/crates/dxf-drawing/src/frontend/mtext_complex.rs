@@ -261,6 +261,67 @@ fn num_f64(n: Num) -> f64 {
     }
 }
 
+fn is_autocad_stroke_boundary(tokens: &[(i64, MTextContext, Option<TokData>)], index: usize) -> bool {
+    if index == 0 || index + 1 >= tokens.len() {
+        return false;
+    }
+    let (cur_kind, cur_ctx, _) = &tokens[index];
+    let (_, prev_ctx, _) = &tokens[index - 1];
+    let (_, next_ctx, _) = &tokens[index + 1];
+    *cur_kind == T_SPACE && !cur_ctx.has_any_stroke() && prev_ctx.has_any_stroke() && next_ctx.has_any_stroke()
+}
+
+fn stack_bidi_placeholder(upr: &str, lwr: &str) -> char {
+    let combined = format!("{}{}", upr, lwr);
+    let mut has_al = false;
+    let mut has_r = false;
+    let mut has_an = false;
+    let mut has_l = false;
+    let mut has_en = false;
+    for ch in combined.chars() {
+        match dxf_textlayout::bidi::bidi_class(ch) {
+            "AL" => has_al = true,
+            "R" => has_r = true,
+            "AN" => has_an = true,
+            "L" => has_l = true,
+            "EN" => has_en = true,
+            _ => {}
+        }
+    }
+    if has_al { '\u{0627}' }
+    else if has_r { '\u{05D0}' }
+    else if has_an { '\u{0660}' }
+    else if has_l { 'A' }
+    else if has_en { '0' }
+    else { '\u{FFFC}' }
+}
+
+fn autocad_mtext_analysis_text(tokens: &[(i64, MTextContext, Option<TokData>)]) -> (String, Vec<(usize, usize)>) {
+    let mut pieces: Vec<String> = Vec::new();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut offset: usize = 0;
+    for (i, (kind, _, data)) in tokens.iter().enumerate() {
+        let piece = match *kind {
+            T_SPACE => if is_autocad_stroke_boundary(tokens, i) { "\u{200E}".to_string() } else { " ".to_string() },
+            T_NBSP => "\u{00A0}".to_string(),
+            T_TABULATOR => "\t".to_string(),
+            T_WORD => match data { Some(TokData::Str(s)) => s.clone(), _ => String::new() },
+            T_STACK => match data {
+                Some(TokData::Stack(upr, lwr, t)) => if t.is_empty() { upr.clone() } else { stack_bidi_placeholder(upr, lwr).to_string() },
+                _ => String::new(),
+            },
+            _ => String::new(),
+        };
+        let len = piece.chars().count();
+        spans.push((offset, offset + len));
+        offset += len;
+        pieces.push(piece);
+    }
+    let text = pieces.join("");
+    let mapped: String = text.chars().map(|ch| if ch.is_ascii_digit() { 'A' } else { ch }).collect();
+    (mapped, spans)
+}
+
 fn make_default_tab_stops(cap_height: f64, width: f64) -> Vec<(f64, i64)> {
     let mut stops = Vec::new();
     let step = 4.0 * valid_text_height(cap_height);
@@ -303,6 +364,7 @@ fn new_paragraph(
     line_spacing: f64,
     width: f64,
     default_stops: &[(f64, i64)],
+    base_bidi_level: i32,
 ) -> R<Id> {
     let cap_height = valid_text_height(cap_height);
     if cells.is_empty() {
@@ -324,6 +386,9 @@ fn new_paragraph(
         make_tab_stops(cap_height, width, &p.tabs, default_stops)?
     };
     let para = w.new_paragraph_cell(align, [first, left, right], line_spacing, tabs);
+    if base_bidi_level != 0 {
+        w.set_paragraph_base_bidi_level(para, base_bidi_level);
+    }
     w.append_content(para, cells)?;
     Ok(para)
 }
@@ -346,10 +411,7 @@ impl<'a> Frontend<'a> {
 
     fn cm_replay(&mut self, op: Op) -> R<()> {
         match op {
-            Op::Line(s, e, p) => {
-                self.p_line(s, e, &p);
-                Ok(())
-            }
+            Op::Line(s, e, p) => self.p_line(s, e, &p),
             Op::Polygon(points, p) => self.p_polygon(points, &p),
             Op::Text { text, m, props, cap, face } => {
                 let font = self.cm_drawing_font(&face)?;
@@ -510,6 +572,173 @@ impl<'a> Frontend<'a> {
         w.render(layout, Some(&ucs.matrix))
     }
 
+    fn cm_build_paragraph(
+        &mut self,
+        w: &mut World,
+        tokens: &[(i64, MTextContext, Option<TokData>)],
+        ctx: &MTextContext,
+        initial_cap_height: f64,
+        line_spacing: f64,
+        width: f64,
+        default_stops: &[(f64, i64)],
+        cx: &Cx,
+    ) -> R<Id> {
+        if tokens.is_empty() {
+            return Ok(w.new_empty_paragraph(ctx.cap_height, line_spacing));
+        }
+
+        let mut has_rtl = false;
+        for (kind, _, data) in tokens {
+            match *kind {
+                T_WORD => {
+                    if let Some(TokData::Str(s)) = data {
+                        if dxf_textlayout::bidi::has_rtl(s) {
+                            has_rtl = true;
+                            break;
+                        }
+                    }
+                }
+                T_STACK => {
+                    if let Some(TokData::Stack(upr, lwr, _)) = data {
+                        if dxf_textlayout::bidi::has_rtl(upr) || dxf_textlayout::bidi::has_rtl(lwr) {
+                            has_rtl = true;
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if !has_rtl {
+            let mut cells: Vec<Id> = Vec::new();
+            for (kind, tctx, data) in tokens {
+                match *kind {
+                    T_SPACE => cells.push(self.cm_glue(w, GlueKind::Space, tctx)?),
+                    T_NBSP => cells.push(self.cm_glue(w, GlueKind::NonBreakingSpace, tctx)?),
+                    T_TABULATOR => cells.push(self.cm_glue(w, GlueKind::Tabulator, tctx)?),
+                    T_WORD => {
+                        if cells.last().is_some_and(|c| w.is_content_cell(*c)) {
+                            cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0)));
+                        }
+                        if let Some(TokData::Str(s)) = data {
+                            dxf_textlayout::cjk::append_word_parts(
+                                w,
+                                &mut cells,
+                                s,
+                                None,
+                                |w, part| self.cm_word(w, part, tctx, cx),
+                            )?;
+                        }
+                    }
+                    T_STACK => {
+                        if cells.last().is_some_and(|c| w.is_content_cell(*c)) {
+                            cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0)));
+                        }
+                        if let Some(TokData::Stack(a, b, ckind)) = data {
+                            let cell = self.cm_fraction(w, &(a.clone(), b.clone(), ckind.clone()), tctx, cx)?;
+                            cells.push(cell);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return new_paragraph(w, &cells, ctx, initial_cap_height, line_spacing, width, default_stops, 0);
+        }
+
+        let (analysis, spans) = autocad_mtext_analysis_text(tokens);
+        let (base_level, levels) = dxf_textlayout::bidi::resolve_levels(&analysis, Some(0));
+
+        let mut cells: Vec<Id> = Vec::new();
+        let mut cell_levels: Vec<i32> = Vec::new();
+
+        for (tok_idx, (kind, tctx, data)) in tokens.iter().enumerate() {
+            let (start, _end) = spans[tok_idx];
+            match *kind {
+                T_SPACE => {
+                    let id = self.cm_glue(w, GlueKind::Space, tctx)?;
+                    // Python: cell.bidi_level = levels[start]
+                    let lvl = levels.get(start).copied().unwrap_or(base_level);
+                    w.set_cell_bidi_level(id, lvl);
+                    cell_levels.push(lvl);
+                    cells.push(id);
+                }
+                T_NBSP => {
+                    let id = self.cm_glue(w, GlueKind::NonBreakingSpace, tctx)?;
+                    let lvl = levels.get(start).copied().unwrap_or(base_level);
+                    w.set_cell_bidi_level(id, lvl);
+                    cells.push(id);
+                    cell_levels.push(lvl);
+                }
+                T_TABULATOR => {
+                    let id = self.cm_glue(w, GlueKind::Tabulator, tctx)?;
+                    let lvl = levels.get(start).copied().unwrap_or(base_level);
+                    w.set_cell_bidi_level(id, lvl);
+                    cells.push(id);
+                    cell_levels.push(lvl);
+                }
+                T_WORD => {
+                    if let Some(TokData::Str(s)) = data {
+                        dxf_textlayout::cjk::append_rtl_word_runs(
+                            w,
+                            &mut cells,
+                            &mut cell_levels,
+                            s,
+                            start,
+                            &levels,
+                            base_level,
+                            |w, part| self.cm_word(w, part, tctx, cx),
+                        )?;
+                    }
+                }
+                T_STACK => {
+                    if let Some(TokData::Stack(upr, lwr, kind_s)) = data {
+                        if kind_s.is_empty() {
+                            dxf_textlayout::cjk::append_rtl_word_runs(
+                                w,
+                                &mut cells,
+                                &mut cell_levels,
+                                upr,
+                                start,
+                                &levels,
+                                base_level,
+                                |w, part| self.cm_word(w, part, tctx, cx),
+                            )?;
+                        } else {
+                            let stack_level = levels.get(start).copied().unwrap_or(base_level);
+                            if let Some(&last) = cells.last() {
+                                if w.is_content_cell(last) {
+                                    let prev_level = *cell_levels.last().unwrap_or(&0);
+                                    let glue = w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0));
+                                    let gl = prev_level.min(stack_level);
+                                    w.set_cell_bidi_level(glue, gl);
+                                    cells.push(glue);
+                                    cell_levels.push(gl);
+                                }
+                            }
+                            let cleaned = (
+                                dxf_textlayout::bidi::strip_bidi_controls(upr),
+                                dxf_textlayout::bidi::strip_bidi_controls(lwr),
+                                kind_s.clone(),
+                            );
+                            let frac_id = self.cm_fraction(w, &cleaned, tctx, cx)?;
+                            w.set_cell_bidi_level(frac_id, stack_level);
+                            cells.push(frac_id);
+                            cell_levels.push(stack_level);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        // A paragraph with only controls still needs the empty line height.
+        if !cells.iter().any(|c| w.is_content_cell(*c)) {
+            cells.clear();
+        }
+        new_paragraph(w, &cells, ctx, initial_cap_height, line_spacing, width, default_stops, base_level)
+    }
+
     fn cm_layout_engine(&mut self, w: &mut World, spec: &Value, cx: &Cx) -> R<Id> {
         let a = &spec["attribs"];
         let style = self.cm_style(a);
@@ -541,43 +770,26 @@ impl<'a> Frontend<'a> {
         }
         let mut ctx = self.cm_make_context(a, &style)?;
         let (tokens, _) = Parser::with_context(&content, ctx.clone(), false).parse().map_err(|e| e.name().to_string())?;
-        let mut cells: Vec<Id> = Vec::new();
+        let mut para_tokens: Vec<(i64, MTextContext, Option<TokData>)> = Vec::new();
         for (kind, tctx, data) in tokens {
-            ctx = tctx;
+            ctx = tctx.clone();
             match kind {
                 T_NEW_PARAGRAPH | T_NEW_COLUMN => {
-                    let p = new_paragraph(w, &cells, &ctx, initial_cap_height, line_spacing, width, &default_stops)?;
+                    let p = self.cm_build_paragraph(w, &para_tokens, &ctx, initial_cap_height, line_spacing, width, &default_stops, cx)?;
                     w.layout_add_paragraphs(layout, &[p])?;
-                    cells.clear();
+                    para_tokens.clear();
                     if kind == T_NEW_COLUMN {
                         w.layout_next_column(layout)?;
                     }
                 }
-                T_SPACE => cells.push(self.cm_glue(w, GlueKind::Space, &ctx)?),
-                T_NBSP => cells.push(self.cm_glue(w, GlueKind::NonBreakingSpace, &ctx)?),
-                T_TABULATOR => cells.push(self.cm_glue(w, GlueKind::Tabulator, &ctx)?),
-                T_WORD => {
-                    if cells.last().is_some_and(|c| w.is_content_cell(*c)) {
-                        cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0)));
-                    }
-                    if let Some(TokData::Str(s)) = &data {
-                        cells.push(self.cm_word(w, s, &ctx, cx)?);
-                    }
-                }
-                T_STACK => {
-                    if cells.last().is_some_and(|c| w.is_content_cell(*c)) {
-                        cells.push(w.new_glue_cell(GlueKind::NonBreakingSpace, 0.0, Some(0.0), Some(0.0)));
-                    }
-                    if let Some(TokData::Stack(u, l, k)) = &data {
-                        let cell = self.cm_fraction(w, &(u.clone(), l.clone(), k.clone()), &ctx, cx)?;
-                        cells.push(cell);
-                    }
+                T_SPACE | T_NBSP | T_TABULATOR | T_WORD | T_STACK => {
+                    para_tokens.push((kind, tctx, data));
                 }
                 _ => {}
             }
         }
-        if !cells.is_empty() {
-            let p = new_paragraph(w, &cells, &ctx, initial_cap_height, line_spacing, width, &default_stops)?;
+        if !para_tokens.is_empty() {
+            let p = self.cm_build_paragraph(w, &para_tokens, &ctx, initial_cap_height, line_spacing, width, &default_stops, cx)?;
             w.layout_add_paragraphs(layout, &[p])?;
         }
         Ok(layout)
@@ -617,7 +829,14 @@ impl<'a> Frontend<'a> {
         if file.is_empty() {
             return Err(NOT_PORTED.to_string());
         }
-        let cap = num(a, "char_height", DEFAULT_CHAR_HEIGHT);
+        // Textstyle.make_font: auto height (0) uses style height, then 1.0.
+        let mut cap = num(a, "char_height", DEFAULT_CHAR_HEIGHT);
+        if cap == 0.0 {
+            cap = num(style, "height", 0.0);
+        }
+        if cap == 0.0 {
+            cap = 1.0;
+        }
         let font = self.font_manager.make_font(file, cap, num(style, "width", 1.0)).map_err(String::from)?;
         estimate_content_width(&font, content, width)
     }

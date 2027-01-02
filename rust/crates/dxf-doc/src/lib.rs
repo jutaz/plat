@@ -23,6 +23,7 @@ pub mod factories;
 pub mod layout_core;
 pub mod query;
 pub mod world;
+pub mod entity_json;
 
 pub use header::{CustomVars, HeaderSection, HeaderVar};
 pub use pyval::{PyErr, PyVal};

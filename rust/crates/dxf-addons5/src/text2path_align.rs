@@ -73,8 +73,8 @@ fn hatches_bbox(dumps: &[Value]) -> Result<BBox, E> {
     let mut total = BBox::empty(3);
     for h in dumps {
         let attribs = &h["attribs"];
-        let extrusion = if attribs["extrusion"].is_null() { Vec3::from_xyz(0.0, 0.0, 1.0) } else { vec_from_json(&attribs["extrusion"]) };
-        let elevation = if attribs["elevation"].is_null() { 0.0 } else { vec_from_json(&attribs["elevation"]).z };
+        let extrusion = if attribs["extrusion"].is_null() { Vec3::from_xyz(0.0, 0.0, 1.0) } else { vec_from_json(&attribs["extrusion"])? };
+        let elevation = if attribs["elevation"].is_null() { 0.0 } else { vec_from_json(&attribs["elevation"])?.z };
         let ocs = Ocs::new(extrusion);
         let paths: Vec<Path> = h["paths"]
             .as_array()
@@ -85,14 +85,14 @@ fn hatches_bbox(dumps: &[Value]) -> Result<BBox, E> {
                     .map_err(|e| -> E { Box::leak(e.to_string().into_boxed_str()) })
             })
             .collect::<Result<_, E>>()?;
-        let multi = to_multi_path(&paths);
+        let multi = to_multi_path(&paths)?;
         if multi.len() == 0 {
             continue;
         }
         let cv: Vec<[f64; 3]> = multi.control_vertices().iter().map(|v| [v.x, v.y, v.z]).collect();
         let b = BBox::new(3, &cv);
         if b.has_data() {
-            total.extend(&[b.min, b.max]);
+            total.extend(&[b.min, b.max]).map_err(|e| e.name())?;
         }
     }
     Ok(total)
@@ -101,8 +101,8 @@ fn hatches_bbox(dumps: &[Value]) -> Result<BBox, E> {
 /// The three `get_bbox` fixture variants; `kind` is `path`, `paths` or `hatches`.
 pub fn align_bbox(e: &TextEntity, kind: &str) -> Result<Value, E> {
     let b = match kind {
-        "path" => paths_bbox(&[make_path_from_entity(e)?], true),
-        "paths" => paths_bbox(&make_paths_from_entity(e)?, true),
+        "path" => paths_bbox(&[make_path_from_entity(e)?], true)?,
+        "paths" => paths_bbox(&make_paths_from_entity(e)?, true)?,
         _ => hatches_bbox(&make_hatches_from_entity(e)?)?,
     };
     Ok(bbox_json(&b))

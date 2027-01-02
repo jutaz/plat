@@ -2,8 +2,8 @@
 # License: MIT License
 """Parity: `ezdxf.math.bulge` (mirrors `test_601_bulge.py`) against Rust.
 
-Python is the oracle, including `ZeroDivisionError` for a zero bulge, which is
-compared by exception name.
+Python is the oracle, including `ValueError` for a zero bulge, which is compared
+by exception name.
 """
 
 from __future__ import annotations
@@ -64,8 +64,8 @@ def python_expected(case: dict):
     fn = getattr(py, case["fn"])
     try:
         return _norm(fn(*case["args"]))
-    except ZeroDivisionError:
-        return {"error": "ZeroDivisionError"}
+    except (ValueError, ZeroDivisionError) as e:
+        return {"error": type(e).__name__}
 
 
 def test_bulge_matches_python(tmp_path):
@@ -75,3 +75,17 @@ def test_bulge_matches_python(tmp_path):
 @pytest.mark.parametrize("bulge", [1, -1])
 def test_python_reference_semantics(bulge):
     assert py.bulge_radius((0, 0), (1, 0), bulge) == 0.5
+
+
+@pytest.mark.parametrize("fn", ["bulge_radius", "bulge_center", "bulge_to_arc"])
+def test_zero_bulge_raises_value_error(fn):
+    with pytest.raises(ValueError, match="bulge value must not be 0"):
+        getattr(py, fn)((0, 0), (1, 0), 0.0)
+
+
+def test_upstream_bulge_edge_cases():
+    assert py.bulge_3_points((0, 0), (1, 0), (0, 0)) == 0.0
+    assert py.bulge_from_radius_and_chord(-5, 10) == 1.0
+    assert py.bulge_from_radius_and_chord(5, -10) == 1.0
+    assert py.bulge_from_arc_angle(math.radians(360)) == 0.0
+    assert py.bulge_from_arc_angle(math.radians(720)) == 0.0

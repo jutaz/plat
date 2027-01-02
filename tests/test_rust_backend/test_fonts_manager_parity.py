@@ -236,8 +236,20 @@ def build_cases(tmp: Path) -> list[dict]:
     shape_names = [n for n in files if not n.endswith(".ttf")]
     shape_entries = [entry(files[n]) for n in shape_names]
     ttf_src = json.loads((REPO_ROOT / "fonts" / "font_manager_cache.json").read_text())["font-faces"]
-    ttf_entries = [e for e in ttf_src if Path(e[0]).exists()]
-    assert ttf_entries
+    # The cache file is generated per checkout and holds absolute paths. Resolve
+    # entries against the current repository fonts so a cache moved from another
+    # path (or a stale ignored file) does not leave the test without fonts.
+    font_root = REPO_ROOT / "fonts"
+    ttf_entries = []
+    for item in ttf_src:
+        path = Path(item[0])
+        if not path.exists():
+            matches = sorted(font_root.rglob(path.name))
+            if not matches:
+                continue
+            item = [str(matches[0]), *item[1:]]
+        ttf_entries.append(item)
+    assert ttf_entries, "font_manager_cache.json has no repository fonts"
     ttf_entries += [
         [str(files["bad.ttf"]), "Bad", "Regular", 400, 5],
         [str(files["empty.ttf"]), "Empty", "Regular", 400, 5],

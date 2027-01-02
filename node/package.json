@@ -28,10 +28,10 @@
   "scripts": {
     "build": "napi build --platform --release --manifest-path ../rust/crates/dxf-node/Cargo.toml --output-dir . --dts .napi/index.d.ts",
     "build:debug": "napi build --platform --manifest-path ../rust/crates/dxf-node/Cargo.toml --output-dir . --dts .napi/index.d.ts",
-    "dts": "zsh build.sh",
-    "test": "node --test tests/*.test.mts spike/*.test.mts",
+    "dts": "sh build.sh",
+    "test": "node --test tests/*.test.mts",
     "prepack": "node -e \"require('fs').copyFileSync('../LICENSE','LICENSE')\"",
-    "artifacts": "napi artifacts --output-dir ./artifacts",
+    "artifacts": "mkdir -p ./artifacts && napi artifacts --output-dir ./artifacts",
     "prepublishOnly": "npm test && npm pack --dry-run"
   },
   "devDependencies": {
@@ -43,7 +43,21 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jutaz/ezdxf.git",
+    "url": "git+https://github.com/jutaz/plat.git",
     "directory": "node"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "require": "./index.js",
+      "import": "./index.js"
+    }
+  },
+  "optionalDependencies": {
+    "@jutaz/plat-darwin-arm64": "0.1.0",
+    "@jutaz/plat-darwin-x64": "0.1.0",
+    "@jutaz/plat-linux-arm64-gnu": "0.1.0",
+    "@jutaz/plat-linux-x64-gnu": "0.1.0",
+    "@jutaz/plat-win32-x64-msvc": "0.1.0"
   }
 }

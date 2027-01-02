@@ -307,6 +307,9 @@ class BoundaryPaths:
 
         def to_edge_path(polyline_path) -> EdgePath:
             edge_path = EdgePath()
+            edge_path.path_type_flags = (
+                polyline_path.path_type_flags & ~const.BOUNDARY_PATH_POLYLINE
+            )
             vertices: list = list(polyline_path.vertices)
             if polyline_path.is_closed:
                 vertices.append(vertices[0])
@@ -889,7 +892,7 @@ class EdgePath(AbstractBoundaryPath):
             spline.control_points = Vec2.list(control_points)
         if knot_values is not None:
             spline.knot_values = list(knot_values)
-        else:
+        elif len(spline.control_points):
             spline.knot_values = list(
                 open_uniform_knot_vector(len(spline.control_points), degree + 1)
             )
@@ -1171,6 +1174,10 @@ class EllipseEdge(AbstractEdge):
 
     @property
     def end_param(self) -> float:
+        if self.end_angle != 0.0 and math.isclose(
+            self.end_angle % 360.0, 0.0, abs_tol=1e-12
+        ):
+            return math.tau
         return angle_to_param(self.ratio, math.radians(self.end_angle))
 
     @end_param.setter
@@ -1249,13 +1256,18 @@ class EllipseEdge(AbstractEdge):
         )
 
     def transform(self, ocs: OCSTransform, elevation: float) -> None:
-        e = self.construction_tool()
-
-        # Transform old OCS representation to WCS
+        # Build the WCS representation by the constructor to get a correct
+        # minor axis, the minor axis is a plain attribute and does not update
+        # automatically when major axis and extrusion are changed:
         ocs_to_wcs = ocs.old_ocs.to_wcs
-        e.center = ocs_to_wcs(e.center.replace(z=elevation))
-        e.major_axis = ocs_to_wcs(e.major_axis)
-        e.extrusion = ocs.old_extrusion
+        e = ConstructionEllipse(
+            center=ocs_to_wcs(Vec3(self.center).replace(z=elevation)),
+            major_axis=ocs_to_wcs(Vec3(self.major_axis)),
+            extrusion=ocs.old_extrusion,
+            ratio=self.ratio,
+            start_param=self.start_param,
+            end_param=self.end_param,
+        )
 
         # Apply matrix transformation
         e.transform(ocs.m)

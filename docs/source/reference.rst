@@ -72,8 +72,8 @@ Math
 
     math/core
     math/clipping
-    math/clustering
     math/linalg
+    math/perlin
     math/rtree
     math/triangulation
 

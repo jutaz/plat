@@ -2,6 +2,7 @@
 # License: MIT License
 from __future__ import annotations
 from typing import TYPE_CHECKING, Optional
+import math
 from ezdxf.lldxf import validator
 from ezdxf.lldxf.attributes import (
     DXFAttr,
@@ -13,7 +14,7 @@ from ezdxf.lldxf.attributes import (
     merge_group_code_mappings,
 )
 from ezdxf.lldxf.const import DXF12, SUBCLASS_MARKER
-from ezdxf.math import NULLVEC, Z_AXIS
+from ezdxf.math import NULLVEC, Vec3, Z_AXIS
 from ezdxf.math.transformtools import OCSTransform
 from .dxfentity import base_class, SubclassProcessor
 from .dxfgfx import (
@@ -125,11 +126,18 @@ class Shape(DXFGraphic):
         dxf.insert = m.transform(dxf.insert)  # DXF Reference: WCS?
         ocs = OCSTransform(self.dxf.extrusion, m)
 
-        dxf.rotation = ocs.transform_deg_angle(dxf.rotation)
-        dxf.size = ocs.transform_length((0, dxf.size, 0))
-        dxf.xscale = ocs.transform_length(
-            (dxf.xscale, 0, 0), reflection=dxf.xscale
-        )
+        x_axis = ocs.transform_direction(Vec3.from_deg_angle(dxf.rotation)).vec2
+        y_axis = ocs.transform_direction(Vec3.from_deg_angle(dxf.rotation + 90.0)).vec2
+        width_factor = x_axis.magnitude
+        # The height is measured perpendicular to the baseline.
+        height_factor = x_axis.det(y_axis) / width_factor
+        if not ocs.scale_uniform:
+            slant = ocs.transform_deg_angle(dxf.rotation + 90.0 - dxf.oblique)
+            dxf.oblique = math.remainder(x_axis.angle_deg + 90.0 - slant, 360.0)
+        dxf.rotation = x_axis.angle_deg
+        dxf.size *= height_factor
+        # xscale is relative to the size and keeps its sign
+        dxf.xscale *= width_factor / height_factor
         if dxf.hasattr("thickness"):
             dxf.thickness = ocs.transform_thickness(dxf.thickness)
 

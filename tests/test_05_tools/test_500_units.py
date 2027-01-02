@@ -1,7 +1,16 @@
 # Copyright (c) 2019-2020 Manfred Moitzi
 # License: MIT License
+import math
+
 import pytest
-from ezdxf.units import DrawingUnits, PaperSpaceUnits, conversion_factor, unit_name
+from ezdxf.enums import InsertUnits
+from ezdxf.units import (
+    DrawingUnits,
+    PaperSpaceUnits,
+    conversion_factor,
+    decode,
+    unit_name,
+)
 from math import isclose
 
 
@@ -40,9 +49,7 @@ def test_msp_1_ft():
     u = DrawingUnits(1, "ft")
     assert isclose(1 * u("ft"), 1), "should be 1 drawing unit"
     assert isclose(10 * u("yd"), 30), "should be 30 drawing unit"
-    assert isclose(
-        100 * u("in"), 8.3333333333
-    ), "should be 8.33333 drawing unit"
+    assert isclose(100 * u("in"), 8.3333333333), "should be 8.33333 drawing unit"
     assert round(u("mi")) == 5280, "should be 5280 drawing unit"
     assert isclose(100 * u("m"), 328.0839895), "should be 328.084 drawing unit"
     assert isclose(u("km"), 3280.839895), "should be 3280.8399 drawing unit"
@@ -61,9 +68,7 @@ def test_msp_1_in():
     assert isclose(1 * u("ft"), 12), "should be 12 drawing units"
     assert isclose(1 * u("yd"), 36), "should be 36 drawing units"
     assert round(u("mi")) == 63360, "should be 63360 drawing units"
-    assert isclose(
-        100 * u("m"), 3937.007874
-    ), "should be 3937.0079 drawing units"
+    assert isclose(100 * u("m"), 3937.007874), "should be 3937.0079 drawing units"
     assert isclose(u("km"), 39370.07874)
     assert isclose(100 * u("dm"), 393.7007874)
     assert isclose(100 * u("cm"), 39.37007874)
@@ -78,19 +83,13 @@ def test_paper_space_scale_1_1():
     assert psu.from_msp(10, "mm") == 10
 
     psu = PaperSpaceUnits(DrawingUnits(1, "yd"), unit="in", scale=1.0)
-    assert (
-        round(psu.from_msp(1, "yd")) == 36
-    ), "should be 36 inch in paper space"
-    assert (
-        round(psu.from_msp(1, "ft")) == 12
-    ), "should be 12 inch in paper space"
+    assert round(psu.from_msp(1, "yd")) == 36, "should be 36 inch in paper space"
+    assert round(psu.from_msp(1, "ft")) == 12, "should be 12 inch in paper space"
 
 
 def test_paper_space_scale_1_100():
     psu = PaperSpaceUnits(DrawingUnits(1, "m"), unit="mm", scale=100.0)
-    assert (
-        psu.from_msp(1, "m") == 10
-    ), "1m in msp, should be 10 mm in paper space 1:100"
+    assert psu.from_msp(1, "m") == 10, "1m in msp, should be 10 mm in paper space 1:100"
     assert psu.from_msp(500, "cm") == 50
 
     psu = PaperSpaceUnits(DrawingUnits(1, "yd"), unit="in", scale=100.0)
@@ -168,3 +167,44 @@ def test_unit_name_valid_input():
 
 def test_unit_name_invalid_input():
     assert unit_name(-1) == "unitless"
+
+
+@pytest.mark.parametrize(
+    "source, target, factor",
+    [
+        [8, 1, 1e-6],  # microinches in inches
+        [9, 1, 0.001],  # mils in inches
+        [9, 4, 0.0254],  # mils in mm
+        [21, 6, 1200 / 3937],  # US survey feet in m
+        [22, 6, 100 / 3937],  # US survey inches in m
+        [23, 6, 3600 / 3937],  # US survey yards in m
+        [24, 6, 6336000 / 3937],  # US survey miles in m
+        [24, 21, 5280],  # US survey miles in US survey feet
+        [21, 22, 12],  # US survey feet in US survey inches
+        [19, 6, 9_460_730_472_580_800],  # light years in m, IAU definition
+        [20, 18, 648000 / math.pi],  # parsecs in astronomical units
+    ],
+)
+def test_conversion_factor_of_all_defined_units(source, target, factor):
+    assert conversion_factor(source, target) == pytest.approx(factor, rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    "enum, abbreviation",
+    [
+        [17, "Gm"],  # gigameters, not grams
+        [21, "us-ft"],
+        [22, "us-in"],
+        [23, "us-yd"],
+        [24, "us-mi"],
+    ],
+)
+def test_decode_unit_abbreviation(enum, abbreviation):
+    assert decode(enum) == abbreviation
+
+
+def test_decode_every_unit_except_unitless():
+    assert decode(InsertUnits.Unitless) is None
+    for enum in InsertUnits:
+        if enum != InsertUnits.Unitless:
+            assert decode(enum) is not None, enum.name

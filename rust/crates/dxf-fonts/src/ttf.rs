@@ -61,57 +61,115 @@ struct PathPen {
     path: Path,
     contour_start: P2,
     pending_line: Option<P2>,
+    err: Option<E>,
 }
 
 impl PathPen {
     fn new() -> PathPen {
-        PathPen { path: Path::new(Vec3::new()), contour_start: (0.0, 0.0), pending_line: None }
+        PathPen {
+            path: Path::default(),
+            contour_start: (0.0, 0.0),
+            pending_line: None,
+            err: None,
+        }
     }
 
-    fn flush(&mut self) {
+    fn flush(&mut self) -> Result<(), E> {
         if let Some((x, y)) = self.pending_line.take() {
-            self.path.line_to(Vec3::from_xyz(x, y, 0.0));
+            self.path.line_to(Vec3::from_xyz(x, y, 0.0))?;
         }
+        Ok(())
+    }
+
+    fn fail(&mut self, e: E) {
+        if self.err.is_none() {
+            self.err = Some(e);
+        }
+    }
+
+    fn finish(mut self) -> Result<Path, E> {
+        if let Some(e) = self.err.take() {
+            return Err(e);
+        }
+        Ok(self.path)
     }
 }
 
 impl OutlineBuilder for PathPen {
     fn move_to(&mut self, x: f32, y: f32) {
-        self.flush();
+        if self.err.is_some() {
+            return;
+        }
+        if let Err(e) = self.flush() {
+            self.fail(e);
+            return;
+        }
         let p = (f64::from(x), f64::from(y));
         self.contour_start = p;
-        self.path.move_to(Vec3::from_xyz(p.0, p.1, 0.0));
+        if let Err(e) = self.path.move_to(Vec3::from_xyz(p.0, p.1, 0.0)) {
+            self.fail(e);
+        }
     }
 
     // The final line back to the contour start is implied by `closePath` in the oracle.
     fn line_to(&mut self, x: f32, y: f32) {
-        self.flush();
+        if self.err.is_some() {
+            return;
+        }
+        if let Err(e) = self.flush() {
+            self.fail(e);
+            return;
+        }
         self.pending_line = Some((f64::from(x), f64::from(y)));
     }
 
     fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
-        self.flush();
-        self.path.curve3_to(
+        if self.err.is_some() {
+            return;
+        }
+        if let Err(e) = self.flush() {
+            self.fail(e);
+            return;
+        }
+        if let Err(e) = self.path.curve3_to(
             Vec3::from_xyz(f64::from(x), f64::from(y), 0.0),
             Vec3::from_xyz(f64::from(x1), f64::from(y1), 0.0),
-        );
+        ) {
+            self.fail(e);
+        }
     }
 
     fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
-        self.flush();
-        self.path.curve4_to(
+        if self.err.is_some() {
+            return;
+        }
+        if let Err(e) = self.flush() {
+            self.fail(e);
+            return;
+        }
+        if let Err(e) = self.path.curve4_to(
             Vec3::from_xyz(f64::from(x), f64::from(y), 0.0),
             Vec3::from_xyz(f64::from(x1), f64::from(y1), 0.0),
             Vec3::from_xyz(f64::from(x2), f64::from(y2), 0.0),
-        );
+        ) {
+            self.fail(e);
+        }
     }
 
     fn close(&mut self) {
+        if self.err.is_some() {
+            return;
+        }
         if self.pending_line != Some(self.contour_start) {
-            self.flush();
+            if let Err(e) = self.flush() {
+                self.fail(e);
+                return;
+            }
         }
         self.pending_line = None;
-        self.path.close_sub_path();
+        if let Err(e) = self.path.close_sub_path() {
+            self.fail(e);
+        }
     }
 }
 
@@ -177,66 +235,80 @@ fn mid(a: P2, b: P2) -> P2 {
 }
 
 /// `BasePen.qCurveTo` with an on-curve end point (or `None` for all-off-curve contours).
-fn q_curve_to(path: &mut Path, points: &[P2], implied_start: bool) {
+fn q_curve_to(path: &mut Path, points: &[P2], implied_start: bool) -> Result<(), E> {
     let mut pts = points.to_vec();
     if implied_start {
         let start = mid(pts[pts.len() - 1], pts[0]);
-        path.move_to(v3(start));
+        path.move_to(v3(start))?;
         pts.push(start);
     }
     let n = pts.len() - 1;
     for i in 0..n.saturating_sub(1) {
-        path.curve3_to(v3(mid(pts[i], pts[i + 1])), v3(pts[i]));
+        path.curve3_to(v3(mid(pts[i], pts[i + 1])), v3(pts[i]))?;
     }
-    path.curve3_to(v3(pts[n]), v3(pts[n - 1]));
+    path.curve3_to(v3(pts[n]), v3(pts[n - 1]))?;
+    Ok(())
 }
 
 /// Glyph point: position, on-curve flag, cubic flag (`flagCubic`, OpenType glyf cubic proposal).
 type GlyphPoint = (P2, bool, bool);
 
-fn curve_to(path: &mut Path, p1: P2, p2: P2, p3: P2) {
-    path.curve4_to(v3(p3), v3(p1), v3(p2));
+fn curve_to(path: &mut Path, p1: P2, p2: P2, p3: P2) -> Result<(), E> {
+    path.curve4_to(v3(p3), v3(p1), v3(p2))
 }
 
 /// `Glyph.draw()` of a simple glyph: one contour.
-fn draw_contour(path: &mut Path, contour: &[GlyphPoint]) {
+fn draw_contour(path: &mut Path, contour: &[GlyphPoint]) -> Result<(), E> {
     let Some(first_on) = contour.iter().position(|c| c.1) else {
         let pts: Vec<P2> = contour.iter().map(|c| c.0).collect();
         if contour.iter().all(|c| c.2) && pts.len() % 2 == 0 {
             let count = pts.len();
-            path.move_to(v3(mid(pts[count - 1], pts[0])));
+            path.move_to(v3(mid(pts[count - 1], pts[0])))?;
             for i in (0..count).step_by(2) {
-                let (p1, p2, p4) = (pts[i], pts[i + 1], pts[if i + 2 < count { i + 2 } else { 0 }]);
-                curve_to(path, p1, p2, mid(p2, p4));
+                let (p1, p2, p4) = (
+                    pts[i],
+                    pts[i + 1],
+                    pts[if i + 2 < count { i + 2 } else { 0 }],
+                );
+                curve_to(path, p1, p2, mid(p2, p4))?;
             }
         } else {
-            q_curve_to(path, &pts, true);
+            q_curve_to(path, &pts, true)?;
         }
-        path.close_sub_path();
-        return;
+        path.close_sub_path()?;
+        return Ok(());
     };
-    let mut rest: Vec<GlyphPoint> = contour[first_on + 1..].iter().chain(&contour[..=first_on]).copied().collect();
-    path.move_to(v3(rest[rest.len() - 1].0));
+    let mut rest: Vec<GlyphPoint> = contour[first_on + 1..]
+        .iter()
+        .chain(&contour[..=first_on])
+        .copied()
+        .collect();
+    path.move_to(v3(rest[rest.len() - 1].0))?;
     while !rest.is_empty() {
-        let next_on = rest.iter().position(|c| c.1).expect("contour ends in an on-curve point") + 1;
+        let next_on = rest
+            .iter()
+            .position(|c| c.1)
+            .expect("contour ends in an on-curve point")
+            + 1;
         if next_on == 1 {
             if rest.len() > 1 {
-                path.line_to(v3(rest[0].0));
+                path.line_to(v3(rest[0].0))?;
             }
         } else {
             let pts: Vec<P2> = rest[..next_on].iter().map(|c| c.0).collect();
             if rest[..next_on - 1].iter().any(|c| c.2) && next_on >= 3 && (next_on - 1) % 2 == 0 {
                 for i in (0..next_on - 3).step_by(2) {
-                    curve_to(path, pts[i], pts[i + 1], mid(pts[i + 1], pts[i + 2]));
+                    curve_to(path, pts[i], pts[i + 1], mid(pts[i + 1], pts[i + 2]))?;
                 }
-                curve_to(path, pts[next_on - 3], pts[next_on - 2], pts[next_on - 1]);
+                curve_to(path, pts[next_on - 3], pts[next_on - 2], pts[next_on - 1])?;
             } else {
-                q_curve_to(path, &pts, false);
+                q_curve_to(path, &pts, false)?;
             }
         }
         rest.drain(..next_on);
     }
-    path.close_sub_path();
+    path.close_sub_path()?;
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -284,7 +356,7 @@ impl TtfFont {
             width_cache: HashMap::new(),
         };
         f.notdef_width = f.advance(GlyphId(0));
-        f.measurements = f.detect_measurements();
+        f.measurements = f.detect_measurements()?;
         f.space_width = f.glyph_width(' ');
         Ok(f)
     }
@@ -333,15 +405,20 @@ impl TtfFont {
         self.kerning == Kerning::Table
     }
 
-    fn detect_measurements(&mut self) -> Measurements {
-        let (x_min, x_max) = y_extents(&self.glyph_path('x'));
+    fn detect_measurements(&mut self) -> Result<Measurements, E> {
+        let (x_min, x_max) = y_extents(&self.glyph_path('x')?);
         let baseline = x_min;
         let x_height = x_max - baseline;
-        let (_, a_max) = y_extents(&self.glyph_path('A'));
+        let (_, a_max) = y_extents(&self.glyph_path('A')?);
         let cap_height = a_max - baseline;
-        let (p_min, _) = y_extents(&self.glyph_path('p'));
+        let (p_min, _) = y_extents(&self.glyph_path('p')?);
         let descender_height = baseline - p_min;
-        Measurements { baseline, cap_height, x_height, descender_height }
+        Ok(Measurements {
+            baseline,
+            cap_height,
+            x_height,
+            descender_height,
+        })
     }
 
     /// `1.0 / cap_height * cap_height_arg`; `ZeroDivisionError` for fonts without cap height.
@@ -366,30 +443,34 @@ impl TtfFont {
     }
 
     /// Raw glyph outline without scaling (`.notdef` outline on cmap miss).
-    pub fn glyph_path(&mut self, c: char) -> Path2d {
+    pub fn glyph_path(&mut self, c: char) -> Result<Path2d, E> {
         if let Some(p) = self.path_cache.get(&c) {
-            return p.clone();
+            return Ok(p.clone());
         }
         let gid = self.glyph_or_notdef(c);
-        let path = self.outline(gid);
+        let path = self.outline(gid)?;
         self.path_cache.insert(c, path.clone());
-        path
+        Ok(path)
     }
 
-    fn outline(&self, gid: GlyphId) -> Path2d {
+    fn outline(&self, gid: GlyphId) -> Result<Path2d, E> {
         let face = self.face();
         if face.tables().cff.is_some() {
             let mut pen = PathPen::new();
             let _ = face.outline_glyph(gid, &mut pen);
-            return to_glyph_path(&pen.path);
+            let path = pen.finish()?;
+            return to_glyph_path(&path).map_err(|e| e.name());
         }
-        let mut path = Path::new(Vec3::new());
+        let mut path = Path::default();
         let top_offset = face
             .glyph_hor_side_bearing(gid)
-            .zip(self.glyf_slice(&face, gid).and_then(|d| d.get(2..4).map(|b| i16::from_be_bytes([b[0], b[1]]))))
+            .zip(
+                self.glyf_slice(&face, gid)
+                    .and_then(|d| d.get(2..4).map(|b| i16::from_be_bytes([b[0], b[1]]))),
+            )
             .map_or(0.0, |(lsb, x_min)| f64::from(lsb) - f64::from(x_min));
-        self.draw_glyf(&face, gid, IDENTITY, top_offset, 0, &mut path);
-        to_glyph_path(&path)
+        self.draw_glyf(&face, gid, IDENTITY, top_offset, 0, &mut path)?;
+        to_glyph_path(&path).map_err(|e| e.name())
     }
 
     fn glyf_slice<'a>(&self, face: &Face<'a>, gid: GlyphId) -> Option<&'a [u8]> {
@@ -411,32 +492,62 @@ impl TtfFont {
         glyf.get(a..b)
     }
 
-    fn draw_glyf(&self, face: &Face<'_>, gid: GlyphId, t: Affine, offset: f64, depth: u8, path: &mut Path) {
+    fn draw_glyf(
+        &self,
+        face: &Face<'_>,
+        gid: GlyphId,
+        t: Affine,
+        offset: f64,
+        depth: u8,
+        path: &mut Path,
+    ) -> Result<(), E> {
         if depth > MAX_COMPONENT_DEPTH {
-            return;
+            return Ok(());
         }
-        let Some(data) = self.glyf_slice(face, gid) else { return };
+        let Some(data) = self.glyf_slice(face, gid) else {
+            return Ok(());
+        };
         let mut r = Rd(data, 0);
-        let Some(n_contours) = r.i16() else { return };
+        let Some(n_contours) = r.i16() else {
+            return Ok(());
+        };
         r.1 = 10;
         if n_contours < 0 {
-            let _ = self.draw_components(face, &mut r, t, depth, path);
-            return;
+            self.draw_components(face, &mut r, t, depth, path)?;
+            return Ok(());
         }
-        let _ = Self::draw_simple(&mut r, n_contours as usize, t, offset, path);
+        Self::draw_simple(&mut r, n_contours as usize, t, offset, path)
     }
 
-    fn draw_simple(r: &mut Rd, n_contours: usize, t: Affine, offset: f64, path: &mut Path) -> Option<()> {
-        let end_pts: Vec<usize> = (0..n_contours).map(|_| r.u16().map(usize::from)).collect::<Option<_>>()?;
+    fn draw_simple(
+        r: &mut Rd,
+        n_contours: usize,
+        t: Affine,
+        offset: f64,
+        path: &mut Path,
+    ) -> Result<(), E> {
+        let Some(end_pts) = (0..n_contours)
+            .map(|_| r.u16().map(usize::from))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return Ok(());
+        };
         let total = end_pts.last().map_or(0, |e| e + 1);
-        let instr = usize::from(r.u16()?);
-        r.1 += instr;
+        let Some(instr) = r.u16() else {
+            return Ok(());
+        };
+        r.1 += usize::from(instr);
         let mut flags = Vec::with_capacity(total);
         while flags.len() < total {
-            let f = r.u8()?;
+            let Some(f) = r.u8() else {
+                return Ok(());
+            };
             flags.push(f);
             if f & FLAG_REPEAT != 0 {
-                for _ in 0..r.u8()? {
+                let Some(rep) = r.u8() else {
+                    return Ok(());
+                };
+                for _ in 0..rep {
                     flags.push(f);
                 }
             }
@@ -457,50 +568,87 @@ impl TtfFont {
                 })
                 .collect()
         };
-        let xs = coords(FLAG_X_SHORT, FLAG_X_SAME)?;
-        let ys = coords(FLAG_Y_SHORT, FLAG_Y_SAME)?;
+        let (Some(xs), Some(ys)) = (coords(FLAG_X_SHORT, FLAG_X_SAME), coords(FLAG_Y_SHORT, FLAG_Y_SAME)) else {
+            return Ok(());
+        };
         let pts: Vec<GlyphPoint> = (0..total)
             .map(|i| {
                 let (x, y) = (xs[i] + offset, ys[i]);
                 let (xx, xy, yx, yy, dx, dy) = t;
-                (((xx * x + yx * y + dx, xy * x + yy * y + dy)), flags[i] & FLAG_ON_CURVE != 0, flags[i] & FLAG_CUBIC != 0)
+                (
+                    (xx * x + yx * y + dx, xy * x + yy * y + dy),
+                    flags[i] & FLAG_ON_CURVE != 0,
+                    flags[i] & FLAG_CUBIC != 0,
+                )
             })
             .collect();
         let mut start = 0;
         for end in end_pts {
-            draw_contour(path, &pts[start..=end]);
+            draw_contour(path, &pts[start..=end])?;
             start = end + 1;
         }
-        Some(())
+        Ok(())
     }
 
-    fn draw_components(&self, face: &Face<'_>, r: &mut Rd, t: Affine, depth: u8, path: &mut Path) -> Option<()> {
+    fn draw_components(
+        &self,
+        face: &Face<'_>,
+        r: &mut Rd,
+        t: Affine,
+        depth: u8,
+        path: &mut Path,
+    ) -> Result<(), E> {
         loop {
-            let flags = r.u16()?;
-            let comp = GlyphId(r.u16()?);
+            let Some(flags) = r.u16() else {
+                return Ok(());
+            };
+            let Some(comp_id) = r.u16() else {
+                return Ok(());
+            };
+            let comp = GlyphId(comp_id);
             let (dx, dy) = if flags & ARG_1_AND_2_ARE_WORDS != 0 {
-                (f64::from(r.i16()?), f64::from(r.i16()?))
+                let (Some(x), Some(y)) = (r.i16(), r.i16()) else {
+                    return Ok(());
+                };
+                (f64::from(x), f64::from(y))
             } else {
-                (f64::from(r.u8()? as i8), f64::from(r.u8()? as i8))
+                let (Some(x), Some(y)) = (r.u8(), r.u8()) else {
+                    return Ok(());
+                };
+                (f64::from(x as i8), f64::from(y as i8))
             };
             if flags & ARGS_ARE_XY_VALUES == 0 {
-                return None;
+                return Ok(());
             }
             let f14 = |r: &mut Rd| r.i16().map(|v| f64::from(v) / 16384.0);
             let (xx, xy, yx, yy) = if flags & WE_HAVE_A_SCALE != 0 {
-                let s = f14(r)?;
+                let Some(s) = f14(r) else {
+                    return Ok(());
+                };
                 (s, 0.0, 0.0, s)
             } else if flags & WE_HAVE_AN_X_AND_Y_SCALE != 0 {
-                let (a, d) = (f14(r)?, f14(r)?);
+                let (Some(a), Some(d)) = (f14(r), f14(r)) else {
+                    return Ok(());
+                };
                 (a, 0.0, 0.0, d)
             } else if flags & WE_HAVE_A_TWO_BY_TWO != 0 {
-                (f14(r)?, f14(r)?, f14(r)?, f14(r)?)
+                let (Some(xx), Some(xy), Some(yx), Some(yy)) = (f14(r), f14(r), f14(r), f14(r)) else {
+                    return Ok(());
+                };
+                (xx, xy, yx, yy)
             } else {
                 (1.0, 0.0, 0.0, 1.0)
             };
-            self.draw_glyf(face, comp, affine_then(t, (xx, xy, yx, yy, dx, dy)), 0.0, depth + 1, path);
+            self.draw_glyf(
+                face,
+                comp,
+                affine_then(t, (xx, xy, yx, yy, dx, dy)),
+                0.0,
+                depth + 1,
+                path,
+            )?;
             if flags & MORE_COMPONENTS == 0 {
-                return Some(());
+                return Ok(());
             }
         }
     }
@@ -553,7 +701,7 @@ impl TtfFont {
                 x_offset += self.kerning(prev, c) * x_factor;
             }
             m[12] = x_offset;
-            let mut glyph = self.glyph_path(c);
+            let mut glyph = self.glyph_path(c)?;
             glyph.transform_inplace(&m).map_err(|e| e.name())?;
             if glyph.len() > 0 {
                 out.push(glyph);

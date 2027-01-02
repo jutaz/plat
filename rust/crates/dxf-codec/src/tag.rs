@@ -169,7 +169,15 @@ impl TagValue {
         match self {
             Self::Str(s) => Value::String(s.clone()),
             Self::Int(n) => (*n).into(),
-            Self::Float(x) => (*x).into(),
+            Self::Float(x) => {
+                if x.is_infinite() {
+                    Value::String(if x.is_sign_positive() { "inf".into() } else { "-inf".into() })
+                } else if x.is_nan() {
+                    Value::String("nan".into())
+                } else {
+                    (*x).into()
+                }
+            }
         }
     }
 }

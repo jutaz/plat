@@ -4,6 +4,11 @@
 
 `WCSTransform` and `InsertCoordinateSystem` are not ported. Python is the
 oracle, exceptions are compared by name.
+
+The Rust port in `rust/crates/dxf-math/src/ocs.rs` matches ezdxf v1.5.0b1
+`math/transformtools.py`: degenerate transformed axes raise `TransformError`,
+and the combined-matrix transform path is used. Floating-point results can
+differ by 1 ULP, so comparisons use a tolerance.
 """
 
 from __future__ import annotations
@@ -11,8 +16,10 @@ from __future__ import annotations
 import math
 import random
 
+import pytest
+
 from ezdxf.math import Matrix44, Vec2, Vec3, Z_AXIS
-from ezdxf.math.transformtools import OCSTransform
+from ezdxf.math.transformtools import OCSTransform, TransformError
 
 from ._bridge import assert_parity
 
@@ -115,11 +122,39 @@ def _dispatch(a):
 def python_expected(c: dict):
     try:
         return _dispatch(c["args"])
-    except ZeroDivisionError:
-        return {"error": "ZeroDivisionError"}
-    except ValueError:
-        return {"error": "ValueError"}
+    except (ValueError, ZeroDivisionError, TransformError) as e:
+        return {"error": type(e).__name__}
+
+
+def _close(a, b):
+    if isinstance(a, bool) or isinstance(b, bool):
+        return a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        return math.isclose(a, b, rel_tol=1e-14, abs_tol=1e-14)
+    if isinstance(a, (list, tuple)) and isinstance(b, (list, tuple)):
+        return len(a) == len(b) and all(_close(x, y) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a == b
+    return a == b
 
 
 def test_ocstransform_matches_python(tmp_path):
-    assert_parity(CASES, python_expected, tmp_path, "dxf-math", "math_runner")
+    from ._bridge import run_rust_runner
+
+    actual = run_rust_runner(CASES, tmp_path, "dxf-math", "math_runner")
+    mismatches = []
+    for case in CASES:
+        want = python_expected(case)
+        got = actual[case["id"]]
+        if isinstance(want, dict) or isinstance(got, dict):
+            if want != got:
+                mismatches.append((case["id"], want, got))
+        elif not _close(want, got):
+            mismatches.append((case["id"], want, got))
+    assert not mismatches, f"Rust/Python mismatches: {mismatches[:20]}"
+
+
+@pytest.mark.parametrize("scale", [(0, 1, 1), (1, 0, 1)])
+def test_degenerate_axes_raise_transform_error(scale):
+    with pytest.raises(TransformError, match="degenerate"):
+        OCSTransform(Vec3(0, 0, 1), Matrix44.scale(*scale))

@@ -89,17 +89,12 @@ impl Cx {
     ) -> Option<usize> {
         let mut last: Option<usize> = None;
         if ccw == (signed_area(pts) < 0.0) {
-            let mut k = start;
             for (j, &(x, y)) in pts.iter().enumerate() {
-                let _ = j;
-                last = Some(self.insert_node(k, base + j, x, y, last));
-                k += 1;
+                last = Some(self.insert_node(start + j, base + j, x, y, last));
             }
         } else {
-            let mut end = start + pts.len();
             for (j, &(x, y)) in pts.iter().enumerate().rev() {
-                last = Some(self.insert_node(end, base + j, x, y, last));
-                end -= 1;
+                last = Some(self.insert_node(start + j, base + j, x, y, last));
             }
         }
         if let Some(l) = last {
@@ -140,49 +135,56 @@ impl Cx {
 
     fn earcut_linked(
         &mut self,
-        mut ear: usize,
+        ear: usize,
         min_x: f64,
         min_y: f64,
         inv_size: f64,
         pass: i64,
     ) {
-        if pass == 0 && inv_size != 0.0 {
-            self.index_curve(ear, min_x, min_y, inv_size);
-        }
-        let mut stop = ear;
-        // while ear.prev is not ear.next
-        while self.nodes[ear].prev != self.nodes[ear].next {
-            let prev = self.nodes[ear].prev;
-            let next = self.nodes[ear].next;
-            let is_ear = if inv_size != 0.0 {
-                self.is_ear_hashed(ear, min_x, min_y, inv_size)
-            } else {
-                self.is_ear(ear)
-            };
-            if is_ear {
-                self.tris.push([
-                    self.nodes[prev].src,
-                    self.nodes[ear].src,
-                    self.nodes[next].src,
-                ]);
-                self.remove_node(ear);
-                ear = self.nodes[next].next;
-                stop = self.nodes[next].next;
-                continue;
+        let mut tasks: Vec<(usize, i64)> = vec![(ear, pass)];
+        while let Some((mut current, current_pass)) = tasks.pop() {
+            if current_pass == 0 && inv_size != 0.0 {
+                self.index_curve(current, min_x, min_y, inv_size);
             }
-            ear = next;
-            if ear == stop {
-                if pass == 0 {
-                    let f = self.filter_points(ear, None);
-                    self.earcut_linked(f, min_x, min_y, inv_size, 1);
-                } else if pass == 1 {
-                    let f = self.filter_points(ear, None);
-                    let c = self.cure_local_intersections(f);
-                    self.earcut_linked(c, min_x, min_y, inv_size, 2);
+            let mut stop = current;
+            // iterate through ears, slicing them one by one
+            while self.nodes[current].prev != self.nodes[current].next {
+                let prev = self.nodes[current].prev;
+                let next = self.nodes[current].next;
+                let is_ear = if inv_size != 0.0 {
+                    self.is_ear_hashed(current, min_x, min_y, inv_size)
                 } else {
-                    self.split_ear_cut(ear, min_x, min_y, inv_size);
+                    self.is_ear(current)
+                };
+                if is_ear {
+                    self.tris.push([
+                        self.nodes[prev].src,
+                        self.nodes[current].src,
+                        self.nodes[next].src,
+                    ]);
+                    self.remove_node(current);
+                    current = self.nodes[next].next;
+                    stop = self.nodes[next].next;
+                    continue;
                 }
-                break;
+                current = next;
+                // if we looped through the whole remaining polygon and can't find any more ears
+                if current == stop {
+                    if current_pass == 0 {
+                        tasks.push((self.filter_points(current, None), 1));
+                    } else if current_pass == 1 {
+                        let filtered = self.filter_points(current, None);
+                        let c = self.cure_local_intersections(filtered);
+                        tasks.push((c, 2));
+                    } else {
+                        if let Some((a, c)) = self.split_ear_cut(current) {
+                            // push c then a so a is processed first (LIFO), matching cython
+                            tasks.push((c, 0));
+                            tasks.push((a, 0));
+                        }
+                    }
+                    break;
+                }
             }
         }
     }
@@ -449,11 +451,8 @@ impl Cx {
             k += hole.len();
         }
         queue.sort_by(|&a, &b| {
-            self.nodes[a]
-                .x
-                .partial_cmp(&self.nodes[b].x)
-                .unwrap()
-                .then_with(|| self.nodes[a].y.partial_cmp(&self.nodes[b].y).unwrap())
+            cmp_like_python(self.nodes[a].x, self.nodes[b].x)
+                .then_with(|| cmp_like_python(self.nodes[a].y, self.nodes[b].y))
         });
         let mut outer = outer;
         for h in queue {
@@ -500,7 +499,7 @@ impl Cx {
         self.filter_points(p, None)
     }
 
-    fn split_ear_cut(&mut self, start: usize, min_x: f64, min_y: f64, inv_size: f64) {
+    fn split_ear_cut(&mut self, start: usize) -> Option<(usize, usize)> {
         let mut a = start;
         loop {
             let mut b = self.nodes[self.nodes[a].next].next;
@@ -508,12 +507,10 @@ impl Cx {
                 if self.nodes[a].i != self.nodes[b].i && self.is_valid_diagonal(a, b) {
                     let c = self.split_polygon(a, b);
                     let an = self.nodes[a].next;
-                    a = self.filter_points(a, Some(an));
+                    let a_filtered = self.filter_points(a, Some(an));
                     let cn = self.nodes[c].next;
-                    let c = self.filter_points(c, Some(cn));
-                    self.earcut_linked(a, min_x, min_y, inv_size, 0);
-                    self.earcut_linked(c, min_x, min_y, inv_size, 0);
-                    return;
+                    let c_filtered = self.filter_points(c, Some(cn));
+                    return Some((a_filtered, c_filtered));
                 }
                 b = self.nodes[b].next;
             }
@@ -522,6 +519,7 @@ impl Cx {
                 break;
             }
         }
+        None
     }
 
     fn find_hole_bridge(&self, hole: usize, outer: usize) -> Option<usize> {
@@ -539,6 +537,7 @@ impl Cx {
                     qx = x;
                     m = Some(if self.nodes[p].x < self.nodes[pn].x { p } else { pn });
                     if x == hx {
+                        // hole touches outer segment; pick leftmost endpoint
                         return m;
                     }
                 }
@@ -548,12 +547,11 @@ impl Cx {
                 break;
             }
         }
-        let m = m?;
+        let mut m = m?;
         let (mx, my) = (self.nodes[m].x, self.nodes[m].y);
         let stop = m;
         let mut tan_min = f64::INFINITY;
-        let mut out = m;
-        p = m;
+        let mut p = m;
         loop {
             let (px, py) = (self.nodes[p].x, self.nodes[p].y);
             if hx >= px && px >= mx && hx != px
@@ -576,7 +574,7 @@ impl Cx {
                                 || (px == self.nodes[m].x
                                     && self.sector_contains_sector(m, p)))))
                 {
-                    out = p;
+                    m = p;
                     tan_min = tan;
                 }
             }
@@ -585,7 +583,7 @@ impl Cx {
                 break;
             }
         }
-        Some(out)
+        Some(m)
     }
 
     fn locally_inside(&self, a: usize, b: usize) -> bool {
@@ -723,11 +721,31 @@ fn intersects(cx: &Cx, p1: usize, q1: usize, p2: usize, q2: usize) -> bool {
     false
 }
 
+/// `<` and `>` as in a Python sort key: `-0.0` and `0.0` are equal, unlike in `f64::total_cmp`.
+fn cmp_like_python(a: f64, b: f64) -> std::cmp::Ordering {
+    if a < b {
+        std::cmp::Ordering::Less
+    } else if a > b {
+        std::cmp::Ordering::Greater
+    } else {
+        std::cmp::Ordering::Equal
+    }
+}
+
+fn clamp_z_coord(value: f64) -> i64 {
+    if value.is_nan() || value <= 0.0 {
+        return 0;
+    }
+    if value >= 32767.0 {
+        return 32767;
+    }
+    value as i64
+}
+
 fn z_order(x0: f64, y0: f64, min_x: f64, min_y: f64, inv_size: f64) -> i64 {
-    // `int()` truncation in i64, then 32-bit-style masking like the
-    // oracle (masks keep every intermediate within 32 bits).
-    let mut x = ((x0 - min_x) * inv_size) as i64;
-    let mut y = ((y0 - min_y) * inv_size) as i64;
+    // Coordinates are clamped to the non-negative 15-bit integer range.
+    let mut x = clamp_z_coord((x0 - min_x) * inv_size);
+    let mut y = clamp_z_coord((y0 - min_y) * inv_size);
     x = (x | (x << 8)) & 0x00FF00FF;
     x = (x | (x << 4)) & 0x0F0F0F0F;
     x = (x | (x << 2)) & 0x33333333;
@@ -739,27 +757,57 @@ fn z_order(x0: f64, y0: f64, min_x: f64, min_y: f64, inv_size: f64) -> i64 {
     x | (y << 1)
 }
 
-/// Mirrors `mapbox_earcut_2d` input handling + `earcut`, returning
-/// source-point indices per triangle in output order.
-pub fn earcut(exterior: &[(f64, f64)], holes: &[Vec<(f64, f64)>]) -> Vec<[usize; 3]> {
+fn validate_coords_2d(points: &[(f64, f64)], _name: &str) -> Result<(), MathError> {
+    for &(x, y) in points {
+        if !x.is_finite() || !y.is_finite() {
+            return Err(MathError::Value);
+        }
+    }
+    Ok(())
+}
+
+fn validate_hole_len(holes: &[Vec<(f64, f64)>]) -> Result<(), MathError> {
+    for hole in holes {
+        if hole.len() == 2 {
+            return Err(MathError::Value);
+        }
+    }
+    Ok(())
+}
+
+fn validate_earcut_input(exterior: &[(f64, f64)], holes: &[Vec<(f64, f64)>]) -> Result<(), MathError> {
+    // triangulation.py / mapbox_earcut_2d order: exterior coords, then hole coords, then 2-point hole check
+    validate_coords_2d(exterior, "exterior")?;
+    for hole in holes {
+        validate_coords_2d(hole, "hole")?;
+    }
+    validate_hole_len(holes)?;
+    Ok(())
+}
+
+fn earcut_indices_unchecked(exterior: &[(f64, f64)], holes: &[Vec<(f64, f64)>]) -> Vec<[usize; 3]> {
     let mut cx = Cx { nodes: vec![], tris: vec![] };
     let outer = match cx.linked_list(exterior, 0, 0, true) {
         None => return vec![],
         Some(o) => o,
     };
-    // `outer.next is outer.prev`: single-node ring has nothing to cut.
     if cx.nodes[outer].next == cx.nodes[outer].prev {
         return vec![];
     }
     let mut base = exterior.len();
     let mut bases = vec![];
+    let mut hole_rings: Vec<Vec<(f64, f64)>> = Vec::new();
     for h in holes {
+        if h.is_empty() {
+            continue;
+        }
         bases.push(base);
+        hole_rings.push(h.clone());
         base += h.len();
     }
     let mut outer = outer;
-    if !holes.is_empty() {
-        outer = cx.eliminate_holes(holes, &bases, exterior.len(), outer);
+    if !hole_rings.is_empty() {
+        outer = cx.eliminate_holes(&hole_rings, &bases, exterior.len(), outer);
     }
     let (mut min_x, mut min_y, mut inv_size) = (0.0, 0.0, 0.0);
     if exterior.len() > 80 {
@@ -779,67 +827,101 @@ pub fn earcut(exterior: &[(f64, f64)], holes: &[Vec<(f64, f64)>]) -> Vec<[usize;
     cx.tris
 }
 
+/// Mirrors `mapbox_earcut_2d` input handling + `earcut`, returning
+/// source-point indices per triangle in output order.
+pub fn earcut(exterior: &[(f64, f64)], holes: &[Vec<(f64, f64)>]) -> Result<Vec<[usize; 3]>, MathError> {
+    validate_earcut_input(exterior, holes)?;
+    Ok(earcut_indices_unchecked(exterior, holes))
+}
+
 /// 2D driver returning coordinates (mirrors `mapbox_earcut_2d`).
-pub fn earcut_2d(exterior: &[(f64, f64)], holes: &[Vec<(f64, f64)>]) -> Vec<[(f64, f64); 3]> {
+pub fn earcut_2d(exterior: &[(f64, f64)], holes: &[Vec<(f64, f64)>]) -> Result<Vec<[(f64, f64); 3]>, MathError> {
+    validate_earcut_input(exterior, holes)?;
     if exterior.is_empty() {
-        return vec![];
+        return Ok(vec![]);
     }
     let mut all = exterior.to_vec();
     for h in holes {
         all.extend_from_slice(h);
     }
-    earcut(exterior, holes)
+    Ok(earcut_indices_unchecked(exterior, holes)
         .into_iter()
         .map(|t| [all[t[0]], all[t[1]], all[t[2]]])
-        .collect()
+        .collect())
+}
+
+fn validate_vec3_points(points: &[Vec3], _name: &str) -> Result<(), MathError> {
+    for p in points {
+        if !p.x.is_finite() || !p.y.is_finite() || !p.z.is_finite() {
+            return Err(MathError::Value);
+        }
+    }
+    Ok(())
+}
+
+fn validate_hole_len_3d(holes: &[Vec<Vec3>]) -> Result<(), MathError> {
+    for hole in holes {
+        if hole.len() == 2 {
+            return Err(MathError::Value);
+        }
+    }
+    Ok(())
 }
 
 /// 3D wrapper (mirrors `mapbox_earcut_3d`): flat polygon triangulated
 /// in its OCS, lifted back to WCS at the ring elevation.
 pub fn earcut_3d(exterior: &[Vec3], holes: &[Vec<Vec3>]) -> Result<Vec<[Vec3; 3]>, MathError> {
-    if exterior.is_empty() {
-        return Ok(vec![]);
-    }
+    // triangulation.py order: validate exterior, pop closing point, validate holes, filter empties, validate len==2
+    validate_vec3_points(exterior, "exterior")?;
     let mut polygon = exterior.to_vec();
-    if polygon.len() > 1 && polygon[0].isclose(*polygon.last().unwrap(), 1e-9, 1e-12) {
+    if !polygon.is_empty() && polygon[0].isclose(*polygon.last().unwrap(), 1e-9, 1e-12) {
         polygon.pop();
     }
-    if polygon.len() < 3 {
+    let mut holes_3d: Vec<Vec<Vec3>> = Vec::new();
+    for hole in holes {
+        validate_vec3_points(hole, "hole")?;
+        holes_3d.push(hole.clone());
+    }
+    // filter empties, then validate 2-point holes
+    holes_3d.retain(|h| !h.is_empty());
+    validate_hole_len_3d(&holes_3d)?;
+
+    let count = polygon.len();
+    if count < 3 {
         return Ok(vec![]);
     }
-    if polygon.len() == 3 {
+    if count == 3 && holes_3d.is_empty() {
         return Ok(vec![[polygon[0], polygon[1], polygon[2]]]);
     }
     let ocs = Ocs::new(construct3d::safe_normal_vector(&polygon)?);
     let elevation = ocs.from_wcs(polygon[0]).z;
-    let flat: Vec<(f64, f64)> = polygon
-        .iter()
-        .map(|p| {
+    let mut flat: Vec<(f64, f64)> = Vec::with_capacity(polygon.len());
+    for p in &polygon {
+        let q = ocs.from_wcs(*p);
+        flat.push((q.x, q.y));
+    }
+    let mut flat_holes: Vec<Vec<(f64, f64)>> = Vec::with_capacity(holes_3d.len());
+    for h in &holes_3d {
+        let mut fh: Vec<(f64, f64)> = Vec::with_capacity(h.len());
+        for p in h {
             let q = ocs.from_wcs(*p);
-            (q.x, q.y)
-        })
-        .collect();
-    let flat_holes: Vec<Vec<(f64, f64)>> = holes
-        .iter()
-        .map(|h| {
-            h.iter()
-                .map(|p| {
-                    let q = ocs.from_wcs(*p);
-                    (q.x, q.y)
-                })
-                .collect()
-        })
-        .collect();
-    Ok(earcut(&flat, &flat_holes)
-        .into_iter()
-        .map(|t| {
-            [
-                ocs.to_wcs(Vec3::from_xyz(flat_index(&flat, &flat_holes, t[0]).0, flat_index(&flat, &flat_holes, t[0]).1, elevation)),
-                ocs.to_wcs(Vec3::from_xyz(flat_index(&flat, &flat_holes, t[1]).0, flat_index(&flat, &flat_holes, t[1]).1, elevation)),
-                ocs.to_wcs(Vec3::from_xyz(flat_index(&flat, &flat_holes, t[2]).0, flat_index(&flat, &flat_holes, t[2]).1, elevation)),
-            ]
-        })
-        .collect())
+            fh.push((q.x, q.y));
+        }
+        flat_holes.push(fh);
+    }
+    // earcut() validates again but input is already clean; cheap and safe
+    let mut out: Vec<[Vec3; 3]> = Vec::new();
+    for t in earcut_indices_unchecked(&flat, &flat_holes) {
+        let a = flat_index(&flat, &flat_holes, t[0]);
+        let b = flat_index(&flat, &flat_holes, t[1]);
+        let c = flat_index(&flat, &flat_holes, t[2]);
+        out.push([
+            ocs.to_wcs(Vec3::from_xyz(a.0, a.1, elevation)),
+            ocs.to_wcs(Vec3::from_xyz(b.0, b.1, elevation)),
+            ocs.to_wcs(Vec3::from_xyz(c.0, c.1, elevation)),
+        ]);
+    }
+    Ok(out)
 }
 
 fn flat_index(flat: &[(f64, f64)], holes: &[Vec<(f64, f64)>], idx: usize) -> (f64, f64) {

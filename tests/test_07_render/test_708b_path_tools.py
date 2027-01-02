@@ -202,7 +202,7 @@ class TestBoundingBox:
         p2.line_to((-3, -2, -1))
         assert bbox([p1, p2]).size == (4, 4, 4)
 
-    @pytest.fixture(scope="class")
+    @pytest.fixture
     def quadratic(self):
         p = Path()
         p.curve3_to((2, 0), (1, 1))
@@ -218,7 +218,7 @@ class TestBoundingBox:
 
 
 class TestFitPathsIntoBoxUniformScaling:
-    @pytest.fixture(scope="class")
+    @pytest.fixture
     def spath(self):
         p = Path()
         p.line_to((1, 2, 3))
@@ -272,7 +272,7 @@ class TestFitPathsIntoBoxUniformScaling:
 
 
 class TestFitPathsIntoBoxNonUniformScaling:
-    @pytest.fixture(scope="class")
+    @pytest.fixture
     def spath(self):
         p = Path()
         p.line_to((1, 2, 3))
@@ -503,12 +503,10 @@ class TestToEntityConverter:
         assert h0.dxf.extrusion.isclose(extrusion)
         polypath0 = h0.paths[0]
         assert (
-            all(abs(a) < 1e-12 for a in polypath0.vertices[0])
-            is True  # ~(0, 0, 0)
+            all(abs(a) < 1e-12 for a in polypath0.vertices[0]) is True  # ~(0, 0, 0)
         )  # x, y, bulge
         assert (
-            all(abs(a) < 1e-12 for a in polypath0.vertices[-1])
-            is True  # ~(0, 0, 0)
+            all(abs(a) < 1e-12 for a in polypath0.vertices[-1]) is True  # ~(0, 0, 0)
         ), "should be closed automatically"
 
     def test_to_edge_path_hatches(self, path):
@@ -529,6 +527,16 @@ class TestToEntityConverter:
             [(4, 0), (3, 1), (1, 1), (0, 0)],
         )
 
+    @pytest.mark.parametrize("converter", [to_hatches, to_mpolygons])
+    def test_polygon_converters_do_not_close_the_source_paths(self, converter):
+        outline = from_vertices([(0, 0), (9, 0), (9, 9)])
+        hole = from_vertices([(6, 1), (8, 1), (8, 3)])
+        polygon = list(converter([outline, hole]))[0]
+
+        assert len(polygon.paths) == 2
+        assert outline.end == (9, 9)
+        assert hole.end == (8, 3)
+
     def test_to_splines_and_polylines(self, path):
         entities = list(to_splines_and_polylines([path]))
         assert len(entities) == 2
@@ -542,6 +550,19 @@ class TestToEntityConverter:
             Vec3.generate(spline.control_points),
             [(4, 0, 0), (3, 1, 1), (1, 1, 1), (0, 0, 0)],
         )
+
+    def test_to_splines_and_polylines_creates_3d_polylines(self):
+        p = Path((0, 0, 5))
+        p.line_to((10, 0, 8))
+        p.line_to((10, 10, 2))
+        polyline = next(to_splines_and_polylines([p], dxfattribs={"layer": "A"}))
+        assert polyline.is_3d_polyline is True
+        assert polyline.dxf.layer == "A"
+        # the segments of a 2D POLYLINE have no z-coordinate of their own
+        assert [line.dxf.end for line in polyline.virtual_entities()] == [
+            (10, 0, 8),
+            (10, 10, 2),
+        ]
 
     def test_to_mpolygons_returns_expected_dxf_type(self, path):
         # Works internally like to_hatches() but with polyline paths
@@ -679,10 +700,7 @@ class TestAllLinesToCurveConverter:
         vertices = list(path.flattening(1))
         assert len(vertices) > 2
         assert all(
-            [
-                math.isclose(v.x, v.y) and math.isclose(v.x, v.z)
-                for v in vertices
-            ]
+            [math.isclose(v.x, v.y) and math.isclose(v.x, v.z) for v in vertices]
         ), "all vertices have to be located along a line (x == y == z)"
 
     def test_remove_line_segments_of_zero_length_at_the_start(self):

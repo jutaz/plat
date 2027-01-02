@@ -18,7 +18,6 @@ use dxf_tools::texthelp::{fast_plain_mtext, has_inline_formatting_codes, replace
 use dxf_math::{Ocs, Vec3};
 use dxf_doc::hatch::{Edge, Path as BPath, Spline as HatchSpline};
 use dxf_doc::hatch_geom::from_hatch_boundary_path;
-use dxf_math::constructions::{py_hypot, py_sum};
 use dxf_math::vec2::Vec2;
 use dxf_render::hatching::{self, HPath, PathCmd};
 use dxf_path::shapes::from_vertices as path_from_vertices;
@@ -131,11 +130,11 @@ fn floats(v: &Value) -> Vec<f64> {
     v.as_array().into_iter().flatten().filter_map(Value::as_f64).collect()
 }
 
-fn to_path2d(p: &Path) -> Path2d {
+fn to_path2d(p: &Path) -> Result<Path2d, String> {
     let cv: Vec<P2> = p.control_vertices().iter().map(|v| (v.x, v.y)).collect();
     let st = p.start();
     let codes: Vec<i8> = p.command_codes().iter().map(|c| *c as i8).collect();
-    Path2d::from_path_parts(&cv, (st.x, st.y), &codes)
+    Path2d::from_path_parts(&cv, (st.x, st.y), &codes).map_err(|e| e.name().to_string())
 }
 
 const BOUNDARY_PATH_EXTERNAL: i64 = 1;
@@ -143,7 +142,23 @@ const BOUNDARY_PATH_TEXTBOX: i64 = 8;
 const BOUNDARY_PATH_OUTERMOST: i64 = 16;
 const HATCH_STYLE_NESTED: i64 = 0;
 const HATCH_STYLE_OUTERMOST: i64 = 1;
-const HATCH_JIGGLE_FACTOR: f64 = 0.0003 + 0.0007 / 2.0;
+const DEFAULT_MAX_HATCH_SEGMENTS: i64 = 100_000;
+const DEFAULT_HATCHING_TIMEOUT: f64 = 30.0;
+
+fn hatch_config(cfg: &Value) -> (Option<i64>, Option<String>) {
+    match cfg.get("max_hatch_segments") {
+        None => (Some(DEFAULT_MAX_HATCH_SEGMENTS), None),
+        Some(Value::Null) => (None, None),
+        Some(Value::Number(n)) => match n.as_i64() {
+            Some(v) if v >= 1 => (Some(v), None),
+            _ => match n.as_u64() {
+                Some(v) if v >= 1 => (Some(i64::MAX), None),
+                _ => (Some(DEFAULT_MAX_HATCH_SEGMENTS), Some("ValueError".to_string())),
+            },
+        },
+        Some(_) => (Some(DEFAULT_MAX_HATCH_SEGMENTS), Some("ValueError".to_string())),
+    }
+}
 
 fn vec2_of(v: &Value) -> Vec2 {
     Vec2::from_xy(v[0].as_f64().unwrap_or(0.0), v[1].as_f64().unwrap_or(0.0))
@@ -296,7 +311,7 @@ fn make_path(spec: &Value) -> R<Path> {
     if let Some(e) = v.get("error") {
         return Err(e.as_str().unwrap_or("Error").to_string());
     }
-    Ok(path_from_json(&v["ok"]))
+    Ok(path_from_json(&v["ok"]).map_err(|e| e.to_string())?)
 }
 
 fn explode_entities(ty: &str, insert: &Value, blocks: &Value) -> R<Vec<Value>> {
@@ -326,6 +341,10 @@ pub struct Frontend<'a> {
     exclude: Vec<String>,
     states: Vec<Props>,
     handle: String,
+    hatch_max_segments: Option<i64>,
+    hatch_min_line_distance: f64,
+    hatch_timeout: f64,
+    config_error: Option<String>,
     font_manager: FontManager,
     styles: HashMap<String, Value>,
     content: content::ContentCfg,
@@ -370,6 +389,10 @@ impl<'a> Frontend<'a> {
             .flatten()
             .map(|(k, v)| (k.to_lowercase(), v.clone()))
             .collect();
+        let (hatch_max_segments, config_error) = hatch_config(cfg);
+        let hatch_min_line_distance =
+            num(cfg, "min_hatch_line_distance", hatching::MIN_HATCH_LINE_DISTANCE);
+        let hatch_timeout = num(cfg, "hatching_timeout", DEFAULT_HATCHING_TIMEOUT);
         Frontend {
             content: content::ContentCfg::from_scene(scene),
             vp: viewport::VpState::from_scene(scene),
@@ -402,6 +425,17 @@ impl<'a> Frontend<'a> {
                 .collect(),
             states: vec![],
             handle: String::new(),
+            hatch_max_segments,
+            hatch_min_line_distance,
+            hatch_timeout,
+            config_error,
+        }
+    }
+
+    fn check_config(&self) -> R<()> {
+        match &self.config_error {
+            Some(e) => Err(e.clone()),
+            None => Ok(()),
         }
     }
 
@@ -415,6 +449,7 @@ impl<'a> Frontend<'a> {
     }
 
     pub fn draw_layout(&mut self, entities: &[Value]) -> R<()> {
+        self.check_config()?;
         let bg = self.bg.clone();
         self.backend.set_background(&bg);
         self.draw_entities(entities, true, true)?;
@@ -423,6 +458,7 @@ impl<'a> Frontend<'a> {
     }
 
     pub fn draw_entities(&mut self, entities: &[Value], top: bool, filter: bool) -> R<()> {
+        self.check_config()?;
         let mut viewports = vec![];
         for e in entities {
             if filter && self.exclude.iter().any(|l| l == text(&e["attribs"], "layer", "0")) {
@@ -599,38 +635,42 @@ impl<'a> Frontend<'a> {
         pat
     }
 
-    fn p_point(&mut self, pos: P2, p: &Props) {
+    fn p_point(&mut self, pos: P2, p: &Props) -> R<()> {
         let mut pos = pos;
         if self.portal.is_active() {
             match self.portal.clip_point(pos) {
-                Some(q) => pos = q,
-                None => return,
+                Ok(Some(q)) => pos = q,
+                Ok(None) => return Ok(()),
+                Err(e) => return Err(shape_err(e)),
             }
         }
         let bp = self.bprops(p);
         self.backend.draw_point(pos, &bp);
+        Ok(())
     }
 
-    fn p_line(&mut self, s: P2, e: P2, p: &Props) {
+    fn p_line(&mut self, s: P2, e: P2, p: &Props) -> R<()> {
         if self.portal.is_active() {
-            for (a, b) in self.portal.clip_line(s, e) {
-                self.l_line(a, b, p);
+            for (a, b) in self.portal.clip_line(s, e).map_err(shape_err)? {
+                self.l_line(a, b, p)?;
             }
-            return;
+            return Ok(());
         }
-        self.l_line(s, e, p);
+        self.l_line(s, e, p)?;
+        Ok(())
     }
 
-    fn l_line(&mut self, s: P2, e: P2, p: &Props) {
+    fn l_line(&mut self, s: P2, e: P2, p: &Props) -> R<()> {
         let bp = self.bprops(p);
         if p.lt_pattern.len() < 2 {
             self.backend.draw_line(s, e, &bp);
-            return;
+            return Ok(());
         }
-        let mut r = LineTypeRenderer::new(&self.pattern(p));
+        let mut r = LineTypeRenderer::new(&self.pattern(p)).map_err(|e| e.to_owned())?;
         let segs: Vec<(P2, P2)> =
-            r.line_segment(v3_of_p2(s), v3_of_p2(e)).into_iter().map(|(a, b)| (xy(a), xy(b))).collect();
+            r.line_segment(v3_of_p2(s), v3_of_p2(e)).map_err(|e| e.to_owned())?.into_iter().map(|(a, b)| (xy(a), xy(b))).collect();
         self.backend.draw_solid_lines(&segs, &bp);
+        Ok(())
     }
 
     fn p_path(&mut self, path: Path2d, p: &Props) -> R<()> {
@@ -649,14 +689,14 @@ impl<'a> Frontend<'a> {
             self.backend.draw_path(path, &bp);
             return Ok(());
         }
-        let mut r = LineTypeRenderer::new(&self.pattern(p));
+        let mut r = LineTypeRenderer::new(&self.pattern(p)).map_err(|e| e.to_owned())?;
         let verts: Vec<Vec3> = path
             .flattening(MAX_FLATTENING_DISTANCE, LINETYPE_PATH_SEGMENTS)
             .map_err(shape_err)?
             .into_iter()
             .map(v3_of_p2)
             .collect();
-        let segs: Vec<(P2, P2)> = r.line_segments(&verts).into_iter().map(|(a, b)| (xy(a), xy(b))).collect();
+        let segs: Vec<(P2, P2)> = r.line_segments(&verts).map_err(|e| e.to_owned())?.into_iter().map(|(a, b)| (xy(a), xy(b))).collect();
         self.backend.draw_solid_lines(&segs, &bp);
         Ok(())
     }
@@ -678,7 +718,7 @@ impl<'a> Frontend<'a> {
     fn p_polygon(&mut self, points: Vec<P2>, p: &Props) -> R<()> {
         let bp = self.bprops(p);
         if self.portal.is_active() {
-            for part in self.portal.clip_polygon(&pts(points)).map_err(shape_err)? {
+            for part in self.portal.clip_polygon(&pts(points).map_err(shape_err)?).map_err(shape_err)? {
                 let part = part.borrow();
                 if part.len() > 0 {
                     self.backend.draw_filled_polygon(&part, &bp);
@@ -700,12 +740,9 @@ impl<'a> Frontend<'a> {
         }
         match text(spec, "type", "") {
             "POINT" => self.draw_point_entity(spec, p),
-            "LINE" | "XLINE" | "RAY" => {
-                self.draw_line_entity(spec, p);
-                Ok(())
-            }
+            "LINE" | "XLINE" | "RAY" => self.draw_line_entity(spec, p),
             "CIRCLE" | "ARC" | "ELLIPSE" | "SPLINE" => {
-                let path = to_path2d(&make_path(spec)?);
+                let path = to_path2d(&make_path(spec)?)?;
                 self.p_path(path, p)
             }
             "3DFACE" | "SOLID" | "TRACE" => self.draw_solid_entity(spec, p),
@@ -723,21 +760,22 @@ impl<'a> Frontend<'a> {
         }
     }
 
-    fn draw_line_entity(&mut self, spec: &Value, p: &Props) {
+    fn draw_line_entity(&mut self, spec: &Value, p: &Props) -> R<()> {
         let a = &spec["attribs"];
         let start = vattr(a, "start", Vec3::new());
         match text(spec, "type", "") {
-            "LINE" => self.p_line(xy(start), xy(vattr(a, "end", Vec3::new())), p),
+            "LINE" => self.p_line(xy(start), xy(vattr(a, "end", Vec3::new())), p)?,
             ty => {
                 let delta = vattr(a, "unit_vector", Vec3::new()).mul(INFINITE_LINE_LENGTH);
                 if ty == "XLINE" {
                     let h = delta.mul(0.5);
-                    self.p_line(xy(start.sub(h)), xy(start.add(h)), p);
+                    self.p_line(xy(start.sub(h)), xy(start.add(h)), p)?;
                 } else {
-                    self.p_line(xy(start), xy(start.add(delta)), p);
+                    self.p_line(xy(start), xy(start.add(delta)), p)?;
                 }
             }
         }
+        Ok(())
     }
 
     fn draw_point_entity(&mut self, spec: &Value, p: &Props) -> R<()> {
@@ -751,7 +789,7 @@ impl<'a> Frontend<'a> {
         }
         let loc = vattr(a, "location", Vec3::new());
         if pdmode == 0 {
-            self.p_point(xy(loc), p);
+            self.p_point(xy(loc), p)?;
             return Ok(());
         }
         let ext = a.get("extrusion").and_then(v3);
@@ -761,9 +799,9 @@ impl<'a> Frontend<'a> {
             match prim {
                 PointPrimitive::Line { start, end } => {
                     if start.isclose(end, 1e-9, 1e-12) {
-                        self.p_point(xy(start), p);
+                        self.p_point(xy(start), p)?;
                     } else {
-                        self.p_line(xy(start), xy(end), p);
+                        self.p_line(xy(start), xy(end), p)?;
                     }
                 }
                 PointPrimitive::Circle { center, radius, extrusion } => {
@@ -771,7 +809,7 @@ impl<'a> Frontend<'a> {
                     if let Some(e) = extrusion {
                         attribs["extrusion"] = json!([e.x, e.y, e.z]);
                     }
-                    let path = to_path2d(&make_path(&json!({"type": "CIRCLE", "attribs": attribs}))?);
+                    let path = to_path2d(&make_path(&json!({"type": "CIRCLE", "attribs": attribs}))?)?;
                     self.p_path(path, p)?;
                 }
             }
@@ -793,11 +831,11 @@ impl<'a> Frontend<'a> {
             let inv = int(a, "invisible_edges", 0);
             let visible: Vec<bool> = (0..4).map(|i| inv & (1 << i) == 0).collect();
             if visible.iter().all(|v| *v) {
-                self.p_path(to_path2d(&path_from_vertices(&points, false)), p)?;
+                self.p_path(to_path2d(&path_from_vertices(&points, false).map_err(|e| e.to_string())?)?, p)?;
             } else {
                 for i in 0..4 {
                     if visible[i] {
-                        self.p_line(xy(points[i]), xy(points[i + 1]), p);
+                        self.p_line(xy(points[i]), xy(points[i + 1]), p)?;
                     }
                 }
             }
@@ -846,10 +884,11 @@ impl<'a> Frontend<'a> {
             let points: Vec<PolyPoint> = raw
                 .iter()
                 .map(|r| PolyPoint {
-                    loc: (r[0], r[1]),
+                    loc: dxf_math::Vec2::from_xy(r[0], r[1]),
                     start_width: cw.unwrap_or(r[2]),
                     end_width: cw.unwrap_or(r[3]),
                     bulge: r[4],
+                    flags: 0,
                 })
                 .collect();
             (points, has_width, num(a, "elevation", 0.0))
@@ -871,16 +910,17 @@ impl<'a> Frontend<'a> {
                 }
                 let loc = vattr(va, "location", Vec3::new());
                 points.push(PolyPoint {
-                    loc: (loc.x, loc.y),
+                    loc: dxf_math::Vec2::from_xy(loc.x, loc.y),
                     start_width: sw.unwrap_or(dsw),
                     end_width: ew.unwrap_or(dew),
                     bulge: num(va, "bulge", 0.0),
+                    flags: int(va, "flags", 0),
                 });
             }
             (points, has_width, vattr(a, "elevation", Vec3::new()).z)
         };
         if !has_width {
-            let path = to_path2d(&make_path(spec)?);
+            let path = to_path2d(&make_path(spec)?)?;
             if path.len() > 0 {
                 self.p_path(path, p)?;
             }
@@ -889,6 +929,14 @@ impl<'a> Frontend<'a> {
         let ocs = Ocs::new(vattr(a, "extrusion", z_axis()));
         let tb = TraceBuilder::from_points(points, flags & 1 != 0, CIRCLE_APPROXIMATION_COUNT / 2)
             .map_err(geo_err)?;
+        for hairline in tb.hairlines() {
+            let pts: Vec<Vec3> = hairline
+                .iter()
+                .map(|v| ocs.to_wcs(Vec3::from_xyz(v.x, v.y, elevation)))
+                .collect();
+            let path = path_from_vertices(&pts, false).map_err(|e| e.to_string())?;
+            self.p_path(to_path2d(&path)?, p)?;
+        }
         let polygons: Vec<Vec<P2>> = if ocs.transform {
             tb.polygons_wcs(&ocs, elevation)
                 .map_err(geo_err)?
@@ -896,7 +944,11 @@ impl<'a> Frontend<'a> {
                 .map(|g| g.into_iter().map(xy).collect())
                 .collect()
         } else {
-            tb.polygons().map_err(geo_err)?
+            tb.polygons()
+                .map_err(geo_err)?
+                .into_iter()
+                .map(|g| g.into_iter().map(|v| (v.x, v.y)).collect())
+                .collect()
         };
         for polygon in polygons {
             if polygon.len() < 3 {
@@ -908,7 +960,7 @@ impl<'a> Frontend<'a> {
     }
 
     fn draw_face(&mut self, face: &[Vec3], p: &Props) -> R<()> {
-        self.p_path(to_path2d(&path_from_vertices(face, true)), p)
+        self.p_path(to_path2d(&path_from_vertices(face, true).map_err(|e| e.to_string())?)?, p)
     }
 
     /// `draw_mesh_entity`: `MeshBuilder.from_mesh` (plain builder: vertices kept,
@@ -989,7 +1041,11 @@ impl<'a> Frontend<'a> {
             replace_non_printable_characters(line, "?").replace('\t', "?")
         };
         let glyphs = match font {
-            Font::Mono(f) => f.text_glyph_paths(&s, cap, 1.0),
+            Font::Mono(f) => match f.text_glyph_paths(&s, cap, 1.0) {
+                Ok(v) => v,
+                Err("RuntimeError") | Err("ValueError") => return Ok(()),
+                Err(e) => return Err(e.to_string()),
+            },
             Font::Cached(c) | Font::TrueType(c) => match c.text_glyph_paths(&s, cap, 1.0) {
                 Ok(v) => v,
                 Err("RuntimeError") | Err("ValueError") => return Ok(()),
@@ -1058,18 +1114,23 @@ impl<'a> Frontend<'a> {
         Ok(())
     }
 
-    fn p_solid_lines(&mut self, lines: Vec<(P2, P2)>, p: &Props) {
+    fn p_solid_lines(&mut self, lines: Vec<(P2, P2)>, p: &Props) -> R<()> {
         let lines = if self.portal.is_active() {
-            lines.into_iter().flat_map(|(s, e)| self.portal.clip_line(s, e)).collect()
+            let mut out = Vec::new();
+            for (s, e) in lines {
+                out.extend(self.portal.clip_line(s, e).map_err(shape_err)?);
+            }
+            out
         } else {
             lines
         };
         let bp = self.bprops(p);
         self.backend.draw_solid_lines(&lines, &bp);
+        Ok(())
     }
 
-    /// `Frontend.draw_hatch_pattern`: `None` when the baselines are too dense
-    /// (the oracle falls through to the solid fill).
+    /// `Frontend.draw_hatch_pattern`: `None` when the pattern exceeds a limit or
+    /// the baselines are too dense (the oracle falls through to the solid fill).
     fn draw_hatch_pattern(&mut self, spec: &Value, boundaries: &[BPath], p: &Props) -> R<Option<()>> {
         let a = &spec["attribs"];
         let lines = pattern_lines(spec);
@@ -1084,7 +1145,7 @@ impl<'a> Frontend<'a> {
             let path = from_hatch_boundary_path(boundary, None, 0.0, Vec3::new()).map_err(|e| e.to_string())?;
             for mut sub in path.sub_paths() {
                 if sub.len() > 0 {
-                    sub.close();
+                    sub.close().map_err(|e| e.to_string())?;
                     paths.push(to_hpath(&sub));
                 }
             }
@@ -1101,34 +1162,58 @@ impl<'a> Frontend<'a> {
     ) -> R<Option<()>> {
         let ocs = Ocs::new(vattr(a, "extrusion", z_axis()));
         let elevation = vattr(a, "elevation", Vec3::new()).z;
-        let offsets: Vec<f64> = lines.iter().map(|l| py_hypot(l.offset.x, l.offset.y)).collect();
-        let mean = py_sum(&offsets) / offsets.len() as f64;
-        // the oracle draws a random factor, the port the mid value of its range
-        let jiggle = Vec2::from_xy(HATCH_JIGGLE_FACTOR * mean, HATCH_JIGGLE_FACTOR * mean);
-        let baselines =
-            match hatching::pattern_baselines(lines, hatching::MIN_HATCH_LINE_DISTANCE, jiggle) {
-                Ok(b) => b,
-                Err(hatching::HatchError::DenseHatchingLinesError) => return Ok(None),
-                Err(e) => return Err(e.name().to_string()),
+        let max_segments = match self.hatch_max_segments {
+            Some(limit) => limit,
+            None => i64::MAX,
+        };
+        let max_intersections = match self.hatch_max_segments {
+            Some(limit) => limit.saturating_mul(2),
+            None => i64::MAX,
+        };
+        let t0 = std::time::Instant::now();
+        let max_time = self.hatch_timeout;
+        let (baselines, baselines_result) = hatching::pattern_baselines_from_entity_partial(
+            lines,
+            self.hatch_min_line_distance,
+            true,
+            Some(self.handle.as_str()),
+        );
+        let mut terminate = || t0.elapsed().as_secs_f64() > max_time;
+        let mut segments: Vec<hatching::Seg> = Vec::new();
+        let rendered = hatching::hatch_pattern_lines_into(
+            &baselines,
+            paths,
+            Some(&mut terminate),
+            max_intersections,
+            &mut segments,
+        );
+        if segments.len() as i64 > max_segments {
+            return Ok(None);
+        }
+        match rendered {
+            Err(hatching::HatchError::DenseHatchingLinesError) => return Ok(None),
+            Err(e) => return Err(e.name().to_string()),
+            Ok(()) => {}
+        }
+        if let Err(e) = baselines_result {
+            return match e {
+                hatching::HatchError::DenseHatchingLinesError => Ok(None),
+                other => Err(other.name().to_string()),
             };
-        let mut out: Vec<(P2, P2)> = vec![];
-        for baseline in &baselines {
-            for line in hatching::hatch_paths(baseline, paths) {
-                let renderer = baseline.pattern_renderer(line.distance);
-                for (s, e) in renderer.render(line.start, line.end) {
-                    if ocs.transform {
-                        let ws = ocs.to_wcs(Vec3::from_xyz(s.x, s.y, elevation));
-                        let we = ocs.to_wcs(Vec3::from_xyz(e.x, e.y, elevation));
-                        out.push((xy(ws), xy(we)));
-                    } else {
-                        out.push(((s.x, s.y), (e.x, e.y)));
-                    }
-                }
+        }
+        let mut out: Vec<(P2, P2)> = Vec::with_capacity(segments.len());
+        for (s, e) in segments {
+            if ocs.transform {
+                let ws = ocs.to_wcs(Vec3::from_xyz(s.x, s.y, elevation));
+                let we = ocs.to_wcs(Vec3::from_xyz(e.x, e.y, elevation));
+                out.push((xy(ws), xy(we)));
+            } else {
+                out.push(((s.x, s.y), (e.x, e.y)));
             }
         }
         let mut props = p.clone();
         props.lt_pattern = vec![];
-        self.p_solid_lines(out, &props);
+        self.p_solid_lines(out, &props)?;
         Ok(Some(()))
     }
 
@@ -1146,9 +1231,9 @@ impl<'a> Frontend<'a> {
             let textbox = path.user_data().is_some_and(|d| d["textbox"].as_bool() == Some(true));
             for mut sub in path.sub_paths() {
                 if sub.len() > 0 {
-                    sub.close();
+                    sub.close().map_err(|e| e.to_string())?;
                     if !textbox {
-                        loops.push(to_path2d(&sub));
+                        loops.push(to_path2d(&sub)?);
                     }
                 }
             }
@@ -1199,7 +1284,7 @@ impl<'a> Frontend<'a> {
         self.draw_entities(ents, false, false)?;
         if self.xclipframe != 0 {
             let verts: Vec<Vec3> = inner.iter().map(|q| v3_of_p2(*q)).collect();
-            self.p_path(to_path2d(&path_from_vertices(&verts, true)), p)?;
+            self.p_path(to_path2d(&path_from_vertices(&verts, true).map_err(|e| e.to_string())?)?, p)?;
         }
         self.portal.pop();
         self.clip_counts.1 += 1;
@@ -1489,4 +1574,200 @@ fn simplified_text_chunks(spec: &Value, font: &Font) -> R<Vec<(String, Matrix44,
         .zip(line_ys)
         .map(|((l, x), y)| (l, Matrix44::translate(x, y, 0.0).mul(whole), cap))
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::{BackendProps, ImageData};
+    use dxf_shapes::npshapes::{Path2d, Points2d};
+
+    #[derive(Default)]
+    struct Rec {
+        solid_lines: Vec<Vec<(P2, P2)>>,
+        filled_paths: usize,
+    }
+
+    impl BackendInterface for Rec {
+        fn configure(&mut self, _config: &Value) {}
+        fn set_background(&mut self, _color: &str) {}
+        fn draw_point(&mut self, _pos: P2, _p: &BackendProps) {}
+        fn draw_line(&mut self, _start: P2, _end: P2, _p: &BackendProps) {}
+        fn draw_solid_lines(&mut self, lines: &[(P2, P2)], _p: &BackendProps) {
+            self.solid_lines.push(lines.to_vec());
+        }
+        fn draw_path(&mut self, _path: &Path2d, _p: &BackendProps) {}
+        fn draw_filled_paths(&mut self, _paths: &[Path2d], _p: &BackendProps) {
+            self.filled_paths += 1;
+        }
+        fn draw_filled_polygon(&mut self, _points: &Points2d, _p: &BackendProps) {}
+        fn draw_image(&mut self, _image: &ImageData, _p: &BackendProps) {}
+        fn finalize(&mut self) {}
+    }
+
+    fn one_line_pattern() -> Value {
+        json!([[0.0, [0.0, 0.0], [0.0, 1.0], [0.5, -0.5]]])
+    }
+
+    fn intersection_pattern() -> Value {
+        json!([[0.0, [0.0, 0.0], [0.0, 1.0], [2.0, -2.0]]])
+    }
+
+    fn run_hatch(handle: &str, pattern: Value, max_segments: Option<Value>) -> (Rec, R<()>) {
+        let mut cfg = json!({
+            "pdmode": 0,
+            "pdsize": 1.0,
+            "show_defpoints": false,
+        });
+        if let Some(limit) = max_segments {
+            cfg["max_hatch_segments"] = limit;
+        }
+        let scene = json!({
+            "layout": true,
+            "path_backend": true,
+            "config": cfg,
+            "layers": {
+                "0": {
+                    "color": "#ffffff",
+                    "pen": 7,
+                    "lineweight": 0.25,
+                    "visible": true,
+                    "linetype_name": "CONTINUOUS",
+                    "linetype_pattern": [],
+                    "aci7": false
+                }
+            },
+            "patterns": {},
+            "ltscale": 1.0,
+            "fg": "#000000",
+            "bg": "#ffffff",
+            "xclipframe": 2,
+            "blocks": {},
+            "overrides": [],
+            "exclude": []
+        });
+        let spec = json!({
+            "type": "HATCH",
+            "handle": handle,
+            "attribs": {
+                "solid_fill": 0,
+                "pattern_name": "X",
+                "hatch_style": 1,
+                "color": 7,
+                "layer": "0"
+            },
+            "paths": [{
+                "type": "polyline",
+                "vertices": [[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 0.0]],
+                "closed": true
+            }],
+            "pattern": pattern
+        });
+        let mut rec = Rec::default();
+        let res = {
+            let mut fe = Frontend::new(&scene, &mut rec);
+            fe.draw_layout(&[spec])
+        };
+        (rec, res)
+    }
+
+    fn line_bits(rec: &Rec) -> Vec<[[u64; 2]; 2]> {
+        rec.solid_lines
+            .iter()
+            .flat_map(|lines| lines.iter())
+            .map(|(s, e)| {
+                [
+                    [s.0.to_bits(), s.1.to_bits()],
+                    [e.0.to_bits(), e.1.to_bits()],
+                ]
+            })
+            .collect()
+    }
+
+    // Expected values from unmodified upstream 5e3dc6c95 oracle outputs.
+    const EXPECTED_FLAT_2F: &[[[u64; 2]; 2]] = &[
+        [[0x3f474ea0fc4874d2, 0x3f452f140ee7dc02], [0x3fe005d3a83f121d, 0x3f452f140ee7dc02]],
+        [[0x3ff002e9d41f890f, 0x3f452f140ee7dc02], [0x3ff802e9d41f890f, 0x3f452f140ee7dc02]],
+        [[0x3f474ea0fc4874d2, 0x3ff002a5e281dcfc], [0x3fe005d3a83f121d, 0x3ff002a5e281dcfc]],
+        [[0x3ff002e9d41f890f, 0x3ff002a5e281dcfc], [0x3ff802e9d41f890f, 0x3ff002a5e281dcfc]],
+    ];
+    const EXPECTED_FLAT_30: &[[[u64; 2]; 2]] = &[
+        [[0x3f4c3a7bc47885e6, 0x3f3edb66394353e3], [0x3fe0070e9ef11e21, 0x3f3edb66394353e3]],
+        [[0x3ff003874f788f11, 0x3f3edb66394353e3], [0x3ff803874f788f11, 0x3f3edb66394353e3]],
+        [[0x3f4c3a7bc47885e6, 0x3ff001edb6639435], [0x3fe0070e9ef11e21, 0x3ff001edb6639435]],
+        [[0x3ff003874f788f11, 0x3ff001edb6639435], [0x3ff803874f788f11, 0x3ff001edb6639435]],
+    ];
+    const EXPECTED_INTERSECTION_AT: &[[[u64; 2]; 2]] = &[
+        [[0x3f474ea0fc4874d2, 0x3f452f140ee7dc02], [0x4000000000000000, 0x3f452f140ee7dc02]],
+        [[0x3f474ea0fc4874d2, 0x3ff002a5e281dcfc], [0x4000000000000000, 0x3ff002a5e281dcfc]],
+    ];
+
+    #[test]
+    fn draw_pattern_lines_seeded_handle_2f() {
+        let (rec, res) = run_hatch("2F", one_line_pattern(), None);
+        assert_eq!(res, Ok(()));
+        assert_eq!(line_bits(&rec), EXPECTED_FLAT_2F);
+        assert_eq!(rec.filled_paths, 0);
+    }
+
+    #[test]
+    fn draw_pattern_lines_seeded_handle_30() {
+        let (rec, res) = run_hatch("30", one_line_pattern(), None);
+        assert_eq!(res, Ok(()));
+        assert_eq!(line_bits(&rec), EXPECTED_FLAT_30);
+        assert_eq!(rec.filled_paths, 0);
+    }
+
+    #[test]
+    fn draw_pattern_lines_segment_limit_at() {
+        let (rec, res) = run_hatch("2F", one_line_pattern(), Some(json!(4)));
+        assert_eq!(res, Ok(()));
+        assert_eq!(line_bits(&rec), EXPECTED_FLAT_2F);
+        assert_eq!(rec.filled_paths, 0);
+    }
+
+    #[test]
+    fn draw_pattern_lines_segment_limit_below() {
+        let (rec, res) = run_hatch("2F", one_line_pattern(), Some(json!(3)));
+        assert_eq!(res, Ok(()));
+        assert!(rec.solid_lines.is_empty());
+        assert_eq!(rec.filled_paths, 1);
+    }
+
+    #[test]
+    fn draw_pattern_lines_intersection_limit_at() {
+        let (rec, res) = run_hatch("2F", intersection_pattern(), Some(json!(2)));
+        assert_eq!(res, Ok(()));
+        assert_eq!(line_bits(&rec), EXPECTED_INTERSECTION_AT);
+        assert_eq!(rec.filled_paths, 0);
+    }
+
+    #[test]
+    fn draw_pattern_lines_intersection_limit_below() {
+        let (rec, res) = run_hatch("2F", intersection_pattern(), Some(json!(1)));
+        assert_eq!(res, Ok(()));
+        assert!(rec.solid_lines.is_empty());
+        assert_eq!(rec.filled_paths, 1);
+    }
+
+    #[test]
+    fn draw_pattern_lines_dense_fallback() {
+        let pattern = json!([
+            [0.0, [0.0, 0.0], [0.0, 1.0], [0.5, -0.5]],
+            [0.0, [0.0, 0.0], [0.0, 0.0], [0.5, -0.5]]
+        ]);
+        let (rec, res) = run_hatch("2F", pattern, None);
+        assert_eq!(res, Ok(()));
+        assert!(rec.solid_lines.is_empty());
+        assert_eq!(rec.filled_paths, 1);
+    }
+
+    #[test]
+    fn draw_pattern_lines_overflow_error() {
+        let pattern = json!([[0.0, [0.0, 0.0], [0.0, 1.0], [1e308, 1e308]]]);
+        let (rec, res) = run_hatch("2F", pattern, None);
+        assert_eq!(res, Err("OverflowError".to_string()));
+        assert!(rec.solid_lines.is_empty());
+        assert_eq!(rec.filled_paths, 0);
+    }
 }

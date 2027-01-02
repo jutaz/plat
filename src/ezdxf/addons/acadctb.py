@@ -13,6 +13,7 @@ from typing import (
     Any,
 )
 import os
+import math
 from abc import abstractmethod
 from io import StringIO
 from array import array
@@ -303,11 +304,11 @@ class PlotStyleTable:
         """Get index of `lineweight` in the lineweight table or append
         `lineweight` to lineweight table.
         """
-        try:
-            return self.lineweights.index(lineweight)
-        except ValueError:
-            self.lineweights.append(lineweight)
-            return len(self.lineweights) - 1
+        for index, value in enumerate(self.lineweights):
+            if math.isclose(value, lineweight, abs_tol=1e-6):
+                return index
+        self.lineweights.append(lineweight)
+        return len(self.lineweights) - 1
 
     def set_table_lineweight(self, index: int, lineweight: float) -> int:
         """Argument `index` is the lineweight table index, not the :ref:`ACI`.
@@ -348,7 +349,7 @@ class PlotStyleTable:
         memfile.write(chr(0))  # end of file
         body = memfile.getvalue()
         memfile.close()
-        _compress(stream, body)
+        _compress(stream, body, ctb=isinstance(self, ColorDependentPlotStyles))
 
     @abstractmethod
     def write_content(self, stream: TextIO) -> None:
@@ -505,6 +506,7 @@ class NamedPlotStyles(PlotStyleTable):
                 "name": "Normal",
                 "localized_name": "Normal",
             },
+            parent=self,
         )
         self._styles: dict[str, PlotStyle] = {"Normal": normal}
 
@@ -559,7 +561,7 @@ class NamedPlotStyles(PlotStyleTable):
                 end_style, join_style, fill_style
 
         """
-        if name.lower() == "Normal":
+        if name.lower() == "normal":
             raise ValueError("Can't replace or modify plot style 'Normal'. ")
         data = data or {}
         data["name"] = name
@@ -610,7 +612,7 @@ class NamedPlotStyles(PlotStyleTable):
     def load_styles(self, styles):
         for index, style in styles.items():
             index = int(index)
-            style = PlotStyle(index, style)
+            style = PlotStyle(index, style, parent=self)
             style.color_type = COLOR_ACI
             self._styles[style.name] = style
 
@@ -662,12 +664,14 @@ def _decompress(stream: BinaryIO) -> bytes:
     return data[:-1]  # truncate trailing \nul
 
 
-def _compress(stream: BinaryIO, content: str):
+def _compress(stream: BinaryIO, content: str, *, ctb: bool = True):
     """Compress `content` and write to binary `stream`."""
-    comp_body = zlib.compress(content.encode())
+    body = content.encode()
+    comp_body = zlib.compress(body)
     adler_chksum = zlib.adler32(comp_body)
-    stream.write(b"PIAFILEVERSION_2.0,CTBVER1,compress\r\npmzlibcodec")
-    stream.write(pack("LLL", adler_chksum, len(content), len(comp_body)))
+    file_type = b"CTBVER1" if ctb else b"STBVER1"
+    stream.write(b"PIAFILEVERSION_2.0," + file_type + b",compress\r\npmzlibcodec")
+    stream.write(pack("<III", adler_chksum, len(body), len(comp_body)))
     stream.write(comp_body)
 
 

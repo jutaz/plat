@@ -3,6 +3,7 @@
 from __future__ import annotations
 from typing import Union, Sequence
 import os
+import re
 import struct
 import uuid
 import datetime
@@ -32,11 +33,21 @@ def stl_readfile(filename: Union[str, os.PathLike]) -> MeshTransformer:
     """
     with open(filename, "rb") as fp:
         buffer = fp.read()
-    if buffer.startswith(b"solid"):
+    if buffer.startswith(b"solid") and not _is_binary_stl(buffer):
         s = buffer.decode("ascii", errors="ignore")
         return stl_loads(s)
     else:
         return stl_loadb(buffer)
+
+
+def _is_binary_stl(buffer: bytes) -> bool:
+    # Some CAD applications write binary STL files with a header that starts
+    # with "solid". The size of a binary STL file is 84 bytes plus 50 bytes for
+    # each face. Some files have extra bytes at the end.
+    if len(buffer) < 84:
+        return False
+    n_faces = struct.unpack_from("<I", buffer, 80)[0]
+    return 84 + n_faces * 50 <= len(buffer)
 
 
 def stl_loads(content: str) -> MeshTransformer:
@@ -47,6 +58,7 @@ def stl_loads(content: str) -> MeshTransformer:
         ParsingError: vertex parsing error
 
     """
+
     # http://www.fabbers.com/tech/STL_Format#Sct_ASCII
     # This implementation is not very picky and grabs only lines which start
     # with "vertex" or "endloop" and ignores the rest.
@@ -57,7 +69,7 @@ def stl_loads(content: str) -> MeshTransformer:
     mesh = MeshVertexMerger()
     face: list[Vec3] = []
     for num, line in enumerate(content.split("\n"), start=1):
-        line = line.strip(" \r")
+        line = line.strip()
         if line.startswith("vertex"):
             try:
                 face.append(parse_vertex(line))
@@ -80,7 +92,12 @@ def stl_loadb(buffer: bytes) -> MeshTransformer:
     """
     # http://www.fabbers.com/tech/STL_Format#Sct_ASCII
     index = 80
-    n_faces = struct.unpack_from("<I", buffer, index)[0]
+    try:
+        n_faces = struct.unpack_from("<I", buffer, index)[0]
+    except struct.error:
+        raise ParsingError(
+            "binary STL parsing error: buffer is too short for an 84-byte header"
+        )
     index += 4
 
     mesh = MeshVertexMerger()
@@ -164,9 +181,7 @@ def off_loads(content: str) -> MeshTransformer:
             try:
                 face_indices.append(int(f[1 + index]))
             except (ValueError, IndexError):
-                raise ParsingError(
-                    f"OFF format face index parsing error: {face}"
-                )
+                raise ParsingError(f"OFF format face index parsing error: {face}")
         mesh.faces.append(tuple(face_indices))
         face_indices.clear()
     return MeshTransformer.from_builder(mesh)
@@ -193,6 +208,7 @@ def obj_loads(content: str) -> list[MeshTransformer]:
         ParsingError: vertex parsing error
 
     """
+
     # https://en.wikipedia.org/wiki/Wavefront_.obj_file
     # This implementation is not very picky and grabs only lines which start
     # with "v", "g" or "f" and ignores the rest.
@@ -208,27 +224,28 @@ def obj_loads(content: str) -> list[MeshTransformer]:
     mesh = MeshVertexMerger()
     for num, line in enumerate(content.split("\n"), start=1):
         line = line.strip(" \r")
-        if line.startswith("v"):
+        # Match the line type by its first whitespace-separated token, so that
+        # "vn" (normals), "vt" (texture coords) and "vp" lines are not mistaken
+        # for "v" (vertex) lines.
+        tokens = line.split()
+        tag = tokens[0] if tokens else ""
+        if tag == "v":
             try:
                 vtx = parse_vertex(line[2:])
             except (IndexError, ValueError):
-                raise ParsingError(
-                    f"OBJ vertex parsing error in line {num}: {line}"
-                )
+                raise ParsingError(f"OBJ vertex parsing error in line {num}: {line}")
             vertices.append(vtx)
-        elif line.startswith("f"):
+        elif tag == "f":
             try:
                 mesh.add_face(vertices[i] for i in parse_face(line[2:]))
             except ValueError:
-                raise ParsingError(
-                    f"OBJ face parsing error in line {num}: {line}"
-                )
+                raise ParsingError(f"OBJ face parsing error in line {num}: {line}")
             except IndexError:
                 raise ParsingError(
                     f"OBJ face index error (n={len(vertices)}) in line {num}: {line}"
                 )
 
-        elif line.startswith("g") and len(mesh.vertices) > 0:
+        elif tag == "g" and len(mesh.vertices) > 0:
             meshes.append(MeshTransformer.from_builder(mesh))
             mesh = MeshVertexMerger()
 
@@ -400,17 +417,28 @@ def _guid_compress(g: str) -> str:
     bs = [int(g[i : i + 2], 16) for i in range(0, len(g), 2)]
 
     def b64(v: int, size: int = 4):
-        return "".join(
-            [chars[(v // (64**i)) % 64] for i in range(size)][::-1]
-        )
+        return "".join([chars[(v // (64**i)) % 64] for i in range(size)][::-1])
 
     return "".join(
         [b64(bs[0], 2)]
-        + [
-            b64((bs[i] << 16) + (bs[i + 1] << 8) + bs[i + 2])
-            for i in range(1, 16, 3)
-        ]
+        + [b64((bs[i] << 16) + (bs[i + 1] << 8) + bs[i + 2]) for i in range(1, 16, 3)]
     )
+
+
+def _ifc_string(s: str) -> str:
+    # Encoding of strings in STEP files, see ISO 10303-21:
+    # - apostrophes and backslashes are doubled
+    # - all characters beyond printable ASCII are encoded as \X2\...\X0\ (UTF-16) or
+    #   as \X4\...\X0\ (UTF-32) if located outside the basic multilingual plane
+    def encode(match: re.Match) -> str:
+        chars = match.group()
+        if ord(chars[0]) > 0xFFFF:
+            return f"\\X4\\{chars.encode('utf-32-be', 'replace').hex().upper()}\\X0\\"
+        # surrogate escaped bytes cannot be encoded
+        return f"\\X2\\{chars.encode('utf-16-be', 'replace').hex().upper()}\\X0\\"
+
+    s = s.replace("\\", "\\\\").replace("'", "''")
+    return re.sub("[^ -~\U00010000-\U0010ffff]+|[\U00010000-\U0010ffff]+", encode, s)
 
 
 class IfcEntityType(enum.Enum):
@@ -568,7 +596,7 @@ DATA;
         records.add(f"IFCSURFACESTYLE($,.POSITIVE.,(#{records.prev_num+1}));")
         records.add(f"IFCPRESENTATIONSTYLEASSIGNMENT((#{records.prev_num+1}));")
         records.add(f"IFCSTYLEDITEM($ENTITY$,(#{records.prev_num+1}),$);")
-        records.add(f"IFCPRESENTATIONLAYERWITHSTYLE('{layer}',$,({shape}),$,.T.,.F.,.F.,(#{records.next_num+1}));")
+        records.add(f"IFCPRESENTATIONLAYERWITHSTYLE('{_ifc_string(layer)}',$,({shape}),$,.T.,.F.,.F.,(#{records.next_num+1}));")
         records.add(f"IFCSURFACESTYLE($,.POSITIVE.,(#{records.next_num+1}));")
         records.add(f"IFCSURFACESTYLESHADING(#{records.next_num+1},0.);")
         records.add(color_str)
@@ -588,9 +616,7 @@ DATA;
         face_records: list[str] = []
         for face in mesh.open_faces():
             indices = ",".join(str(i + 1) for i in face)  # 1-based indexing
-            face_records.append(
-                records.add(f"IFCINDEXEDPOLYGONALFACE(({indices}));")
-            )
+            face_records.append(records.add(f"IFCINDEXEDPOLYGONALFACE(({indices}));"))
         # list index required
         records.update_record(entity_num - 1, "$FACES$", ",".join(face_records))
         return entity
@@ -617,9 +643,7 @@ DATA;
             vertices = ",".join("#" + str(first_vertex + i) for i in face)
             records.add(f"IFCPOLYLOOP(({vertices}));")
             records.add(f"IFCFACEOUTERBOUND(#{records.prev_num+1},.T.);")
-            face_records.append(
-                records.add(f"IFCFACE((#{records.prev_num+1}));")
-            )
+            face_records.append(records.add(f"IFCFACE((#{records.prev_num+1}));"))
         # list index required
         records.update_record(shell_num - 1, "$FACES$", ",".join(face_records))
         return entity
@@ -668,8 +692,6 @@ def export_ifcZIP(
     name = os.path.basename(filename) + ".ifc"
     zf = zipfile.ZipFile(filename, mode="w", compression=zipfile.ZIP_DEFLATED)
     try:
-        zf.writestr(
-            name, ifc4_dumps(mesh, entity_type, layer=layer, color=color)
-        )
+        zf.writestr(name, ifc4_dumps(mesh, entity_type, layer=layer, color=color))
     finally:
         zf.close()

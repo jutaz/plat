@@ -92,6 +92,12 @@ impl Bezier {
 
     pub fn point(&self, t: f64) -> Result<Vec3, GeoError> {
         check_t(t)?;
+        if t == 0.0 {
+            return Ok(self.cps[0]);
+        }
+        if t == 1.0 {
+            return Ok(*self.cps.last().unwrap());
+        }
         Ok(self.curve_point(t))
     }
 
@@ -101,7 +107,7 @@ impl Bezier {
     }
 
     pub fn approximate(&self, segments: i64) -> Result<Vec<Vec3>, GeoError> {
-        if segments < 1 {
+        if segments < 1 || segments > 1_000_000 {
             return Err(GeoError::Value);
         }
         let delta_t = 1.0 / segments as f64;
@@ -123,7 +129,10 @@ impl Bezier {
     }
 
     fn flatten(&self, out: &mut Vec<Vec3>, level: &mut i64, error: &mut bool, distance: f64, sp: Vec3, ep: Vec3, st: f64, et: f64) {
-        if *level > RECURSION_LIMIT {
+        if *error {
+            return;
+        }
+        if *level >= RECURSION_LIMIT {
             *error = true;
             return;
         }
@@ -135,14 +144,19 @@ impl Bezier {
             out.push(ep);
         } else {
             self.flatten(out, level, error, distance, sp, mid, st, mid_t);
-            self.flatten(out, level, error, distance, mid, ep, mid_t, et);
+            if !*error {
+                self.flatten(out, level, error, distance, mid, ep, mid_t, et);
+            }
         }
         *level -= 1;
     }
 
     pub fn flattening(&self, distance: f64, segments: i64) -> Result<Vec<Vec3>, GeoError> {
-        if segments == 0 {
-            return Err(GeoError::ZeroDivision);
+        if !distance.is_finite() || distance <= 0.0 {
+            return Err(GeoError::Value);
+        }
+        if segments < 1 || segments > 1_000_000 {
+            return Err(GeoError::Value);
         }
         let dt = 1.0 / segments as f64;
         let mut t0 = 0.0;
@@ -150,6 +164,9 @@ impl Bezier {
         let mut out = vec![start];
         while t0 < 1.0 {
             let mut t1 = t0 + dt;
+            if t1 <= t0 {
+                t1 = 1.0;
+            }
             let end;
             if py_isclose(t1, 1.0, ABS_TOL) {
                 end = *self.cps.last().unwrap();
@@ -188,14 +205,20 @@ impl Bezier {
 }
 
 pub fn cubic_bezier_arc_parameters(start: f64, end: f64, segments: i64) -> Result<Vec<[Vec3; 4]>, GeoError> {
-    if segments < 1 {
+    if !start.is_finite() || !end.is_finite() {
+        return Err(GeoError::Value);
+    }
+    if segments < 1 || segments > 1_000_000 {
         return Err(GeoError::Value);
     }
     let delta = end - start;
-    if !(delta > 0.0) {
+    if !delta.is_finite() || delta <= 0.0 {
         return Err(GeoError::Value);
     }
     let arc_count = ((delta / PI * 2.0).ceil() as i64).max(segments);
+    if arc_count > 1_000_000 {
+        return Err(GeoError::Value);
+    }
     let segment_angle = delta / arc_count as f64;
     let tangent_length = TANGENT_FACTOR * (segment_angle / 4.0).tan();
     let mut angle = start;
@@ -217,6 +240,15 @@ pub fn cubic_bezier_arc_parameters(start: f64, end: f64, segments: i64) -> Resul
 }
 
 pub fn cubic_bezier_from_arc(center: Vec3, radius: f64, start_angle: f64, end_angle: f64, segments: i64) -> Result<Vec<Bezier>, GeoError> {
+    if !radius.is_finite() {
+        return Err(GeoError::Value);
+    }
+    if !start_angle.is_finite() || !end_angle.is_finite() {
+        return Err(GeoError::Value);
+    }
+    if segments < 1 || segments > 1_000_000 {
+        return Err(GeoError::Value);
+    }
     let span = arc_angle_span_deg(start_angle, end_angle);
     if span.abs() < 1e-9 {
         return Ok(vec![]);
@@ -234,4 +266,50 @@ pub fn cubic_bezier_from_arc(center: Vec3, radius: f64, start_angle: f64, end_an
             Bezier::new(&pts, 4)
         })
         .collect()
+}
+
+pub fn cubic_bezier_from_ellipse(
+    center: Vec3,
+    major: Vec3,
+    extrusion: Vec3,
+    ratio: f64,
+    start_param: f64,
+    end_param: f64,
+    segments: i64,
+) -> Result<Vec<[Vec3; 4]>, GeoError> {
+    if segments < 1 || segments > 1_000_000 {
+        return Err(GeoError::Value);
+    }
+    use crate::ellipse::EllipseGeom;
+    let e = EllipseGeom::new(center, major, extrusion, ratio, start_param, end_param, true)?;
+    if e.start_param.is_infinite() || e.end_param.is_infinite() {
+        return Err(GeoError::Overflow);
+    }
+    let span = e.param_span();
+    if span.is_infinite() {
+        return Err(GeoError::Overflow);
+    }
+    if span.abs() < 1e-9 {
+        return Ok(vec![]);
+    }
+    let start = crate::ocs::py_mod(e.start_param, TAU);
+    let mut end = start + span;
+    while start > end {
+        end += TAU;
+    }
+    let center = e.center;
+    let major = e.major_axis;
+    let y_axis = e.minor_axis;
+    Ok(cubic_bezier_arc_parameters(start, end, segments)?
+        .into_iter()
+        .map(|cps| {
+            cps.map(|p| {
+                Vec3::from_xyz(
+                    center.x + major.x * p.x + y_axis.x * p.y,
+                    center.y + major.y * p.x + y_axis.y * p.y,
+                    center.z + major.z * p.x + y_axis.z * p.y,
+                )
+            })
+        })
+        .collect())
 }

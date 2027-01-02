@@ -208,14 +208,12 @@ pub fn ocs(entity: &Entity) -> Result<Ocs, String> {
 
 /// `Matrix44.x_rotate`.
 pub fn x_rotate(angle: f64) -> Matrix44 {
-    let (s, c) = angle.sin_cos();
-    Matrix44::from_rows([[1.0, 0.0, 0.0, 0.0], [0.0, c, s, 0.0], [0.0, -s, c, 0.0], [0.0, 0.0, 0.0, 1.0]])
+    dxf_math::geom_more::x_rotate(angle)
 }
 
 /// `Matrix44.y_rotate`.
 pub fn y_rotate(angle: f64) -> Matrix44 {
-    let (s, c) = angle.sin_cos();
-    Matrix44::from_rows([[c, 0.0, -s, 0.0], [0.0, 1.0, 0.0, 0.0], [s, 0.0, c, 0.0], [0.0, 0.0, 0.0, 1.0]])
+    dxf_math::geom_more::y_rotate(angle)
 }
 
 /// The matrix the basic `translate` / `scale` / `rotate_*` implementations

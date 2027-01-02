@@ -15,6 +15,7 @@ from typing import (
 )
 import itertools
 import re
+import math
 from collections import defaultdict
 from pathlib import Path
 import logging
@@ -429,7 +430,7 @@ class Recover:
                 # raises DXFStructureError() for invalid entities
                 tags = Tags(entity_structure_validator(entity))
                 if is_r12:
-                    # subclass markers (100, ...) in DXF R12 files confuses the 
+                    # subclass markers (100, ...) in DXF R12 files confuses the
                     # ezdxf parser #1106
                     tags.remove_tags(subclass_markers)
                 yield tags
@@ -525,7 +526,37 @@ def safe_tag_loader(
     tags = repair.tag_reorder_layer(tags)
     tags = repair.filter_invalid_point_codes(tags)  # type: ignore
     tags = repair.filter_invalid_handles(tags)
+    tags = _join_mtext_chunks(tags)
     return byte_tag_compiler(tags, encoding, messages=messages, errors=errors)
+
+
+def _join_mtext_chunks(tags: Iterable[DXFTag]) -> Iterator[DXFTag]:
+    """Join MTEXT bytes before decoding escapes which may cross chunk boundaries."""
+    in_mtext = False
+    in_content = False
+    chunks: list[bytes] = []
+    for tag in tags:
+        code, value = tag
+        if code in (0, 100, 101, 1001):
+            if chunks:
+                # Retain unterminated content in a damaged entity.
+                yield DXFTag(3, b"".join(chunks))
+                chunks.clear()
+            if code == 0:
+                in_mtext = value.strip().upper() == b"MTEXT"
+            in_content = in_mtext and code == 100 and value == b"AcDbMText"
+        if in_content and code == 3:
+            chunks.append(value)
+            # Keep a placeholder so compiler line numbers remain unchanged.
+            yield DXFTag(3, b"")
+        elif in_content and code == 1:
+            chunks.append(value)
+            yield DXFTag(1, b"".join(chunks))
+            chunks.clear()
+        else:
+            yield tag
+    if chunks:
+        yield DXFTag(3, b"".join(chunks))
 
 
 INT_PATTERN_S = re.compile(r"[+-]?\d+")
@@ -561,7 +592,7 @@ def _search_float(s: Union[str, bytes]) -> float:
     )
     if res:
         s = res.group()
-    return float(s)
+    return safe_float(s)
 
 
 @typing.no_type_check
@@ -783,9 +814,9 @@ def byte_tag_compiler(
                     if z.code == code + 20:
                         try:
                             point = (
-                                float(x.value),
-                                float(y.value),
-                                float(z.value),
+                                safe_float(x.value),
+                                safe_float(y.value),
+                                safe_float(z.value),
                             )
                         except ValueError:  # search for any float values
                             point = (
@@ -795,7 +826,7 @@ def byte_tag_compiler(
                             )
                     else:
                         try:
-                            point = (float(x.value), float(y.value))
+                            point = (safe_float(x.value), safe_float(y.value))
                         except ValueError:  # search for any float values
                             point = (
                                 recover_float(x.value),
@@ -821,6 +852,8 @@ def byte_tag_compiler(
                 yield tag
             else:  # just a single tag
                 type_ = TYPE_TABLE.get(code, str)
+                if type_ is float:
+                    type_ = safe_float
                 value: bytes = x.value
                 if type_ is str:
                     if code == 0:
@@ -843,7 +876,7 @@ def byte_tag_compiler(
                         if has_dxf_unicode(str_):
                             str_ = decode_dxf_unicode(str_)
                         # Convert MIF notation "\M+cxxxx" to unicode
-                        elif has_mif_encoding(str_):
+                        if has_mif_encoding(str_):
                             str_ = decode_mif_to_unicode(str_)
                     yield DXFTag(code, str_)
                 else:
@@ -857,7 +890,7 @@ def byte_tag_compiler(
                                 yield DXFTag(code, recover_int(x.value))
                             except ValueError:
                                 raise const.DXFStructureError(error_msg(x))
-                        elif type_ is float:
+                        elif type_ is safe_float:
                             try:
                                 yield DXFTag(code, recover_float(x.value))
                             except ValueError:
@@ -866,3 +899,17 @@ def byte_tag_compiler(
                             raise const.DXFStructureError(error_msg(x))
         except StopIteration:
             return
+
+
+def safe_float(s: str | bytes) -> float:
+    """Returns only real values, rejects inf and nan values.
+
+    Raises:
+        ValueError: not a float, inf or nan
+    """
+    v = float(s)
+    if math.isinf(v):
+        raise ValueError("infinite number")
+    elif math.isnan(v):
+        raise ValueError("not a number")
+    return v

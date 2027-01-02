@@ -405,8 +405,7 @@ fn run_mtext_step(
                     "attachment_point": entity.ns.attr("attachment_point").unwrap_or(Value::Null),
                 }))
             }
-            "transform" => {
-                let m = Matrix44::from_slice(
+            "transform" => {                let m = Matrix44::from_slice(
                     &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
@@ -623,8 +622,7 @@ fn run_spline_step(
                 }
                 Ok(Value::Array(out))
             }
-            "transform" => {
-                let m = Matrix44::from_slice(
+            "transform" => {                let m = Matrix44::from_slice(
                     &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
@@ -790,7 +788,7 @@ fn run_leader_step(
                 *vertices = graphic::transform_leader(vertices, &m);
                 // normal_vector via transform_extrusion, horizontal via direction.
                 let nv = json_vec(&entity.ns.attr("normal_vector").map_err(|e| e.to_string())?);
-                let (new_nv, _) = dxf_math::ocs::transform_extrusion(nv, &m);
+                let (new_nv, _) = dxf_math::ocs::transform_extrusion(nv, &m).map_err(|e| e.name().to_string())?;
                 entity.ns.unprotected_set("normal_vector", json!([new_nv.x, new_nv.y, new_nv.z]));
                 let hd = json_vec(&entity.ns.attr("horizontal_direction").map_err(|e| e.to_string())?);
                 let ht = m.transform_direction(hd.x, hd.y, hd.z);
@@ -884,6 +882,10 @@ fn run_hatch_case(case: &Value) -> Value {
                 data.seeds.push((n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0)));
             }
         }
+        if let Some(v) = case.get("pattern") { entity.ns.unprotected_set("pattern", v.clone()); }
+        if let Some(v) = case.get("gradient") { entity.ns.unprotected_set("gradient", v.clone()); }
+        if let Some(v) = case.get("proxy_graphic") { entity.ns.unprotected_set("proxy_graphic", v.clone()); }
+        if let Some(v) = case.get("xdata") { entity.ns.unprotected_set("xdata", v.clone()); }
         entity
     };
     let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
@@ -919,6 +921,16 @@ fn hatch_path_json(path: &graphic::HatchPath) -> Value {
                     "end": end,
                     "ccw": ccw,
                 }),
+                graphic::HatchEdge::Ellipse { center, major_axis, ratio, start, end, ccw } => json!({
+                    "kind": "ellipse",
+                    "center": [center.0, center.1],
+                    "major_axis": [major_axis.0, major_axis.1],
+                    "ratio": ratio,
+                    "start": start,
+                    "end": end,
+                    "ccw": ccw,
+                }),
+                graphic::HatchEdge::Spline { data } => data.clone(),
             }).collect::<Vec<_>>(),
         }),
     }
@@ -989,19 +1001,53 @@ fn run_hatch_step(
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
-                let elevation: f64 = json_vec(&entity.ns.attr("elevation").unwrap_or(Value::Null)).z;
-                let extrusion = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
-                let out = graphic::transform_hatch(data, elevation, extrusion, &m);
-                data.paths = out.paths.clone();
-                entity.ns.unprotected_set("elevation", json!([0.0, 0.0, out.elevation]));
-                entity.ns.unprotected_set(
-                    "extrusion",
-                    json!([out.extrusion.x, out.extrusion.y, out.extrusion.z]),
-                );
+                let mut __attribs = entity.ns.values_clone();
+                let opt_pattern = __attribs.remove("pattern");
+                let opt_gradient = __attribs.remove("gradient");
+                let opt_proxy = __attribs.remove("proxy_graphic");
+                let opt_xdata = __attribs.remove("xdata");
+                let mut e_json = json!({
+                    "type": "HATCH",
+                    "attribs": __attribs,
+                    "paths": data.paths.iter().map(graphic::hatch_path_to_json).collect::<Vec<_>>(),
+                    "seeds": data.seeds.iter().map(|(x, y)| json!([x, y])).collect::<Vec<_>>(),
+                });
+                if let Some(v) = opt_pattern { e_json["pattern"] = v; }
+                if let Some(v) = opt_gradient { e_json["gradient"] = v; }
+                if let Some(v) = opt_proxy { e_json["proxy_graphic"] = v; }
+                if let Some(v) = opt_xdata { e_json["xdata"] = v; }
+                dxf_entity::explode::transform_entity(&mut e_json, &m).map_err(|e| e.to_string())?;
+                if let Some(ps) = e_json.get("paths").and_then(|v| v.as_array()) {
+                    let mut np = Vec::new();
+                    for p in ps {
+                        np.push(graphic::json_to_hatch_path(p).map_err(|e| e.to_string())?);
+                    }
+                    data.paths = np;
+                }
+                if let Some(ss) = e_json.get("seeds").and_then(|v| v.as_array()) {
+                    let mut nsd = Vec::new();
+                    for s in ss {
+                        let n: Vec<f64> = s.as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+                        nsd.push((n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0)));
+                    }
+                    data.seeds = nsd;
+                }
+                if let Some(attribs) = e_json.get("attribs").and_then(|v| v.as_object()) {
+                    for (k, v) in attribs {
+                        entity.ns.unprotected_set(k, v.clone());
+                    }
+                }
+                for key in ["pattern", "gradient", "proxy_graphic", "xdata"] {
+                    if let Some(v) = e_json.get(key) {
+                        entity.ns.unprotected_set(key, v.clone());
+                    }
+                }
+                let extrusion_attr = entity.ns.attr("extrusion");
+                let extrusion = json_vec_result(&extrusion_attr.map_err(|e| e.to_string())?)?;
                 Ok(json!({
                     "paths": data.paths.iter().map(hatch_path_json).collect::<Vec<_>>(),
                     "elevation": entity.ns.attr("elevation").unwrap_or(Value::Null),
-                    "extrusion": [out.extrusion.x, out.extrusion.y, out.extrusion.z],
+                    "extrusion": [extrusion.x, extrusion.y, extrusion.z],
                 }))
             }
             _ => Err(format!("unknown hatch op: {op}")),
@@ -1081,9 +1127,29 @@ fn run_mpolygon_case(case: &Value) -> Value {
                 });
             }
         }
+        if let Some(v) = case.get("pattern") { entity.ns.unprotected_set("pattern", v.clone()); }
+        if let Some(v) = case.get("gradient") { entity.ns.unprotected_set("gradient", v.clone()); }
+        if let Some(v) = case.get("proxy_graphic") { entity.ns.unprotected_set("proxy_graphic", v.clone()); }
+        if let Some(v) = case.get("offset_vector") { entity.ns.unprotected_set("offset_vector", v.clone()); }
+        if let Some(v) = case.get("xdata") { entity.ns.unprotected_set("xdata", v.clone()); }
         entity
     };
     let mut pattern: Vec<dxf_tools::pattern::PatLine> = Vec::new();
+    if let Some(ps) = case.get("pattern").and_then(|v| v.as_array()) {
+        for line in ps {
+            let arr = line.as_array().expect("pattern line");
+            let angle = arr.first().and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let base = arr.get(1).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+            let bx = base.first().and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let by = base.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let off = arr.get(2).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+            let ox = off.first().and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let oy = off.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0);
+            let dashes = arr.get(3).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+            let ds: Vec<f64> = dashes.iter().filter_map(|x| x.as_f64()).collect();
+            pattern.push(dxf_tools::pattern::PatLine { angle, base: (bx, by), offset: (ox, oy), dashes: ds });
+        }
+    }
     let steps = case.get("steps").and_then(|v| v.as_array()).expect("steps");
     let results: Vec<Value> = steps
         .iter()
@@ -1213,25 +1279,81 @@ fn run_mpolygon_step(
                 }
                 Ok(Value::Array(out))
             }
-            "transform" => {
-                let m = Matrix44::from_slice(
+            "transform" => {                let m = Matrix44::from_slice(
                     &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
-                let elevation: f64 = json_vec(&entity.ns.attr("elevation").unwrap_or(Value::Null)).z;
-                let extrusion = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
-                let out = graphic::transform_hatch(data, elevation, extrusion, &m);
-                data.paths = out.paths.clone();
-                entity.ns.unprotected_set("elevation", json!([0.0, 0.0, out.elevation]));
-                entity.ns.unprotected_set(
-                    "extrusion",
-                    json!([out.extrusion.x, out.extrusion.y, out.extrusion.z]),
-                );
+                let mut __attribs = entity.ns.values_clone();
+                let opt_proxy = __attribs.remove("proxy_graphic");
+                let opt_xdata = __attribs.remove("xdata");
+                let opt_gradient = __attribs.remove("gradient");
+                // pattern side storage -> JSON
+                let pat_json: Value = Value::Array(pattern.iter().map(|l| json!([
+                    l.angle,
+                    [l.base.0, l.base.1],
+                    [l.offset.0, l.offset.1],
+                    l.dashes,
+                ])).collect());
+                let mut e_json = json!({
+                    "type": "MPOLYGON",
+                    "attribs": __attribs,
+                    "paths": data.paths.iter().map(graphic::hatch_path_to_json).collect::<Vec<_>>(),
+                    "seeds": data.seeds.iter().map(|(x, y)| json!([x, y])).collect::<Vec<_>>(),
+                });
+                if !pattern.is_empty() { e_json["pattern"] = pat_json; }
+                if let Some(v) = opt_gradient { e_json["gradient"] = v; }
+                if let Some(v) = opt_proxy { e_json["proxy_graphic"] = v; }
+                if let Some(v) = opt_xdata { e_json["xdata"] = v; }
+                dxf_entity::explode::transform_entity(&mut e_json, &m).map_err(|e| e.to_string())?;
+                if let Some(ps) = e_json.get("paths").and_then(|v| v.as_array()) {
+                    let mut np = Vec::new();
+                    for p in ps {
+                        np.push(graphic::json_to_hatch_path(p).map_err(|e| e.to_string())?);
+                    }
+                    data.paths = np;
+                }
+                if let Some(ss) = e_json.get("seeds").and_then(|v| v.as_array()) {
+                    let mut nsd = Vec::new();
+                    for s in ss {
+                        let n: Vec<f64> = s.as_array().map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+                        nsd.push((n.first().copied().unwrap_or(0.0), n.get(1).copied().unwrap_or(0.0)));
+                    }
+                    data.seeds = nsd;
+                }
+                if let Some(pa) = e_json.get("pattern").and_then(|v| v.as_array()) {
+                    let mut npat = Vec::new();
+                    for line in pa {
+                        let arr = line.as_array().ok_or("TypeError")?;
+                        let angle = arr.first().and_then(|x| x.as_f64()).ok_or("TypeError")?;
+                        let base = arr.get(1).ok_or("TypeError")?;
+                        let bx = base.get(0).and_then(|x| x.as_f64()).ok_or("TypeError")?;
+                        let by = base.get(1).and_then(|x| x.as_f64()).ok_or("TypeError")?;
+                        let off = arr.get(2).ok_or("TypeError")?;
+                        let ox = off.get(0).and_then(|x| x.as_f64()).ok_or("TypeError")?;
+                        let oy = off.get(1).and_then(|x| x.as_f64()).ok_or("TypeError")?;
+                        let dashes = arr.get(3).and_then(|x| x.as_array()).cloned().unwrap_or_default();
+                        let ds: Vec<f64> = dashes.iter().filter_map(|x| x.as_f64()).collect();
+                        npat.push(dxf_tools::pattern::PatLine { angle, base: (bx, by), offset: (ox, oy), dashes: ds });
+                    }
+                    *pattern = npat;
+                }
+                if let Some(attribs) = e_json.get("attribs").and_then(|v| v.as_object()) {
+                    for (k, v) in attribs {
+                        entity.ns.unprotected_set(k, v.clone());
+                    }
+                }
+                for key in ["pattern", "gradient", "proxy_graphic", "xdata"] {
+                    if let Some(v) = e_json.get(key) {
+                        entity.ns.unprotected_set(key, v.clone());
+                    }
+                }
+                let extrusion_attr = entity.ns.attr("extrusion");
+                let extrusion = json_vec_result(&extrusion_attr.map_err(|e| e.to_string())?)?;
                 Ok(json!({
                     "paths": data.paths.iter().map(hatch_path_json).collect::<Vec<_>>(),
                     "elevation": entity.ns.attr("elevation").unwrap_or(Value::Null),
-                    "extrusion": [out.extrusion.x, out.extrusion.y, out.extrusion.z],
+                    "extrusion": [extrusion.x, extrusion.y, extrusion.z],
                 }))
             }
             "set_pattern_fill" => {
@@ -1405,7 +1527,7 @@ fn run_dimension_step(
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
-                let out = graphic::transform_dimension(dimension_state(entity)?, &m);
+                let out = graphic::transform_dimension(dimension_state(entity)?, &m)?;
                 apply_dimension_state(entity, out);
                 let opt_get = |key: &str| {
                     if entity.ns.hasattr(key) {
@@ -1769,7 +1891,7 @@ fn run_tolerance_step(
                 let xt = m.transform_direction(xav.x, xav.y, xav.z);
                 entity.ns.unprotected_set("x_axis_vector", json!([xt[0], xt[1], xt[2]]));
                 let ext = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
-                let (new_ext, _) = dxf_math::ocs::transform_extrusion(ext, &m);
+                let (new_ext, _) = dxf_math::ocs::transform_extrusion(ext, &m).map_err(|e| e.name().to_string())?;
                 entity.ns.unprotected_set("extrusion", json!([new_ext.x, new_ext.y, new_ext.z]));
                 Ok(json!({
                     "insert": [it[0], it[1], it[2]],
@@ -2596,8 +2718,8 @@ fn run_dimstyle_case(case: &Value) -> Value {
         entity.ns.unprotected_set("owner", serde_json::json!("0"));
         if let Some(attrs) = case.get("dxfattribs").and_then(|v| v.as_object()) {
             for (key, value) in attrs {
-                if entity.ns.set(key, value.clone()).is_err() {
-                    return json!({"error": "ValueError"});
+                if let Err(e) = entity.ns.set(key, value.clone()) {
+                    return json!({"error": e.to_string()});
                 }
             }
         }
@@ -2902,8 +3024,8 @@ fn run_material_case(case: &Value) -> Value {
         entity.ns.unprotected_set("owner", serde_json::json!("0"));
         if let Some(defaults) = case.get("default_attribs").and_then(|v| v.as_object()) {
             for (key, value) in defaults {
-                if entity.ns.set(key, value.clone()).is_err() {
-                    return json!({"error": "ValueError"});
+                if let Err(e) = entity.ns.set(key, value.clone()) {
+                    return json!({"error": e.to_string()});
                 }
             }
         }
@@ -5968,12 +6090,34 @@ fn run_lwpolyline_step(
     }
 }
 
+fn parse_f64_value(v: &Value) -> Result<f64, String> {
+    if let Some(n) = v.as_f64() {
+        return Ok(n);
+    }
+    if let Some(s) = v.as_str() {
+        match s {
+            "inf" => return Ok(f64::INFINITY),
+            "-inf" => return Ok(f64::NEG_INFINITY),
+            "nan" => return Ok(f64::NAN),
+            _ => return Err("TypeError".to_string()),
+        }
+    }
+    Err("TypeError".to_string())
+}
+
 fn json_vec(v: &Value) -> Vec3 {
-    let n: Vec<f64> = v
-        .as_array()
-        .expect("vec")
+    // Absent/null elevation stays the default zero vector; only explicit
+    // string-encoded nonfinite values (wire convention) are preserved.
+    let arr = match v.as_array() {
+        Some(a) if !v.is_null() => a,
+        _ => return Vec3::new(),
+    };
+    if arr.is_empty() {
+        return Vec3::new();
+    }
+    let n: Vec<f64> = arr
         .iter()
-        .map(|x| x.as_f64().expect("number"))
+        .map(|x| parse_f64_value(x).expect("number"))
         .collect();
     match n.len() {
         2 => Vec3::from_xy(n[0], n[1]),
@@ -5981,8 +6125,38 @@ fn json_vec(v: &Value) -> Vec3 {
     }
 }
 
+fn json_vec_result(v: &Value) -> Result<Vec3, String> {
+    let arr = match v.as_array() {
+        Some(a) if !v.is_null() => a,
+        _ => return Ok(Vec3::new()),
+    };
+    if arr.is_empty() {
+        return Ok(Vec3::new());
+    }
+    let mut n = Vec::with_capacity(arr.len());
+    for x in arr {
+        n.push(parse_f64_value(x)?);
+    }
+    match n.len() {
+        2 => Ok(Vec3::from_xy(n[0], n[1])),
+        3 => Ok(Vec3::from_xyz(n[0], n[1], n[2])),
+        _ => Err("ValueError".to_string()),
+    }
+}
+
 fn opt_f64(v: &Value) -> Option<f64> {
-    v.as_f64()
+    if let Some(n) = v.as_f64() {
+        return Some(n);
+    }
+    if let Some(s) = v.as_str() {
+        match s {
+            "inf" => return Some(f64::INFINITY),
+            "-inf" => return Some(f64::NEG_INFINITY),
+            "nan" => return Some(f64::NAN),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn run_line_case(
@@ -6040,8 +6214,8 @@ fn run_line_case(
         // given dxfattribs, both through validated set.
         if let Some(defaults) = case.get("default_attribs").and_then(|v| v.as_object()) {
             for (key, value) in defaults {
-                if entity.ns.set(key, value.clone()).is_err() {
-                    return json!({"error": "ValueError"});
+                if let Err(e) = entity.ns.set(key, value.clone()) {
+                    return json!({"error": e.to_string()});
                 }
             }
         }
@@ -6050,8 +6224,8 @@ fn run_line_case(
             // set, then post_new_hook; every given attribute exists
             // afterwards, with fixers applied (e.g. null extrusion).
             for (key, value) in attrs {
-                if entity.ns.set(key, value.clone()).is_err() {
-                    return json!({"error": "ValueError"});
+                if let Err(e) = entity.ns.set(key, value.clone()) {
+                    return json!({"error": e.to_string()});
                 }
             }
         }
@@ -6482,15 +6656,25 @@ fn run_textent_step(
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
-                let out = graphic::transform_text(text_state(entity)?, &m);
-                apply_text_state(entity, out);
-                Ok(graphic::text_state_json(&out))
+                let mut __attribs = entity.ns.values_clone();
+                let mut e_json = json!({
+                    "type": "TEXT",
+                    "attribs": __attribs,
+                });
+                dxf_entity::explode::transform_entity(&mut e_json, &m).map_err(|e| e.to_string())?;
+                if let Some(attribs) = e_json.get("attribs").and_then(|v| v.as_object()) {
+                    for (k, v) in attribs {
+                        entity.ns.unprotected_set(k, v.clone());
+                    }
+                }
+                Ok(graphic::text_state_json(&text_state(entity)?))
             }
             "translate" => {
                 let args = step.get("args").and_then(|v| v.as_array()).expect("args");
                 let d: Vec<f64> = args.iter().map(|x| x.as_f64().expect("number")).collect();
+                let had_oblique = entity.ns.hasattr("oblique");
                 let out = graphic::translate_text(text_state(entity)?, d[0], d[1], d[2]);
-                apply_text_state(entity, out);
+                apply_text_state(entity, out, had_oblique);
                 Ok(json!({
                     "insert": [out.insert.x, out.insert.y, out.insert.z],
                     "align_point": out.align_point.map(|p| json!([p.x, p.y, p.z])).unwrap_or(Value::Null),
@@ -6569,7 +6753,11 @@ fn text_state(entity: &dxf_entity::entity::Entity) -> Result<graphic::TextState,
         insert: num("insert"),
         align_point: entity.ns.hasattr("align_point").then(|| num("align_point")),
         rotation: entity.ns.attr("rotation").map_err(|e| e.to_string())?.as_f64().expect("rotation"),
-        oblique: entity.ns.attr("oblique").map_err(|e| e.to_string())?.as_f64().unwrap_or(0.0),
+        oblique: if entity.ns.hasattr("oblique") {
+            entity.ns.attr("oblique").ok().and_then(|v| v.as_f64()).unwrap_or(0.0)
+        } else {
+            0.0
+        },
         width: entity.ns.attr("width").map_err(|e| e.to_string())?.as_f64().expect("width"),
         height: entity.ns.attr("height").map_err(|e| e.to_string())?.as_f64().expect("height"),
         extrusion: num("extrusion"),
@@ -6579,14 +6767,18 @@ fn text_state(entity: &dxf_entity::entity::Entity) -> Result<graphic::TextState,
     })
 }
 
-fn apply_text_state(entity: &mut dxf_entity::entity::Entity, state: graphic::TextState) {
+fn apply_text_state(entity: &mut dxf_entity::entity::Entity, state: graphic::TextState, write_oblique: bool) {
     entity.ns.unprotected_set("insert", json!([state.insert.x, state.insert.y, state.insert.z]));
     match state.align_point {
         Some(p) => entity.ns.unprotected_set("align_point", json!([p.x, p.y, p.z])),
         None => entity.ns.discard("align_point"),
     }
     entity.ns.unprotected_set("rotation", json!(state.rotation));
-    entity.ns.unprotected_set("oblique", json!(state.oblique));
+    if write_oblique {
+        entity.ns.unprotected_set("oblique", json!(state.oblique));
+    } else {
+        entity.ns.discard("oblique");
+    }
     entity.ns.unprotected_set("width", json!(state.width));
     entity.ns.unprotected_set("height", json!(state.height));
     match state.thickness {
@@ -8764,8 +8956,18 @@ fn run_attrib_step(
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
-                let out = graphic::transform_text(text_state(entity)?, &m);
-                apply_text_state(entity, out);
+                let mut __attribs = entity.ns.values_clone();
+                let mut e_json = json!({
+                    "type": "ATTRIB",
+                    "attribs": __attribs,
+                });
+                dxf_entity::explode::transform_entity(&mut e_json, &m).map_err(|e| e.to_string())?;
+                if let Some(attribs) = e_json.get("attribs").and_then(|v| v.as_object()) {
+                    for (k, v) in attribs {
+                        entity.ns.unprotected_set(k, v.clone());
+                    }
+                }
+                let out = text_state(entity)?;
                 Ok(json!({
                     "insert": [out.insert.x, out.insert.y, out.insert.z],
                     "rotation": out.rotation,
@@ -8776,8 +8978,9 @@ fn run_attrib_step(
             "translate" => {
                 let args = step.get("args").and_then(|v| v.as_array()).expect("args");
                 let d: Vec<f64> = args.iter().map(|x| x.as_f64().expect("number")).collect();
+                let had_oblique = entity.ns.hasattr("oblique");
                 let out = graphic::translate_text(text_state(entity)?, d[0], d[1], d[2]);
-                apply_text_state(entity, out);
+                apply_text_state(entity, out, had_oblique);
                 Ok(json!({"insert": [out.insert.x, out.insert.y, out.insert.z]}))
             }
             _ => Err(format!("unknown attrib op: {op}")),
@@ -9006,14 +9209,7 @@ fn run_solid_step(
                         .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
                 )
                 .map_err(|e| e.to_string())?;
-                // Null extrusion raises ZeroDivisionError in the oracle
-                // (OCS() normalize); mirror the error kind explicitly.
-                if let Some(e) = solid_state(entity).extrusion {
-                    if e.x.abs() <= 1e-12 && e.y.abs() <= 1e-12 && e.z.abs() <= 1e-12 {
-                        return Err("ZeroDivisionError".to_string());
-                    }
-                }
-                let out = graphic::transform_solid(solid_state(entity), &m);
+                let out = graphic::transform_solid(solid_state(entity), &m)?;
                 apply_solid_state(entity, out);
                 Ok(graphic::solid_state_json(&out))
             }
@@ -9103,39 +9299,28 @@ fn run_shape_step(
             "transform" => {
                 let m = Matrix44::from_slice(
                     &step.get("matrix").and_then(|v| v.as_array()).expect("matrix")
-                        .iter().map(|x| x.as_f64().expect("number")).collect::<Vec<_>>(),
+                        .iter().map(parse_f64_value).collect::<Result<Vec<_>, _>>()?,
                 )
                 .map_err(|e| e.to_string())?;
-                // Mirrors Shape.transform: insert through the matrix, OCS
-                // rotation/size/xscale remap, thickness/extrusion update.
-                let insert = json_vec(&entity.ns.attr("insert").map_err(|e| e.to_string())?);
-                let extrusion = json_vec(&entity.ns.attr("extrusion").map_err(|e| e.to_string())?);
-                let ocs = dxf_math::OcsTransform::new(dxf_math::Ocs::new(extrusion), &m);
-                let new_insert = ocs.transform_vertex(insert);
-                let rotation: f64 = entity.ns.attr("rotation").ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let new_rotation = ocs.transform_deg_angle(rotation);
-                let size: f64 = entity.ns.attr("size").map_err(|e| e.to_string())?.as_f64().expect("size");
-                let new_size = ocs.transform_length(Vec3::from_xyz(0.0, size, 0.0), 1.0);
-                let xscale: f64 = entity.ns.attr("xscale").ok().and_then(|v| v.as_f64()).unwrap_or(1.0);
-                let new_xscale = ocs.transform_length(Vec3::from_xyz(xscale, 0.0, 0.0), xscale);
-                entity.ns.unprotected_set("insert", json!([new_insert.x, new_insert.y, new_insert.z]));
-                entity.ns.unprotected_set("rotation", json!(new_rotation));
-                entity.ns.unprotected_set("size", json!(new_size));
-                entity.ns.unprotected_set("xscale", json!(new_xscale));
-                if entity.ns.hasattr("thickness") {
-                    let th: f64 = entity.ns.attr("thickness").ok().and_then(|v| v.as_f64()).unwrap_or(0.0);
-                    entity.ns.unprotected_set("thickness", json!(ocs.transform_thickness(th)));
+                let mut a = entity.ns.values_clone();
+                dxf_entity::explode::tx_shape(&mut a, &m)?;
+                for (k, v) in &a {
+                    entity.ns.unprotected_set(k, v.clone());
                 }
-                entity.ns.unprotected_set(
-                    "extrusion",
-                    json!([ocs.new_extrusion().x, ocs.new_extrusion().y, ocs.new_extrusion().z]),
-                );
+                let _xv = entity.ns.attr("xscale").ok().and_then(|v| opt_f64(&v)).unwrap_or(1.0);
+                let _xscale_out = if _xv.is_infinite() {
+                    if _xv.is_sign_positive() { json!("inf") } else { json!("-inf") }
+                } else if _xv.is_nan() {
+                    json!("nan")
+                } else {
+                    json!(_xv)
+                };
                 Ok(json!({
-                    "insert": [new_insert.x, new_insert.y, new_insert.z],
-                    "rotation": new_rotation,
-                    "size": new_size,
-                    "xscale": new_xscale,
-                    "extrusion": [ocs.new_extrusion().x, ocs.new_extrusion().y, ocs.new_extrusion().z],
+                    "insert": entity.ns.attr("insert").map_err(|e| e.to_string())?,
+                    "rotation": entity.ns.attr("rotation").ok().and_then(|v| opt_f64(&v)).unwrap_or(0.0),
+                    "size": entity.ns.attr("size").map_err(|e| e.to_string())?,
+                    "xscale": _xscale_out,
+                    "extrusion": entity.ns.attr("extrusion").map_err(|e| e.to_string())?,
                 }))
             }
             _ => Err(format!("unknown shape op: {op}")),
@@ -9365,4 +9550,446 @@ fn main() {
     let results: Vec<Value> = cases.iter().map(run_case).collect();
     let out = json!({"results": results});
     fs::write(&args[2], serde_json::to_string_pretty(&out).expect("serialize")).expect("write output");
+}
+
+#[cfg(test)]
+mod native_metadata_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn schema() -> Value {
+        json!({
+            "handle": {"code": 5, "default": null, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "owner": {"code": 330, "default": null, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "layer": {"code": 8, "default": "0", "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "elevation": {"code": 10, "default": [0.0, 0.0, 0.0], "optional": false, "xtype": "point3d", "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "extrusion": {"code": 210, "default": [0.0, 0.0, 1.0], "optional": false, "xtype": "point3d", "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "proxy_graphic": {"code": 999, "default": null, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "xdata": {"code": 998, "default": null, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "pattern": {"code": 997, "default": null, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "gradient": {"code": 996, "default": null, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"}
+        })
+    }
+
+    fn mapping() -> Value {
+        json!({"0": "dxftype", "5": "handle", "330": "owner", "8": "layer", "10": "elevation", "210": "extrusion", "999": "proxy_graphic", "998": "xdata", "997": "pattern", "996": "gradient"})
+    }
+
+    fn subclasses() -> Value {
+        json!([
+            {"marker": null, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": ["layer"]},
+            {"marker": "AcDbHatch", "attrs": ["elevation", "extrusion", "proxy_graphic", "xdata", "pattern", "gradient"]}
+        ])
+    }
+
+    fn base_case(matrix: Vec<f64>, identity: bool) -> Value {
+        let _ = identity;
+        json!({
+            "id": "meta",
+            "ty": "hatch",
+            "dxftype": "HATCH",
+            "schema": schema(),
+            "mapping": mapping(),
+            "subclasses": subclasses(),
+            "dxfattribs": {},
+            "paths": [{"kind": "polyline", "flags": 1, "closed": true, "vertices": [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]]}],
+            "seeds": [[1.0, 1.0]],
+            "pattern": [[0.0, [0.0, 0.0], [1.0, 0.0], [1.0]]],
+            "gradient": {"rotation": 10.0},
+            "proxy_graphic": "PG",
+            "xdata": [[1041, 5.0]],
+            "steps": [
+                {"op": "transform", "matrix": matrix},
+                {"op": "export", "writer_version": "R2010"}
+            ]
+        })
+    }
+
+    fn find_tag(export: &Value, code: i64) -> Option<Value> {
+        export.as_array()?.iter().find(|t| t.get(1).and_then(|v| v.as_i64()) == Some(code)).map(|t| t.get(2).cloned().unwrap_or(Value::Null))
+    }
+
+    #[test]
+    fn hatch_metadata_identity_retains_proxy_and_values() {
+        let m = vec![1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0];
+        let case = base_case(m, true);
+        let res = run_hatch_case(&case);
+        let steps = res.as_array().expect("steps");
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        assert_eq!(find_tag(export, 999), Some(json!("PG")));
+        assert_eq!(find_tag(export, 997), Some(json!([[0.0, [0.0, 0.0], [1.0, 0.0], [1.0]]])));
+        assert_eq!(find_tag(export, 996), Some(json!({"rotation": 10.0})));
+        assert_eq!(find_tag(export, 998), Some(json!([[1041, 5.0]])));
+    }
+
+    #[test]
+    fn hatch_metadata_nonidentity_drops_proxy_and_transforms() {
+        let m = vec![2.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0];
+        let case = base_case(m, false);
+        let res = run_hatch_case(&case);
+        let steps = res.as_array().expect("steps");
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        // proxy dropped under non-identity
+        assert_eq!(find_tag(export, 999), None);
+        // pattern transformed (not equal original)
+        assert_ne!(find_tag(export, 997), Some(json!([[0.0, [0.0, 0.0], [1.0, 0.0], [1.0]]])));
+        // gradient transformed
+        assert_ne!(find_tag(export, 996), Some(json!({"rotation": 10.0})));
+        // xdata transformed
+        assert_ne!(find_tag(export, 998), Some(json!([[1041, 5.0]])));
+    }
+
+    fn mp_schema() -> Value {
+        json!({
+            "handle": {"code": 5, "default": null, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "owner": {"code": 330, "default": null, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "layer": {"code": 8, "default": "0", "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "elevation": {"code": 10, "default": [0.0, 0.0, 0.0], "optional": false, "xtype": "point3d", "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "extrusion": {"code": 210, "default": [0.0, 0.0, 1.0], "optional": false, "xtype": "point3d", "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "proxy_graphic": {"code": 999, "default": null, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "xdata": {"code": 998, "default": null, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "pattern": {"code": 997, "default": null, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "gradient": {"code": 996, "default": null, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "offset_vector": {"code": 11, "default": [0.0, 0.0], "optional": true, "xtype": "point2d", "validator": null, "fixer": null, "dxfversion": "AC1009"}
+        })
+    }
+
+    fn mp_mapping() -> Value {
+        json!({"0": "dxftype", "5": "handle", "330": "owner", "8": "layer", "10": "elevation", "210": "extrusion", "999": "proxy_graphic", "998": "xdata", "997": "pattern", "996": "gradient", "11": "offset_vector"})
+    }
+
+    fn mp_subclasses() -> Value {
+        json!([
+            {"marker": null, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": ["layer"]},
+            {"marker": "AcDbMPolygon", "attrs": ["elevation", "extrusion", "proxy_graphic", "xdata", "pattern", "gradient", "offset_vector"]}
+        ])
+    }
+
+    fn mp_base_case(matrix: Vec<f64>) -> Value {
+        json!({
+            "id": "meta",
+            "ty": "mpolygon",
+            "dxftype": "MPOLYGON",
+            "schema": mp_schema(),
+            "mapping": mp_mapping(),
+            "subclasses": mp_subclasses(),
+            "dxfattribs": {},
+            "paths": [{"kind": "polyline", "flags": 1, "closed": true, "vertices": [[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]]}],
+            "pattern": [[0.0, [0.0, 0.0], [1.0, 0.0], [1.0]]],
+            "gradient": {"rotation": 10.0},
+            "offset_vector": [3.0, 4.0],
+            "proxy_graphic": "PG",
+            "xdata": [[1041, 5.0]],
+            "steps": [
+                {"op": "transform", "matrix": matrix},
+                {"op": "export", "writer_version": "R2010"}
+            ]
+        })
+    }
+
+    #[test]
+    fn mpolygon_metadata_identity_retains_proxy_offset_and_values() {
+        let m = vec![1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0];
+        let case = mp_base_case(m);
+        let res = run_mpolygon_case(&case);
+        let steps = res.as_array().expect("steps");
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        // proxy retained under identity
+        assert_eq!(find_tag(export, 999), Some(json!("PG")));
+        // offset retained
+        assert_eq!(find_tag(export, 11), Some(json!(3.0)));
+        // pattern retained
+        assert_eq!(find_tag(export, 997), Some(json!([[0.0, [0.0, 0.0], [1.0, 0.0], [1.0]]])));
+        // gradient retained
+        assert_eq!(find_tag(export, 996), Some(json!({"rotation": 10.0})));
+        // xdata retained
+        assert_eq!(find_tag(export, 998), Some(json!([[1041, 5.0]])));
+    }
+
+    #[test]
+    fn mpolygon_metadata_nonidentity_drops_proxy_and_transforms() {
+        let m = vec![2.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0];
+        let case = mp_base_case(m);
+        let res = run_mpolygon_case(&case);
+        let steps = res.as_array().expect("steps");
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        // proxy dropped under non-identity
+        assert_eq!(find_tag(export, 999), None);
+        // offset transformed (nontrivial)
+        assert_ne!(find_tag(export, 11), Some(json!(3.0)));
+        // pattern transformed
+        assert_ne!(find_tag(export, 997), Some(json!([[0.0, [0.0, 0.0], [1.0, 0.0], [1.0]]])));
+        // gradient transformed
+        assert_ne!(find_tag(export, 996), Some(json!({"rotation": 10.0})));
+        // xdata transformed
+        assert_ne!(find_tag(export, 998), Some(json!([[1041, 5.0]])));
+    }
+}
+
+#[cfg(test)]
+mod text_attrib_transform_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn schema() -> Value {
+        json!({
+            "handle": {"code": 5, "default": null, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "owner": {"code": 330, "default": null, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "layer": {"code": 8, "default": "0", "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "insert": {"code": 10, "default": [0.0, 0.0, 0.0], "optional": false, "xtype": "point3d", "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "height": {"code": 40, "default": 1.0, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "text": {"code": 1, "default": "", "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "extrusion": {"code": 210, "default": [0.0, 0.0, 1.0], "optional": false, "xtype": "point3d", "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "rotation": {"code": 50, "default": 0.0, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "oblique": {"code": 51, "default": 0.0, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "width": {"code": 41, "default": 1.0, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "align_point": {"code": 11, "default": [0.0, 0.0, 0.0], "optional": true, "xtype": "point3d", "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "thickness": {"code": 39, "default": null, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "halign": {"code": 72, "default": 0, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "valign": {"code": 73, "default": 0, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "tag": {"code": 2, "default": "", "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "flags": {"code": 70, "default": 0, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"}
+        })
+    }
+
+    fn mapping() -> Value {
+        json!({"0":"dxftype","5":"handle","330":"owner","8":"layer","10":"insert","40":"height","1":"text","210":"extrusion","50":"rotation","51":"oblique","41":"width","11":"align_point","39":"thickness","72":"halign","73":"valign","2":"tag","70":"flags"})
+    }
+
+    fn subclasses() -> Value {
+        json!([
+            {"marker": null, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": ["layer"]},
+            {"marker": "AcDbText", "attrs": ["insert", "height", "text", "extrusion", "rotation", "oblique", "width", "align_point", "thickness", "halign", "valign", "tag", "flags"]}
+        ])
+    }
+
+    fn base_text_case(dxfattribs: Value, matrix: Vec<f64>, steps_extra: Vec<Value>) -> Value {
+        let mut steps = vec![json!({"op": "transform", "matrix": matrix})];
+        steps.push(json!({"op": "export", "writer_version": "R2010"}));
+        for s in steps_extra { steps.push(s); }
+        json!({
+            "id": "txt",
+            "ty": "textent",
+            "dxftype": "TEXT",
+            "schema": schema(),
+            "mapping": mapping(),
+            "subclasses": subclasses(),
+            "text": null,
+            "dxfattribs": dxfattribs,
+            "steps": steps
+        })
+    }
+
+    fn base_attrib_case(dxfattribs: Value, matrix: Vec<f64>) -> Value {
+        json!({
+            "id": "att",
+            "ty": "attrib",
+            "dxftype": "ATTRIB",
+            "schema": schema(),
+            "mapping": mapping(),
+            "subclasses": subclasses(),
+            "text": null,
+            "dxfattribs": dxfattribs,
+            "steps": [
+                {"op": "transform", "matrix": matrix},
+                {"op": "export", "writer_version": "R2010"}
+            ]
+        })
+    }
+
+    fn find_tag(export: &Value, code: i64) -> Option<Value> {
+        export.as_array()?.iter().find(|t| t.get(1).and_then(|v| v.as_i64()) == Some(code)).map(|t| t.get(2).cloned().unwrap_or(Value::Null))
+    }
+
+    fn identity() -> Vec<f64> { vec![1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0] }
+    fn uniform() -> Vec<f64> { vec![2.5,0.0,0.0,0.0, 0.0,2.5,0.0,0.0, 0.0,0.0,2.5,0.0, 0.0,0.0,0.0,1.0] }
+    fn near_uniform() -> Vec<f64> { vec![2.5,0.0,0.0,0.0, 0.0,2.51,0.0,0.0, 0.0,0.0,2.49,0.0, 0.0,0.0,0.0,1.0] }
+    fn nonuniform() -> Vec<f64> { vec![2.0,0.0,0.0,0.0, 0.0,3.0,0.0,0.0, 0.0,0.0,1.0,0.0, 0.0,0.0,0.0,1.0] }
+    fn tilted() -> Vec<f64> {
+        // rotation about X by 45 deg
+        let c = std::f64::consts::FRAC_1_SQRT_2;
+        vec![1.0,0.0,0.0,0.0, 0.0,c,-c,0.0, 0.0,c,c,0.0, 0.0,0.0,0.0,1.0]
+    }
+    fn degenerate() -> Vec<f64> { vec![0.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.0, 0.0,0.0,0.0,0.0, 0.0,0.0,0.0,1.0] }
+
+    #[test]
+    fn text_uniform_transform_export_ok() {
+        let case = base_text_case(json!({"insert":[1.0,-2.0,0.5],"height":2.5,"text":"hello","rotation":33.0,"oblique":15.0,"width":0.8,"align_point":[3.0,1.0,0.5],"thickness":0.7,"halign":1}), uniform(), vec![]);
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        // run_case wraps? Actually run_line_case returns array directly as value? Let's inspect: run_case returns json!({"id":id,"value":value}), value is report(results)=json!(results). So steps = value.as_array()
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        assert!(export.is_array());
+    }
+
+    #[test]
+    fn text_group51_missing_uniform_stays_missing() {
+        let case = base_text_case(json!({"insert":[0.0,0.0,0.0],"height":1.0,"text":"hi","width":1.0,"halign":0}), uniform(), vec![]);
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        assert_eq!(find_tag(export, 51), None);
+    }
+
+    #[test]
+    fn text_group51_explicit_zero_uniform_written() {
+        let case = base_text_case(json!({"insert":[0.0,0.0,0.0],"height":1.0,"text":"hi","oblique":0.0,"width":1.0,"halign":0}), uniform(), vec![]);
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        assert!(find_tag(export, 51).is_some());
+    }
+
+    #[test]
+    fn text_group51_nonuniform_writes_oblique() {
+        let case = base_text_case(json!({"insert":[0.0,0.0,0.0],"height":1.0,"text":"hi","width":1.0,"halign":0}), nonuniform(), vec![]);
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        assert!(find_tag(export, 51).is_some());
+    }
+
+    #[test]
+    fn text_near_uniform_transform_ok() {
+        let case = base_text_case(json!({"insert":[1.0,-2.0,0.5],"height":2.5,"text":"hello","rotation":33.0,"oblique":15.0,"width":0.8,"align_point":[3.0,1.0,0.5],"thickness":0.7,"halign":1}), near_uniform(), vec![]);
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+    }
+
+    #[test]
+    fn text_tilted_extrusion_transform_ok() {
+        let case = base_text_case(json!({"insert":[1.0,-2.0,0.5],"height":2.5,"text":"hello","rotation":33.0,"oblique":15.0,"width":0.8,"align_point":[3.0,1.0,0.5],"thickness":0.7,"halign":1,"extrusion":[0.0,0.0,1.0]}), tilted(), vec![]);
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+    }
+
+    #[test]
+    fn text_degenerate_transform_errors() {
+        let case = base_text_case(json!({"insert":[1.0,-2.0,0.5],"height":2.5,"text":"hello","rotation":33.0,"oblique":15.0,"width":0.8,"align_point":[3.0,1.0,0.5],"thickness":0.7,"halign":1}), degenerate(), vec![]);
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        assert!(steps[0].get("error").is_some(), "expected error: {:?}", steps[0]);
+    }
+
+    #[test]
+    fn attrib_transform_export_ok() {
+        let case = base_attrib_case(json!({"insert":[1.0,-2.0,0.5],"height":2.5,"text":"hello","rotation":33.0,"oblique":15.0,"width":0.8,"align_point":[3.0,1.0,0.5],"thickness":0.7,"halign":1,"tag":"TAG","flags":0}), uniform());
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        assert!(export.is_array());
+    }
+
+    #[test]
+    fn attrib_group51_missing_uniform_stays_missing() {
+        let case = base_attrib_case(json!({"insert":[0.0,0.0,0.0],"height":1.0,"text":"hi","width":1.0,"halign":0,"tag":"T","flags":0}), uniform());
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        assert!(steps[0].get("ok").is_some(), "transform failed: {:?}", steps[0]);
+        let export = steps[1].get("ok").expect("export");
+        assert_eq!(find_tag(export, 51), None);
+    }
+
+    #[test]
+    fn attrib_degenerate_transform_errors() {
+        let case = base_attrib_case(json!({"insert":[1.0,-2.0,0.5],"height":2.5,"text":"hello","rotation":33.0,"oblique":15.0,"width":0.8,"align_point":[3.0,1.0,0.5],"thickness":0.7,"halign":1,"tag":"TAG","flags":0}), degenerate());
+        let res = run_case(&case);
+        let steps = res.get("value").unwrap().as_array().unwrap();
+        assert!(steps[0].get("error").is_some(), "expected error: {:?}", steps[0]);
+    }
+}
+
+#[cfg(test)]
+mod shape_dispatch_xs_error_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn schema() -> Value {
+        json!({
+            "handle": {"code": 5, "default": null, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "owner": {"code": 330, "default": null, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "layer": {"code": 8, "default": "0", "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "insert": {"code": 10, "default": [0.0, 0.0, 0.0], "optional": false, "xtype": "point3d", "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "size": {"code": 40, "default": 1.0, "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "name": {"code": 2, "default": "", "optional": false, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "rotation": {"code": 50, "default": 0.0, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "xscale": {"code": 41, "default": 1.0, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "oblique": {"code": 51, "default": 0.0, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "thickness": {"code": 39, "default": 0.0, "optional": true, "xtype": null, "validator": null, "fixer": null, "dxfversion": "AC1009"},
+            "extrusion": {"code": 210, "default": [0.0, 0.0, 1.0], "optional": false, "xtype": "point3d", "validator": null, "fixer": null, "dxfversion": "AC1009"}
+        })
+    }
+
+    fn mapping() -> Value {
+        json!({"0": "dxftype", "5": "handle", "330": "owner", "8": "layer", "10": "insert", "40": "size", "2": "name", "50": "rotation", "41": "xscale", "51": "oblique", "39": "thickness", "210": "extrusion"})
+    }
+
+    fn subclasses() -> Value {
+        json!([
+            {"marker": null, "attrs": []},
+            {"marker": "AcDbEntity", "attrs": ["layer"]},
+            {"marker": "AcDbShape", "attrs": ["insert", "size", "name", "rotation", "xscale", "oblique", "thickness", "extrusion"]}
+        ])
+    }
+
+    fn bad_case() -> Value {
+        json!({
+            "id": "c-095-dispatch",
+            "ty": "shape",
+            "dxftype": "SHAPE",
+            "schema": schema(),
+            "mapping": mapping(),
+            "subclasses": subclasses(),
+            "text": null,
+            "dxfattribs": {"xscale": [1, 2]},
+            "steps": []
+        })
+    }
+
+    fn good_case() -> Value {
+        json!({
+            "id": "c-095-control",
+            "ty": "shape",
+            "dxftype": "SHAPE",
+            "schema": schema(),
+            "mapping": mapping(),
+            "subclasses": subclasses(),
+            "text": null,
+            "dxfattribs": {
+                "insert": [1.0, 2.0, 0.0],
+                "size": 2.5,
+                "name": "NAME",
+                "xscale": 2.0,
+                "extrusion": [0.0, 0.0, 1.0]
+            },
+            "steps": [{"op": "transform", "matrix": [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0]}]
+        })
+    }
+
+    #[test]
+    fn shape_dispatch_preserves_xs_error() {
+        let bad = bad_case();
+        let actual_bad = run_case(&bad);
+        assert_eq!(actual_bad.get("value").unwrap(), &json!({"error": "TypeError"}));
+
+        let good = good_case();
+        let actual_good = run_case(&good);
+        let value = actual_good.get("value").unwrap();
+        assert!(value.is_array(), "expected array, got {:?}", value);
+        assert!(value[0].get("ok").is_some(), "expected ok, got {:?}", value[0]);
+    }
 }

@@ -1,16 +1,24 @@
 use crate::render_small::linetypes::LineTypeRenderer;
 use crate::render_small::random_path::{random_2d_path, random_3d_path, PyRandom};
 use crate::render_small::shape::Shape2d;
-use crate::render_small::trace::{CurvedTrace, Face, LinearTrace, PolyPoint, Trace, TraceBuilder};
+use crate::render_small::trace::{CurvedTrace, LinearTrace, PolyPoint, Trace, TraceBuilder};
 use dxf_math::bspline::BSpline;
 use dxf_math::constructions::{Arc, GeoError};
 use dxf_math::ocs::Ocs;
 use crate::render_small::point::{virtual_entities as point_entities, PointPrimitive};
 use crate::render_small::arrows::{self, ArrowEntity};
-use dxf_math::Vec3;
+use dxf_math::{Vec2, Vec3};
 use serde_json::{json, Value};
 
 fn num(v: &Value) -> f64 {
+    if let Some(s) = v.as_str() {
+        match s {
+            "inf" => return f64::INFINITY,
+            "-inf" => return f64::NEG_INFINITY,
+            "nan" => return f64::NAN,
+            _ => {}
+        }
+    }
     v.as_f64().expect("number")
 }
 
@@ -21,6 +29,11 @@ fn int(v: &Value) -> i64 {
 fn pt2(v: &Value) -> (f64, f64) {
     let a = v.as_array().expect("pair");
     (num(&a[0]), num(&a[1]))
+}
+
+fn pt2v(v: &Value) -> Vec2 {
+    let a = v.as_array().expect("pair");
+    Vec2::from_xy(num(&a[0]), num(&a[1]))
 }
 
 fn pts2(v: &Value) -> Vec<(f64, f64)> {
@@ -36,8 +49,22 @@ fn j2(p: (f64, f64)) -> Value {
     json!([p.0, p.1])
 }
 
+fn j2v(p: Vec2) -> Value {
+    json!([jf(p.x), jf(p.y)])
+}
+
+fn jf(x: f64) -> Value {
+    if x.is_nan() {
+        json!("nan")
+    } else if x.is_infinite() {
+        if x.is_sign_positive() { json!("inf") } else { json!("-inf") }
+    } else {
+        json!(x)
+    }
+}
+
 fn j3(p: Vec3) -> Value {
-    json!([p.x, p.y, p.z])
+    json!([jf(p.x), jf(p.y), jf(p.z)])
 }
 
 fn err(name: &str) -> Value {
@@ -55,34 +82,34 @@ fn shape_ops(a: &[Value]) -> Value {
         let op = op.as_array().expect("op");
         let name = op[0].as_str().expect("op name");
         let r = match name {
-            "translate" => {
-                s.translate(pt2(&op[1]));
-                Value::Null
-            }
-            "scale" => {
-                s.scale(num(&op[1]), num(&op[2]));
-                Value::Null
-            }
-            "scale_uniform" => {
-                s.scale_uniform(num(&op[1]));
-                Value::Null
-            }
-            "rotate" => {
-                s.rotate(num(&op[1]), op.get(2).filter(|c| !c.is_null()).map(pt2));
-                Value::Null
-            }
-            "rotate_rad" => {
-                s.rotate_rad(num(&op[1]), op.get(2).filter(|c| !c.is_null()).map(pt2));
-                Value::Null
-            }
-            "append" => {
-                s.vertices.push(pt2(&op[1]));
-                Value::Null
-            }
-            "extend" => {
-                s.vertices.extend(pts2(&op[1]));
-                Value::Null
-            }
+            "translate" => match s.translate(pt2(&op[1])) {
+                Ok(()) => Value::Null,
+                Err(e) => err(e),
+            },
+            "scale" => match s.scale(num(&op[1]), num(&op[2])) {
+                Ok(()) => Value::Null,
+                Err(e) => err(e),
+            },
+            "scale_uniform" => match s.scale_uniform(num(&op[1])) {
+                Ok(()) => Value::Null,
+                Err(e) => err(e),
+            },
+            "rotate" => match s.rotate(num(&op[1]), op.get(2).filter(|c| !c.is_null()).map(pt2)) {
+                Ok(()) => Value::Null,
+                Err(e) => err(e),
+            },
+            "rotate_rad" => match s.rotate_rad(num(&op[1]), op.get(2).filter(|c| !c.is_null()).map(pt2)) {
+                Ok(()) => Value::Null,
+                Err(e) => err(e),
+            },
+            "append" => match s.append(pt2(&op[1])) {
+                Ok(()) => Value::Null,
+                Err(e) => err(e),
+            },
+            "extend" => match s.extend(&pts2(&op[1])) {
+                Ok(()) => Value::Null,
+                Err(e) => err(e),
+            },
             "len" => json!(s.vertices.len()),
             "vertices" => json!(s.vertices.iter().map(|p| j2(*p)).collect::<Vec<_>>()),
             "get" => match s.get(int(&op[1])) {
@@ -109,37 +136,50 @@ fn shape_ops(a: &[Value]) -> Value {
 }
 
 fn linetype_ops(a: &[Value]) -> Value {
+    match linetype_ops_inner(a) {
+        Ok(v) => v,
+        Err(e) => err(e),
+    }
+}
+
+fn linetype_ops_inner(a: &[Value]) -> Result<Value, &'static str> {
     let dashes: Vec<f64> = a[0].as_array().expect("dashes").iter().map(num).collect();
-    let mut r = LineTypeRenderer::new(&dashes);
+    let mut r = LineTypeRenderer::new(&dashes)?;
     let seg = |s: Vec<(Vec3, Vec3)>| json!(s.into_iter().map(|(p, q)| json!([j3(p), j3(q)])).collect::<Vec<_>>());
     let mut results = vec![json!({ "is_solid": r.is_solid })];
     for op in a[1].as_array().expect("ops") {
         let op = op.as_array().expect("op");
         let v = match op[0].as_str().expect("op name") {
-            "segment" => seg(r.line_segment(v3(&op[1]), v3(&op[2]))),
+            "segment" => match r.line_segment(v3(&op[1]), v3(&op[2])) {
+                Ok(s) => seg(s),
+                Err(e) => err(e),
+            },
             "segments" => {
                 let vs: Vec<Vec3> = op[1].as_array().expect("verts").iter().map(v3).collect();
-                seg(r.line_segments(&vs))
+                match r.line_segments(&vs) {
+                    Ok(s) => seg(s),
+                    Err(e) => err(e),
+                }
             }
             other => panic!("unknown linetype op {other}"),
         };
         results.push(v);
     }
-    Value::Array(results)
+    Ok(Value::Array(results))
 }
 
-fn jfaces(fs: &[Face]) -> Value {
-    json!(fs.iter().map(|f| f.iter().map(|p| j2(*p)).collect::<Vec<_>>()).collect::<Vec<_>>())
+fn jfaces(fs: &[ [dxf_math::Vec2;4] ]) -> Value {
+    json!(fs.iter().map(|f| f.iter().map(|p| j2v(*p)).collect::<Vec<_>>()).collect::<Vec<_>>())
 }
 
-fn jpoly(p: &[(f64, f64)]) -> Value {
-    json!(p.iter().map(|p| j2(*p)).collect::<Vec<_>>())
+fn jpoly(p: &[dxf_math::Vec2]) -> Value {
+    json!(p.iter().map(|p| j2v(*p)).collect::<Vec<_>>())
 }
 
 fn jstations(t: &Trace) -> Value {
     match t {
-        Trace::Linear(l) => json!(l.stations.iter().map(|s| json!([j2(s.vertex), s.start_width, s.end_width])).collect::<Vec<_>>()),
-        Trace::Curved(c) => json!(c.stations.iter().map(|s| json!([j2(s.0), j2(s.1)])).collect::<Vec<_>>()),
+        Trace::Linear(l) => json!(l.stations.iter().map(|s| json!([j2v(s.vertex), jf(s.start_width), jf(s.end_width)])).collect::<Vec<_>>()),
+        Trace::Curved(c) => json!(c.stations.iter().map(|s| json!([j2v(s.0), j2v(s.1)])).collect::<Vec<_>>()),
     }
 }
 
@@ -160,7 +200,7 @@ fn linear_trace(a: &[Value]) -> Value {
     let mut t = LinearTrace::default();
     for s in a[0].as_array().expect("stations") {
         let s = s.as_array().expect("station");
-        t.add_station(pt2(&s[0]), num(&s[1]), s.get(2).filter(|v| !v.is_null()).map(num));
+        t.add_station(pt2v(&s[0]), num(&s[1]), s.get(2).filter(|v| !v.is_null()).map(num));
     }
     rep(trace_report(&Trace::Linear(t)))
 }
@@ -190,11 +230,11 @@ fn trace_builder(a: &[Value]) -> Value {
             .iter()
             .map(|p| {
                 let p = p.as_array().expect("pt");
-                PolyPoint { loc: (num(&p[0]), num(&p[1])), start_width: num(&p[2]), end_width: num(&p[3]), bulge: num(&p[4]) }
+                PolyPoint { loc: Vec2::from_xy(num(&p[0]), num(&p[1])), start_width: num(&p[2]), end_width: num(&p[3]), bulge: num(&p[4]), flags: 0 }
             })
             .collect();
         let tb = TraceBuilder::from_points(pts, a[1].as_bool().expect("closed"), int(&a[2]))?;
-        let ocs = Ocs::new(v3(&a[3]));
+        let ocs = Ocs::try_new(v3(&a[3]))?;
         let elev = num(&a[4]);
         let w = |vs: Vec<Vec<Vec3>>| json!(vs.into_iter().map(|f| f.into_iter().map(j3).collect::<Vec<_>>()).collect::<Vec<_>>());
         Ok(json!({
@@ -207,6 +247,74 @@ fn trace_builder(a: &[Value]) -> Value {
         }))
     })())
 }
+
+fn linear_from_args(a: &[Value]) -> Result<LinearTrace, GeoError> {
+    let mut t = LinearTrace::default();
+    for s in a[0].as_array().expect("stations") {
+        let s = s.as_array().expect("station");
+        t.add_station(pt2v(&s[0]), num(&s[1]), s.get(2).filter(|v| !v.is_null()).map(num));
+    }
+    Ok(t)
+}
+
+fn spline_from_args(a: &[Value]) -> Result<CurvedTrace, GeoError> {
+    let cps: Vec<Vec3> = a[0].as_array().expect("cps").iter().map(v3).collect();
+    let sp = BSpline::new(cps, int(&a[1]), None, None)?;
+    CurvedTrace::from_spline(&sp, num(&a[2]), num(&a[3]), int(&a[4]))
+}
+
+fn arc_from_args(a: &[Value]) -> Result<CurvedTrace, GeoError> {
+    let arc = Arc::new(pt2(&a[0]), num(&a[1]), num(&a[2]), num(&a[3]), true);
+    CurvedTrace::from_arc(&arc, num(&a[4]), num(&a[5]), int(&a[6]))
+}
+
+fn polyline_from_args(a: &[Value]) -> Result<(TraceBuilder, Ocs, f64), GeoError> {
+    let kind = a[0].as_str().expect("kind");
+    let pts: Vec<PolyPoint> = a[1]
+        .as_array()
+        .expect("points")
+        .iter()
+        .map(|p| {
+            let p = p.as_array().expect("pt");
+            let flags = p.get(5).and_then(|v| v.as_i64()).unwrap_or(0);
+            PolyPoint {
+                loc: Vec2::from_xy(num(&p[0]), num(&p[1])),
+                start_width: num(&p[2]),
+                end_width: num(&p[3]),
+                bulge: num(&p[4]),
+                flags,
+            }
+        })
+        .collect();
+    let closed = a[2].as_bool().expect("closed");
+    let segments = int(&a[3]);
+    let elev = num(&a[5]);
+    let tb = TraceBuilder::from_polyline_points(kind, pts, closed, segments)?;
+    let ocs = Ocs::try_new(v3(&a[4]))?;
+    Ok((tb, ocs, elev))
+}
+
+fn linear_faces(a: &[Value]) -> Value { rep((|| Ok(json!({"faces": jfaces(&linear_from_args(a)?.faces()?)})))()) }
+fn linear_polygon(a: &[Value]) -> Value { rep((|| Ok(json!({"polygon": jpoly(&linear_from_args(a)?.polygon()?)})))()) }
+fn linear_hairlines(a: &[Value]) -> Value { rep((|| Ok(json!({"hairlines": linear_from_args(a)?.hairlines().iter().map(|p| jpoly(p)).collect::<Vec<_>>()})))()) }
+fn spline_faces(a: &[Value]) -> Value { rep((|| Ok(json!({"faces": jfaces(&spline_from_args(a)?.faces()?)})))()) }
+fn spline_polygon(a: &[Value]) -> Value { rep((|| Ok(json!({"polygon": jpoly(&spline_from_args(a)?.polygon()?)})))()) }
+fn spline_hairlines(a: &[Value]) -> Value { rep((|| Ok(json!({"hairlines": spline_from_args(a)?.hairlines().iter().map(|p| jpoly(p)).collect::<Vec<_>>()})))()) }
+fn arc_faces(a: &[Value]) -> Value { rep((|| Ok(json!({"faces": jfaces(&arc_from_args(a)?.faces()?)})))()) }
+fn arc_polygon(a: &[Value]) -> Value { rep((|| Ok(json!({"polygon": jpoly(&arc_from_args(a)?.polygon()?)})))()) }
+fn arc_hairlines(a: &[Value]) -> Value { rep((|| Ok(json!({"hairlines": arc_from_args(a)?.hairlines().iter().map(|p| jpoly(p)).collect::<Vec<_>>()})))()) }
+
+fn polyline_faces(a: &[Value]) -> Value { rep((|| { let (tb,_,_) = polyline_from_args(a)?; Ok(json!({"faces": jfaces(&tb.faces()?)})) })()) }
+fn polyline_faces_wcs(a: &[Value]) -> Value { rep((|| { let (tb,ocs,elev) = polyline_from_args(a)?; let w = |vs: Vec<Vec<Vec3>>| json!(vs.into_iter().map(|f| f.into_iter().map(j3).collect::<Vec<_>>()).collect::<Vec<_>>()); Ok(json!({"faces": w(tb.faces_wcs(&ocs, elev)?)})) })()) }
+fn polyline_polygons(a: &[Value]) -> Value { rep((|| { let (tb,_,_) = polyline_from_args(a)?; Ok(json!({"polygons": tb.polygons()?.iter().map(|p| jpoly(p)).collect::<Vec<_>>()})) })()) }
+fn polyline_polygons_wcs(a: &[Value]) -> Value { rep((|| { let (tb,ocs,elev) = polyline_from_args(a)?; Ok(json!({"polygons": tb.polygons_wcs(&ocs, elev)?.into_iter().map(|p| p.into_iter().map(j3).collect::<Vec<_>>()).collect::<Vec<_>>()})) })()) }
+fn polyline_hairlines(a: &[Value]) -> Value { rep((|| { let (tb,_,_) = polyline_from_args(a)?; Ok(json!({"hairlines": tb.hairlines().iter().map(|p| jpoly(p)).collect::<Vec<_>>()})) })()) }
+fn polyline_virtual_entities(a: &[Value]) -> Value { rep((|| {
+    let (tb, _ocs, _elev) = polyline_from_args(a)?;
+    let dxftype = a[6].as_str().expect("dxftype");
+    let ents = tb.virtual_entities(dxftype)?;
+    Ok(json!({"entities": ents.into_iter().map(|e| json!({"type": e.dxftype, "vtx0": [jf(e.vtx[0].x), jf(e.vtx[0].y), 0.0], "vtx1": [jf(e.vtx[1].x), jf(e.vtx[1].y), 0.0], "vtx2": [jf(e.vtx[2].x), jf(e.vtx[2].y), 0.0], "vtx3": [jf(e.vtx[3].x), jf(e.vtx[3].y), 0.0]})).collect::<Vec<_>>()}))
+})()) }
 
 pub fn dispatch(fn_: &str, a: &[Value]) -> Option<Value> {
     Some(match fn_ {
@@ -259,6 +367,21 @@ pub fn dispatch(fn_: &str, a: &[Value]) -> Option<Value> {
         "curved_spline" => curved_spline(a),
         "curved_arc" => curved_arc(a),
         "trace_builder" => trace_builder(a),
+        "linear_faces" => linear_faces(a),
+        "linear_polygon" => linear_polygon(a),
+        "linear_hairlines" => linear_hairlines(a),
+        "spline_faces" => spline_faces(a),
+        "spline_polygon" => spline_polygon(a),
+        "spline_hairlines" => spline_hairlines(a),
+        "arc_faces" => arc_faces(a),
+        "arc_polygon" => arc_polygon(a),
+        "arc_hairlines" => arc_hairlines(a),
+        "polyline_faces" => polyline_faces(a),
+        "polyline_faces_wcs" => polyline_faces_wcs(a),
+        "polyline_polygons" => polyline_polygons(a),
+        "polyline_polygons_wcs" => polyline_polygons_wcs(a),
+        "polyline_hairlines" => polyline_hairlines(a),
+        "polyline_virtual_entities" => polyline_virtual_entities(a),
         "shape_ops" => shape_ops(a),
         "linetype_ops" => linetype_ops(a),
         "mat44_ops" => mat44_ops(a),
@@ -368,7 +491,7 @@ fn curve_euler(a: &[Value]) -> Value {
         let curvature = num(&a[0]);
         let length = num(&a[2]);
         if a[1].as_str() == Some("polyline") {
-            let pts = EulerSpiral::new(curvature).approximate(length, int(&a[3]))?;
+            let pts = EulerSpiral::new(curvature)?.approximate(length, int(&a[3]))?;
             return Ok(json!({ "vertices": jverts(pts.into_iter().map(tf).collect()) }));
         }
         let s = euler_bspline(curvature, length, int(&a[3]), int(&a[4]), "uniform")?;

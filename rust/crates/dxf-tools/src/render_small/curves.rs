@@ -4,7 +4,7 @@
 use dxf_math::bezier::Bezier as Bezier4P;
 use dxf_math::bspline::{closed_uniform_bspline, open_uniform_bspline, BSpline};
 use dxf_math::constructions::GeoError;
-use dxf_math::interpolate;
+use dxf_math::bspline;
 use dxf_math::Vec3;
 
 #[derive(Default)]
@@ -65,11 +65,11 @@ pub fn render_spline(
     // Oracle: empty control points fail `order > count` (the dxf-math
     // closed factory indexes into the empty list instead).
     if points.is_empty() && kind != SplineKind::FitPoints {
-        return Err(GeoError::DxfValue);
+        return Err(GeoError::Value);
     }
     let spline: BSpline = match kind {
         SplineKind::FitPoints => {
-            let s = interpolate::global(&points, degree, None, method)?;
+            let s = bspline::global_bspline_interpolation(&points, degree, None, method)?;
             let v = s.approximate(segments)?;
             let is3d = v.iter().any(|p| p.z != 0.0);
             return Ok((v, is3d));
@@ -96,32 +96,7 @@ pub fn cubic_bezier_from_ellipse(
     end_param: f64,
     segments: i64,
 ) -> Result<Vec<[Vec3; 4]>, GeoError> {
-    use dxf_math::ellipse::{ellipse_minor_axis, EllipseGeom};
-    let e = EllipseGeom::new(center, major, extrusion, ratio, start_param, end_param, true)?;
-    let span = e.param_span();
-    if span.abs() < 1e-9 {
-        return Ok(vec![]);
-    }
-    let y_axis = ellipse_minor_axis(major, extrusion, ratio)?;
-    let start = py_mod(start_param, std::f64::consts::TAU);
-    let mut end = start + span;
-    while start > end {
-        end += std::f64::consts::TAU;
-    }
-    Ok(dxf_math::bezier::cubic_bezier_arc_parameters(start, end, segments)?
-        .into_iter()
-        .map(|cps| cps.map(|p| center.add(major.mul(p.x)).add(y_axis.mul(p.y))))
-        .collect())
-}
-
-/// Python float `%` (sign of the divisor).
-fn py_mod(a: f64, b: f64) -> f64 {
-    let r = a % b;
-    if r != 0.0 && (r < 0.0) != (b < 0.0) {
-        r + b
-    } else {
-        r
-    }
+    dxf_math::bezier::cubic_bezier_from_ellipse(center, major, extrusion, ratio, start_param, end_param, segments)
 }
 
 /// Mirrors `R12Spline.approximate` (pure math; `render` needs a layout).
@@ -133,7 +108,7 @@ pub fn r12spline_approximate(
     ucs: Option<&dxf_math::ucs::Ucs>,
 ) -> Result<Vec<Vec3>, GeoError> {
     if points.is_empty() {
-        return Err(GeoError::DxfValue);
+        return Err(GeoError::Value);
     }
     let order = degree + 1;
     let spline = if closed {

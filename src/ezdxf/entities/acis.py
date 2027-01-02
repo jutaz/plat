@@ -1,4 +1,4 @@
-# Copyright (c) 2019-2024 Manfred Moitzi
+# Copyright (c) 2019-2026 Manfred Moitzi
 # License: MIT License
 from __future__ import annotations
 from typing import TYPE_CHECKING, Iterable, Union, Optional, Sequence, Any
@@ -35,6 +35,7 @@ __all__ = [
     "Solid3d",
     "Region",
     "Surface",
+    "PlaneSurface",
     "ExtrudedSurface",
     "LoftedSurface",
     "RevolvedSurface",
@@ -235,7 +236,7 @@ class Body(DXFGraphic):
             for line in lines:
                 yield line.rstrip().replace("\n", "")
 
-        tags = Tags(textlines2tags(crypt.encode(cleanup(self.sat))))
+        tags = Tags(textlines2tags(tagwriter.encode_sat(cleanup(self.sat))))
         tagwriter.write_tags(tags)
 
     def tostring(self) -> str:
@@ -387,6 +388,13 @@ class Surface(Body):
         # AcDbModelerGeometry export is done by parent class
         tagwriter.write_tag2(const.SUBCLASS_MARKER, acdb_surface.name)
         self.dxf.export_dxf_attribs(tagwriter, ["u_count", "v_count"])
+
+
+@register_entity
+class PlaneSurface(Surface):
+    """DXF PLANESURFACE entity - container entity for embedded ACIS data."""
+
+    DXFTYPE = "PLANESURFACE"
 
 
 acdb_extruded_surface = DefSubclass(

@@ -15,13 +15,17 @@ pub struct Vec3 {
 pub enum DecomposeError {
     InvalidArgCount,
     InvalidSequenceLength,
+    IndexError,
+    TypeError,
 }
 
 impl std::fmt::Display for DecomposeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InvalidArgCount => write!(f, "TypeError: invalid argument count"),
-            Self::InvalidSequenceLength => write!(f, "TypeError: invalid sequence length"),
+            Self::InvalidArgCount => write!(f, "TypeError"),
+            Self::InvalidSequenceLength => write!(f, "TypeError"),
+            Self::IndexError => write!(f, "IndexError"),
+            Self::TypeError => write!(f, "TypeError"),
         }
     }
 }
@@ -46,6 +50,61 @@ impl Vec3 {
     }
 
     /// Mirrors `Vec3.decompose((x, y[, z]))`.
+    /// Convert a JSON value to f64, rejecting non-numbers (strings, etc.).
+    fn value_to_f64(v: &serde_json::Value) -> Result<f64, DecomposeError> {
+        match v.as_f64() {
+            Some(n) => Ok(n),
+            None => Err(DecomposeError::TypeError),
+        }
+    }
+
+    /// Mirrors `Vec3(*args)` constructor rules from upstream `_vector.py`.
+    pub fn from_call(args: &[serde_json::Value]) -> Result<Self, DecomposeError> {
+        if args.is_empty() {
+            return Ok(Self::new());
+        }
+        let items: Vec<serde_json::Value> = if args.len() == 1 {
+            match args[0].as_array() {
+                Some(seq) => seq.clone(),
+                None => return Err(DecomposeError::TypeError),
+            }
+        } else {
+            args.to_vec()
+        };
+        if items.len() < 2 || items.len() > 3 {
+            return Err(DecomposeError::TypeError);
+        }
+        let x = Self::value_to_f64(&items[0])?;
+        let y = Self::value_to_f64(&items[1])?;
+        let z = if items.len() == 3 {
+            Self::value_to_f64(&items[2])?
+        } else {
+            0.0
+        };
+        Ok(Self { x, y, z })
+    }
+
+    /// Mirrors `Vec3.__getitem__`.
+    pub fn get(self, index: i64) -> Result<f64, DecomposeError> {
+        match index {
+            0 => Ok(self.x),
+            1 => Ok(self.y),
+            2 => Ok(self.z),
+            _ => Err(DecomposeError::IndexError),
+        }
+    }
+
+    /// Mirrors Cython `__lt__`: x, then y, then z.
+    pub fn lt(self, other: Self) -> bool {
+        if self.x != other.x {
+            self.x < other.x
+        } else if self.y != other.y {
+            self.y < other.y
+        } else {
+            self.z < other.z
+        }
+    }
+
     pub fn from_seq(seq: &[f64]) -> Result<Self, DecomposeError> {
         match seq.len() {
             2 => Ok(Self {
@@ -100,16 +159,8 @@ impl Vec3 {
         }
     }
 
-    /// Mirrors the Cython `__truediv__`: multiply by `1.0 / factor`.
+    /// Mirrors the Cython `__truediv__`: component-wise division.
     pub fn div(self, scalar: f64) -> Self {
-        self.mul(1.0 / scalar)
-    }
-
-    /// True component-wise division, mirroring the pure-Python
-    /// `Vec3.__truediv__` used by modules that import from `._vector`
-    /// (e.g. `_bspline.py`). Differs by 1 ulp from [`Self::div`] when the
-    /// division is not exact.
-    pub fn div_exact(self, scalar: f64) -> Self {
         Self { x: self.x / scalar, y: self.y / scalar, z: self.z / scalar }
     }
 
@@ -126,16 +177,42 @@ impl Vec3 {
         self.x * self.x + self.y * self.y + self.z * self.z
     }
 
-    /// Mirrors `v3_magnitude` (`sqrt(mag2)`, correctly rounded like C `sqrt`).
+    /// Mirrors `v3_magnitude` (scaled hypot, matching Python `_hypot3`).
     pub fn magnitude(self) -> f64 {
-        self.magnitude_square().sqrt()
+        if self.x.is_nan() || self.y.is_nan() || self.z.is_nan() {
+            return self.x + self.y + self.z;
+        }
+        let ax = self.x.abs();
+        let ay = self.y.abs();
+        let az = self.z.abs();
+        let mut m = if ax > ay { ax } else { ay };
+        if az > m {
+            m = az;
+        }
+        if m == 0.0 {
+            return 0.0;
+        }
+        if m.is_infinite() {
+            return m;
+        }
+        let x = self.x / m;
+        let y = self.y / m;
+        let z = self.z / m;
+        m * (x * x + y * y + z * z).sqrt()
     }
 
     /// Mirrors `math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)` per axis.
     pub fn isclose(self, other: Self, rel_tol: f64, abs_tol: f64) -> bool {
         fn close(a: f64, b: f64, rel_tol: f64, abs_tol: f64) -> bool {
-            let diff = (a - b).abs();
-            diff <= (rel_tol * b.abs()).max(rel_tol * a.abs()).max(abs_tol)
+            // Same order as `isclose` in acc/vector.pyx: infinity is only close to itself.
+            if a == b {
+                return true;
+            }
+            if !a.is_finite() || !b.is_finite() {
+                return false;
+            }
+            let diff = (b - a).abs();
+            diff <= (rel_tol * b).abs() || diff <= (rel_tol * a).abs() || diff <= abs_tol
         }
         close(self.x, other.x, rel_tol, abs_tol)
             && close(self.y, other.y, rel_tol, abs_tol)

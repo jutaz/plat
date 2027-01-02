@@ -50,7 +50,7 @@ fn from_path(path: Path) -> R<Out> {
     Ok(Out {
         empty: false,
         verts,
-        bbox: precise_bbox(&path),
+        bbox: precise_bbox(&path).map_err(|e| e.to_string())?,
         bbox_fast: bbox_of(&path.control_vertices()),
         nfaces: None,
     })
@@ -150,10 +150,16 @@ fn text_prim(ty: &str, a: &Attribs) -> R<Out> {
     let corners = line.corner_vertices(location, h, v, angle, (mirror_x, mirror_y), a.f("oblique", 0.0).to_radians());
     let ocs = Ocs::new(a.v("extrusion", Z_AXIS)?);
     let wcs: Vec<Vec3> = corners.into_iter().map(|c| ocs.to_wcs(c)).collect();
-    from_path(from_vertices(&wcs, true))
+    from_path(from_vertices(&wcs, true).map_err(|e| e.to_string())?)
 }
 
-fn estimate_column_extents(content: &str, count: i64, column_width: f64, char_height: f64) -> (f64, f64) {
+fn estimate_column_extents(
+    content: &str,
+    count: i64,
+    column_width: f64,
+    char_height: f64,
+    line_spacing_factor: f64,
+) -> (f64, f64) {
     let mut content = content.to_string();
     if count > 1 {
         let parts: Vec<&str> = content.split(COLUMN_BREAK).collect();
@@ -168,7 +174,7 @@ fn estimate_column_extents(content: &str, count: i64, column_width: f64, char_he
         }
     }
     let font = MonospaceFont::new(char_height, 1.0, 0.0, DESCENDER_FACTOR, X_HEIGHT_FACTOR);
-    estimate_mtext_content_extents(&content, &font, column_width, 1.0)
+    estimate_mtext_content_extents(&content, &font, column_width, line_spacing_factor)
 }
 
 fn mtext_prim(spec: &Value, a: &Attribs) -> R<Out> {
@@ -205,7 +211,13 @@ fn mtext_prim(spec: &Value, a: &Attribs) -> R<Out> {
         rect_width = if count > 0 { count as f64 * width + (count - 1) as f64 * gutter } else { 0.0 };
         rect_height = c.get("height").and_then(Value::as_f64).unwrap_or(0.0);
         if rect_width == 0.0 || rect_height == 0.0 {
-            let (w, h) = estimate_column_extents(text, count, width, char_height);
+            let (w, h) = estimate_column_extents(
+                text,
+                count,
+                width,
+                char_height,
+                a.f("line_spacing_factor", 1.0),
+            );
             if rect_width == 0.0 {
                 rect_width = w;
             }
@@ -258,8 +270,8 @@ fn mtext_prim(spec: &Value, a: &Attribs) -> R<Out> {
         Vec3::from_xyz(rect_width, -rect_height, 0.0),
         Vec3::from_xyz(0.0, -rect_height, 0.0),
     ];
-    let wcs: Vec<Vec3> = corners.iter().map(|c| ucs.to_wcs(c.add(shift))).collect();
-    from_path(from_vertices(&wcs, true))
+    let wcs: Vec<Vec3> = corners.iter().map(|c| ucs.to_wcs(c.add(shift))).collect::<Result<_, _>>().map_err(|e| e.name().to_string())?;
+    from_path(from_vertices(&wcs, true).map_err(|e| e.to_string())?)
 }
 
 fn mesh_prim(spec: &Value) -> R<Out> {
@@ -297,7 +309,7 @@ fn hatch_prim(spec: &Value, a: &Attribs) -> R<Out> {
         let closed = p.get("closed").and_then(Value::as_bool).unwrap_or(true);
         paths.push(hatch_polyline_path(&vs, closed, ext, elevation)?);
     }
-    from_path(to_multi_path(&paths))
+    from_path(to_multi_path(&paths).map_err(|e| e.to_string())?)
 }
 
 fn isclose2(a: (f64, f64), b: (f64, f64)) -> bool {
@@ -340,7 +352,7 @@ fn image_prim(spec: &Value, a: &Attribs) -> R<Out> {
 
     let origin = insert.add(u.mul(0.5).sub(v.mul(0.5)));
     let wcs: Vec<Vec3> = path.iter().map(|p| origin.add(u.mul(p.0)).add(v.mul(height - p.1))).collect();
-    from_path(from_vertices(&wcs, true))
+    from_path(from_vertices(&wcs, true).map_err(|e| e.to_string())?)
 }
 
 /// SPLINE without control points but with fit points: `Spline.construction_tool` uses
@@ -386,8 +398,8 @@ fn run_inner(case: &Value) -> R<Value> {
             Out {
                 empty: prim_is_empty(&p),
                 verts: vertices(&p)?,
-                bbox: prim_bbox(&p, false),
-                bbox_fast: prim_bbox(&p, true),
+                bbox: prim_bbox(&p, false)?,
+                bbox_fast: prim_bbox(&p, true)?,
                 nfaces: None,
             }
         }
@@ -477,4 +489,35 @@ pub fn run_chain(c: &Value) -> Value {
         Err(e) => json!({"error": e}),
     };
     json!({"id": id, "value": value})
+}
+
+#[cfg(test)]
+mod column_spacing_tests {
+    use super::run;
+    use serde_json::json;
+
+    #[test]
+    fn mtext_column_extents_use_line_spacing_factor() {
+        let case = json!({
+            "id": "native-column-spacing",
+            "fn": "prim_more",
+            "entity": {
+                "type": "MTEXT",
+                "attribs": {
+                    "char_height": 2.5,
+                    "insert": [1.0, 2.0, 0.0],
+                    "attachment_point": 1,
+                    "line_spacing_factor": 2.0
+                },
+                "text": "aa\\Nbbbb\\Pcc",
+                "columns": {"count": 2, "width": 5.0, "gutter": 1.0, "height": 0.0}
+            }
+        });
+        let result = run(&case);
+        let bbox = &result["value"]["ok"]["bbox"];
+        let top = bbox[1][1].as_f64().unwrap();
+        let bottom = bbox[0][1].as_f64().unwrap();
+        assert_eq!(top.to_bits(), 0x4000_0000_0000_0000);
+        assert_eq!(bottom.to_bits(), 0xc031_2b85_1eb8_51ec);
+    }
 }

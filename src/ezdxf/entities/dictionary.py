@@ -161,7 +161,7 @@ class Dictionary(DXFObject):
                 continue
             entity_copy = mapping.get_reference_of_copy(entity.dxf.handle)
             if entity_copy:
-                data[key] = entity
+                data[key] = entity_copy
         clone._data = data  # type: ignore
 
     def del_source_of_copy(self) -> None:
@@ -205,14 +205,17 @@ class Dictionary(DXFObject):
         dict_key = None
         value_code = VALUE_CODE
         for code, value in tags:
-            if code in SEARCH_CODES:
+            if code == KEY_CODE:
+                dict_key = value
+                # entry handle always follows key
+                # current handle is not related to the current key
+                entry_handle = None
+            elif code in SEARCH_CODES:
                 # First store handles, because at this point, NOT all objects
                 # are stored in the EntityDB, at first access convert the handle
                 # to a DXFEntity object.
                 value_code = code
                 entry_handle = value
-            elif code == KEY_CODE:
-                dict_key = value
             if dict_key and entry_handle:
                 # Store entity as handle string:
                 self._data[dict_key] = entry_handle

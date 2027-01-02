@@ -10,6 +10,14 @@ use serde_json::{json, Value};
 use std::fs;
 
 fn num(v: &Value) -> f64 {
+    if let Some(s) = v.as_str() {
+        return match s {
+            "inf" => f64::INFINITY,
+            "-inf" => f64::NEG_INFINITY,
+            "nan" => f64::NAN,
+            _ => panic!("number"),
+        };
+    }
     v.as_f64().expect("number")
 }
 
@@ -27,12 +35,30 @@ fn pt3(v: &Value) -> [f64; 3] {
     [num(&a[0]), num(&a[1]), a.get(2).map_or(0.0, num)]
 }
 
+fn jnum(x: f64) -> Value {
+    if x.is_nan() {
+        return json!("nan");
+    }
+    if x.is_infinite() {
+        return if x > 0.0 { json!("inf") } else { json!("-inf") };
+    }
+    json!(x)
+}
+
 fn j2(p: P2) -> Value {
-    json!([p.0, p.1])
+    json!([jnum(p.0), jnum(p.1)])
 }
 
 fn j2s(v: &[P2]) -> Value {
     Value::Array(v.iter().map(|p| j2(*p)).collect())
+}
+
+fn j3v(p: [f64; 3]) -> Value {
+    json!([jnum(p[0]), jnum(p[1]), jnum(p[2])])
+}
+
+fn j3s(v: &[[f64; 3]]) -> Value {
+    Value::Array(v.iter().map(|p| j3v(*p)).collect())
 }
 
 fn err(e: ShapeError) -> Value {
@@ -43,13 +69,17 @@ fn res(r: Result<Value, ShapeError>) -> Value {
     r.unwrap_or_else(err)
 }
 
-fn bbox2(r: Result<(P2, P2), ShapeError>) -> Value {
-    res(r.map(|(lo, hi)| json!([true, j2(lo), j2(hi), j2((hi.0 - lo.0, hi.1 - lo.1))])))
+fn bbox2(r: Result<Option<(P2, P2)>, ShapeError>) -> Value {
+    res(r.map(|b| match b {
+        None => json!([false]),
+        Some((lo, hi)) => json!([true, j2(lo), j2(hi), j2((hi.0 - lo.0, hi.1 - lo.1))]),
+    }))
 }
 
-fn bbox3(r: Result<([f64; 3], [f64; 3]), ShapeError>) -> Value {
-    res(r.map(|(lo, hi)| {
-        json!([true, lo, hi, [hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]]])
+fn bbox3(r: Result<Option<([f64; 3], [f64; 3])>, ShapeError>) -> Value {
+    res(r.map(|b| match b {
+        None => json!([false]),
+        Some((lo, hi)) => json!([true, j3v(lo), j3v(hi), j3v([hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]])]),
     }))
 }
 
@@ -58,7 +88,7 @@ fn points2d_op(p: &mut Points2d, op: &[Value]) -> Value {
         "len" => json!(p.len()),
         "vertices" | "to_tuples" | "to_list" | "np" => j2s(&p.v),
         "extents" => res(p.extents().map(|(lo, hi)| json!([j2(lo), j2(hi)]))),
-        "bbox" => bbox2(p.extents()),
+        "bbox" => bbox2(p.bbox()),
         "transform" => res(p.transform_inplace(&matrix(&op[1])).map(|_| j2s(&p.v))),
         "clone_independent" => {
             let before = p.clone();
@@ -71,13 +101,13 @@ fn points2d_op(p: &mut Points2d, op: &[Value]) -> Value {
 fn points3d_op(p: &mut Points3d, op: &[Value]) -> Value {
     match op[0].as_str().expect("op") {
         "len" => json!(p.v.len()),
-        "vertices" | "np" => json!(p.v),
-        "extents" => res(p.extents().map(|(lo, hi)| json!([lo, hi]))),
-        "bbox" => bbox3(p.extents()),
-        "transform" => res(p.transform_inplace(&matrix(&op[1])).map(|_| json!(p.v))),
+        "vertices" | "np" => j3s(&p.v),
+        "extents" => res(p.extents().map(|(lo, hi)| json!([j3v(lo), j3v(hi)]))),
+        "bbox" => bbox3(p.bbox()),
+        "transform" => res(p.transform_inplace(&matrix(&op[1])).map(|_| j3s(&p.v))),
         "clone_independent" => {
             let before = p.clone();
-            res(p.transform_inplace(&matrix(&op[1])).map(|_| json!([p.v, before.v])))
+            res(p.transform_inplace(&matrix(&op[1])).map(|_| json!([j3s(&p.v), j3s(&before.v)])))
         }
         other => panic!("points3d op {other}"),
     }
@@ -85,9 +115,9 @@ fn points3d_op(p: &mut Points3d, op: &[Value]) -> Value {
 
 /// Spec -> `Path2d`: `null`, `{"from_vertices", "close"}` or the observable
 /// parts of an `ezdxf.path.Path` (`start`, `cv`, `codes`).
-fn build_path(spec: &Value) -> Path2d {
+fn build_path_res(spec: &Value) -> Result<Path2d, ShapeError> {
     if spec.is_null() {
-        return Path2d::empty();
+        return Ok(Path2d::empty());
     }
     if let Some(vs) = spec.get("from_vertices") {
         let raw = vs.as_array().expect("vertices");
@@ -96,16 +126,18 @@ fn build_path(spec: &Value) -> Path2d {
         // Oracle: `vertices[0].isclose(vertices[-1])` on Vec3 (3 coords) or Vec2.
         let is_close = || {
             let (a, b) = (&raw[0], &raw[raw.len() - 1]);
-            let first_is_3d = a.as_array().expect("pt").len() == 3;
             let (pa, pb) = (pt3(a), pt3(b));
-            let xy = np::isclose(pa[0], pb[0], 1e-9, 1e-12) && np::isclose(pa[1], pb[1], 1e-9, 1e-12);
-            xy && (!first_is_3d || np::isclose(pa[2], pb[2], 1e-9, 1e-12))
+            np::isclose(pa[0], pb[0], 1e-9, 1e-12) && np::isclose(pa[1], pb[1], 1e-9, 1e-12)
         };
         return Path2d::from_vertices(&pts, is_close, close);
     }
     let cv: Vec<P2> = spec["cv"].as_array().expect("cv").iter().map(pt2).collect();
     let codes: Vec<i8> = spec["codes"].as_array().expect("codes").iter().map(|c| c.as_i64().unwrap() as i8).collect();
     Path2d::from_path_parts(&cv, pt2(&spec["start"]), &codes)
+}
+
+fn build_path(spec: &Value) -> Path2d {
+    build_path_res(spec).expect("build_path")
 }
 
 fn path_state(p: &Path2d) -> Value {
@@ -138,23 +170,21 @@ fn path_op(p: &mut Path2d, op: &[Value]) -> Value {
                 .collect(),
         ),
         "to_path" => {
-            // `Path.from_vertices_and_commands`: empty vertices give a default Path;
-            // control_vertices() is empty for paths without commands.
-            let (start, end) = match (p.v.first(), p.v.last()) {
-                (Some(s), Some(e)) => (j3(*s), j3(*e)),
-                _ => (json!([0.0, 0.0, 0.0]), json!([0.0, 0.0, 0.0])),
-            };
-            let (cv, codes) = if p.v.is_empty() || p.c.is_empty() {
-                (vec![], vec![])
-            } else {
-                (p.v.iter().map(|v| j3(*v)).collect(), p.c.clone())
-            };
-            let len = if p.v.is_empty() { 0 } else { p.c.len() };
-            json!([start, end, cv, codes, len])
+            let q = p.to_path();
+            let s = q.start();
+            let e = q.end();
+            let cv: Vec<Value> = q
+                .control_vertices()
+                .iter()
+                .map(|v| j3v([v.x, v.y, v.z]))
+                .collect();
+            let codes: Vec<i64> = q.command_codes().iter().map(|&c| c as i64).collect();
+            let len = q.len();
+            json!([j3v([s.x, s.y, s.z]), j3v([e.x, e.y, e.z]), cv, codes, len])
         }
         "flags" => json!([p.has_sub_paths(), p.is_closed(), p.has_lines(), p.has_curves()]),
         "extents" => res(p.extents().map(|(lo, hi)| json!([j2(lo), j2(hi)]))),
-        "bbox" => bbox2(p.extents()),
+        "bbox" => bbox2(p.bbox()),
         "transform" => res(p.transform_inplace(&matrix(&op[1])).map(|_| path_state(p))),
         "sub_paths" => Value::Array(p.sub_paths().iter().map(path_state).collect()),
         "has_cw" => res(p.has_clockwise_orientation().map(|b| json!(b))),
@@ -201,16 +231,16 @@ fn make_shape(spec: &Value) -> Result<ClippingShape, ShapeError> {
     }
 }
 
-fn paths_of(v: &Value) -> Vec<Path2d> {
-    v.as_array().expect("paths").iter().map(build_path).collect()
+fn paths_of(v: &Value) -> Result<Vec<Path2d>, ShapeError> {
+    v.as_array().expect("paths").iter().map(build_path_res).collect()
 }
 
 fn path_list(r: Result<Vec<Path2d>, ShapeError>) -> Value {
     res(r.map(|v| Value::Array(v.iter().map(path_state).collect())))
 }
 
-fn line_list(v: Vec<(P2, P2)>) -> Value {
-    Value::Array(v.into_iter().map(|(a, b)| json!([j2(a), j2(b)])).collect())
+fn line_list(r: Result<Vec<(P2, P2)>, ShapeError>) -> Value {
+    res(r.map(|v| Value::Array(v.into_iter().map(|(a, b)| json!([j2(a), j2(b)])).collect())))
 }
 
 fn pts_list(r: &[Pts]) -> Value {
@@ -223,12 +253,22 @@ fn shape_op(s: &ClippingShape, op: &[Value]) -> Value {
         "bbox" => bbox_json(&s.bbox()),
         "inside" => json!(s.is_completely_inside(&bbox_of(&pts_of(&op[1])))),
         "outside" => json!(s.is_completely_outside(&bbox_of(&pts_of(&op[1])))),
-        "clip_point" => s.clip_point(pt2(&op[1])).map_or(Value::Null, j2),
+        "clip_point" => match s.clip_point(pt2(&op[1])) {
+            Ok(Some(pt)) => j2(pt),
+            Ok(None) => Value::Null,
+            Err(e) => json!({"error": e.name()}),
+        }
         "clip_line" => line_list(s.clip_line(pt2(&op[1]), pt2(&op[2]))),
-        "clip_polyline" => res(s.clip_polyline(&pts(pts_of(&op[1]))).map(|r| pts_list(&r))),
-        "clip_polygon" => res(s.clip_polygon(&pts(pts_of(&op[1]))).map(|r| pts_list(&r))),
-        "clip_paths" => path_list(s.clip_paths(&paths_of(&op[1]), num(&op[2]))),
-        "clip_filled_paths" => path_list(s.clip_filled_paths(&paths_of(&op[1]), num(&op[2]))),
+        "clip_polyline" => match pts(pts_of(&op[1])) {
+            Ok(input) => res(s.clip_polyline(&input).map(|r| pts_list(&r))),
+            Err(e) => err(e),
+        },
+        "clip_polygon" => match pts(pts_of(&op[1])) {
+            Ok(input) => res(s.clip_polygon(&input).map(|r| pts_list(&r))),
+            Err(e) => err(e),
+        },
+        "clip_paths" => match paths_of(&op[1]) { Ok(paths) => path_list(s.clip_paths(&paths, num(&op[2]))), Err(e) => err(e) },
+        "clip_filled_paths" => match paths_of(&op[1]) { Ok(paths) => path_list(s.clip_filled_paths(&paths, num(&op[2]))), Err(e) => err(e) },
         other => panic!("shape op {other}"),
     }
 }
@@ -239,21 +279,30 @@ fn foreach_stage_op(p: &ClippingPortal, spec: &Value) -> Value {
     let spec = spec.as_array().expect("callable");
     let name = spec[0].as_str().expect("callable name");
     let mut visits: Vec<Value> = Vec::new();
-    p.foreach_stage(|shape, tf| {
-        let probe = if name == "probe" { shape.clip_point(pt2(&spec[1])) } else { None };
+    let r = p.foreach_stage(|shape, tf| {
+        let probe = if name == "probe" {
+            Some(shape.clip_point(pt2(&spec[1]))?)
+        } else {
+            None
+        };
+        let probe_val = probe.unwrap_or(None);
         visits.push(json!([
             shape.kind_name(),
             tf.map_or(Value::Null, |m| json!(m.as_array())),
-            probe.map_or(Value::Null, j2)
+            probe_val.map_or(Value::Null, j2)
         ]));
-        match name {
+        let cont = match name {
             "all" => true,
             "stop_at" => (visits.len() as i64) < spec[1].as_i64().expect("n"),
-            "probe" => probe.is_some(),
+            "probe" => probe_val.is_some(),
             other => panic!("callable {other}"),
-        }
+        };
+        Ok(cont)
     });
-    Value::Array(visits)
+    match r {
+        Ok(()) => Value::Array(visits),
+        Err(e) => err(e),
+    }
 }
 
 fn portal_op(p: &mut ClippingPortal, op: &[Value]) -> Value {
@@ -270,42 +319,171 @@ fn portal_op(p: &mut ClippingPortal, op: &[Value]) -> Value {
         }
         "active" => json!(p.is_active()),
         "depth" => json!(p.stack_depth()),
-        "clip_point" => p.clip_point(pt2(&op[1])).map_or(Value::Null, j2),
+        "clip_point" => match p.clip_point(pt2(&op[1])) {
+            Ok(Some(pt)) => j2(pt),
+            Ok(None) => Value::Null,
+            Err(e) => json!({"error": e.name()}),
+        },
         "clip_line" => line_list(p.clip_line(pt2(&op[1]), pt2(&op[2]))),
-        name @ ("clip_polyline" | "clip_polygon") => {
-            let input = pts(pts_of(&op[1]));
-            let r = if name == "clip_polyline" { p.clip_polyline(&input) } else { p.clip_polygon(&input) };
-            res(r.map(|r| json!([pts_list(&r), j2s(&input.borrow().v)])))
-        }
-        "clip_paths" => path_list(p.clip_paths(paths_of(&op[1]), num(&op[2]))),
-        "clip_filled_paths" => path_list(p.clip_filled_paths(paths_of(&op[1]), num(&op[2]))),
+        name @ ("clip_polyline" | "clip_polygon") => match pts(pts_of(&op[1])) {
+            Ok(input) => {
+                let r = if name == "clip_polyline" { p.clip_polyline(&input) } else { p.clip_polygon(&input) };
+                res(r.map(|r| json!([pts_list(&r), j2s(&input.borrow().v)])))
+            }
+            Err(e) => err(e),
+        },
+        "clip_paths" => match paths_of(&op[1]) { Ok(paths) => path_list(p.clip_paths(paths, num(&op[2]))), Err(e) => err(e) },
+        "clip_filled_paths" => match paths_of(&op[1]) { Ok(paths) => path_list(p.clip_filled_paths(paths, num(&op[2]))), Err(e) => err(e) },
         "foreach_stage" => foreach_stage_op(p, &op[1]),
         "transform_matrix" => res(matrix44(&matrix(&op[1])).map(|m| json!(p.transform_matrix(&m)))),
         other => panic!("portal op {other}"),
     }
 }
 
+
+fn jpts(v: &Value) -> Vec<P2> { v.as_array().expect("pts").iter().map(pt2).collect() }
+fn jpaths(v: &Value) -> Result<Vec<Path2d>, ShapeError> { v.as_array().expect("paths").iter().map(build_path_res).collect() }
+fn jmat_opt(v: &Value) -> Option<dxf_math::Matrix44> {
+    if v.is_null() { None } else { Some(matrix44(&matrix(v)).expect("matrix")) }
+}
+fn shape_from_spec(spec: &Value) -> Result<ClippingShape, ShapeError> { make_shape(spec) }
+
+fn run_cp_upstream(shape: &str, op: &str, c: &Value) -> Value {
+    match shape {
+        "rect" | "convex" | "concave" | "inverted" => {
+            let s = match shape_from_spec(&c["spec"]) { Ok(s) => s, Err(e) => return err(e) };
+            match op {
+                "clip_point" => match s.clip_point(pt2(&c["point"])) {
+                    Ok(Some(pt)) => j2(pt), Ok(None) => Value::Null, Err(e) => err(e),
+                },
+                "clip_line" => line_list(s.clip_line(pt2(&c["a"]), pt2(&c["b"]))),
+                "clip_polyline" => match pts(jpts(&c["points"])) {
+                    Ok(input) => res(s.clip_polyline(&input).map(|r| json!([pts_list(&r), j2s(&input.borrow().v)]))),
+                    Err(e) => err(e),
+                },
+                "clip_polygon" => match pts(jpts(&c["points"])) {
+                    Ok(input) => res(s.clip_polygon(&input).map(|r| json!([pts_list(&r), j2s(&input.borrow().v)]))),
+                    Err(e) => err(e),
+                }
+                "clip_paths" => match jpaths(&c["paths"]) { Ok(paths) => path_list(s.clip_paths(&paths, num(&c["max_sagitta"]))), Err(e) => err(e) },
+                "clip_filled_paths" => match jpaths(&c["paths"]) { Ok(paths) => path_list(s.clip_filled_paths(&paths, num(&c["max_sagitta"]))), Err(e) => err(e) },
+                "is_completely_inside" => json!(s.is_completely_inside(&bbox_of(&jpts(&c["box"])))),
+                "is_completely_outside" => json!(s.is_completely_outside(&bbox_of(&jpts(&c["box"])))),
+                other => panic!("shape op {other}"),
+            }
+        }
+        "best" => match op {
+            "find_best_clipping_shape" => match ClippingShape::best(&jpts(&c["points"])) {
+                Ok(s) => json!({"kind": s.kind_name(), "bbox": bbox_json(&s.bbox())}),
+                Err(e) => err(e),
+            },
+            other => panic!("best op {other}"),
+        },
+        "portal" => {
+            let mut p = ClippingPortal::new();
+            for stage in c["stages"].as_array().expect("stages") {
+                let s = match shape_from_spec(&stage[0]) { Ok(s) => s, Err(e) => return err(e) };
+                let m = jmat_opt(&stage[1]);
+                p.push(s, m);
+            }
+            match op {
+                "clip_point" => match p.clip_point(pt2(&c["point"])) {
+                    Ok(Some(pt)) => j2(pt), Ok(None) => Value::Null, Err(e) => err(e),
+                },
+                "clip_line" => line_list(p.clip_line(pt2(&c["a"]), pt2(&c["b"]))),
+                "clip_polyline" => match pts(jpts(&c["points"])) {
+                    Ok(input) => res(p.clip_polyline(&input).map(|r| json!([pts_list(&r), j2s(&input.borrow().v)]))),
+                    Err(e) => err(e),
+                },
+                "clip_polygon" => match pts(jpts(&c["points"])) {
+                    Ok(input) => res(p.clip_polygon(&input).map(|r| json!([pts_list(&r), j2s(&input.borrow().v)]))),
+                    Err(e) => err(e),
+                }
+                "clip_paths" => match jpaths(&c["paths"]) { Ok(paths) => path_list(p.clip_paths(paths, num(&c["max_sagitta"]))), Err(e) => err(e) },
+                "clip_filled_paths" => match jpaths(&c["paths"]) { Ok(paths) => path_list(p.clip_filled_paths(paths, num(&c["max_sagitta"]))), Err(e) => err(e) },
+                other => panic!("portal op {other}"),
+            }
+        }
+        "rect2d" => run_rect2d_upstream(op, c),
+        "inverted2d" => run_inverted2d_upstream(op, c),
+        other => panic!("cp_upstream shape {other}"),
+    }
+}
+
+fn run_rect2d_upstream(op: &str, c: &Value) -> Value {
+    use dxf_math::clipping::ClippingRect2d;
+    let min = pt2(&c["min"]);
+    let max = pt2(&c["max"]);
+    let abs_tol = num(&c["abs_tol"]);
+    let r = ClippingRect2d::new(min, max, abs_tol);
+    match op {
+        "new" => match r {
+            Ok(rr) => json!({"ok": true, "bbox": [j2(rr.extmin()), j2(rr.extmax())]}),
+            Err(e) => json!({"error": e.name()}),
+        },
+        "is_inside" => match r { Ok(rr) => match rr.is_inside(pt2(&c["point"])) { Ok(v) => json!(v), Err(e) => json!({"error": e.name()}) }, Err(e) => json!({"error": e.name()}) },
+        "clip_line" => match r { Ok(rr) => match rr.clip_line(pt2(&c["a"]), pt2(&c["b"])) { Ok(v) => Value::Array(v.into_iter().map(|(a,b)| json!([j2(a),j2(b)])).collect()), Err(e) => json!({"error": e.name()}) }, Err(e) => json!({"error": e.name()}) },
+        "clip_polyline" => match r { Ok(rr) => { let key = if c.get("polyline").is_some() { "polyline" } else { "points" }; match rr.clip_polyline(&jpts(&c[key])) { Ok(v) => Value::Array(v.into_iter().map(|part| j2s(&part)).collect()), Err(e) => json!({"error": e.name()}) } }, Err(e) => json!({"error": e.name()}) },
+        "clip_polygon" => match r { Ok(rr) => { let key = if c.get("polygon").is_some() { "polygon" } else { "points" }; match rr.clip_polygon(&jpts(&c[key])) { Ok(v) => Value::Array(v.into_iter().map(|part| j2s(&part)).collect()), Err(e) => json!({"error": e.name()}) } }, Err(e) => json!({"error": e.name()}) },
+        "has_intersection" => match r { Ok(rr) => {
+            let b0 = pt2(&c["box"][0]); let b1 = pt2(&c["box"][1]);
+            json!(rr.has_intersection(dxf_math::bbox::BBox::new(2, &[[b0.0,b0.1,0.0],[b1.0,b1.1,0.0]])))
+        }, Err(e) => json!({"error": e.name()}) },
+        other => panic!("rect2d op {other}"),
+    }
+}
+
+fn run_inverted2d_upstream(op: &str, c: &Value) -> Value {
+    use dxf_math::clipping::InvertedClippingPolygon2d;
+    let points = jpts(&c["points"]);
+    let outer = jpts(&c["outer"]);
+    let abs_tol = num(&c["abs_tol"]);
+    let r = InvertedClippingPolygon2d::new(points, (outer[0], outer[1]), abs_tol);
+    match op {
+        "new" => match r { Ok(_) => json!({"ok": true}), Err(e) => json!({"error": e.name()}) },
+        "is_inside" => match r { Ok(rr) => match rr.is_inside(pt2(&c["point"])) { Ok(v) => json!(v), Err(e) => json!({"error": e.name()}) }, Err(e) => json!({"error": e.name()}) },
+        "clip_line" => match r { Ok(rr) => match rr.clip_line(pt2(&c["a"]), pt2(&c["b"])) { Ok(v) => Value::Array(v.into_iter().map(|(a,b)| json!([j2(a),j2(b)])).collect()), Err(e) => json!({"error": e.name()}) }, Err(e) => json!({"error": e.name()}) },
+        "clip_polyline" => match r { Ok(rr) => { let key = if c.get("polyline").is_some() { "polyline" } else { "points" }; match rr.clip_polyline(&jpts(&c[key])) { Ok(v) => Value::Array(v.into_iter().map(|part| j2s(&part)).collect()), Err(e) => json!({"error": e.name()}) } }, Err(e) => json!({"error": e.name()}) },
+        "clip_polygon" => match r { Ok(rr) => { let key = if c.get("polygon").is_some() { "polygon" } else { "points" }; match rr.clip_polygon(&jpts(&c[key])) { Ok(v) => Value::Array(v.into_iter().map(|part| j2s(&part)).collect()), Err(e) => json!({"error": e.name()}) } }, Err(e) => json!({"error": e.name()}) },
+        other => panic!("inverted2d op {other}"),
+    }
+}
 fn run(c: &Value) -> Value {
     let fn_ = c["fn"].as_str().expect("fn");
+    if let Some(shape) = c.get("shape").and_then(Value::as_str) {
+        return run_cp_upstream(shape, fn_, c);
+    }
     let a = c["args"].as_array().expect("args");
     match fn_ {
         "points2d" => {
             let mut p = if a[0].is_null() {
                 Points2d::default()
             } else {
-                Points2d::new(&a[0].as_array().expect("pts").iter().map(pt2).collect::<Vec<_>>())
+                let pts: Vec<_> = a[0].as_array().expect("pts").iter().map(pt2).collect();
+                match Points2d::new(&pts) {
+                    Ok(p) => p,
+                    Err(e) => return err(e),
+                }
             };
             Value::Array(a[1].as_array().expect("ops").iter().map(|op| points2d_op(&mut p, op.as_array().expect("op"))).collect())
         }
         "points3d" => {
-            let mut p = Points3d::default();
-            if !a[0].is_null() {
-                p.v = a[0].as_array().expect("pts").iter().map(pt3).collect();
-            }
+            let mut p = if a[0].is_null() {
+                Points3d::default()
+            } else {
+                let pts: Vec<_> = a[0].as_array().expect("pts").iter().map(pt3).collect();
+                match Points3d::new(&pts) {
+                    Ok(p) => p,
+                    Err(e) => return err(e),
+                }
+            };
             Value::Array(a[1].as_array().expect("ops").iter().map(|op| points3d_op(&mut p, op.as_array().expect("op"))).collect())
         }
         "path" => {
-            let mut p = build_path(&a[0]);
+            let mut p = match build_path_res(&a[0]) {
+                Ok(p) => p,
+                Err(e) => return err(e),
+            };
             Value::Array(a[1].as_array().expect("ops").iter().map(|op| path_op(&mut p, op.as_array().expect("op"))).collect())
         }
         "concat" => {
@@ -315,6 +493,10 @@ fn run(c: &Value) -> Value {
         "single_paths" => {
             let paths: Vec<Path2d> = a[0].as_array().expect("paths").iter().map(build_path).collect();
             Value::Array(np::single_paths(&paths).iter().map(path_state).collect())
+        }
+        "orient_paths" => {
+            let paths: Vec<Path2d> = a[0].as_array().expect("paths").iter().map(build_path).collect();
+            res(np::orient_paths(&paths).map(|v| Value::Array(v.iter().map(path_state).collect())))
         }
         "shape" => match make_shape(&a[0]) {
             Err(e) => err(e),

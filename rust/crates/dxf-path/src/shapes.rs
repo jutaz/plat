@@ -7,25 +7,29 @@ use dxf_math::{Matrix44, Vec3};
 use serde_json::Value;
 use std::f64::consts::{PI, TAU};
 
-pub fn from_vertices(vertices: &[Vec3], close: bool) -> Path {
+fn check_finite(v: Vec3) -> Result<Vec3, PyErr> {
+    if v.x.is_finite() && v.y.is_finite() && v.z.is_finite() { Ok(v) } else { Err("ValueError") }
+}
+
+pub fn from_vertices(vertices: &[Vec3], close: bool) -> Result<Path, PyErr> {
     if vertices.len() < 2 {
-        return Path::default();
+        return Ok(Path::default());
     }
-    let mut path = Path::new(vertices[0]);
+    let mut path = Path::new(vertices[0])?;
     for &v in &vertices[1..] {
         if !path.end().isclose(v, 1e-9, 1e-12) {
-            path.line_to(v);
+            path.line_to(v)?;
         }
     }
     if close {
-        path.close();
+        path.close()?;
     }
-    path
+    Ok(path)
 }
 
-fn finish(path: Path, transform: Option<&Matrix44>) -> Path {
+fn finish(path: Path, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
     match transform {
-        None => path,
+        None => Ok(path),
         Some(m) => path.transform(m),
     }
 }
@@ -38,9 +42,9 @@ pub fn unit_circle(start_angle: f64, end_angle: f64, segments: i64, transform: O
             path.set_start(start)?;
             start_flag = false;
         }
-        path.curve4_to(end, c1, c2);
+        path.curve4_to(end, c1, c2)?;
     }
-    Ok(finish(path, transform))
+    finish(path, transform)
 }
 
 pub fn wedge(start_angle: f64, end_angle: f64, segments: i64, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
@@ -48,31 +52,27 @@ pub fn wedge(start_angle: f64, end_angle: f64, segments: i64, transform: Option<
     let mut start_flag = true;
     for [start, c1, c2, end] in cubic_bezier_arc_parameters(start_angle, end_angle, segments).map_err(geo_err)? {
         if start_flag {
-            path.line_to(start);
+            path.line_to(start)?;
             start_flag = false;
         }
-        path.curve4_to(end, c1, c2);
+        path.curve4_to(end, c1, c2)?;
     }
-    path.line_to(Vec3::new());
-    Ok(finish(path, transform))
+    path.line_to(Vec3::new())?;
+    finish(path, transform)
 }
 
-pub fn basic_transformation(move_: Vec3, scale: Vec3, z_rotation: f64) -> Matrix44 {
-    let mut m = Matrix44::scale(scale.x, Some(scale.y), Some(scale.z));
-    if z_rotation != 0.0 {
-        m = m.mul(Matrix44::z_rotate(z_rotation));
-    }
-    if !move_.is_null() {
-        m = m.mul(Matrix44::translate(move_.x, move_.y, move_.z));
-    }
-    m
+pub fn basic_transformation(move_: Vec3, scale: Vec3, z_rotation: f64) -> Result<Matrix44, PyErr> {
+    dxf_math::construct3d::basic_transformation(move_, scale, z_rotation).map_err(|e| match e {
+        dxf_math::construct2d::MathError::ZeroDivision => "ZeroDivisionError",
+        _ => "ValueError",
+    })
 }
 
 pub fn elliptic_transformation(center: Vec3, radius: f64, ratio: f64, rotation: f64) -> Result<Matrix44, PyErr> {
     if radius < 1e-6 || ratio < 1e-6 {
         return Err("ValueError");
     }
-    Ok(basic_transformation(center, Vec3::from_xyz(radius, radius * ratio, 1.0), rotation))
+    basic_transformation(center, Vec3::from_xyz(radius, radius * ratio, 1.0), rotation)
 }
 
 pub fn rect(width: f64, height: f64, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
@@ -83,8 +83,8 @@ pub fn rect(width: f64, height: f64, transform: Option<&Matrix44>) -> Result<Pat
     let path = from_vertices(
         &[Vec3::from_xy(w2, h2), Vec3::from_xy(-w2, h2), Vec3::from_xy(-w2, -h2), Vec3::from_xy(w2, -h2)],
         true,
-    );
-    Ok(finish(path, transform))
+    )?;
+    finish(path, transform)
 }
 
 fn vadd(a: Vec3, b: Vec3) -> Vec3 {
@@ -122,29 +122,36 @@ pub fn helix(radius: f64, pitch: f64, turns: f64, ccw: bool, segments: i64) -> R
         Ok(out)
     };
 
-    let mut path = Path::new(Vec3::from_xyz(radius, 0.0, 0.0));
-    if segments == 0 {
-        return Err("ZeroDivisionError");
-    }
+    let segments = segments.max(4);
+    let mut path = Path::new(Vec3::from_xyz(radius, 0.0, 0.0))?;
     let b = param_b(PI / segments as f64)?;
-    let full_turns = turns.floor() as i64;
+    let full_turns_f = turns.floor();
+    if !full_turns_f.is_finite() {
+        // mirrors `int(math.floor(turns))` in Python (src/ezdxf/path/shapes.py)
+        return Err(if full_turns_f.is_nan() {
+            "ValueError"
+        } else {
+            "OverflowError"
+        });
+    }
+    let full_turns = full_turns_f as i64;
     if full_turns > 0 {
         let params = ctrl_points(b, TAU, segments)?;
         for _ in 0..full_turns {
             let z = Vec3::from_xyz(0.0, 0.0, path.end().z);
             for [v1, v2, v3] in &params {
-                path.curve4_to(vadd(z, *v3), vadd(z, *v1), vadd(z, *v2));
+                path.curve4_to(vadd(z, *v3), vadd(z, *v1), vadd(z, *v2))?;
             }
         }
     }
 
     let reminder = turns - full_turns as f64;
     if reminder > 1e-6 {
-        let segs = (reminder * 4.0).ceil() as i64;
+        let segs = (reminder * segments as f64).ceil() as i64;
         let b = param_b(reminder * PI / segs as f64)?;
         let z = Vec3::from_xyz(0.0, 0.0, path.end().z);
         for [v1, v2, v3] in ctrl_points(b, TAU * reminder, segs)? {
-            path.curve4_to(vadd(z, v3), vadd(z, v1), vadd(z, v2));
+            path.curve4_to(vadd(z, v3), vadd(z, v1), vadd(z, v2))?;
         }
     }
     Ok(path)
@@ -154,7 +161,7 @@ fn render_err(e: dxf_render::forms::Err) -> PyErr {
     e
 }
 
-fn from_forms(vertices: Vec<Vec3>, transform: Option<&Matrix44>) -> Path {
+fn from_forms(vertices: Vec<Vec3>, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
     let vertices: Vec<Vec3> = match transform {
         None => vertices,
         Some(m) => vertices
@@ -170,23 +177,40 @@ fn from_forms(vertices: Vec<Vec3>, transform: Option<&Matrix44>) -> Path {
 
 pub fn ngon(count: i64, length: Option<f64>, radius: f64, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
     let v = dxf_render::forms::ngon(count, length, Some(radius), 0.0, 0.0, false).map_err(render_err)?;
-    Ok(from_forms(v, transform))
+    from_forms(v, transform)
 }
 
 pub fn star(count: i64, r1: f64, r2: f64, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
     let v = dxf_render::forms::star(count, r1, r2, 0.0, 0.0, false).map_err(render_err)?;
-    Ok(from_forms(v, transform))
+    from_forms(v, transform)
 }
 
 pub fn gear(count: i64, top: f64, bottom: f64, height: f64, outside: f64, transform: Option<&Matrix44>) -> Result<Path, PyErr> {
     let v = dxf_render::forms::gear(count, top, bottom, height, outside, 0.0, false).map_err(render_err)?;
-    Ok(from_forms(v, transform))
+    from_forms(v, transform)
 }
 
-fn mat_from_json(v: &Value) -> Option<Matrix44> {
-    let a = v.as_array()?;
-    let vals: Vec<f64> = a.iter().map(|x| x.as_f64().unwrap()).collect();
-    Some(Matrix44::from_slice(&vals).expect("matrix"))
+fn f64_tok(v: &Value) -> Result<f64, PyErr> {
+    if let Some(x) = v.as_f64() { return Ok(x); }
+    if let Some(s) = v.as_str() {
+        return match s {
+            "nan" => Ok(f64::NAN),
+            "inf" => Ok(f64::INFINITY),
+            "-inf" => Ok(f64::NEG_INFINITY),
+            _ => Err("ValueError"),
+        };
+    }
+    Err("ValueError")
+}
+
+fn mat_from_json(v: &Value) -> Result<Option<Matrix44>, PyErr> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    let a = v.as_array().ok_or("TypeError")?;
+    let vals: Result<Vec<f64>, PyErr> = a.iter().map(f64_tok).collect();
+    let vals = vals?;
+    Ok(Some(Matrix44::from_slice(&vals).map_err(|_| "ValueError")?))
 }
 
 fn mat_to_json(m: &Matrix44) -> Value {
@@ -194,24 +218,40 @@ fn mat_to_json(m: &Matrix44) -> Value {
 }
 
 pub fn run(fn_: &str, a: &[Value]) -> Option<Result<Value, PyErr>> {
-    let f = |i: usize| a[i].as_f64().expect("f64");
-    let n = |i: usize| a[i].as_i64().expect("i64");
-    Some(match fn_ {
-        "from_vertices" => {
-            let verts: Vec<Vec3> = a[0].as_array().unwrap().iter().map(vec_from_json).collect();
-            Ok(path_to_json(&from_vertices(&verts, a[1].as_bool().unwrap())))
-        }
-        "unit_circle" => unit_circle(f(0), f(1), n(2), mat_from_json(&a[3]).as_ref()).map(|p| path_to_json(&p)),
-        "wedge" => wedge(f(0), f(1), n(2), mat_from_json(&a[3]).as_ref()).map(|p| path_to_json(&p)),
-        "elliptic_transformation" => {
-            elliptic_transformation(vec_from_json(&a[0]), f(1), f(2), f(3)).map(|m| mat_to_json(&m))
-        }
-        "basic_transformation" => Ok(mat_to_json(&basic_transformation(vec_from_json(&a[0]), vec_from_json(&a[1]), f(2)))),
-        "rect" => rect(f(0), f(1), mat_from_json(&a[2]).as_ref()).map(|p| path_to_json(&p)),
-        "ngon" => ngon(n(0), a[1].as_f64(), f(2), mat_from_json(&a[3]).as_ref()).map(|p| path_to_json(&p)),
-        "star" => star(n(0), f(1), f(2), mat_from_json(&a[3]).as_ref()).map(|p| path_to_json(&p)),
-        "gear" => gear(n(0), f(1), f(2), f(3), f(4), mat_from_json(&a[5]).as_ref()).map(|p| path_to_json(&p)),
-        "helix" => helix(f(0), f(1), f(2), a[3].as_bool().unwrap(), n(4)).map(|p| path_to_json(&p)),
-        _ => return None,
-    })
+    let supported = matches!(
+        fn_,
+        "from_vertices"
+            | "unit_circle"
+            | "wedge"
+            | "elliptic_transformation"
+            | "basic_transformation"
+            | "rect"
+            | "ngon"
+            | "star"
+            | "gear"
+            | "helix"
+    );
+    if !supported {
+        return None;
+    }
+    Some((|| -> Result<Value, PyErr> {
+        let f = |i: usize| -> Result<f64, PyErr> { f64_tok(&a[i]) };
+        let n = |i: usize| -> Result<i64, PyErr> { a[i].as_i64().ok_or("TypeError") };
+        Ok(match fn_ {
+            "from_vertices" => {
+                let verts: Result<Vec<Vec3>, PyErr> = a[0].as_array().unwrap().iter().map(vec_from_json).collect();
+                path_to_json(&from_vertices(&verts?, a[1].as_bool().unwrap())?)
+            }
+            "unit_circle" => path_to_json(&unit_circle(f(0)?, f(1)?, n(2)?, mat_from_json(&a[3])?.as_ref())?),
+            "wedge" => path_to_json(&wedge(f(0)?, f(1)?, n(2)?, mat_from_json(&a[3])?.as_ref())?),
+            "elliptic_transformation" => mat_to_json(&elliptic_transformation(vec_from_json(&a[0])?, f(1)?, f(2)?, f(3)?)?),
+            "basic_transformation" => mat_to_json(&basic_transformation(vec_from_json(&a[0])?, vec_from_json(&a[1])?, f(2)?)?),
+            "rect" => path_to_json(&rect(f(0)?, f(1)?, mat_from_json(&a[2])?.as_ref())?),
+            "ngon" => path_to_json(&ngon(n(0)?, if a[1].is_null() { None } else { Some(f(1)?) }, f(2)?, mat_from_json(&a[3])?.as_ref())?),
+            "star" => path_to_json(&star(n(0)?, f(1)?, f(2)?, mat_from_json(&a[3])?.as_ref())?),
+            "gear" => path_to_json(&gear(n(0)?, f(1)?, f(2)?, f(3)?, f(4)?, mat_from_json(&a[5])?.as_ref())?),
+            "helix" => path_to_json(&helix(f(0)?, f(1)?, f(2)?, a[3].as_bool().unwrap(), n(4)?)?),
+            _ => unreachable!("supported"),
+        })
+    })())
 }
