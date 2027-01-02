@@ -27,17 +27,19 @@ fn py_mod(a: f64, b: f64) -> f64 {
     }
 }
 
+fn parse_point(value: &Value) -> R<Vec3> {
+    let a = value.as_array().ok_or("TypeError")?;
+    let g = |i: usize| a.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    Ok(Vec3::from_xyz(g(0), g(1), g(2)))
+}
+
 fn parse_points(value: &Value) -> R<Vec<Vec3>> {
     value
         .as_array()
         .ok_or("TypeError")?
         .iter()
-        .map(|p| {
-            let a = p.as_array().ok_or("TypeError")?;
-            let g = |i: usize| a.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0);
-            Ok(Vec3::from_xyz(g(0), g(1), g(2)))
-        })
-        .collect::<R<_>>()
+        .map(parse_point)
+        .collect()
 }
 
 fn parse_float_sequence(value: &Value) -> R<Vec<f64>> {
@@ -101,7 +103,11 @@ fn spline_closed(case: &Value) -> R<Value> {
     if fit.is_empty() {
         return Ok(json!(false));
     }
-    let bspline = match fit_points_to_cad_cv(&fit, None) {
+    let tangents = match (case.get("start_tangent"), case.get("end_tangent")) {
+        (Some(start), Some(end)) => Some(vec![parse_point(start)?, parse_point(end)?]),
+        _ => None,
+    };
+    let bspline = match fit_points_to_cad_cv(&fit, tangents.as_deref()) {
         Ok(bspline) => bspline,
         Err(GeoError::Value) | Err(GeoError::DxfValue) => return Ok(json!(false)),
         Err(err) => return Err(err.name().to_string()),
@@ -502,6 +508,127 @@ mod tests {
             Some(GeoError::DxfValue),
             "control construction failure must remain distinct"
         );
+        for (name, case, expected) in cases {
+            let expected = json!(expected);
+            assert_eq!(
+                spline_closed(&case),
+                Ok(expected.clone()),
+                "{name}: spline_closed caller result"
+            );
+            assert_eq!(
+                run_inner(&case),
+                Ok(expected),
+                "{name}: run_inner observable result"
+            );
+        }
+    }
+
+    #[test]
+    fn spline_closed_fit_tangents_follow_construction_tool() {
+        let closed_fit = vec![
+            Vec3::from_xyz(0.0, 0.0, 0.0),
+            Vec3::from_xyz(5.0, 0.0, 0.0),
+            Vec3::from_xyz(5.0, 5.0, 0.0),
+            Vec3::from_xyz(0.0, 0.0, 0.0),
+        ];
+        let open_fit = vec![
+            Vec3::from_xyz(0.0, 0.0, 0.0),
+            Vec3::from_xyz(5.0, 0.0, 0.0),
+            Vec3::from_xyz(5.0, 5.0, 0.0),
+            Vec3::from_xyz(0.0, 5.0, 0.0),
+        ];
+        let zero = Vec3::from_xyz(0.0, 0.0, 0.0);
+        let start = Vec3::from_xyz(1.0, 0.0, 0.0);
+        let end = Vec3::from_xyz(0.0, 1.0, 0.0);
+        assert_eq!(
+            fit_points_to_cad_cv(&closed_fit, Some(&[zero, end])).err(),
+            Some(GeoError::Value),
+            "zero start tangent construction failure must remain distinct"
+        );
+        assert_eq!(
+            fit_points_to_cad_cv(&closed_fit, Some(&[start, zero])).err(),
+            Some(GeoError::Value),
+            "zero end tangent construction failure must remain distinct"
+        );
+        assert!(fit_points_to_cad_cv(&closed_fit, Some(&[start, end])).is_ok());
+
+        let closed_json = json!([
+            [0.0, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            [5.0, 5.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ]);
+        let open_json = json!([
+            [0.0, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            [5.0, 5.0, 0.0],
+            [0.0, 5.0, 0.0],
+        ]);
+        let cases = [
+            (
+                "zero_start_closed",
+                json!({
+                    "id": "zero_start_closed", "lane": "edge_chain",
+                    "ty": "spline_closed", "fit_points": closed_json,
+                    "start_tangent": [0.0, 0.0, 0.0], "end_tangent": [0.0, 1.0, 0.0],
+                }),
+                false,
+            ),
+            (
+                "zero_end_closed",
+                json!({
+                    "id": "zero_end_closed", "lane": "edge_chain",
+                    "ty": "spline_closed", "fit_points": closed_json,
+                    "start_tangent": [1.0, 0.0, 0.0], "end_tangent": [0.0, 0.0, 0.0],
+                }),
+                false,
+            ),
+            (
+                "zero_start_open",
+                json!({
+                    "id": "zero_start_open", "lane": "edge_chain",
+                    "ty": "spline_closed", "fit_points": open_json,
+                    "start_tangent": [0.0, 0.0, 0.0], "end_tangent": [0.0, 1.0, 0.0],
+                }),
+                false,
+            ),
+            (
+                "zero_both_closed",
+                json!({
+                    "id": "zero_both_closed", "lane": "edge_chain",
+                    "ty": "spline_closed", "fit_points": closed_json,
+                    "start_tangent": [0.0, 0.0, 0.0], "end_tangent": [0.0, 0.0, 0.0],
+                }),
+                false,
+            ),
+            (
+                "valid_both_closed",
+                json!({
+                    "id": "valid_both_closed", "lane": "edge_chain",
+                    "ty": "spline_closed", "fit_points": closed_json,
+                    "start_tangent": [1.0, 0.0, 0.0], "end_tangent": [0.0, 1.0, 0.0],
+                }),
+                true,
+            ),
+            (
+                "start_only_closed",
+                json!({
+                    "id": "start_only_closed", "lane": "edge_chain",
+                    "ty": "spline_closed", "fit_points": closed_json,
+                    "start_tangent": [1.0, 0.0, 0.0],
+                }),
+                true,
+            ),
+            (
+                "zero_start_only_closed",
+                json!({
+                    "id": "zero_start_only_closed", "lane": "edge_chain",
+                    "ty": "spline_closed", "fit_points": closed_json,
+                    "start_tangent": [0.0, 0.0, 0.0],
+                }),
+                true,
+            ),
+        ];
         for (name, case, expected) in cases {
             let expected = json!(expected);
             assert_eq!(
