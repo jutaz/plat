@@ -5,7 +5,7 @@ use crate::drawing::Drawing;
 use crate::entitydb::{ns_err, Id, Res};
 use crate::image_doc;
 use crate::objects::{dict_add, dict_entries, new_object};
-use crate::pyval::PyErr;
+use crate::pyval::{PyErr, PyVal};
 use crate::xref::{collection_get, ConflictPolicy, ACAD_MLINESTYLE};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -273,7 +273,13 @@ fn has_own_ocs(extrusion: dxf_math::Vec3) -> bool {
 }
 
 /// `Dimension.__virtual_entities__` `ocs_to_wcs()` on one copied block entity.
-fn dim_ocs_to_wcs(db: &mut crate::entitydb::EntityDb, copy: Id, ocs: &dxf_math::Ocs, elevation: f64) -> Res<()> {
+fn dim_ocs_to_wcs(
+    db: &mut crate::entitydb::EntityDb,
+    copy: Id,
+    ocs: &dxf_math::Ocs,
+    elevation: f64,
+    children: &mut [VirtualCopy],
+) -> Res<()> {
     let dxftype = db.alive(copy)?.entity.dxftype.clone();
     let required = |db: &crate::entitydb::EntityDb, key: &str| point_attr(db, copy, key)?.ok_or(PyErr::DxfValueError);
     let has = |db: &crate::entitydb::EntityDb, key: &str| db.alive(copy).map(|r| r.entity.ns.hasattr(key)).unwrap_or(false);
@@ -326,7 +332,7 @@ fn dim_ocs_to_wcs(db: &mut crate::entitydb::EntityDb, copy: Id, ocs: &dxf_math::
                     let z = entity_ocs.to_wcs(location).z;
                     m = dxf_math::Matrix44::translate(0.0, 0.0, elevation - z).mul(m);
                 }
-                dim_translate(db, copy, &m)?;
+                transform_virtual_root_with_children(db, copy, children, &m)?;
             } else {
                 db.set_ns(copy, "extrusion", vec3_json(ocs.uz()))?;
                 if has(db, "insert") {
@@ -352,12 +358,97 @@ fn dim_translate(db: &mut crate::entitydb::EntityDb, copy: Id, m: &dxf_math::Mat
     crate::entity_json::transform_entity(db, copy, m)
 }
 
+/// A copied entity of a DIMENSION geometry block with the virtual block
+/// content of a nested DIMENSION (`Dimension.virtual_block_content`).
+pub(crate) struct VirtualCopy {
+    pub id: Id,
+    pub children: Vec<VirtualCopy>,
+}
+
+fn is_dimension_type(dxftype: &str) -> bool {
+    matches!(dxftype, "DIMENSION" | "ARC_DIMENSION" | "LARGE_RADIAL_DIMENSION")
+}
+
+fn ignored_virtual_transform_error(e: &PyErr) -> bool {
+    match e {
+        PyErr::Named(name) => *name == "NotImplementedError" || *name == "NonUniformScalingError",
+        _ => false,
+    }
+}
+
+fn transform_virtual_copy_root(
+    db: &mut crate::entitydb::EntityDb,
+    copy: &mut VirtualCopy,
+    m: &dxf_math::Matrix44,
+) -> Res<()> {
+    transform_virtual_root_with_children(db, copy.id, &mut copy.children, m)
+}
+
+fn transform_virtual_root_with_children(
+    db: &mut crate::entitydb::EntityDb,
+    id: Id,
+    children: &mut [VirtualCopy],
+    m: &dxf_math::Matrix44,
+) -> Res<()> {
+    let dxftype = db.alive(id)?.entity.dxftype.clone();
+    if !is_dimension_type(&dxftype) {
+        return dim_translate(db, id, m);
+    }
+    dim_translate(db, id, m)?;
+    for child in children.iter_mut() {
+        match transform_virtual_copy_root(db, child, m) {
+            Ok(()) => {}
+            Err(e) if ignored_virtual_transform_error(&e) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+fn block_record_by_name(db: &crate::entitydb::EntityDb, name: &str) -> Option<Id> {
+    let lower = name.to_lowercase();
+    db.records.iter().enumerate().find_map(|(idx, record)| {
+        if !record.entity.alive || record.entity.dxftype != "BLOCK_RECORD" || !record.extra.has_layout {
+            return None;
+        }
+        match record.entity.ns.attr("name") {
+            Ok(Value::String(record_name)) if record_name.to_lowercase() == lower => Some(idx),
+            _ => None,
+        }
+    })
+}
+
+/// `Dimension.get_geometry_block` content of a source dimension entity.
+fn dimension_geometry_content(db: &crate::entitydb::EntityDb, dim: Id) -> Res<Vec<Id>> {
+    let geometry = db.alive(dim)?.entity.ns.attr("geometry").map_err(ns_err)?;
+    let name = match geometry {
+        Value::String(name) if !name.is_empty() => name,
+        _ => return Ok(Vec::new()),
+    };
+    let Some(record) = block_record_by_name(db, &name) else {
+        return Ok(Vec::new());
+    };
+    Ok(crate::layout_core::entities(db, record))
+}
+
 /// `Dimension.virtual_entities()` of the source DIMENSION `dim`: copies of the
 /// geometry block content (not yet bound) located at the DIMENSION location.
-pub(crate) fn dimension_virtual_content(sdb: &crate::entitydb::EntityDb, tdb: &mut crate::entitydb::EntityDb, dim: Id, content: &[Id]) -> Res<Vec<Id>> {
+/// Nested DIMENSION copies follow `Dimension.copy()` and carry their own
+/// virtual content.
+pub(crate) fn dimension_virtual_content(
+    sdb: &crate::entitydb::EntityDb,
+    tdb: &mut crate::entitydb::EntityDb,
+    dim: Id,
+    content: &[Id],
+) -> Res<Vec<VirtualCopy>> {
     let extrusion = sdb.alive(dim)?.entity.ns.attr("extrusion").map_err(ns_err)?;
-    let ocs = dxf_math::Ocs::new(json_vec3(&extrusion).ok_or(PyErr::TypeError)?);
-    let elevation = point_attr(sdb, dim, "text_midpoint")?.ok_or(PyErr::DxfValueError)?.z;
+    let ocs = dxf_math::Ocs::try_new(json_vec3(&extrusion).ok_or(PyErr::TypeError)?)
+        .map_err(|e| crate::tables::py_err(e.name()))?;
+    let midpoint = sdb.alive(dim)?.entity.ns.attr("text_midpoint").map_err(ns_err)?;
+    if midpoint.is_null() {
+        return Err(PyErr::DxfStructureError);
+    }
+    let elevation = json_vec3(&midpoint).ok_or(PyErr::TypeError)?.z;
     let matrix = match point_attr(sdb, dim, "insert")? {
         Some(p) if !p.is_null() => {
             let w = ocs.to_wcs(p);
@@ -367,16 +458,85 @@ pub(crate) fn dimension_virtual_content(sdb: &crate::entitydb::EntityDb, tdb: &m
     };
     let mut out = Vec::new();
     for &entity in content {
+        let dxftype = sdb.alive(entity)?.entity.dxftype.clone();
         let copy = crate::xref::copy_unbound(sdb, tdb, entity)?;
+        let mut children = Vec::new();
+        if is_dimension_type(&dxftype) {
+            let inner_content = dimension_geometry_content(sdb, entity)?;
+            children = dimension_virtual_content(sdb, tdb, entity, &inner_content)?;
+            tdb.alive_mut(copy)?.entity.ns.discard("insert");
+            tdb.alive_mut(copy)?.entity.ns.discard("geometry");
+        }
+        let mut virtual_copy = VirtualCopy { id: copy, children };
         if ocs.transform {
-            dim_ocs_to_wcs(tdb, copy, &ocs, elevation)?;
+            dim_ocs_to_wcs(tdb, virtual_copy.id, &ocs, elevation, &mut virtual_copy.children)?;
         }
         if let Some(m) = &matrix {
-            dim_translate(tdb, copy, m)?;
+            transform_virtual_root_with_children(tdb, virtual_copy.id, &mut virtual_copy.children, m)?;
         }
-        out.push(copy);
+        out.push(virtual_copy);
     }
     Ok(out)
+}
+
+/// `_wcs_to_ocs_matrix(self.ocs())` of a DIMENSION entity in the target db.
+pub(crate) fn dimension_ocs_to_ocs_matrix(
+    db: &crate::entitydb::EntityDb,
+    id: Id,
+) -> Res<Option<dxf_math::Matrix44>> {
+    let extrusion = db.alive(id)?.entity.ns.attr("extrusion").map_err(ns_err)?;
+    let ocs = dxf_math::Ocs::try_new(json_vec3(&extrusion).ok_or(PyErr::TypeError)?)
+        .map_err(|e| crate::tables::py_err(e.name()))?;
+    Ok(ocs.transform.then(|| ocs.matrix.transpose()))
+}
+
+/// `Dimension.post_bind_hook`: bind virtual copies into `parent_record`, creating
+/// anonymous geometry blocks for nested DIMENSION copies with virtual content.
+pub(crate) fn bind_virtual_copies(
+    doc: &mut Drawing,
+    parent_record: Id,
+    copies: &mut [VirtualCopy],
+    to_ocs: Option<&dxf_math::Matrix44>,
+) -> Res<()> {
+    for copy in copies.iter_mut() {
+        if let Some(m) = to_ocs {
+            match transform_virtual_copy_root(&mut doc.tables.db, copy, m) {
+                Ok(()) => {}
+                Err(e) if ignored_virtual_transform_error(&e) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        bind_virtual_copy(doc, parent_record, copy)?;
+    }
+    Ok(())
+}
+
+fn bind_virtual_copy(doc: &mut Drawing, parent_record: Id, copy: &mut VirtualCopy) -> Res<()> {
+    if doc.tables.db.handle_of(copy.id)?.is_none() {
+        crate::entities::bind(&mut doc.tables.db, copy.id)?;
+    }
+    if !copy.children.is_empty() {
+        let to_ocs = dimension_ocs_to_ocs_matrix(&doc.tables.db, copy.id)?;
+        let base = PyVal::List(vec![PyVal::Int(0), PyVal::Int(0)]);
+        let record = doc.blocks.new_anonymous_block(&mut doc.tables, "D", &base)?;
+        let block_name = match doc.tables.db.alive(record)?.entity.ns.attr("name").map_err(ns_err)? {
+            Value::String(name) => name,
+            _ => return Err(PyErr::DxfStructureError),
+        };
+        for child in copy.children.iter_mut() {
+            if let Some(m) = &to_ocs {
+                match transform_virtual_copy_root(&mut doc.tables.db, child, m) {
+                    Ok(()) => {}
+                    Err(e) if ignored_virtual_transform_error(&e) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            bind_virtual_copy(doc, record, child)?;
+        }
+        doc.tables.db.set_ns(copy.id, "geometry", Value::String(block_name))?;
+    }
+    crate::layout_core::add_entity(&mut doc.tables.db, parent_record, copy.id)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -398,7 +558,7 @@ mod hatch_dim_block_tests {
         });
         let id = crate::explode_doc::materialize_new_entity_from_json(&mut db, &entity).unwrap();
         let ocs = dxf_math::Ocs::try_new(dxf_math::Vec3::from_xyz(0.0, 1.0, 0.0)).unwrap();
-        dim_ocs_to_wcs(&mut db, id, &ocs, 5.0).unwrap();
+        dim_ocs_to_wcs(&mut db, id, &ocs, 5.0, &mut []).unwrap();
         let out = entity_json::dump_entity(&db, id).unwrap();
         // exact transformed readback (verified against upstream Python)
         let paths = out["paths"].as_array().unwrap();
@@ -471,7 +631,7 @@ mod dim_ocs_to_wcs_tests {
         let mut tdb = crate::entitydb::EntityDb::new("1").unwrap();
         let copies = dimension_virtual_content(&sdb, &mut tdb, dim, &[geom]).unwrap();
         assert_eq!(copies.len(), 1);
-        entity_json::dump_entity(&tdb, copies[0]).unwrap()
+        entity_json::dump_entity(&tdb, copies[0].id).unwrap()
     }
 
     #[test]

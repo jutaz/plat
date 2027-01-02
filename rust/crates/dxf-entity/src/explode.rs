@@ -1083,10 +1083,33 @@ fn ellipse_from_arc(ent: &Value) -> Result<Value, String> {
 
 pub type PartsOf<'a> = &'a mut dyn FnMut(&Value) -> Result<Vec<Value>, String>;
 
+pub fn transform_virtual_entity(e: &mut Value, m: &Matrix44) -> Result<(), String> {
+    let mut mleader_tx: Option<MLeaderTx<'_>> = None;
+    transform_virtual_entity_with(e, m, &mut mleader_tx)
+}
+
+fn transform_virtual_entity_with(e: &mut Value, m: &Matrix44, mleader_tx: &mut Option<MLeaderTx<'_>>) -> Result<(), String> {
+    transform_entity_with(e, m, mleader_tx)?;
+    let ty = type_of(e);
+    if matches!(ty.as_str(), "DIMENSION" | "ARC_DIMENSION" | "LARGE_RADIAL_DIMENSION") {
+        if let Some(children) = e.get_mut("virtual_entities").and_then(|v| v.as_array_mut()) {
+            for child in children.iter_mut() {
+                let mut c = child.clone();
+                match transform_virtual_entity_with(&mut c, m, mleader_tx) {
+                    Ok(()) => *child = c,
+                    Err(e) if e == "NotImplementedError" || e == NON_UNIFORM => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn transform_virtual_parts(parts: &mut [Value], m: &Matrix44, mleader_tx: &mut Option<MLeaderTx<'_>>) -> Result<(), String> {
     for p in parts.iter_mut() {
         let mut c = p.clone();
-        match transform_entity_with(&mut c, m, mleader_tx) {
+        match transform_virtual_entity_with(&mut c, m, mleader_tx) {
             Ok(()) => *p = c,
             Err(e) if e == "NotImplementedError" || e == NON_UNIFORM => {}
             Err(e) => return Err(e),

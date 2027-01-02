@@ -667,11 +667,10 @@ impl Transfer {
         if content.is_empty() {
             return Ok(());
         }
-        let copies = crate::xref_more::dimension_virtual_content(sdb, &mut tdoc.tables.db, src, &content)?;
+        let mut copies = crate::xref_more::dimension_virtual_content(sdb, &mut tdoc.tables.db, src, &content)?;
         let record = tdoc.blocks.new_anonymous_block(&mut tdoc.tables, "D", &PyVal::List(vec![PyVal::Int(0), PyVal::Int(0)]))?;
-        for copy in copies {
-            layout_core::add_entity(&mut tdoc.tables.db, record, copy)?;
-        }
+        let to_ocs = crate::xref_more::dimension_ocs_to_ocs_matrix(&tdoc.tables.db, clone)?;
+        crate::xref_more::bind_virtual_copies(tdoc, record, &mut copies, to_ocs.as_ref())?;
         let name = attr_str(&tdoc.tables.db, record, "name")?;
         tdoc.tables.db.set_ns(clone, "geometry", json!(name))
     }
