@@ -650,7 +650,10 @@ pub fn render_dimension(doc: &mut Drawing, dim: Id) -> Res<()> {
 fn virtual_entities(doc: &mut Drawing, dim: Id) -> Res<Vec<Id>> {
     let extrusion = doc.tables.db.alive(dim)?.entity.ns.attr("extrusion").map_err(ns_err)?;
     let ocs = Ocs::new(jv3(&extrusion).ok_or(PyErr::TypeError)?);
-    let elevation = point(doc, dim, "text_midpoint")?.ok_or(PyErr::DxfValueError)?.z;
+    // `Dimension.__virtual_entities__` calls `_get_text_midpoint()`, which
+    // raises DXFStructureError for an unrendered DIMENSION before touching the
+    // geometry block or insert.
+    let elevation = point(doc, dim, "text_midpoint")?.ok_or(PyErr::DxfStructureError)?.z;
     let m = match point(doc, dim, "insert")? {
         Some(p) if p.magnitude() > 1e-12 => {
             let w = ocs.to_wcs(p);
@@ -1094,4 +1097,50 @@ pub fn run_case(case: &Value) -> Res<Value> {
     }
     let _ = parse_ucs;
     Ok(json!({"ok": out}))
+}
+
+#[cfg(test)]
+mod unrendered_dimension_tests {
+    use super::*;
+
+    fn build_unrendered(attribs: &[(&str, Value)]) -> (Drawing, Id) {
+        let mut doc = Drawing::new("R2000").unwrap();
+        crate::setup::setup_drawing(&mut doc).unwrap();
+        let ov = add_dim(
+            &mut doc,
+            "add_linear_dim",
+            &json!({"base": [3, 2], "p1": [0, 0], "p2": [3, 0]}),
+        )
+        .unwrap();
+        for &(key, ref value) in attribs {
+            set(&mut doc, ov.dim, key, value.clone()).unwrap();
+        }
+        (doc, ov.dim)
+    }
+
+    #[test]
+    fn unrendered_dimension_virtual_and_explode_raise_structure_error() {
+        let variants: [Vec<(&str, Value)>; 3] = [
+            vec![],
+            vec![("geometry", json!("_ARCHTICK"))],
+            vec![("insert", json!([2.0, 3.0, 0.25]))],
+        ];
+        for attribs in variants {
+            let (mut doc, dim) = build_unrendered(&attribs);
+            let before = dump(&doc, dim).unwrap();
+            let msp_before = layout_core::entities(&doc.tables.db, msp_record(&doc).unwrap());
+            assert_eq!(virtual_entities(&mut doc, dim).unwrap_err(), PyErr::DxfStructureError);
+            assert_eq!(dump(&doc, dim).unwrap(), before);
+            assert_eq!(
+                layout_core::entities(&doc.tables.db, msp_record(&doc).unwrap()),
+                msp_before
+            );
+            assert_eq!(explode(&mut doc, dim).unwrap_err(), PyErr::DxfStructureError);
+            assert_eq!(dump(&doc, dim).unwrap(), before);
+            assert_eq!(
+                layout_core::entities(&doc.tables.db, msp_record(&doc).unwrap()),
+                msp_before
+            );
+        }
+    }
 }
