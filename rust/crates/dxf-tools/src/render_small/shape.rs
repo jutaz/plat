@@ -64,18 +64,17 @@ impl Shape2d {
         if !angle.is_finite() {
             return Err("ValueError");
         }
+        let rotation = Matrix44::z_rotate(angle);
         if let Some(c) = center {
             if !c.0.is_finite() || !c.1.is_finite() {
                 return Err("ValueError");
             }
+            self.transform(&Matrix44::translate(-c.0, -c.1, 0.0));
+            self.transform(&rotation);
+            self.transform(&Matrix44::translate(c.0, c.1, 0.0));
+        } else {
+            self.transform(&rotation);
         }
-        let mut m = Matrix44::z_rotate(angle);
-        if let Some(p) = center {
-            m = Matrix44::translate(-p.0, -p.1, 0.0)
-                .mul(m)
-                .mul(Matrix44::translate(p.0, p.1, 0.0));
-        }
-        self.transform(&m);
         Ok(())
     }
 

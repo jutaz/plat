@@ -532,13 +532,36 @@ pub fn compact_banded_matrix(a: &[Vec<f64>], m1: i64, m2: i64) -> Result<Mat, Ge
     Ok((0..nrows).map(|r| cols.iter().map(|c| c[r]).collect()).collect())
 }
 
+const MAX_C_INT: i64 = 2_147_483_647;
+
+/// Mirrors `np_support._as_band_width` and the band-width bounds checks.
+fn validate_band_widths(m1: i64, m2: i64, n: i64) -> Result<(), GeoError> {
+    if m1 < 0 || m1 > MAX_C_INT || m2 < 0 || m2 > MAX_C_INT {
+        return Err(GeoError::Value);
+    }
+    if m1 > n {
+        return Err(GeoError::Value);
+    }
+    if m1 + m2 + 1 > MAX_C_INT {
+        return Err(GeoError::Value);
+    }
+    Ok(())
+}
+
 /// Mirrors `linalg._lu_decompose` (pure-Python version; the Cython
 /// `np_support` twin is op-identical). Compact banded matrix in, upper /
 /// lower / 1-based index out.
 pub fn lu_decompose_band(a: &[Vec<f64>], m1: i64, m2: i64) -> Result<(Mat, Mat, Vec<i64>), GeoError> {
+    validate_band_widths(m1, m2, a.len() as i64)?;
     let n = a.len() as i64;
-    let (m1u, m2u) = (m1.max(0) as usize, m2.max(0) as usize);
     let mm = m1 + m2 + 1;
+    if a.iter().any(|row| row.len() as i64 != mm) {
+        return Err(GeoError::Value);
+    }
+    if a.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(GeoError::Value);
+    }
+    let (m1u, m2u) = (m1.max(0) as usize, m2.max(0) as usize);
     let mut upper = copy_matrix(a);
     let mut lower = vec![vec![0.0; m1u]; n as usize];
     let mut index = vec![0i64; n as usize];
@@ -575,15 +598,20 @@ pub fn lu_decompose_band(a: &[Vec<f64>], m1: i64, m2: i64) -> Result<(Mat, Mat, 
         if i != k {
             upper.swap(ku, i as usize);
         }
-        for i in (k + 1)..l {
-            // Oracle: float division raises on a zero pivot.
-            let dum = fdiv(upper[i as usize][0], upper[ku][0])?;
-            lower[ku][(i - k - 1) as usize] = dum;
-            for j in 1..mm {
-                let ju = j as usize;
-                upper[i as usize][ju - 1] = upper[i as usize][ju] - dum * upper[ku][ju];
+        let pivot = upper[ku][0];
+        if pivot == 0.0 {
+            return Err(GeoError::ZeroDivision);
+        }
+        if k + 1 < l {
+            for i in (k + 1)..l {
+                let dum = upper[i as usize][0] / pivot;
+                lower[ku][(i - k - 1) as usize] = dum;
+                for j in 1..mm {
+                    let ju = j as usize;
+                    upper[i as usize][ju - 1] = upper[i as usize][ju] - dum * upper[ku][ju];
+                }
+                upper[i as usize][mm as usize - 1] = 0.0;
             }
-            upper[i as usize][mm as usize - 1] = 0.0;
         }
     }
     Ok((upper, lower, index))
@@ -598,7 +626,23 @@ pub fn solve_banded_vector(
     m1: i64,
     m2: i64,
 ) -> Result<Vec<f64>, GeoError> {
+    validate_band_widths(m1, m2, upper.len() as i64)?;
     let n = upper.len() as i64;
+    let mm = m1 + m2 + 1;
+    if upper.iter().any(|row| row.len() as i64 != mm) {
+        return Err(GeoError::Value);
+    }
+    if lower.len() as i64 != n || lower.iter().any(|row| row.len() as i64 != m1) {
+        return Err(GeoError::Value);
+    }
+    if index.len() as i64 != n {
+        return Err(GeoError::Value);
+    }
+    if upper.iter().flatten().any(|v| !v.is_finite())
+        || lower.iter().flatten().any(|v| !v.is_finite())
+    {
+        return Err(GeoError::Value);
+    }
     if x.len() as i64 != n {
         return Err(GeoError::Value);
     }
@@ -606,11 +650,15 @@ pub fn solve_banded_vector(
         return Err(GeoError::Value);
     }
     let mut x = x.to_vec();
-    let mm = m1 + m2 + 1;
     let mut l = m1;
     for k in 0..n {
         let ku = k as usize;
-        let j = index[ku] - 1;
+        let pivot_index = index[ku];
+        // Mirrors linalg._solve_banded_vector_data pivot-index validation.
+        if pivot_index <= k || pivot_index > n || pivot_index - k - 1 > m1 {
+            return Err(GeoError::Value);
+        }
+        let j = pivot_index - 1;
         if j != k {
             x.swap(ku, j as usize);
         }
@@ -808,4 +856,392 @@ pub fn binomial_coefficient(k: i64, i: i64) -> Result<f64, GeoError> {
         }
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lu_decompose_band_valid_zero_diagonal_swapped_and_single_row() {
+        let (upper, lower, index) =
+            lu_decompose_band(&[vec![0.0, 0.0, 1.0], vec![2.0, 3.0, 0.0]], 1, 1)
+                .expect("pivot swap");
+        assert_eq!(upper, vec![vec![2.0, 3.0, 0.0], vec![1.0, 0.0, 0.0]]);
+        assert_eq!(lower, vec![vec![0.0], vec![0.0]]);
+        assert_eq!(index, vec![2, 2]);
+
+        let (upper, lower, index) =
+            lu_decompose_band(&[vec![0.0, 2.0]], 1, 0).expect("single row");
+        assert_eq!(upper, vec![vec![2.0, 0.0]]);
+        assert_eq!(lower, vec![vec![0.0]]);
+        assert_eq!(index, vec![1]);
+
+        let (upper, lower, index) = lu_decompose_band(
+            &[
+                vec![0.0, 2.0, 1.0],
+                vec![1.0, 2.0, 0.0],
+                vec![0.0, 3.0, 0.0],
+            ],
+            1,
+            1,
+        )
+        .expect("full band");
+        assert_eq!(
+            upper,
+            vec![
+                vec![2.0, 1.0, 0.0],
+                vec![1.5, 0.0, 0.0],
+                vec![3.0, 0.0, 0.0],
+            ]
+        );
+        assert_eq!(lower, vec![vec![0.5], vec![0.0], vec![0.0]]);
+        assert_eq!(index, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn lu_decompose_band_zero_pivot_single_and_final_rows_raise_zero_division() {
+        let cases: [(Vec<Vec<f64>>, i64, i64, &str); 9] = [
+            (vec![vec![0.0]], 0, 0, "single row m1=0"),
+            (vec![vec![0.0, 0.0]], 1, 0, "single row m1=1"),
+            (
+                vec![vec![0.0, 0.0, 0.0]],
+                1,
+                1,
+                "single row m1=1 m2=1",
+            ),
+            (vec![vec![1.0], vec![1.0], vec![0.0]], 0, 0, "final row m1=0"),
+            (
+                vec![vec![0.0, 1.0], vec![0.0, 1.0], vec![0.0, 0.0]],
+                1,
+                0,
+                "final row m1=1",
+            ),
+            (
+                vec![
+                    vec![0.0, 2.0, 1.0],
+                    vec![1.0, 2.0, 0.0],
+                    vec![0.0, 0.0, 0.0],
+                ],
+                1,
+                1,
+                "final row m1=1 m2=1",
+            ),
+            (vec![vec![0.0], vec![1.0], vec![1.0]], 0, 0, "first row"),
+            (vec![vec![1.0], vec![0.0], vec![1.0]], 0, 0, "middle row"),
+            (
+                vec![vec![0.0, 0.0], vec![0.0, 1.0], vec![1.0, 1.0]],
+                1,
+                0,
+                "zero pivot with elimination rows",
+            ),
+        ];
+        for (a, m1, m2, label) in cases {
+            assert!(
+                matches!(lu_decompose_band(&a, m1, m2), Err(GeoError::ZeroDivision)),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn lu_decompose_band_nonfinite_inputs_raise_value_error() {
+        let cases: [(Vec<Vec<f64>>, i64, i64, &str); 5] = [
+            (vec![vec![f64::NAN]], 0, 0, "single nan"),
+            (vec![vec![f64::INFINITY]], 0, 0, "single inf"),
+            (vec![vec![f64::NEG_INFINITY]], 0, 0, "single neg inf"),
+            (
+                vec![
+                    vec![0.0, 4.0, 1.0],
+                    vec![f64::NAN, 5.0, 3.0],
+                    vec![1.0, 6.0, 0.0],
+                ],
+                1,
+                1,
+                "band nan m1=1 m2=1",
+            ),
+            (
+                vec![vec![0.0, 5.0], vec![1.0, f64::INFINITY], vec![2.0, 7.0]],
+                1,
+                0,
+                "band inf m1=1 m2=0",
+            ),
+        ];
+        for (a, m1, m2, label) in cases {
+            assert!(
+                matches!(lu_decompose_band(&a, m1, m2), Err(GeoError::Value)),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn solve_banded_vector_nonfinite_inputs_raise_value_error() {
+        let x = [1.0, 2.0, 3.0];
+        let lower: Vec<Vec<f64>> = vec![vec![], vec![], vec![]];
+        let index = [1, 2, 3];
+        let upper_cases: [(Vec<Vec<f64>>, &str); 3] = [
+            (vec![vec![2.0], vec![f64::NAN], vec![6.0]], "upper nan"),
+            (vec![vec![2.0], vec![f64::INFINITY], vec![6.0]], "upper inf"),
+            (
+                vec![vec![2.0], vec![f64::NEG_INFINITY], vec![6.0]],
+                "upper neg inf",
+            ),
+        ];
+        for (upper, label) in upper_cases {
+            assert!(
+                matches!(
+                    solve_banded_vector(&x, &upper, &lower, &index, 0, 0),
+                    Err(GeoError::Value)
+                ),
+                "{label}"
+            );
+        }
+        let x2 = [1.0, 2.0];
+        let index2 = [1, 2];
+        let upper2: [Vec<f64>; 2] = [vec![4.0, 1.0], vec![2.0, 5.0]];
+        let lower_cases: [(Vec<Vec<f64>>, &str); 2] = [
+            (vec![vec![f64::NAN], vec![0.5]], "lower nan"),
+            (vec![vec![f64::INFINITY], vec![0.25]], "lower inf"),
+        ];
+        for (lower, label) in lower_cases {
+            assert!(
+                matches!(
+                    solve_banded_vector(&x2, &upper2, &lower, &index2, 1, 0),
+                    Err(GeoError::Value)
+                ),
+                "{label}"
+            );
+        }
+        let finite_upper = [vec![2.0], vec![4.0], vec![6.0]];
+        assert!(
+            matches!(
+                solve_banded_vector(
+                    &[1.0, f64::INFINITY, 3.0],
+                    &finite_upper,
+                    &lower,
+                    &index,
+                    0,
+                    0
+                ),
+                Err(GeoError::Value)
+            ),
+            "vector inf"
+        );
+        // Finite validation precedes pivot-index access and back-substitution zero division.
+        let nan_pivot = [vec![2.0], vec![f64::NAN]];
+        assert!(
+            matches!(
+                solve_banded_vector(&[1.0, 2.0], &nan_pivot, &[vec![], vec![]], &[0, 2], 0, 0),
+                Err(GeoError::Value)
+            ),
+            "upper nan precedes invalid pivot index"
+        );
+        let nan_and_zero = [vec![0.0], vec![f64::NAN]];
+        assert!(
+            matches!(
+                solve_banded_vector(
+                    &[1.0, 2.0],
+                    &nan_and_zero,
+                    &[vec![], vec![]],
+                    &[1, 2],
+                    0,
+                    0
+                ),
+                Err(GeoError::Value)
+            ),
+            "upper nan precedes zero diagonal back-substitution"
+        );
+    }
+
+    #[test]
+    fn lu_decompose_band_invalid_band_widths_raise_value_error() {
+        let cases: [(Vec<Vec<f64>>, i64, i64, &str); 5] = [
+            (vec![vec![5.0]], -1, 0, "negative m1"),
+            (vec![vec![5.0]], 0, -1, "negative m2"),
+            (vec![vec![5.0]], 2, 0, "m1 greater than n"),
+            (vec![vec![5.0]], 0, 2147483648, "m2 above MAX_C_INT"),
+            (vec![vec![5.0]], 0, 2147483647, "band width above MAX_C_INT"),
+        ];
+        for (a, m1, m2, label) in cases {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                lu_decompose_band(&a, m1, m2)
+            }));
+            assert!(matches!(result, Ok(Err(GeoError::Value))), "{label}");
+        }
+    }
+
+    #[test]
+    fn solve_banded_vector_invalid_band_widths_raise_value_error() {
+        let x = [10.0];
+        let upper = [vec![5.0]];
+        let lower: Vec<Vec<f64>> = vec![vec![]];
+        let index = [1];
+        let cases: [(i64, i64, &str); 6] = [
+            (-1, 0, "negative m1"),
+            (0, -1, "negative m2"),
+            (2, 0, "m1 greater than n"),
+            (2147483648, 0, "m1 above MAX_C_INT"),
+            (0, 2147483648, "m2 above MAX_C_INT"),
+            (0, 2147483647, "band width above MAX_C_INT"),
+        ];
+        for (m1, m2, label) in cases {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                solve_banded_vector(&x, &upper, &lower, &index, m1, m2)
+            }));
+            assert!(matches!(result, Ok(Err(GeoError::Value))), "{label}");
+        }
+    }
+
+    #[test]
+    fn lu_decompose_band_invalid_shapes_raise_value_error() {
+        let cases: [(Vec<Vec<f64>>, i64, i64, &str); 4] = [
+            (vec![vec![2.0]], 1, 0, "single row wrong width"),
+            (
+                vec![vec![2.0, 1.0], vec![1.0, 2.0], vec![0.0, 1.0]],
+                1,
+                1,
+                "three rows wrong width",
+            ),
+            (vec![vec![f64::NAN]], 1, 0, "shape precedes nonfinite"),
+            (vec![vec![2.0]], 2, 0, "band width precedes shape"),
+        ];
+        for (a, m1, m2, label) in cases {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                lu_decompose_band(&a, m1, m2)
+            }));
+            assert!(matches!(result, Ok(Err(GeoError::Value))), "{label}");
+        }
+    }
+
+    #[test]
+    fn solve_banded_vector_invalid_shapes_raise_value_error() {
+        let x = [1.0];
+        let upper = [vec![2.0]];
+        let lower: Vec<Vec<f64>> = vec![vec![]];
+        let cases: [(Vec<Vec<f64>>, Vec<Vec<f64>>, Vec<i64>, &str); 5] = [
+            (vec![vec![2.0, 3.0]], lower.clone(), vec![1], "upper wrong width"),
+            (upper.to_vec(), vec![vec![], vec![]], vec![1], "lower wrong row count"),
+            (upper.to_vec(), vec![vec![0.0, 1.0]], vec![1], "lower wrong width"),
+            (upper.to_vec(), lower.clone(), vec![1, 1], "index wrong length"),
+            (
+                vec![vec![2.0, 3.0]],
+                vec![vec![f64::NAN]],
+                vec![1, 1],
+                "upper shape precedes lower shape and finite",
+            ),
+        ];
+        for (u, l, idx, label) in cases {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                solve_banded_vector(&x, &u, &l, &idx, 0, 0)
+            }));
+            assert!(matches!(result, Ok(Err(GeoError::Value))), "{label}");
+        }
+    }
+
+    #[test]
+    fn solve_banded_vector_pivot_index_validation_and_boundaries() {
+        let invalid_cases: [(
+            Vec<f64>,
+            Vec<Vec<f64>>,
+            Vec<Vec<f64>>,
+            Vec<i64>,
+            i64,
+            i64,
+            &str,
+        ); 7] = [
+            (
+                vec![1.0],
+                vec![vec![2.0]],
+                vec![vec![]],
+                vec![2],
+                0,
+                0,
+                "pivot greater than n",
+            ),
+            (
+                vec![1.0],
+                vec![vec![2.0]],
+                vec![vec![]],
+                vec![0],
+                0,
+                0,
+                "pivot at or before row",
+            ),
+            (
+                vec![1.0],
+                vec![vec![0.0]],
+                vec![vec![]],
+                vec![0],
+                0,
+                0,
+                "pivot validation precedes zero pivot",
+            ),
+            (
+                vec![1.0],
+                vec![vec![2.0]],
+                vec![vec![]],
+                vec![-1],
+                0,
+                0,
+                "negative pivot",
+            ),
+            (
+                vec![1.0, 2.0, 3.0],
+                vec![vec![2.0, 0.0], vec![4.0, 0.0], vec![5.0, 0.0]],
+                vec![vec![0.0], vec![0.25], vec![0.0]],
+                vec![1, 1, 3],
+                1,
+                0,
+                "pivot at or before row one",
+            ),
+            (
+                vec![4.0, 5.0],
+                vec![vec![2.0, 0.0], vec![1.0, 0.0]],
+                vec![vec![0.0], vec![0.5]],
+                vec![1, 3],
+                1,
+                0,
+                "pivot above n at row one",
+            ),
+            (
+                vec![1.0, 2.0, 3.0, 4.0],
+                vec![
+                    vec![2.0, 1.0, 0.0],
+                    vec![4.0, 3.0, 0.0],
+                    vec![5.0, 1.0, 0.0],
+                    vec![6.0, 0.0, 0.0],
+                ],
+                vec![vec![0.0], vec![0.25], vec![0.5], vec![0.0]],
+                vec![1, 4, 3, 4],
+                1,
+                1,
+                "pivot outside lower band at row one",
+            ),
+        ];
+        for (x, upper, lower, index, m1, m2, label) in invalid_cases {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                solve_banded_vector(&x, &upper, &lower, &index, m1, m2)
+            }));
+            assert!(matches!(result, Ok(Err(GeoError::Value))), "{label}");
+        }
+
+        // Valid pivot boundaries: pivot at k + m1 + 1 and pivot equal to n.
+        let x = vec![1.0, 2.0, 3.0];
+        let upper = vec![vec![2.0, 0.0], vec![4.0, 0.0], vec![4.0, 0.0]];
+        let lower = vec![vec![0.0], vec![0.25], vec![0.0]];
+        let index = [2, 3, 3];
+        assert_eq!(
+            solve_banded_vector(&x, &upper, &lower, &index, 1, 0).expect("band edge pivots"),
+            vec![1.0, 0.75, 0.0625]
+        );
+        let x = vec![2.0, 4.0];
+        let upper = vec![vec![2.0, 1.0, 0.0], vec![4.0, 0.0, 0.0]];
+        let lower = vec![vec![0.0, 0.0], vec![0.5, 0.0]];
+        let index = [2, 2];
+        assert_eq!(
+            solve_banded_vector(&x, &upper, &lower, &index, 2, 0).expect("pivot equal n"),
+            vec![1.75, 0.5]
+        );
+    }
 }

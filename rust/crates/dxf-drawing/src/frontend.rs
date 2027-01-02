@@ -652,24 +652,25 @@ impl<'a> Frontend<'a> {
     fn p_line(&mut self, s: P2, e: P2, p: &Props) -> R<()> {
         if self.portal.is_active() {
             for (a, b) in self.portal.clip_line(s, e).map_err(shape_err)? {
-                self.l_line(a, b, p);
+                self.l_line(a, b, p)?;
             }
             return Ok(());
         }
-        self.l_line(s, e, p);
+        self.l_line(s, e, p)?;
         Ok(())
     }
 
-    fn l_line(&mut self, s: P2, e: P2, p: &Props) {
+    fn l_line(&mut self, s: P2, e: P2, p: &Props) -> R<()> {
         let bp = self.bprops(p);
         if p.lt_pattern.len() < 2 {
             self.backend.draw_line(s, e, &bp);
-            return;
+            return Ok(());
         }
-        let mut r = LineTypeRenderer::new(&self.pattern(p));
+        let mut r = LineTypeRenderer::new(&self.pattern(p)).map_err(|e| e.to_owned())?;
         let segs: Vec<(P2, P2)> =
-            r.line_segment(v3_of_p2(s), v3_of_p2(e)).into_iter().map(|(a, b)| (xy(a), xy(b))).collect();
+            r.line_segment(v3_of_p2(s), v3_of_p2(e)).map_err(|e| e.to_owned())?.into_iter().map(|(a, b)| (xy(a), xy(b))).collect();
         self.backend.draw_solid_lines(&segs, &bp);
+        Ok(())
     }
 
     fn p_path(&mut self, path: Path2d, p: &Props) -> R<()> {
@@ -688,14 +689,14 @@ impl<'a> Frontend<'a> {
             self.backend.draw_path(path, &bp);
             return Ok(());
         }
-        let mut r = LineTypeRenderer::new(&self.pattern(p));
+        let mut r = LineTypeRenderer::new(&self.pattern(p)).map_err(|e| e.to_owned())?;
         let verts: Vec<Vec3> = path
             .flattening(MAX_FLATTENING_DISTANCE, LINETYPE_PATH_SEGMENTS)
             .map_err(shape_err)?
             .into_iter()
             .map(v3_of_p2)
             .collect();
-        let segs: Vec<(P2, P2)> = r.line_segments(&verts).into_iter().map(|(a, b)| (xy(a), xy(b))).collect();
+        let segs: Vec<(P2, P2)> = r.line_segments(&verts).map_err(|e| e.to_owned())?.into_iter().map(|(a, b)| (xy(a), xy(b))).collect();
         self.backend.draw_solid_lines(&segs, &bp);
         Ok(())
     }

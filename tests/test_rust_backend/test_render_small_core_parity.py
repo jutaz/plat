@@ -87,6 +87,17 @@ for dashes in PATTERNS:
 case("linetype_ops", [1, 1], [["segment", [0, 0, 0], [2, 0, 0]]])
 case("linetype_ops", [1, 1], [["segment", [0, 0, 0], [4, 0, 0]]])
 case("linetype_ops", [2.0, 0.2, 0.1, 0.2], [["segment", [0, 0, 0], [20, 0, 0]]])
+# State after error: a failed op must not discard earlier output or mutate dash state.
+case("linetype_ops", [2, 1], [
+    ["segment", [0, 0, 0], [1, 0, 0]],      # consumes 1 of 2-unit dash
+    ["segment", [0, 0, 0], [1e18, 0, 0]],    # ValueError: piece limit, state unchanged
+    ["segment", [0, 0, 0], [1, 0, 0]],      # continues from remaining 1-unit dash
+])
+case("linetype_ops", [2, 1], [
+    ["segment", [0, 0, 0], [1, 0, 0]],      # consumes 1 of 2-unit dash
+    ["segments", [[0, 0, 0], [1, 0, 0], [1e18, 0, 0]]],  # first pair mutates, second errors
+    ["segment", [0, 0, 0], [1, 0, 0]],      # sees state after first pair of failed segments
+])
 rng = random.Random(99)
 for _ in range(40):
     dashes = [rng.choice([0.0, rng.uniform(0.01, 2)]) for _ in range(rng.choice([2, 4, 6]))]
@@ -143,10 +154,13 @@ def _linetype_expected(a):
     r = LineTypeRenderer(a[0])
     out = [{"is_solid": r.is_solid}]
     for op in a[1]:
-        if op[0] == "segment":
-            out.append(_segs(r.line_segment(Vec3(op[1]), Vec3(op[2]))))
-        else:
-            out.append(_segs(r.line_segments([Vec3(v) for v in op[1]])))
+        try:
+            if op[0] == "segment":
+                out.append(_segs(r.line_segment(Vec3(op[1]), Vec3(op[2]))))
+            else:
+                out.append(_segs(r.line_segments([Vec3(v) for v in op[1]])))
+        except (ValueError, IndexError, ArithmeticError, TypeError) as e:
+            out.append({"error": type(e).__name__})
     return out
 
 

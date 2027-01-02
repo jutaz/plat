@@ -574,6 +574,14 @@ impl<'a> DataReader<'a> {
         let hi = *self.data.get(i + 1).ok_or(INDEX)? as i64;
         Ok(lo + (hi << 8))
     }
+
+    pub fn u16_big(&mut self) -> Result<i64, E> {
+        let i = self.index;
+        self.index += 2;
+        let hi = *self.data.get(i).ok_or(INDEX)? as i64;
+        let lo = *self.data.get(i + 1).ok_or(INDEX)? as i64;
+        Ok((hi << 8) + lo)
+    }
 }
 
 fn parse_shx_shapes(data: &[u8]) -> Result<OrderedMap<i64, Symbol>, E> {
@@ -655,7 +663,15 @@ pub fn parse_shape_codes(reader: &mut DataReader, unifont: bool) -> Result<Vec<i
         } else if code == 3 || code == 4 {
             codes.push(reader.u8()?);
         } else if code == 7 {
-            codes.push(if unifont { reader.u16()? } else { reader.u8()? });
+            if unifont {
+                // The sub shape number of unifont files is big-endian,
+                // see #1468: in the compiled txt.shx and isocp.shx the
+                // shape 0x80 is stored as the byte sequence 07 20 AC 00,
+                // a reference to the existing shape 0x20AC (euro sign).
+                codes.push(reader.u16_big()?);
+            } else {
+                codes.push(reader.u8()?);
+            }
         } else if code == 8 {
             codes.push(reader.i8()?);
             codes.push(reader.i8()?);
@@ -1194,5 +1210,36 @@ impl GlyphCache {
             return Ok(Path2d::empty());
         }
         Path2d::concatenate(&paths).map_err(|e| e.name())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unifont_subshape_uses_big_endian_u16() {
+        // Upstream #1468: unifont subshape number is big-endian.
+        // 07 41 01 00 => code 7, subshape 0x4101, terminator 0.
+        let data = [0x07u8, 0x41, 0x01, 0x00];
+        let mut r = DataReader::new(&data, 0);
+        let codes = parse_shape_codes(&mut r, true).unwrap();
+        assert_eq!(codes, vec![7, 0x4101, 0]);
+    }
+
+    #[test]
+    fn shape_subshape_uses_u8() {
+        let data = [0x07u8, 0x41, 0x00];
+        let mut r = DataReader::new(&data, 0);
+        let codes = parse_shape_codes(&mut r, false).unwrap();
+        assert_eq!(codes, vec![7, 0x41, 0]);
+    }
+
+    #[test]
+    fn parse_shape_codes_invalid_empty_is_index_error() {
+        let data: [u8; 0] = [];
+        let mut r = DataReader::new(&data, 0);
+        let err = parse_shape_codes(&mut r, false).unwrap_err();
+        assert_eq!(err, INDEX);
     }
 }

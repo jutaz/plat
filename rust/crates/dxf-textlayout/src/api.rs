@@ -38,6 +38,15 @@ impl World {
         self.is_content(id)
     }
 
+    pub fn set_cell_bidi_level(&mut self, id: Id, level: i32) {
+        let is_ws = self.cell_is_bidi_ws(id);
+        self.set_cell_bidi(id, level, is_ws);
+    }
+
+    pub fn set_paragraph_base_bidi_level(&mut self, id: Id, level: i32) {
+        self.set_para_base_bidi(id, level);
+    }
+
     pub fn new_paragraph_cell(&mut self, align: i64, indent: [f64; 3], line_spacing: f64, tabs: Vec<(f64, i64)>) -> Id {
         self.push(Node::Para(Para {
             c: Cont { fx: None, fy: None, cw: None, ch: None, margins: [0.0; 4], renderer: None },

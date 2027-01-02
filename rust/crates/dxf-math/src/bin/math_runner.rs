@@ -1403,14 +1403,33 @@ fn run(case: &Value) -> Value {
                 q => panic!("bspline_more kind {q}"),
             })
         })()),
-        "perlin2" => json!(dxf_math::perlin::snoise2(num(&a[0]), num(&a[1]))),
-        "perlin3" => json!(dxf_math::perlin::snoise3(num(&a[0]), num(&a[1]), num(&a[2]))),
+        "perlin2" => match dxf_math::perlin::snoise2(num(&a[0]), num(&a[1])) {
+            Ok(v) => json!(v),
+            Err(e) => json!({"error": e}),
+        },
+        "perlin3" => match dxf_math::perlin::snoise3(num(&a[0]), num(&a[1]), num(&a[2])) {
+            Ok(v) => json!(v),
+            Err(e) => json!({"error": e}),
+        },
         "perlin_table" => {
-            let table: Vec<usize> = nums(&a[0]).into_iter().map(|v| v as usize).collect();
-            let n = dxf_math::perlin::Noise::from_table(&table);
-            match a[1].as_str().expect("dim") {
-                "2" => json!(n.noise2(num(&a[2]), num(&a[3]))),
-                _ => json!(n.noise3(num(&a[2]), num(&a[3]), num(&a[4]))),
+            let table: Vec<i64> = a[0]
+                .as_array()
+                .expect("table")
+                .iter()
+                .map(|v| v.as_i64().expect("table integer"))
+                .collect();
+            match dxf_math::perlin::Noise::from_table(&table) {
+                Ok(n) => match a[1].as_str().expect("dim") {
+                    "2" => match n.noise2(num(&a[2]), num(&a[3])) {
+                        Ok(v) => json!(v),
+                        Err(e) => json!({"error": e}),
+                    },
+                    _ => match n.noise3(num(&a[2]), num(&a[3]), num(&a[4])) {
+                        Ok(v) => json!(v),
+                        Err(e) => json!({"error": e}),
+                    },
+                },
+                Err(e) => json!({"error": e}),
             }
         }
         "perlin_both" => json!({"error": "ValueError"}),
@@ -1418,17 +1437,35 @@ fn run(case: &Value) -> Value {
             let seed = a[0].as_u64().expect("seed") as u128;
             let bits = 128 - seed.leading_zeros();
             let mut rng = dxf_math::pyrandom::Mt19937::seed_int(seed, bits);
-            let n = dxf_math::perlin::Noise::randomized(a[1].as_u64().expect("period") as usize, &mut rng);
-            match a[2].as_str().expect("dim") {
-                "2" => json!(n.noise2(num(&a[3]), num(&a[4]))),
-                _ => json!(n.noise3(num(&a[3]), num(&a[4]), num(&a[5]))),
+            let Some(period) = a[1].as_i64() else {
+                return json!({"transport_error": "period not in signed 64-bit range"});
+            };
+            match dxf_math::perlin::Noise::randomized(period, &mut rng) {
+                Ok(n) => match a[2].as_str().expect("dim") {
+                    "2" => match n.noise2(num(&a[3]), num(&a[4])) {
+                        Ok(v) => json!(v),
+                        Err(e) => json!({"error": e}),
+                    },
+                    _ => match n.noise3(num(&a[3]), num(&a[4]), num(&a[5])) {
+                        Ok(v) => json!(v),
+                        Err(e) => json!({"error": e}),
+                    },
+                },
+                Err(e) => json!({"error": e}),
             }
         }
         "tnoise3" => {
-            let table: Vec<usize> = nums(&a[0]).into_iter().map(|v| v as usize).collect();
-            let n = dxf_math::perlin::Noise::from_table(&table);
-            match n.tnoise3(num(&a[1]), num(&a[2]), num(&a[3]), a[4].as_i64().expect("repeat"), a[5].as_i64().expect("base")) {
-                Ok(v) => json!(v),
+            let table: Vec<i64> = a[0]
+                .as_array()
+                .expect("table")
+                .iter()
+                .map(|v| v.as_i64().expect("table integer"))
+                .collect();
+            match dxf_math::perlin::Noise::from_table(&table) {
+                Ok(n) => match n.tnoise3(num(&a[1]), num(&a[2]), num(&a[3]), a[4].as_i64().expect("repeat"), a[5].as_i64().expect("base")) {
+                    Ok(v) => json!(v),
+                    Err(e) => json!({"error": e}),
+                },
                 Err(e) => json!({"error": e}),
             }
         }
