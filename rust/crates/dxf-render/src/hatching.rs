@@ -1142,12 +1142,68 @@ fn validate_boundary_specs(paths: &[BoundaryPathSpec]) -> Result<(), HatchError>
     Ok(())
 }
 
-fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Option<HPath>, HatchError> {
+fn hpath_end(path: &HPath) -> Vec3 {
+    path.cmds.last().map(|cmd| cmd.end()).unwrap_or(path.start)
+}
+
+fn hpath_is_closed(path: &HPath) -> bool {
+    !path.cmds.is_empty() && path.start.distance(hpath_end(path)) <= ABS_TOL
+}
+
+fn hpath_close(path: &mut HPath) {
+    if !hpath_is_closed(path) {
+        let start = path.start;
+        path.cmds.push(PathCmd::Line(start));
+    }
+}
+
+fn hpath_reversed(path: &HPath) -> HPath {
+    if path.cmds.is_empty() {
+        return path.clone();
+    }
+    let mut prev_start = path.start;
+    let mut reversed: Vec<PathCmd> = Vec::with_capacity(path.cmds.len());
+    for cmd in &path.cmds {
+        let rev = match *cmd {
+            PathCmd::Move(_) => PathCmd::Move(prev_start),
+            PathCmd::Line(_) => PathCmd::Line(prev_start),
+            PathCmd::Curve3 { ctrl, .. } => PathCmd::Curve3 { end: prev_start, ctrl },
+            PathCmd::Curve4 { ctrl1, ctrl2, .. } => PathCmd::Curve4 {
+                end: prev_start,
+                ctrl1: ctrl2,
+                ctrl2: ctrl1,
+            },
+        };
+        reversed.push(rev);
+        prev_start = cmd.end();
+    }
+    reversed.reverse();
+    HPath {
+        start: hpath_end(path),
+        cmds: reversed,
+    }
+}
+
+fn hpath_append_path(dst: &mut HPath, src: &HPath) {
+    if src.cmds.is_empty() {
+        return;
+    }
+    if !dst.cmds.is_empty() {
+        if hpath_end(dst).distance(src.start) > ABS_TOL {
+            dst.cmds.push(PathCmd::Line(src.start));
+        }
+    } else {
+        dst.start = src.start;
+    }
+    dst.cmds.extend(src.cmds.iter().cloned());
+}
+
+fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Vec<HPath>, HatchError> {
     match spec {
-        BoundaryPathSpec::Prebuilt(p) => Ok(Some(p.clone())),
+        BoundaryPathSpec::Prebuilt(p) => Ok(vec![p.clone()]),
         BoundaryPathSpec::Polyline { points, closed } => {
             if points.len() < 2 {
-                return Ok(None);
+                return Ok(Vec::new());
             }
             let mut cmds: Vec<PathCmd> = points.iter().skip(1).copied().map(PathCmd::Line).collect();
             if *closed {
@@ -1157,34 +1213,20 @@ fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Option<HPath>, Hatc
                     cmds.push(PathCmd::Line(first));
                 }
             }
-            Ok(Some(HPath {
+            Ok(vec![HPath {
                 start: points[0],
                 cmds,
-            }))
+            }])
         }
         BoundaryPathSpec::EdgePath { edges } => {
-            let mut cmds: Vec<PathCmd> = Vec::new();
-            let mut start: Option<Vec3> = None;
-            let mut cur: Option<Vec3> = None;
+            let mut loops: Vec<HPath> = Vec::new();
+            let mut loop_path: Option<HPath> = None;
             for edge in edges {
-                match edge {
-                    EdgeSpec::Line { start: s2, end: e2 } => {
-                        let s = Vec3::from_xyz(s2.x, s2.y, 0.0);
-                        let en = Vec3::from_xyz(e2.x, e2.y, 0.0);
-                        if start.is_none() {
-                            start = Some(s);
-                            cur = Some(s);
-                        }
-                        if let Some(c) = cur {
-                            if (c.x - s.x).abs() > 1e-9 || (c.y - s.y).abs() > 1e-9 {
-                                start = Some(s);
-                                cur = Some(s);
-                                cmds.clear();
-                            }
-                        }
-                        cmds.push(PathCmd::Line(en));
-                        cur = Some(en);
-                    }
+                let next_segment = match edge {
+                    EdgeSpec::Line { start: s2, end: e2 } => Some(HPath {
+                        start: Vec3::from_xyz(s2.x, s2.y, 0.0),
+                        cmds: vec![PathCmd::Line(Vec3::from_xyz(e2.x, e2.y, 0.0))],
+                    }),
                     EdgeSpec::Arc {
                         center,
                         radius,
@@ -1192,22 +1234,10 @@ fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Option<HPath>, Hatc
                         end_deg,
                         ccw,
                     } => {
-                        let hp = arc_edge_to_hpath(*center, *radius, *start_deg, *end_deg, *ccw)?;
-                        let p0 = hp.start;
-                        if start.is_none() {
-                            start = Some(p0);
-                            cur = Some(p0);
-                        }
-                        if let Some(c) = cur {
-                            if (c.x - p0.x).abs() > 1e-9 || (c.y - p0.y).abs() > 1e-9 {
-                                start = Some(p0);
-                                cur = Some(p0);
-                                cmds.clear();
-                            }
-                        }
-                        for cmd in hp.cmds {
-                            cur = Some(cmd.end());
-                            cmds.push(cmd);
+                        if radius.abs() > ABS_TOL {
+                            Some(arc_edge_to_hpath(*center, *radius, *start_deg, *end_deg, *ccw)?)
+                        } else {
+                            None
                         }
                     }
                     EdgeSpec::Ellipse {
@@ -1221,31 +1251,16 @@ fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Option<HPath>, Hatc
                         // Upstream from_hatch_edge_path() skips ellipse edges when
                         // the major axis is null.
                         if major_axis.is_null() {
-                            continue;
-                        }
-                        let hp = ellipse_edge_to_hpath(
-                            *center,
-                            *major_axis,
-                            *ratio,
-                            *start_deg,
-                            *end_deg,
-                            *ccw,
-                        )?;
-                        let p0 = hp.start;
-                        if start.is_none() {
-                            start = Some(p0);
-                            cur = Some(p0);
-                        }
-                        if let Some(c) = cur {
-                            if (c.x - p0.x).abs() > 1e-9 || (c.y - p0.y).abs() > 1e-9 {
-                                start = Some(p0);
-                                cur = Some(p0);
-                                cmds.clear();
-                            }
-                        }
-                        for cmd in hp.cmds {
-                            cur = Some(cmd.end());
-                            cmds.push(cmd);
+                            None
+                        } else {
+                            Some(ellipse_edge_to_hpath(
+                                *center,
+                                *major_axis,
+                                *ratio,
+                                *start_deg,
+                                *end_deg,
+                                *ccw,
+                            )?)
                         }
                     }
                     EdgeSpec::Spline {
@@ -1294,17 +1309,6 @@ fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Option<HPath>, Hatc
                             continue;
                         };
                         let p0 = spline.point(0.0).map_err(|_| HatchError::ValueError)?;
-                        if start.is_none() {
-                            start = Some(p0);
-                            cur = Some(p0);
-                        }
-                        if let Some(c) = cur {
-                            if (c.x - p0.x).abs() > 1e-9 || (c.y - p0.y).abs() > 1e-9 {
-                                start = Some(p0);
-                                cur = Some(p0);
-                                cmds.clear();
-                            }
-                        }
                         let mut curves: Vec<Vec<Vec3>> = if spline.degree() == 3
                             && !spline.is_rational()
                             && spline.is_clamped()
@@ -1320,72 +1324,115 @@ fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Option<HPath>, Hatc
                                 .map(|b| b.control_points())
                                 .collect()
                         };
-                        // Mirror Python add_bezier4p connection semantics.
+                        // Mirror Python add_bezier4p connection semantics on the
+                        // fresh per-edge segment.
                         if !curves.is_empty() {
-                            if let Some(c) = cur {
-                                let last_end = curves.last().and_then(|cv| cv.last().copied());
-                                if let Some(end_pt) = last_end {
-                                    if isclose3(c, end_pt) {
-                                        curves = curves
-                                            .into_iter()
-                                            .rev()
-                                            .map(|mut cv| {
-                                                cv.reverse();
-                                                cv
-                                            })
-                                            .collect();
-                                    }
+                            let last_end = curves.last().and_then(|cv| cv.last().copied());
+                            if let Some(end_pt) = last_end {
+                                if isclose3(p0, end_pt) {
+                                    curves = curves
+                                        .into_iter()
+                                        .rev()
+                                        .map(|mut cv| {
+                                            cv.reverse();
+                                            cv
+                                        })
+                                        .collect();
                                 }
                             }
                         }
+                        let mut segment = HPath {
+                            start: p0,
+                            cmds: Vec::new(),
+                        };
+                        let mut seg_cur: Option<Vec3> = Some(p0);
                         for curve in curves {
                             if curve.len() == 4 {
                                 let s = curve[0];
                                 let ctrl1 = curve[1];
                                 let ctrl2 = curve[2];
                                 let end = curve[3];
-                                if let Some(c) = cur {
+                                if let Some(c) = seg_cur {
                                     if !isclose3(c, s) {
-                                        cmds.push(PathCmd::Line(s));
+                                        segment.cmds.push(PathCmd::Line(s));
                                     }
                                 }
                                 let linear = s.isclose(ctrl1, 1e-15, 0.0)
                                     && end.isclose(ctrl2, 1e-15, 0.0);
                                 if linear {
                                     if !isclose3(s, end) {
-                                        cmds.push(PathCmd::Line(end));
+                                        segment.cmds.push(PathCmd::Line(end));
                                     }
                                 } else {
-                                    cmds.push(PathCmd::Curve4 { end, ctrl1, ctrl2 });
+                                    segment.cmds.push(PathCmd::Curve4 { end, ctrl1, ctrl2 });
                                 }
-                                cur = Some(end);
+                                seg_cur = Some(end);
                             } else if curve.len() == 3 {
                                 let s = curve[0];
                                 let ctrl = curve[1];
                                 let end = curve[2];
-                                if let Some(c) = cur {
+                                if let Some(c) = seg_cur {
                                     if !isclose3(c, s) {
-                                        cmds.push(PathCmd::Line(s));
+                                        segment.cmds.push(PathCmd::Line(s));
                                     }
                                 }
-                                cmds.push(PathCmd::Curve3 { end, ctrl });
-                                cur = Some(end);
+                                segment.cmds.push(PathCmd::Curve3 { end, ctrl });
+                                seg_cur = Some(end);
                             } else if let Some(end) = curve.last().copied() {
-                                if let Some(c) = cur {
+                                if let Some(c) = seg_cur {
                                     if !isclose3(c, end) {
-                                        cmds.push(PathCmd::Line(end));
-                                        cur = Some(end);
+                                        segment.cmds.push(PathCmd::Line(end));
+                                        seg_cur = Some(end);
                                     }
                                 } else {
-                                    cmds.push(PathCmd::Line(end));
-                                    cur = Some(end);
+                                    segment.cmds.push(PathCmd::Line(end));
+                                    seg_cur = Some(end);
                                 }
                             }
                         }
+                        Some(segment)
                     }
+                };
+                let Some(next_segment) = next_segment else {
+                    continue;
+                };
+                if loop_path.is_none() {
+                    loop_path = Some(next_segment);
+                    continue;
+                }
+                let mut lp = loop_path.take().unwrap();
+                let loop_start = lp.start;
+                let loop_end = hpath_end(&lp);
+                let next_start = next_segment.start;
+                let next_end = hpath_end(&next_segment);
+                if isclose3(loop_end, next_start) {
+                    hpath_append_path(&mut lp, &next_segment);
+                    loop_path = Some(lp);
+                } else if isclose3(loop_end, next_end) {
+                    let rev = hpath_reversed(&next_segment);
+                    hpath_append_path(&mut lp, &rev);
+                    loop_path = Some(lp);
+                } else if isclose3(loop_start, next_end) {
+                    let mut next = next_segment;
+                    hpath_append_path(&mut next, &lp);
+                    loop_path = Some(next);
+                } else if isclose3(loop_start, next_start) {
+                    let mut rev = hpath_reversed(&lp);
+                    hpath_append_path(&mut rev, &next_segment);
+                    loop_path = Some(rev);
+                } else if hpath_is_closed(&lp) {
+                    loops.push(lp);
+                    loop_path = Some(next_segment);
+                } else {
+                    hpath_append_path(&mut lp, &next_segment);
+                    loop_path = Some(lp);
                 }
             }
-            Ok(start.map(|s| HPath { start: s, cmds }))
+            if let Some(mut lp) = loop_path {
+                hpath_close(&mut lp);
+                loops.push(lp);
+            }
+            Ok(loops)
         }
     }
 }
@@ -1393,9 +1440,7 @@ fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Option<HPath>, Hatc
 fn boundary_paths_to_hpaths(paths: &[BoundaryPathSpec]) -> Result<Vec<HPath>, HatchError> {
     let mut out = Vec::new();
     for p in paths {
-        if let Some(hp) = boundary_path_to_hpath(p)? {
-            out.push(hp);
-        }
+        out.extend(boundary_path_to_hpath(p)?);
     }
     Ok(out)
 }
@@ -3113,5 +3158,219 @@ mod tests {
                 assert!(end.x.is_nan() && end.y.is_nan());
             }
         }
+    }
+    #[test]
+    fn edge_path_connection_reset_matches_python_exact_bits() {
+        // Immutable residual IDs m260, m860, m2140, m930, m1110, m1130, m1340, m2060.
+        // Upstream from_hatch_edge_path matches endpoints, reverses/prepends/reorders,
+        // adds straight gap lines for open loops, splits only closed loops, then closes.
+        fn run_case(pattern: &[PatternLine], edges: Vec<EdgeSpec>) -> HatchEntityOutcome {
+            hatch_entity(&HatchEntitySpec {
+                pattern_lines: pattern,
+                elevation: 0.0,
+                extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+                solid_fill: false,
+                has_pattern: true,
+                jiggle_origin: false,
+                handle: Some("A1"),
+                entity_kind: HatchEntityKind::Hatch,
+                offset: None,
+                boundary_paths: &[BoundaryPathSpec::EdgePath { edges }],
+                max_intersections: i64::MAX,
+            })
+        }
+        fn check(name: &str, outcome: &HatchEntityOutcome, expected: &[SegmentBits]) {
+            assert!(outcome.failure.is_none(), "{name} failure {:?}", outcome.failure);
+            assert_eq!(outcome_segment_bits(outcome), expected, "{name}");
+        }
+        // m260
+        let pattern = vec![
+            PatternLine { angle: 0.0, base_point: Vec2::from_xy(0.0, 0.0), offset: Vec2::from_xy(0.0, 0.5), dash_length_items: vec![0.2, -0.2] },
+        ];
+        let edges = vec![
+            EdgeSpec::Arc { center: Vec2::from_xy(0.0, 1.0), radius: 2.0, start_deg: 0.0, end_deg: 1.0, ccw: true },
+            EdgeSpec::Line { start: Vec2::from_xy(0.0, 2.0), end: Vec2::from_xy(0.0, 0.0) },
+        ];
+        let outcome = run_case(&pattern, edges);
+        let expected: &[SegmentBits] = &[
+            [0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000, 0x3fc999999999999a, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3fd999999999999a, 0x3ff0000000000000, 0x0000000000000000, 0x3fe3333333333334, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3fe999999999999a, 0x3ff0000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3ff3333333333334, 0x3ff0000000000000, 0x0000000000000000, 0x3ff6666666666667, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3ff999999999999a, 0x3ff0000000000000, 0x0000000000000000, 0x3ffccccccccccccd, 0x3ff0000000000000, 0x0000000000000000],
+            [0x0000000000000000, 0x3ff8000000000000, 0x0000000000000000, 0x3fc999999999999a, 0x3ff8000000000000, 0x0000000000000000],
+            [0x3fd999999999999a, 0x3ff8000000000000, 0x0000000000000000, 0x3fe3333333333334, 0x3ff8000000000000, 0x0000000000000000],
+            [0x3fe999999999999a, 0x3ff8000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x3ff8000000000000, 0x0000000000000000],
+            [0x0000000000000000, 0x3fe0000000000000, 0x0000000000000000, 0x3fc999999999999a, 0x3fe0000000000000, 0x0000000000000000],
+            [0x3fd999999999999a, 0x3fe0000000000000, 0x0000000000000000, 0x3fe3333333333334, 0x3fe0000000000000, 0x0000000000000000],
+            [0x3fe999999999999a, 0x3fe0000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x3fe0000000000000, 0x0000000000000000],
+        ];
+        check("m260", &outcome, expected);
+        // m860
+        let pattern = vec![
+            PatternLine { angle: 0.0, base_point: Vec2::from_xy(0.0, 0.0), offset: Vec2::from_xy(0.0, 1.0), dash_length_items: vec![0.5, -0.5] },
+        ];
+        let edges = vec![
+            EdgeSpec::Line { start: Vec2::from_xy(0.0, 0.0), end: Vec2::from_xy(2.0, 0.0) },
+            EdgeSpec::Line { start: Vec2::from_xy(2.0, 0.0), end: Vec2::from_xy(2.0, 2.0) },
+            EdgeSpec::Line { start: Vec2::from_xy(4.0, 2.0), end: Vec2::from_xy(0.0, 2.0) },
+            EdgeSpec::Line { start: Vec2::from_xy(0.0, 2.0), end: Vec2::from_xy(0.0, 0.0) },
+        ];
+        let outcome = run_case(&pattern, edges);
+        let expected: &[SegmentBits] = &[
+            [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x3fe0000000000000, 0x0000000000000000, 0x0000000000000000],
+            [0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000, 0x3ff8000000000000, 0x0000000000000000, 0x0000000000000000],
+            [0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000, 0x3fe0000000000000, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3ff0000000000000, 0x3ff0000000000000, 0x0000000000000000, 0x3ff8000000000000, 0x3ff0000000000000, 0x0000000000000000],
+        ];
+        check("m860", &outcome, expected);
+        // m2140
+        let pattern = vec![
+            PatternLine { angle: 1.0, base_point: Vec2::from_xy(0.0, 0.0), offset: Vec2::from_xy(0.0, 0.5), dash_length_items: vec![0.2, -0.2] },
+        ];
+        let edges = vec![
+            EdgeSpec::Arc { center: Vec2::from_xy(0.0, 0.0), radius: 2.0, start_deg: 0.0, end_deg: 1.0, ccw: true },
+            EdgeSpec::Line { start: Vec2::from_xy(0.0, 2.0), end: Vec2::from_xy(0.0, 0.0) },
+        ];
+        let outcome = run_case(&pattern, edges);
+        let expected: &[SegmentBits] = &[
+            [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x3fc9989a132af2d5, 0x3f6c9811df42fb64, 0x0000000000000000],
+            [0x3fd9989a132af2d5, 0x3f7c9811df42fb64, 0x0000000000000000, 0x3fe332738e603620, 0x3f85720d67723c8b, 0x0000000000000000],
+            [0x3fe9989a132af2d5, 0x3f8c9811df42fb64, 0x0000000000000000, 0x3feffec097f5af8a, 0x3f91df0b2b89dd1e, 0x0000000000000000],
+            [0x3ff332738e603620, 0x3f95720d67723c8b, 0x0000000000000000, 0x3ff66586d0c5947b, 0x3f99050fa35a9bf8, 0x0000000000000000],
+            [0x3ff9989a132af2d5, 0x3f9c9811df42fb64, 0x0000000000000000, 0x3ffccbad55905130, 0x3fa0158a0d95ad68, 0x0000000000000000],
+            [0x3e9bee3885b49291, 0x3fdfff9bfdc20121, 0x0000000000000000, 0x3fc9989a132af2d5, 0x3fe01c660cd9cda5, 0x0000000000000000],
+            [0x3fd9989a132af2d5, 0x3fe038fe1eb910a1, 0x0000000000000000, 0x3fe332738e603620, 0x3fe055963098539c, 0x0000000000000000],
+            [0x3fe9989a132af2d5, 0x3fe0722e42779698, 0x0000000000000000, 0x3feffec097f5af8a, 0x3fe08ec65456d993, 0x0000000000000000],
+            [0x3ff332738e603620, 0x3fe0ab5e66361c8e, 0x0000000000000000, 0x3ff66586d0c5947b, 0x3fe0c7f678155f89, 0x0000000000000000],
+            [0x3eabee3885b5b077, 0x3fefff9bfdc20121, 0x0000000000000000, 0x3fc9989a132af2d5, 0x3ff00e1a03ea2c28, 0x0000000000000000],
+            [0x3fd9989a132af2d5, 0x3ff01c660cd9cda5, 0x0000000000000000, 0x3fe332738e603620, 0x3ff02ab215c96f23, 0x0000000000000000],
+            [0x3fe9989a132af2d5, 0x3ff038fe1eb910a1, 0x0000000000000000, 0x3feffec097f5af8a, 0x3ff0474a27a8b21f, 0x0000000000000000],
+            [0x0000000000000000, 0x3ff8001dd81a46c4, 0x0000000000000000, 0x3fc9989a132af2d5, 0x3ff80e69e109e842, 0x0000000000000000],
+            [0x3fd9989a132af2d5, 0x3ff81cb5e9f989bf, 0x0000000000000000, 0x3fdffebe82b03038, 0x3ff823dbec1d9f7f, 0x0000000000000000],
+        ];
+        check("m2140", &outcome, expected);
+        // m930
+        let pattern = vec![
+            PatternLine { angle: 0.0, base_point: Vec2::from_xy(0.0, 0.0), offset: Vec2::from_xy(0.0, 0.5), dash_length_items: vec![0.2, -0.2] },
+        ];
+        let edges = vec![
+            EdgeSpec::Arc { center: Vec2::from_xy(0.0, 1.0), radius: 2.0, start_deg: 0.0, end_deg: 1.0, ccw: true },
+            EdgeSpec::Line { start: Vec2::from_xy(0.0, 2.0), end: Vec2::from_xy(0.0, 0.0) },
+        ];
+        let outcome = run_case(&pattern, edges);
+        let expected: &[SegmentBits] = &[
+            [0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000, 0x3fc999999999999a, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3fd999999999999a, 0x3ff0000000000000, 0x0000000000000000, 0x3fe3333333333334, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3fe999999999999a, 0x3ff0000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3ff3333333333334, 0x3ff0000000000000, 0x0000000000000000, 0x3ff6666666666667, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3ff999999999999a, 0x3ff0000000000000, 0x0000000000000000, 0x3ffccccccccccccd, 0x3ff0000000000000, 0x0000000000000000],
+            [0x0000000000000000, 0x3ff8000000000000, 0x0000000000000000, 0x3fc999999999999a, 0x3ff8000000000000, 0x0000000000000000],
+            [0x3fd999999999999a, 0x3ff8000000000000, 0x0000000000000000, 0x3fe3333333333334, 0x3ff8000000000000, 0x0000000000000000],
+            [0x3fe999999999999a, 0x3ff8000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x3ff8000000000000, 0x0000000000000000],
+            [0x0000000000000000, 0x3fe0000000000000, 0x0000000000000000, 0x3fc999999999999a, 0x3fe0000000000000, 0x0000000000000000],
+            [0x3fd999999999999a, 0x3fe0000000000000, 0x0000000000000000, 0x3fe3333333333334, 0x3fe0000000000000, 0x0000000000000000],
+            [0x3fe999999999999a, 0x3fe0000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x3fe0000000000000, 0x0000000000000000],
+        ];
+        check("m930", &outcome, expected);
+        // m1110
+        let pattern = vec![
+            PatternLine { angle: 0.0, base_point: Vec2::from_xy(1.0, 0.0), offset: Vec2::from_xy(0.0, 0.5), dash_length_items: vec![0.2, -0.2] },
+        ];
+        let edges = vec![
+            EdgeSpec::Arc { center: Vec2::from_xy(0.0, 0.0), radius: 2.0, start_deg: 0.0, end_deg: 1.0, ccw: true },
+            EdgeSpec::Line { start: Vec2::from_xy(0.0, 2.0), end: Vec2::from_xy(0.0, 0.0) },
+        ];
+        let outcome = run_case(&pattern, edges);
+        let expected: &[SegmentBits] = &[
+            [0x3fc9999999999998, 0x0000000000000000, 0x0000000000000000, 0x3fd9999999999999, 0x0000000000000000, 0x0000000000000000],
+            [0x3fe3333333333333, 0x0000000000000000, 0x0000000000000000, 0x3fe999999999999a, 0x0000000000000000, 0x0000000000000000],
+            [0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000, 0x3ff3333333333333, 0x0000000000000000, 0x0000000000000000],
+            [0x3ff6666666666666, 0x0000000000000000, 0x0000000000000000, 0x3ff9999999999999, 0x0000000000000000, 0x0000000000000000],
+            [0x3ffccccccccccccd, 0x0000000000000000, 0x0000000000000000, 0x4000000000000000, 0x0000000000000000, 0x0000000000000000],
+            [0x3fc9999999999998, 0x3fe0000000000000, 0x0000000000000000, 0x3fd9999999999999, 0x3fe0000000000000, 0x0000000000000000],
+            [0x3fe3333333333333, 0x3fe0000000000000, 0x0000000000000000, 0x3fe999999999999a, 0x3fe0000000000000, 0x0000000000000000],
+            [0x3ff0000000000000, 0x3fe0000000000000, 0x0000000000000000, 0x3ff3333333333333, 0x3fe0000000000000, 0x0000000000000000],
+            [0x3ff6666666666666, 0x3fe0000000000000, 0x0000000000000000, 0x3ff86c2e08d79828, 0x3fe0000000000000, 0x0000000000000000],
+            [0x3fc9999999999998, 0x3ff0000000000000, 0x0000000000000000, 0x3fd9999999999999, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3fe3333333333333, 0x3ff0000000000000, 0x0000000000000000, 0x3fe999999999999a, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3ff0000000000000, 0x3ff0000000000000, 0x0000000000000000, 0x3ff0481eb08fbac6, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3fc9999999999998, 0x3ff8000000000000, 0x0000000000000000, 0x3fd9999999999999, 0x3ff8000000000000, 0x0000000000000000],
+        ];
+        check("m1110", &outcome, expected);
+        // m1130
+        let pattern = vec![
+            PatternLine { angle: 0.0, base_point: Vec2::from_xy(0.0, 0.0), offset: Vec2::from_xy(0.0, 1.0), dash_length_items: vec![0.5, -0.5] },
+        ];
+        let edges = vec![
+            EdgeSpec::Line { start: Vec2::from_xy(0.0, 0.0), end: Vec2::from_xy(2.0, 0.0) },
+            EdgeSpec::Line { start: Vec2::from_xy(2.0, 0.0), end: Vec2::from_xy(2.0, 2.0) },
+            EdgeSpec::Line { start: Vec2::from_xy(2.0, 2.0), end: Vec2::from_xy(0.0, 5.0) },
+            EdgeSpec::Line { start: Vec2::from_xy(0.0, 2.0), end: Vec2::from_xy(0.0, 0.0) },
+        ];
+        let outcome = run_case(&pattern, edges);
+        let expected: &[SegmentBits] = &[
+            [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x3fe0000000000000, 0x0000000000000000, 0x0000000000000000],
+            [0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000, 0x3ff8000000000000, 0x0000000000000000, 0x0000000000000000],
+            [0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000, 0x3fe0000000000000, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3ff0000000000000, 0x3ff0000000000000, 0x0000000000000000, 0x3ff8000000000000, 0x3ff0000000000000, 0x0000000000000000],
+            [0x0000000000000000, 0x4000000000000000, 0x0000000000000000, 0x3fe0000000000000, 0x4000000000000000, 0x0000000000000000],
+            [0x3ff0000000000000, 0x4000000000000000, 0x0000000000000000, 0x3ff8000000000000, 0x4000000000000000, 0x0000000000000000],
+            [0x0000000000000000, 0x4008000000000000, 0x0000000000000000, 0x3fe0000000000000, 0x4008000000000000, 0x0000000000000000],
+            [0x3ff0000000000000, 0x4008000000000000, 0x0000000000000000, 0x3ff5555555555556, 0x4008000000000000, 0x0000000000000000],
+            [0x0000000000000000, 0x4010000000000000, 0x0000000000000000, 0x3fe0000000000000, 0x4010000000000000, 0x0000000000000000],
+        ];
+        check("m1130", &outcome, expected);
+        // m1340
+        let pattern = vec![
+            PatternLine { angle: 0.0, base_point: Vec2::from_xy(0.0, 0.0), offset: Vec2::from_xy(0.0, 0.5), dash_length_items: vec![0.2, -0.2] },
+        ];
+        let edges = vec![
+            EdgeSpec::Arc { center: Vec2::from_xy(0.0, 0.0), radius: 2.0, start_deg: 0.0, end_deg: 1.0, ccw: true },
+            EdgeSpec::Line { start: Vec2::from_xy(1.0, 2.0), end: Vec2::from_xy(0.0, 0.0) },
+        ];
+        let outcome = run_case(&pattern, edges);
+        let expected: &[SegmentBits] = &[
+            [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x3fc999999999999a, 0x0000000000000000, 0x0000000000000000],
+            [0x3fd999999999999a, 0x0000000000000000, 0x0000000000000000, 0x3fe3333333333334, 0x0000000000000000, 0x0000000000000000],
+            [0x3fe999999999999a, 0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000],
+            [0x3ff3333333333334, 0x0000000000000000, 0x0000000000000000, 0x3ff6666666666667, 0x0000000000000000, 0x0000000000000000],
+            [0x3ff999999999999a, 0x0000000000000000, 0x0000000000000000, 0x3ffccccccccccccd, 0x0000000000000000, 0x0000000000000000],
+            [0x3fd999999999999a, 0x3fe0000000000000, 0x0000000000000000, 0x3fe3333333333334, 0x3fe0000000000000, 0x0000000000000000],
+            [0x3fe999999999999a, 0x3fe0000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x3fe0000000000000, 0x0000000000000000],
+            [0x3ff3333333333334, 0x3fe0000000000000, 0x0000000000000000, 0x3ff6666666666667, 0x3fe0000000000000, 0x0000000000000000],
+            [0x3ff999999999999a, 0x3fe0000000000000, 0x0000000000000000, 0x3ffc359d1cc1d3d9, 0x3fe0000000000000, 0x0000000000000000],
+            [0x3fe0000000000000, 0x3ff0000000000000, 0x0000000000000000, 0x3fe3333333333334, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3fe999999999999a, 0x3ff0000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3ff3333333333334, 0x3ff0000000000000, 0x0000000000000000, 0x3ff6666666666667, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3fe999999999999a, 0x3ff8000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x3ff8000000000000, 0x0000000000000000],
+            [0x3ff3333333333334, 0x3ff8000000000000, 0x0000000000000000, 0x3ff411df0995f148, 0x3ff8000000000000, 0x0000000000000000],
+        ];
+        check("m1340", &outcome, expected);
+        // m2060
+        let pattern = vec![
+            PatternLine { angle: 0.0, base_point: Vec2::from_xy(0.0, 0.0), offset: Vec2::from_xy(1.0, 0.5), dash_length_items: vec![0.2, -0.2] },
+        ];
+        let edges = vec![
+            EdgeSpec::Arc { center: Vec2::from_xy(0.0, 0.0), radius: 2.0, start_deg: 0.0, end_deg: 1.0, ccw: true },
+            EdgeSpec::Line { start: Vec2::from_xy(0.0, 2.0), end: Vec2::from_xy(0.0, 0.0) },
+        ];
+        let outcome = run_case(&pattern, edges);
+        let expected: &[SegmentBits] = &[
+            [0x0000000000000000, 0x0000000000000000, 0x0000000000000000, 0x3fc999999999999a, 0x0000000000000000, 0x0000000000000000],
+            [0x3fd999999999999a, 0x0000000000000000, 0x0000000000000000, 0x3fe3333333333334, 0x0000000000000000, 0x0000000000000000],
+            [0x3fe999999999999a, 0x0000000000000000, 0x0000000000000000, 0x3ff0000000000000, 0x0000000000000000, 0x0000000000000000],
+            [0x3ff3333333333334, 0x0000000000000000, 0x0000000000000000, 0x3ff6666666666667, 0x0000000000000000, 0x0000000000000000],
+            [0x3ff999999999999a, 0x0000000000000000, 0x0000000000000000, 0x3ffccccccccccccd, 0x0000000000000000, 0x0000000000000000],
+            [0x3fc9999999999998, 0x3fe0000000000000, 0x0000000000000000, 0x3fd9999999999999, 0x3fe0000000000000, 0x0000000000000000],
+            [0x3fe3333333333333, 0x3fe0000000000000, 0x0000000000000000, 0x3fe999999999999a, 0x3fe0000000000000, 0x0000000000000000],
+            [0x3ff0000000000000, 0x3fe0000000000000, 0x0000000000000000, 0x3ff3333333333333, 0x3fe0000000000000, 0x0000000000000000],
+            [0x3ff6666666666666, 0x3fe0000000000000, 0x0000000000000000, 0x3ff86c2e08d79828, 0x3fe0000000000000, 0x0000000000000000],
+            [0x3ca0000000000000, 0x3ff0000000000000, 0x0000000000000000, 0x3fc999999999999a, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3fd9999999999998, 0x3ff0000000000000, 0x0000000000000000, 0x3fe3333333333332, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3fe9999999999998, 0x3ff0000000000000, 0x0000000000000000, 0x3feffffffffffffe, 0x3ff0000000000000, 0x0000000000000000],
+            [0x3fc9999999999990, 0x3ff8000000000000, 0x0000000000000000, 0x3fd9999999999995, 0x3ff8000000000000, 0x0000000000000000],
+        ];
+        check("m2060", &outcome, expected);
     }
 }
