@@ -5,6 +5,7 @@
 use crate::edgesmith::{dist, make_edge_2d, make_polyline_points, parse_ent, v3, Ent, P2, R};
 use dxf_edgeminer::{self as em, Edge};
 use dxf_math::bspline::fit_points_to_cad_cv;
+use dxf_math::constructions::GeoError;
 use dxf_math::bezier::cubic_bezier_arc_parameters;
 use dxf_math::ellipse::EllipseGeom;
 use dxf_math::Vec3;
@@ -40,7 +41,12 @@ fn spline_closed(case: &Value) -> R<Value> {
     if fit.is_empty() {
         return Ok(json!(false));
     }
-    let cps = fit_points_to_cad_cv(&fit, None).map_err(|_| "ValueError".to_string())?.control_points();
+    let bspline = match fit_points_to_cad_cv(&fit, None) {
+        Ok(bspline) => bspline,
+        Err(GeoError::Value) | Err(GeoError::DxfValue) => return Ok(json!(false)),
+        Err(err) => return Err(err.name().to_string()),
+    };
+    let cps = bspline.control_points();
     if cps.len() < 3 {
         return Ok(json!(false));
     }
@@ -213,5 +219,87 @@ pub fn run_inner(case: &Value) -> R<Value> {
             path2d(&edges, &payloads)
         }
         _ => Err("ValueError".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dxf_math::constructions::GeoError;
+
+    fn spline_case(fit_points: Value) -> Value {
+        json!({
+            "id": "spline_closed",
+            "lane": "edge_chain",
+            "ty": "spline_closed",
+            "fit_points": fit_points,
+        })
+    }
+
+    #[test]
+    fn spline_closed_invalid_nonempty_fit_points_are_caught_like_edgesmith() {
+        let invalid = [
+            (
+                "single_point",
+                vec![Vec3::from_xyz(7.0, 8.0, 9.0)],
+            ),
+            (
+                "duplicate_consecutive",
+                vec![
+                    Vec3::from_xyz(0.0, 0.0, 0.0),
+                    Vec3::from_xyz(1.0, 0.0, 0.0),
+                    Vec3::from_xyz(1.0, 0.0, 0.0),
+                    Vec3::from_xyz(2.0, 1.0, 0.0),
+                ],
+            ),
+            (
+                "all_coincide",
+                vec![
+                    Vec3::from_xyz(1.0, 2.0, 3.0),
+                    Vec3::from_xyz(1.0, 2.0, 3.0),
+                    Vec3::from_xyz(1.0, 2.0, 3.0),
+                ],
+            ),
+        ];
+        for (name, pts) in invalid {
+            // Construction failure remains an error; the edgesmith predicate
+            // catches ValueError and returns the observable caller result false.
+            assert_eq!(
+                fit_points_to_cad_cv(&pts, None).err(),
+                Some(GeoError::Value),
+                "{name}: construction failure must remain distinct"
+            );
+            let fit = Value::Array(pts.iter().map(|p| json!([p.x, p.y, p.z])).collect());
+            let case = spline_case(fit);
+            assert_eq!(
+                spline_closed(&case).unwrap(),
+                json!(false),
+                "{name}: spline_closed caller result"
+            );
+            assert_eq!(
+                run_inner(&case).unwrap(),
+                json!(false),
+                "{name}: run_inner observable result"
+            );
+        }
+    }
+
+    #[test]
+    fn spline_closed_keeps_type_errors_and_empty_fit_branch() {
+        let missing = json!({
+            "id": "missing", "lane": "edge_chain", "ty": "spline_closed"
+        });
+        assert_eq!(spline_closed(&missing), Err("TypeError".into()));
+        let malformed = spline_case(json!([42]));
+        assert_eq!(spline_closed(&malformed), Err("TypeError".into()));
+        let empty = spline_case(json!([]));
+        assert_eq!(spline_closed(&empty), Ok(json!(false)));
+        let closed = spline_case(json!([
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ]));
+        assert_eq!(spline_closed(&closed).unwrap(), json!(true));
     }
 }
