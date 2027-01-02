@@ -18,15 +18,13 @@ database that are not bound to a layout; the Rust runner treats them as
 Not ported:
 - test_hatch_boundary_state / _default_state are pure `const.BoundaryPathState`
   dataclass checks; ported as a tiny op (`boundary_state`).
-- Pattern line coordinates: the oracle jiggles the pattern origin randomly
-  (`hatch_entity(jiggle_origin=True)`), so `pattern_lines` compares the line count
-  and the distinct z values only (z only for non-tilted OCS: WCS z follows the jitter); triangles are compared exactly.
 """
 
 from __future__ import annotations
 
 import importlib.util
 import io
+import math
 from pathlib import Path
 
 import ezdxf
@@ -38,6 +36,20 @@ from ._bridge import assert_parity
 from .test_blocks_section_parity import entity_view
 
 GRAPHICS = Path(__file__).resolve().parents[1] / "test_02_dxf_graphics"
+
+
+def _norm(x):
+    if isinstance(x, float):
+        if math.isnan(x):
+            return "nan"
+        if math.isinf(x):
+            return "inf" if x > 0 else "-inf"
+        return x
+    if isinstance(x, (list, tuple)):
+        return [_norm(v) for v in x]
+    if isinstance(x, dict):
+        return {k: _norm(v) for k, v in x.items()}
+    return x
 
 
 def _load(name):
@@ -309,7 +321,7 @@ CASES = {
     # -- triangulate / render_pattern_lines (test_229b square_hatch) ---------
     "b_triangulate_hatch": [
         new(), step("polyline_path", vertices=SQUARE10), step("set_solid_fill", color=3),
-        step("triangulate", sagitta=0.01), step("pattern_lines"),
+        step("triangulate", sagitta=0.01), step("pattern_lines", lines=True),
     ],
     "b_triangulate_with_elevation": [
         new(), step("polyline_path", vertices=SQUARE10),
@@ -319,18 +331,18 @@ CASES = {
     "b_render_pattern_lines": [
         new(), step("polyline_path", vertices=SQUARE10),
         step("set_pattern_fill", name="ANSI31", scale=0.5),
-        step("pattern_lines"), step("triangulate", sagitta=0.01),
+        step("pattern_lines", lines=True), step("triangulate", sagitta=0.01),
     ],
     "b_render_pattern_lines_with_elevation": [
         new(), step("polyline_path", vertices=SQUARE10),
         step("set_pattern_fill", name="ANSI31", scale=0.5),
-        step("set_attr", name="elevation", value=[0, 0, 10]), step("pattern_lines"),
+        step("set_attr", name="elevation", value=[0, 0, 10]), step("pattern_lines", lines=True),
     ],
     "b_render_pattern_extrusion_doc": [
         add_hatch(), step("polyline_path", vertices=SQUARE10),
         step("set_pattern_fill", name="ANSI32", scale=0.5),
         step("set_attr", name="extrusion", value=[0, 0.5, 1]),
-        step("set_attr", name="elevation", value=[0, 0, 3]), step("pattern_lines", z=False),
+        step("set_attr", name="elevation", value=[0, 0, 3]), step("pattern_lines", z=False, lines=True),
     ],
     "b_triangulate_edges": [
         add_hatch(), step("edge_path"),
@@ -355,24 +367,24 @@ CASES = {
         step("triangulate", sagitta=0.05, min_segments=8),
     ],
     "b_pattern_lines_edges": [
-        text("edge"), step("set_pattern_fill", name="ANSI31", scale=0.5), step("pattern_lines"),
+        text("edge"), step("set_pattern_fill", name="ANSI31", scale=0.5), step("pattern_lines", lines=True),
     ],
     "b_pattern_lines_textbox_and_style": [
         add_hatch(), step("polyline_path", vertices=SQUARE10, flags=1),
         step("polyline_path", vertices=[[2, 2], [4, 2], [4, 4], [2, 4]], flags=8),
         step("polyline_path", vertices=[[5, 5], [8, 5], [8, 8], [5, 8]], flags=16),
-        step("set_pattern_fill", name="ANSI31", scale=0.5), step("pattern_lines"),
-        step("set_attr", name="hatch_style", value=1), step("pattern_lines"),
-        step("set_attr", name="hatch_style", value=2), step("pattern_lines"),
+        step("set_pattern_fill", name="ANSI31", scale=0.5), step("pattern_lines", lines=True),
+        step("set_attr", name="hatch_style", value=1), step("pattern_lines", lines=True),
+        step("set_attr", name="hatch_style", value=2), step("pattern_lines", lines=True),
     ],
     "b_pattern_lines_empty_pattern": [
         new(), step("polyline_path", vertices=SQUARE10),
-        step("set_pattern_fill", name="X", definition=[]), step("pattern_lines"),
+        step("set_pattern_fill", name="X", definition=[]), step("pattern_lines", lines=True),
     ],
     "b_pattern_lines_dense_error": [
         new(), step("polyline_path", vertices=SQUARE10),
         step("set_pattern_fill", name="X", definition=[[0, [0, 0], [0, 1e-6], []]]),
-        step("pattern_lines"),
+        step("pattern_lines", lines=True),
     ],
     "remove_association_none": [add_hatch(), solid_path(), step("remove_association"), view()],
 }
@@ -513,7 +525,13 @@ def do_step(doc, names, s):
             for v in (a, b):
                 if not z or z[-1] != v.z:
                     z.append(float(v.z))
-        return {"count": len(lines), "z": z if s.get("z", True) else None}
+        out = {"count": len(lines), "z": z if s.get("z", True) else None}
+        if s.get("lines", False):
+            out["lines"] = [
+                [[_norm(a.x), _norm(a.y), _norm(a.z)], [_norm(b.x), _norm(b.y), _norm(b.z)]]
+                for a, b in lines
+            ]
+        return out
     elif op == "boundary_state":
         state = const.BoundaryPathState() if s["flags"] is None else const.BoundaryPathState.from_flags(s["flags"])
         return {"external": state.external, "derived": state.derived, "textbox": state.textbox,
