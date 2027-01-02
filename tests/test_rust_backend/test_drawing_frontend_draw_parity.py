@@ -332,14 +332,7 @@ def make_override(o):
 
 
 def expected(c):
-    # the upstream oracle now jiggles pattern origins deterministically per handle,
-    # the port still uses the mid value of the range; pin the oracle to the port
-    saved = hatching._jiggle_factor
-    hatching._jiggle_factor = lambda _rg: 0.0003 + 0.0007 / 2.0
-    try:
-        return json.loads(json.dumps(oracle(c["id"])))
-    finally:
-        hatching._jiggle_factor = saved
+    return json.loads(json.dumps(oracle(c["id"])))
 
 
 # ---------------------------------------------------------------- cases
