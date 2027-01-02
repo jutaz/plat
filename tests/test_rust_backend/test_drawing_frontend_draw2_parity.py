@@ -338,12 +338,7 @@ def oracle(cid):
 
 
 def expected(c):
-    saved = hatching._jiggle_factor
-    hatching._jiggle_factor = lambda _rg: 0.0003 + 0.0007 / 2.0
-    try:
-        return json.loads(json.dumps(oracle(c["id"])))
-    finally:
-        hatching._jiggle_factor = saved
+    return json.loads(json.dumps(oracle(c["id"])))
 
 
 SQ = [(0, 0), (10, 0), (10, 10), (0, 10)]
