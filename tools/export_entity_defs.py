@@ -524,6 +524,18 @@ def export_entities() -> dict:
         "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
         "export": None,
     }
+    # PLANESURFACE is a plain Surface subclass without an extra subclass
+    # mapping; derive its schema and mappings like SURFACE.
+    cls = factory.cls("PLANESURFACE")
+    entries["PLANESURFACE"] = {
+        "loader": "modeler",
+        "schema": _schema(cls),
+        "mapping": _mapping_pairs(acis.acdb_modeler_geometry_group_codes),
+        "text_mapping": _mapping_pairs(acis.acdb_surface_group_codes),
+        "elevation": [],
+        "min_version": cls.MIN_DXF_VERSION_FOR_EXPORT,
+        "export": None,
+    }
     return {"graphic_mapping": _mapping_pairs(entity_mapping), "entries": entries}
 
 
