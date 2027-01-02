@@ -36,6 +36,16 @@ const GRAD3: [[f64; 3]; 16] = [
 const MAX_COORDINATE: f64 = 1e150;
 const TWO_POW_52: f64 = 4503599627370496.0;
 
+fn as_coordinate(value: f64) -> Result<f64, &'static str> {
+    if !value.is_finite() {
+        return Err("ValueError");
+    }
+    if value > MAX_COORDINATE || value < -MAX_COORDINATE {
+        return Err("ValueError");
+    }
+    Ok(value)
+}
+
 fn floor_mod_and_fraction(x: f64, repeat: i64) -> (i64, f64) {
     if x.abs() < TWO_POW_52 {
         let floor = x.floor();
@@ -129,7 +139,9 @@ impl Noise {
         (index as i64).rem_euclid(self.period) as usize
     }
 
-    pub fn noise2(&self, x: f64, y: f64) -> f64 {
+    pub fn noise2(&self, x: f64, y: f64) -> Result<f64, &'static str> {
+        let x = as_coordinate(x)?;
+        let y = as_coordinate(y)?;
         let f2 = 0.5 * (3.0f64.sqrt() - 1.0);
         let g2 = (3.0 - 3.0f64.sqrt()) / 6.0;
         let s = (x + y) * f2;
@@ -168,10 +180,13 @@ impl Noise {
             let g = GRAD3[gi2];
             noise += crate::euler::c_pow(tt, 4) * (g[0] * x2 + g[1] * y2);
         }
-        noise * 70.0
+        Ok(noise * 70.0)
     }
 
-    pub fn noise3(&self, x: f64, y: f64, z: f64) -> f64 {
+    pub fn noise3(&self, x: f64, y: f64, z: f64) -> Result<f64, &'static str> {
+        let x = as_coordinate(x)?;
+        let y = as_coordinate(y)?;
+        let z = as_coordinate(z)?;
         const F3: f64 = 1.0 / 3.0;
         const G3: f64 = 1.0 / 6.0;
         let s = (x + y + z) * F3;
@@ -231,7 +246,7 @@ impl Noise {
                 noise += crate::euler::c_pow(tt, 4) * (g[0] * cx + g[1] * cy + g[2] * cz);
             }
         }
-        noise * 32.0
+        Ok(noise * 32.0)
     }
 
     pub fn tnoise3(
@@ -242,12 +257,9 @@ impl Noise {
         repeat: i64,
         base: i64,
     ) -> Result<f64, &'static str> {
-        if !x.is_finite() || !y.is_finite() || !z.is_finite() {
-            return Err("ValueError");
-        }
-        if x.abs() > MAX_COORDINATE || y.abs() > MAX_COORDINATE || z.abs() > MAX_COORDINATE {
-            return Err("ValueError");
-        }
+        let x = as_coordinate(x)?;
+        let y = as_coordinate(y)?;
+        let z = as_coordinate(z)?;
         let period = self.period;
         if repeat < 1 || repeat > period {
             return Err("ValueError");
@@ -334,11 +346,11 @@ fn default_noise() -> Noise {
     Noise::default()
 }
 
-pub fn snoise2(x: f64, y: f64) -> f64 {
+pub fn snoise2(x: f64, y: f64) -> Result<f64, &'static str> {
     default_noise().noise2(x, y)
 }
 
-pub fn snoise3(x: f64, y: f64, z: f64) -> f64 {
+pub fn snoise3(x: f64, y: f64, z: f64) -> Result<f64, &'static str> {
     default_noise().noise3(x, y, z)
 }
 
@@ -563,5 +575,141 @@ mod tests {
         assert_eq!(na.tnoise3(0.0, 0.0, 0.0, 4, -1), Err("ValueError"));
         assert_eq!(na.tnoise3(0.0, 0.0, 0.0, 5, 4), Err("ValueError"));
         assert_eq!(na.tnoise3(0.0, 0.0, 0.0, 9, 0), Err("ValueError"));
+    }
+
+    #[test]
+    fn coordinate_validation_matches_upstream_signed_boundaries() {
+        let noise = Noise::from_table(&[0, 1, 2, 3, 4, 5, 6, 7]);
+        let pos_limit = 1e150_f64;
+        let neg_limit = -1e150_f64;
+        let pos_next = f64::from_bits(pos_limit.to_bits() + 1);
+        let neg_next = -pos_next;
+        let pos_prev = f64::from_bits(pos_limit.to_bits() - 1);
+        for (x, y) in [
+            (pos_limit, 0.5),
+            (neg_limit, 0.5),
+            (0.5, neg_limit),
+            (pos_prev, -0.5),
+        ] {
+            let value = noise.noise2(x, y).expect("valid noise2 boundary");
+            assert!(value.is_finite(), "noise2 boundary {x} {y}");
+        }
+        for (x, y, z) in [
+            (pos_limit, 0.5, -0.25),
+            (neg_limit, 0.5, 0.25),
+            (0.5, neg_limit, 0.25),
+            (0.5, -pos_prev, 0.25),
+        ] {
+            let value = noise.noise3(x, y, z).expect("valid noise3 boundary");
+            assert!(value.is_finite(), "noise3 boundary {x} {y} {z}");
+        }
+        assert_eq!(
+            noise.noise2(pos_next, 0.0),
+            Err("ValueError"),
+            "noise2 pos next x"
+        );
+        assert_eq!(
+            noise.noise2(0.0, neg_next),
+            Err("ValueError"),
+            "noise2 neg next y"
+        );
+        assert_eq!(
+            noise.noise3(0.0, pos_next, 0.0),
+            Err("ValueError"),
+            "noise3 pos next y"
+        );
+        assert_eq!(
+            noise.noise3(0.0, 0.0, neg_next),
+            Err("ValueError"),
+            "noise3 neg next z"
+        );
+        assert_eq!(
+            noise.noise2(f64::NAN, 0.0),
+            Err("ValueError"),
+            "noise2 nan x"
+        );
+        assert_eq!(
+            noise.noise2(0.0, f64::INFINITY),
+            Err("ValueError"),
+            "noise2 inf y"
+        );
+        assert_eq!(
+            noise.noise2(f64::NEG_INFINITY, f64::NAN),
+            Err("ValueError"),
+            "noise2 x before y"
+        );
+        assert_eq!(
+            noise.noise2(0.5, f64::NEG_INFINITY),
+            Err("ValueError"),
+            "noise2 neg inf y"
+        );
+        assert_eq!(
+            noise.noise3(f64::NAN, 0.0, 0.0),
+            Err("ValueError"),
+            "noise3 nan x"
+        );
+        assert_eq!(
+            noise.noise3(0.0, f64::INFINITY, 0.0),
+            Err("ValueError"),
+            "noise3 inf y"
+        );
+        assert_eq!(
+            noise.noise3(0.0, 0.0, f64::NEG_INFINITY),
+            Err("ValueError"),
+            "noise3 neg inf z"
+        );
+        assert_eq!(
+            noise.noise3(0.0, f64::NAN, f64::INFINITY),
+            Err("ValueError"),
+            "noise3 y before z"
+        );
+        assert_eq!(
+            snoise2(pos_next, 0.0),
+            Err("ValueError"),
+            "snoise2 pos next x"
+        );
+        assert_eq!(snoise2(f64::NAN, 0.0), Err("ValueError"), "snoise2 nan x");
+        assert_eq!(
+            snoise2(0.0, f64::INFINITY),
+            Err("ValueError"),
+            "snoise2 inf y"
+        );
+        assert_eq!(
+            snoise3(0.0, 0.0, neg_next),
+            Err("ValueError"),
+            "snoise3 neg next z"
+        );
+        assert_eq!(
+            snoise3(0.0, f64::INFINITY, 0.0),
+            Err("ValueError"),
+            "snoise3 inf y"
+        );
+        assert_eq!(
+            snoise3(f64::NAN, 0.0, 0.0),
+            Err("ValueError"),
+            "snoise3 nan x"
+        );
+        let _ = noise
+            .noise2(pos_limit, neg_limit)
+            .expect("valid noise2 both limits");
+        let _ = noise
+            .noise3(pos_limit, neg_limit, pos_limit)
+            .expect("valid noise3 all limits");
+        assert!(snoise2(pos_limit, 0.5)
+            .expect("snoise2 valid limit")
+            .is_finite());
+        assert!(snoise3(0.5, neg_limit, 0.25)
+            .expect("snoise3 valid limit")
+            .is_finite());
+        assert_eq!(
+            noise.tnoise3(f64::NAN, 0.0, 0.0, 0, -1),
+            Err("ValueError"),
+            "tnoise3 coordinate before repeat"
+        );
+        assert_eq!(
+            noise.tnoise3(0.0, 0.0, pos_next, 4, 0),
+            Err("ValueError"),
+            "tnoise3 pos next z"
+        );
     }
 }

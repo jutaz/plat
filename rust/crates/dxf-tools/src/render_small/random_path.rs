@@ -24,8 +24,8 @@ fn rnd(rng: &mut PyRandom, max_value: f64) -> f64 {
     max_value / 2.0 - rng.random() * max_value
 }
 
-fn rnd_perlin(max_value: f64, x: f64, y: f64) -> f64 {
-    max_value / 2.0 - snoise2(x, y) * max_value
+fn rnd_perlin(max_value: f64, x: f64, y: f64) -> Result<f64, &'static str> {
+    Ok(max_value / 2.0 - snoise2(x, y)? * max_value)
 }
 
 pub fn random_2d_path(
@@ -52,7 +52,7 @@ pub fn random_2d_path(
             target = (target.0 + x, target.1 + y);
         }
         let angle = (target.1 - walker.1).atan2(target.0 - walker.0);
-        let heading = angle + rnd_perlin(max_heading, walker.0, walker.1);
+        let heading = angle + rnd_perlin(max_heading, walker.0, walker.1)?;
         let length = max_step_size * rng.random();
         walker = (walker.0 + heading.cos() * length, walker.1 + heading.sin() * length);
         out.push(walker);
@@ -87,9 +87,9 @@ pub fn random_3d_path(
         }
         let angle = (target.1 - walker.1).atan2(target.0 - walker.0);
         let length = max_step_size * rng.random();
-        let heading = angle + rnd_perlin(max_heading, walker.0, walker.1);
+        let heading = angle + rnd_perlin(max_heading, walker.0, walker.1)?;
         let step = (heading.cos() * length, heading.sin() * length, 0.0);
-        let pitch = rnd_perlin(max_pitch, walker.0, walker.1);
+        let pitch = rnd_perlin(max_pitch, walker.0, walker.1)?;
         let (sin_a, cos_a) = pitch.sin_cos();
         // x_rotate: m5=cos, m6=sin, m9=-sin, m10=cos, rest identity.
         let (x, y, z) = step;
