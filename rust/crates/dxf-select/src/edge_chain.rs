@@ -4,7 +4,7 @@
 
 use crate::edgesmith::{dist, make_edge_2d, make_polyline_points, parse_ent, v3, Ent, P2, R};
 use dxf_edgeminer::{self as em, Edge};
-use dxf_math::bspline::fit_points_to_cad_cv;
+use dxf_math::bspline::{fit_points_to_cad_cv, round_knots, BSpline};
 use dxf_math::constructions::GeoError;
 use dxf_math::bezier::cubic_bezier_arc_parameters;
 use dxf_math::ellipse::EllipseGeom;
@@ -16,6 +16,7 @@ use std::collections::HashMap;
 use std::f64::consts::TAU;
 
 const LEN_TOL: f64 = 1e-9;
+const KNOT_TOLERANCE: f64 = 1e-10;
 
 fn py_mod(a: f64, b: f64) -> f64 {
     let m = a % b;
@@ -26,10 +27,9 @@ fn py_mod(a: f64, b: f64) -> f64 {
     }
 }
 
-fn spline_closed(case: &Value) -> R<Value> {
-    let fit: Vec<Vec3> = case
-        .get("fit_points")
-        .and_then(|f| f.as_array())
+fn parse_points(value: &Value) -> R<Vec<Vec3>> {
+    value
+        .as_array()
         .ok_or("TypeError")?
         .iter()
         .map(|p| {
@@ -37,7 +37,67 @@ fn spline_closed(case: &Value) -> R<Value> {
             let g = |i: usize| a.get(i).and_then(|v| v.as_f64()).unwrap_or(0.0);
             Ok(Vec3::from_xyz(g(0), g(1), g(2)))
         })
-        .collect::<R<_>>()?;
+        .collect::<R<_>>()
+}
+
+fn parse_float_sequence(value: &Value) -> R<Vec<f64>> {
+    value
+        .as_array()
+        .ok_or("TypeError")?
+        .iter()
+        .map(|v| v.as_f64().ok_or_else(|| "TypeError".to_string()))
+        .collect()
+}
+
+fn bspline_is_closed(bspline: &BSpline) -> Value {
+    let cps = bspline.control_points();
+    if cps.len() < 3 {
+        return json!(false);
+    }
+    json!(cps[0].isclose(cps[cps.len() - 1], 1e-9, LEN_TOL))
+}
+
+fn spline_closed(case: &Value) -> R<Value> {
+    let controls = match case.get("control_points") {
+        Some(value) => parse_points(value)?,
+        None => Vec::new(),
+    };
+    if !controls.is_empty() {
+        let degree = match case.get("degree") {
+            Some(value) => value.as_i64().ok_or("TypeError")?,
+            None => 3,
+        };
+        let order = degree.checked_add(1).ok_or("TypeError")?;
+        let knots = match case.get("knots") {
+            Some(value) => {
+                let knots = parse_float_sequence(value)?;
+                if knots.is_empty() {
+                    None
+                } else {
+                    Some(round_knots(&knots, KNOT_TOLERANCE))
+                }
+            }
+            None => None,
+        };
+        let weights = match case.get("weights") {
+            Some(value) => {
+                let weights = parse_float_sequence(value)?;
+                if weights.is_empty() {
+                    None
+                } else {
+                    Some(weights)
+                }
+            }
+            None => None,
+        };
+        let bspline = match BSpline::new(controls, order, knots, weights) {
+            Ok(bspline) => bspline,
+            Err(GeoError::Value) | Err(GeoError::DxfValue) => return Ok(json!(false)),
+            Err(err) => return Err(err.name().to_string()),
+        };
+        return Ok(bspline_is_closed(&bspline));
+    }
+    let fit = parse_points(case.get("fit_points").ok_or("TypeError")?)?;
     if fit.is_empty() {
         return Ok(json!(false));
     }
@@ -46,11 +106,7 @@ fn spline_closed(case: &Value) -> R<Value> {
         Err(GeoError::Value) | Err(GeoError::DxfValue) => return Ok(json!(false)),
         Err(err) => return Err(err.name().to_string()),
     };
-    let cps = bspline.control_points();
-    if cps.len() < 3 {
-        return Ok(json!(false));
-    }
-    Ok(json!(cps[0].isclose(cps[cps.len() - 1], 1e-9, LEN_TOL)))
+    Ok(bspline_is_closed(&bspline))
 }
 
 enum PEdge {
@@ -301,5 +357,163 @@ mod tests {
             [0.0, 0.0, 0.0],
         ]));
         assert_eq!(spline_closed(&closed).unwrap(), json!(true));
+    }
+
+    #[test]
+    fn spline_closed_explicit_control_points_follow_construction_tool() {
+        let order = vec![
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ];
+        let open = vec![
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [0.0, 2.0, 0.0],
+        ];
+        let near_in = vec![
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [5e-10, 0.0, 0.0],
+        ];
+        let near_out = vec![
+            [0.0, 0.0, 0.0],
+            [2.0, 0.0, 0.0],
+            [2.0, 2.0, 0.0],
+            [2e-09, 0.0, 0.0],
+        ];
+        let open_fit = json!([
+            [0.0, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            [5.0, 5.0, 0.0],
+            [0.0, 5.0, 0.0],
+        ]);
+        let closed_fit = json!([
+            [0.0, 0.0, 0.0],
+            [5.0, 0.0, 0.0],
+            [5.0, 5.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ]);
+        let knots = json!([0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+        let cases = [
+            (
+                "closed_explicit_knots",
+                json!({
+                    "id": "closed_explicit_knots", "lane": "edge_chain",
+                    "ty": "spline_closed", "degree": 3,
+                    "control_points": order, "knots": knots,
+                }),
+                true,
+            ),
+            (
+                "open_explicit_knots",
+                json!({
+                    "id": "open_explicit_knots", "lane": "edge_chain",
+                    "ty": "spline_closed", "degree": 3,
+                    "control_points": open, "knots": knots,
+                }),
+                false,
+            ),
+            (
+                "near_boundary_inside",
+                json!({
+                    "id": "near_boundary_inside", "lane": "edge_chain",
+                    "ty": "spline_closed", "degree": 3,
+                    "control_points": near_in, "knots": knots,
+                }),
+                true,
+            ),
+            (
+                "near_boundary_outside",
+                json!({
+                    "id": "near_boundary_outside", "lane": "edge_chain",
+                    "ty": "spline_closed", "degree": 3,
+                    "control_points": near_out, "knots": knots,
+                }),
+                false,
+            ),
+            (
+                "closed_with_open_fit",
+                json!({
+                    "id": "closed_with_open_fit", "lane": "edge_chain",
+                    "ty": "spline_closed", "degree": 3,
+                    "control_points": order, "fit_points": open_fit,
+                    "knots": knots,
+                }),
+                true,
+            ),
+            (
+                "open_with_closed_fit",
+                json!({
+                    "id": "open_with_closed_fit", "lane": "edge_chain",
+                    "ty": "spline_closed", "degree": 3,
+                    "control_points": open, "fit_points": closed_fit,
+                    "knots": knots,
+                }),
+                false,
+            ),
+            (
+                "closed_with_empty_fit",
+                json!({
+                    "id": "closed_with_empty_fit", "lane": "edge_chain",
+                    "ty": "spline_closed", "degree": 3,
+                    "control_points": order, "fit_points": [],
+                    "knots": knots,
+                }),
+                true,
+            ),
+            (
+                "closed_default_knots",
+                json!({
+                    "id": "closed_default_knots", "lane": "edge_chain",
+                    "ty": "spline_closed", "degree": 3,
+                    "control_points": order,
+                }),
+                true,
+            ),
+            (
+                "two_points_degree1_open",
+                json!({
+                    "id": "two_points_degree1_open", "lane": "edge_chain",
+                    "ty": "spline_closed", "degree": 1,
+                    "control_points": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                }),
+                false,
+            ),
+            (
+                "too_few_degree3",
+                json!({
+                    "id": "too_few_degree3", "lane": "edge_chain",
+                    "ty": "spline_closed", "degree": 3,
+                    "control_points": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+                }),
+                false,
+            ),
+        ];
+        let too_few = vec![
+            Vec3::from_xyz(0.0, 0.0, 0.0),
+            Vec3::from_xyz(1.0, 0.0, 0.0),
+        ];
+        assert_eq!(
+            dxf_math::bspline::BSpline::new(too_few, 4, None, None).err(),
+            Some(GeoError::DxfValue),
+            "control construction failure must remain distinct"
+        );
+        for (name, case, expected) in cases {
+            let expected = json!(expected);
+            assert_eq!(
+                spline_closed(&case),
+                Ok(expected.clone()),
+                "{name}: spline_closed caller result"
+            );
+            assert_eq!(
+                run_inner(&case),
+                Ok(expected),
+                "{name}: run_inner observable result"
+            );
+        }
     }
 }
