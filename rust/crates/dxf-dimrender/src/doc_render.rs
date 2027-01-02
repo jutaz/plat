@@ -655,7 +655,7 @@ fn virtual_entities(doc: &mut Drawing, dim: Id) -> Res<Vec<Id>> {
     // geometry block or insert.
     let elevation = point(doc, dim, "text_midpoint")?.ok_or(PyErr::DxfStructureError)?.z;
     let m = match point(doc, dim, "insert")? {
-        Some(p) if p.magnitude() > 1e-12 => {
+        Some(p) if !p.is_null() => {
             let w = ocs.to_wcs(p);
             Some(Matrix44::translate(w.x, w.y, w.z))
         }
@@ -1140,6 +1140,63 @@ mod unrendered_dimension_tests {
             assert_eq!(
                 layout_core::entities(&doc.tables.db, msp_record(&doc).unwrap()),
                 msp_before
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod rendered_insert_threshold_tests {
+    use super::*;
+
+    fn virtual_dump_for_insert(insert: Option<[f64; 3]>) -> Value {
+        let mut doc = Drawing::new("R2000").unwrap();
+        crate::setup::setup_drawing(&mut doc).unwrap();
+        let ov = add_dim(
+            &mut doc,
+            "add_linear_dim",
+            &json!({"base": [3, 2], "p1": [0, 0], "p2": [3, 0]}),
+        )
+        .unwrap();
+        render_dimension(&mut doc, ov.dim).unwrap();
+        if let Some(v) = insert {
+            set(&mut doc, ov.dim, "insert", json!(v)).unwrap();
+        }
+        let ids = virtual_entities(&mut doc, ov.dim).unwrap();
+        dump_all(&doc, &ids).unwrap()
+    }
+
+    #[test]
+    fn rendered_dimension_insert_uses_component_null_check() {
+        let baseline = virtual_dump_for_insert(None);
+        let null_inserts = [
+            [0.0, 0.0, 0.0],
+            [1e-13, 1e-13, 0.0],
+            [1e-12, 0.0, 0.0],
+            [1e-12, 1e-12, 0.0],
+            [-1e-12, -1e-12, 0.0],
+            [1e-12, 1e-12, 1e-12],
+            [8e-13, 8e-13, 0.0],
+        ];
+        for insert in null_inserts {
+            assert_eq!(
+                virtual_dump_for_insert(Some(insert)),
+                baseline,
+                "insert {insert:?} must be null when each component is <= 1e-12"
+            );
+        }
+        let translated_inserts = [
+            [1.0000000000000002e-12, 0.0, 0.0],
+            [0.0, -1.0000000000000002e-12, 0.0],
+            [0.0, 0.0, 1.0000000000000002e-12],
+            [-1e-12, 1.0000000000000002e-12, 0.0],
+            [2e-12, 0.0, 0.0],
+        ];
+        for insert in translated_inserts {
+            assert_ne!(
+                virtual_dump_for_insert(Some(insert)),
+                baseline,
+                "insert {insert:?} must translate when a component exceeds 1e-12"
             );
         }
     }
