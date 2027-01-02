@@ -553,12 +553,15 @@ fn validate_band_widths(m1: i64, m2: i64, n: i64) -> Result<(), GeoError> {
 /// lower / 1-based index out.
 pub fn lu_decompose_band(a: &[Vec<f64>], m1: i64, m2: i64) -> Result<(Mat, Mat, Vec<i64>), GeoError> {
     validate_band_widths(m1, m2, a.len() as i64)?;
+    let n = a.len() as i64;
+    let mm = m1 + m2 + 1;
+    if a.iter().any(|row| row.len() as i64 != mm) {
+        return Err(GeoError::Value);
+    }
     if a.iter().flatten().any(|v| !v.is_finite()) {
         return Err(GeoError::Value);
     }
-    let n = a.len() as i64;
     let (m1u, m2u) = (m1.max(0) as usize, m2.max(0) as usize);
-    let mm = m1 + m2 + 1;
     let mut upper = copy_matrix(a);
     let mut lower = vec![vec![0.0; m1u]; n as usize];
     let mut index = vec![0i64; n as usize];
@@ -624,12 +627,22 @@ pub fn solve_banded_vector(
     m2: i64,
 ) -> Result<Vec<f64>, GeoError> {
     validate_band_widths(m1, m2, upper.len() as i64)?;
+    let n = upper.len() as i64;
+    let mm = m1 + m2 + 1;
+    if upper.iter().any(|row| row.len() as i64 != mm) {
+        return Err(GeoError::Value);
+    }
+    if lower.len() as i64 != n || lower.iter().any(|row| row.len() as i64 != m1) {
+        return Err(GeoError::Value);
+    }
+    if index.len() as i64 != n {
+        return Err(GeoError::Value);
+    }
     if upper.iter().flatten().any(|v| !v.is_finite())
         || lower.iter().flatten().any(|v| !v.is_finite())
     {
         return Err(GeoError::Value);
     }
-    let n = upper.len() as i64;
     if x.len() as i64 != n {
         return Err(GeoError::Value);
     }
@@ -637,7 +650,6 @@ pub fn solve_banded_vector(
         return Err(GeoError::Value);
     }
     let mut x = x.to_vec();
-    let mm = m1 + m2 + 1;
     let mut l = m1;
     for k in 0..n {
         let ku = k as usize;
@@ -1071,6 +1083,52 @@ mod tests {
         for (m1, m2, label) in cases {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 solve_banded_vector(&x, &upper, &lower, &index, m1, m2)
+            }));
+            assert!(matches!(result, Ok(Err(GeoError::Value))), "{label}");
+        }
+    }
+
+    #[test]
+    fn lu_decompose_band_invalid_shapes_raise_value_error() {
+        let cases: [(Vec<Vec<f64>>, i64, i64, &str); 4] = [
+            (vec![vec![2.0]], 1, 0, "single row wrong width"),
+            (
+                vec![vec![2.0, 1.0], vec![1.0, 2.0], vec![0.0, 1.0]],
+                1,
+                1,
+                "three rows wrong width",
+            ),
+            (vec![vec![f64::NAN]], 1, 0, "shape precedes nonfinite"),
+            (vec![vec![2.0]], 2, 0, "band width precedes shape"),
+        ];
+        for (a, m1, m2, label) in cases {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                lu_decompose_band(&a, m1, m2)
+            }));
+            assert!(matches!(result, Ok(Err(GeoError::Value))), "{label}");
+        }
+    }
+
+    #[test]
+    fn solve_banded_vector_invalid_shapes_raise_value_error() {
+        let x = [1.0];
+        let upper = [vec![2.0]];
+        let lower: Vec<Vec<f64>> = vec![vec![]];
+        let cases: [(Vec<Vec<f64>>, Vec<Vec<f64>>, Vec<i64>, &str); 5] = [
+            (vec![vec![2.0, 3.0]], lower.clone(), vec![1], "upper wrong width"),
+            (upper.to_vec(), vec![vec![], vec![]], vec![1], "lower wrong row count"),
+            (upper.to_vec(), vec![vec![0.0, 1.0]], vec![1], "lower wrong width"),
+            (upper.to_vec(), lower.clone(), vec![1, 1], "index wrong length"),
+            (
+                vec![vec![2.0, 3.0]],
+                vec![vec![f64::NAN]],
+                vec![1, 1],
+                "upper shape precedes lower shape and finite",
+            ),
+        ];
+        for (u, l, idx, label) in cases {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                solve_banded_vector(&x, &u, &l, &idx, 0, 0)
             }));
             assert!(matches!(result, Ok(Err(GeoError::Value))), "{label}");
         }
