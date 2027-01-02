@@ -1391,7 +1391,7 @@ impl Loader {
     }
 
     fn paperspace_of(doc: &Drawing, name: &str) -> Res<Layout> {
-        let layout = doc.layouts_get(name).map_err(|_| PyErr::Named("DXFValueError"))?;
+        let layout = doc.layouts_get(name)?;
         if layout.name.to_uppercase() == MODEL {
             return Err(PyErr::Named("DXFTypeError"));
         }
@@ -1816,6 +1816,22 @@ mod xref_copy_error_tests {
         assert_eq!(
             tdoc.tables.db.records[copied_vp].extra.frozen,
             vec!["VPF_T".to_string()]
+        );
+    }
+
+    #[test]
+    fn xref_missing_source_paperspace_is_key_error() {
+        let sdoc = Drawing::new("AC1027").unwrap();
+        let tdoc = Drawing::new("AC1027").unwrap();
+        let target = tdoc.layouts_get("Layout1").unwrap().block_record;
+        let mut loader = Loader::new(ConflictPolicy::Keep, Some("vpr_test.dxf".into()));
+        assert_eq!(
+            loader.load_paperspace_layout(&sdoc, "VPL_RV_MISSING"),
+            Err(PyErr::KeyError)
+        );
+        assert_eq!(
+            loader.load_paperspace_layout_into(&sdoc, &tdoc, "VPL_RV_MISSING", target),
+            Err(PyErr::KeyError)
         );
     }
 }
