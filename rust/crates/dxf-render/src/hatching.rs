@@ -1323,7 +1323,11 @@ fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Vec<HPath>, HatchEr
                         } else {
                             spline
                                 .cubic_bezier_approximation(4, None)
-                                .map_err(|_| HatchError::ValueError)?
+                                .map_err(|e| match e.name() {
+                                    "ZeroDivisionError" => HatchError::ZeroDivisionError,
+                                    "OverflowError" => HatchError::OverflowError,
+                                    _ => HatchError::ValueError,
+                                })?
                                 .into_iter()
                                 .map(|b| b.control_points())
                                 .collect()
@@ -2346,6 +2350,53 @@ mod tests {
                 }],
             }],
             max_intersections: 0,
+        });
+        assert!(outcome.segments.is_empty());
+        let failure = outcome
+            .failure
+            .expect("expected ZeroDivisionError failure");
+        assert_eq!(failure.phase, HatchPhase::Iteration);
+        assert_eq!(failure.error, HatchError::ZeroDivisionError);
+    }
+
+    #[test]
+    fn unclamped_duplicate_end_knot_spline_approximation_returns_zero_division_error() {
+        let pattern = vec![PatternLine {
+            angle: 0.0,
+            base_point: Vec2::new(),
+            offset: Vec2::from_xy(0.0, 0.5),
+            dash_length_items: vec![10.0, -10.0],
+        }];
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &pattern,
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("H6UD1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Spline {
+                    control_points: vec![
+                        Vec3::from_xyz(0.2, 0.2, 0.0),
+                        Vec3::from_xyz(0.8, 1.4, 0.0),
+                        Vec3::from_xyz(1.5, 0.5, 0.0),
+                        Vec3::from_xyz(2.2, 1.3, 0.0),
+                        Vec3::from_xyz(2.8, 0.3, 0.0),
+                    ],
+                    degree: 3,
+                    knots: vec![
+                        0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 4.0, 5.0,
+                    ],
+                    weights: None,
+                    fit_points: vec![],
+                    start_tangent: None,
+                    end_tangent: None,
+                }],
+            }],
+            max_intersections: 16,
         });
         assert!(outcome.segments.is_empty());
         let failure = outcome
