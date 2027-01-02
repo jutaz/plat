@@ -506,9 +506,9 @@ fn apply_mtext(doc: &mut Drawing, id: Id, mtext: Id, graphic: bool) -> Res<()> {
         let ocs = Ocs::new(extrusion);
         (ocs.from_wcs(insert), ocs.from_wcs(direction).angle_deg())
     };
-    db.set_ns(id, "extrusion", xyz(normalized_extrusion))?;
-    db.set_ns(id, "rotation", json!(rotation))?;
     db.set_ns(id, "insert", xyz(location))?;
+    db.set_ns(id, "rotation", json!(rotation))?;
+    db.set_ns(id, "extrusion", xyz(normalized_extrusion))?;
     db.set_ns(id, "align_point", xyz(location))?;
     let (halign, valign) = ALIGN_FLAGS.get((attachment - 1).max(-1) as usize).copied().unwrap_or((0, 3));
     db.set_ns(id, "halign", json!(halign))?;
@@ -759,6 +759,60 @@ mod attdef_extrusion_tests {
         ] {
             let (mut doc, id) = attdef_doc();
             let before = doc.tables.db.alive(id).unwrap().entity.ns.ordered_items();
+            let err = set_mtext(&mut doc, id, "sem", &attribs, true).unwrap_err();
+            assert_eq!(err, PyErr::DxfValueError);
+            let ns = &doc.tables.db.alive(id).unwrap().entity.ns;
+            assert_eq!(ns.ordered_items(), before);
+            assert!(!ns.hasattr("extrusion"));
+        }
+    }
+
+    #[test]
+    fn set_mtext_inserts_rotation_before_extrusion() {
+        fn check(attribs: &[(&str, Value)], extrusion: Value, insert: Value, rotation: Value) {
+            let (mut doc, id) = attdef_doc();
+            let ns = &mut doc.tables.db.alive_mut(id).unwrap().entity.ns;
+            ns.discard("rotation");
+            ns.discard("extrusion");
+            let before: Vec<String> = doc.tables.db.alive(id).unwrap().entity.ns.ordered_items().into_iter().map(|(k, _)| k).collect();
+            assert!(!before.contains(&"rotation".to_string()));
+            assert!(!before.contains(&"extrusion".to_string()));
+            set_mtext(&mut doc, id, "sem\\Pline", &mtext_attribs(attribs), true).unwrap();
+            let ns = &doc.tables.db.alive(id).unwrap().entity.ns;
+            let after: Vec<String> = ns.ordered_items().into_iter().map(|(k, _)| k).collect();
+            let rotation_index = after.iter().position(|k| k == "rotation").unwrap();
+            let extrusion_index = after.iter().position(|k| k == "extrusion").unwrap();
+            assert!(rotation_index < extrusion_index, "rotation must precede extrusion: {after:?}");
+            let retained: Vec<String> = after.into_iter().filter(|k| before.contains(k)).collect();
+            assert_eq!(retained, before);
+            assert_eq!(attr(&doc, id, "extrusion"), extrusion);
+            assert_eq!(attr(&doc, id, "insert"), insert);
+            assert_eq!(attr(&doc, id, "rotation"), rotation);
+        }
+        check(
+            &[("insert", json!([1.0, 2.0, 3.0]))],
+            json!([0.0, 0.0, 1.0]),
+            json!([1.0, 2.0, 3.0]),
+            json!(0.0),
+        );
+        check(
+            &[
+                ("extrusion", json!([0.0, 2.0, 0.0])),
+                ("insert", json!([1.0, 2.0, 3.0])),
+                ("text_direction", json!([1.0, 0.0, 0.0])),
+            ],
+            json!([0.0, 1.0, 0.0]),
+            json!([-1.0, 3.0, 2.0]),
+            json!(180.0),
+        );
+        for extrusion in [json!([0.0, 0.0, 1.0]), json!([0.0, 2.0, 0.0])] {
+            let (mut doc, id) = attdef_doc();
+            let before = doc.tables.db.alive(id).unwrap().entity.ns.ordered_items();
+            let attribs = mtext_attribs(&[
+                ("extrusion", extrusion),
+                ("insert", json!([1.5, 2.5, 0.0])),
+                ("layer", json!("BAD/LAYER")),
+            ]);
             let err = set_mtext(&mut doc, id, "sem", &attribs, true).unwrap_err();
             assert_eq!(err, PyErr::DxfValueError);
             let ns = &doc.tables.db.alive(id).unwrap().entity.ns;
