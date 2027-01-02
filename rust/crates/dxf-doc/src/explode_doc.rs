@@ -19,7 +19,7 @@ use crate::layout_core;
 use crate::pyval::{PyErr, PyVal};
 use crate::tables::{py_err, BLOCK_RECORD};
 use serde_json::{json, Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 const MODEL_SPACE: &str = "*Model_Space";
 const XREF_FLAGS: i64 = 12;
@@ -449,57 +449,119 @@ fn dump_virtual_copy(
     db: &crate::entitydb::EntityDb,
     copy: &crate::xref_more::VirtualCopy,
 ) -> Res<Value> {
-    let mut out = dump_db(db, copy.id)?;
-    if !copy.children.is_empty() {
-        let mut parts = Vec::new();
-        for child in &copy.children {
-            parts.push(dump_virtual_copy(db, child)?);
-        }
-        out["virtual_entities"] = Value::Array(parts);
+    struct Frame<'a> {
+        copy: &'a crate::xref_more::VirtualCopy,
+        out: Value,
+        next: usize,
+        parts: Vec<Value>,
     }
-    Ok(out)
+    let mut stack = vec![Frame { copy, out: dump_db(db, copy.id)?, next: 0, parts: Vec::new() }];
+    loop {
+        let child = {
+            let frame = stack.last_mut().ok_or(PyErr::AssertionError)?;
+            if frame.next < frame.copy.children.len() {
+                let child = &frame.copy.children[frame.next];
+                frame.next += 1;
+                Some(child)
+            } else {
+                None
+            }
+        };
+        if let Some(child) = child {
+            let out = dump_db(db, child.id)?;
+            stack.push(Frame { copy: child, out, next: 0, parts: Vec::new() });
+            continue;
+        }
+        let mut done = stack.pop().ok_or(PyErr::AssertionError)?;
+        if !done.parts.is_empty() {
+            done.out["virtual_entities"] = Value::Array(done.parts);
+        }
+        if stack.is_empty() {
+            return Ok(done.out);
+        }
+        let parent = stack.last_mut().ok_or(PyErr::AssertionError)?;
+        parent.parts.push(done.out);
+    }
 }
 
 fn add_bound_virtual_part(doc: &mut Drawing, parent_record: Id, part: &Value) -> Res<Id> {
-    let ty = part["type"].as_str().unwrap_or("");
-    let nested = if is_dimension_type(ty) {
-        part.get("virtual_entities").and_then(Value::as_array).cloned()
-    } else {
-        None
-    };
-    let id = materialize_new_entity_from_json(&mut doc.tables.db, part)?;
-    crate::entities::bind(&mut doc.tables.db, id)?;
-    if let Some(children) = nested {
-        if !children.is_empty() {
-            let extrusion = doc.tables.db.alive(id)?.entity.ns.attr("extrusion").map_err(ns_err)?;
-            let ext = vec3_from_json(&extrusion)?;
-            let ocs = dxf_math::Ocs::try_new(ext).map_err(|e| py_err(e.name()))?;
-            let to_ocs = wcs_to_ocs_matrix(&ocs);
-            let base = PyVal::List(vec![PyVal::Float(0.0); 3]);
-            let record = doc.blocks.new_anonymous_block(&mut doc.tables, "D", &base)?;
-            let block_name = match doc.tables.db.alive(record)?.entity.ns.attr("name").map_err(ns_err)? {
-                Value::String(name) => name,
-                _ => return Err(PyErr::DxfStructureError),
-            };
-            for child in &children {
-                let mut p = child.clone();
+    enum Task {
+        Enter {
+            parent_record: Id,
+            part: Value,
+            to_ocs: Option<dxf_math::Matrix44>,
+            is_root: bool,
+        },
+        Finish {
+            parent_record: Id,
+            id: Id,
+            block_name: String,
+        },
+    }
+    let mut root_id = None;
+    let mut stack = vec![Task::Enter {
+        parent_record,
+        part: part.clone(),
+        to_ocs: None,
+        is_root: true,
+    }];
+    while let Some(task) = stack.pop() {
+        match task {
+            Task::Enter { parent_record, mut part, to_ocs, is_root } => {
                 if let Some(m) = &to_ocs {
-                    let original = p.clone();
-                    match dxf_entity::explode::transform_virtual_entity(&mut p, m) {
+                    let original = part.clone();
+                    match dxf_entity::explode::transform_virtual_entity(&mut part, m) {
                         Ok(()) => {}
                         Err(e) if e == "NotImplementedError" || e == "NonUniformScalingError" => {
-                            p = original;
+                            part = original;
                         }
                         Err(e) => return Err(py_err(&e)),
                     }
                 }
-                add_bound_virtual_part(doc, record, &p)?;
+                let ty = part["type"].as_str().unwrap_or("");
+                let nested = if is_dimension_type(ty) {
+                    part.get("virtual_entities").and_then(Value::as_array).cloned()
+                } else {
+                    None
+                };
+                let id = materialize_new_entity_from_json(&mut doc.tables.db, &part)?;
+                crate::entities::bind(&mut doc.tables.db, id)?;
+                if is_root {
+                    root_id = Some(id);
+                }
+                if let Some(children) = nested {
+                    if !children.is_empty() {
+                        let extrusion = doc.tables.db.alive(id)?.entity.ns.attr("extrusion").map_err(ns_err)?;
+                        let ext = vec3_from_json(&extrusion)?;
+                        let ocs = dxf_math::Ocs::try_new(ext).map_err(|e| py_err(e.name()))?;
+                        let to_ocs = wcs_to_ocs_matrix(&ocs);
+                        let base = PyVal::List(vec![PyVal::Float(0.0); 3]);
+                        let record = doc.blocks.new_anonymous_block(&mut doc.tables, "D", &base)?;
+                        let block_name = match doc.tables.db.alive(record)?.entity.ns.attr("name").map_err(ns_err)? {
+                            Value::String(name) => name,
+                            _ => return Err(PyErr::DxfStructureError),
+                        };
+                        stack.push(Task::Finish { parent_record, id, block_name });
+                        for child in children.into_iter().rev() {
+                            stack.push(Task::Enter {
+                                parent_record: record,
+                                part: child,
+                                to_ocs,
+                                is_root: false,
+                            });
+                        }
+                        continue;
+                    }
+                }
+                layout_core::add_entity(&mut doc.tables.db, parent_record, id)?;
             }
-            doc.tables.db.set_ns(id, "geometry", Value::String(block_name))?;
+            Task::Finish { parent_record, id, block_name } => {
+                doc.tables.db.set_ns(id, "geometry", Value::String(block_name))?;
+                layout_core::add_entity(&mut doc.tables.db, parent_record, id)?;
+            }
         }
     }
-    layout_core::add_entity(&mut doc.tables.db, parent_record, id)?;
-    Ok(id)
+    root_id.ok_or(PyErr::AssertionError)
 }
 
 fn ensure_dimension_geometry(doc: &mut Drawing, dim: Id, virtual_parts: &[Value]) -> Res<()> {
@@ -548,24 +610,71 @@ fn dump_db(db: &crate::entitydb::EntityDb, id: Id) -> Res<Value> {
 }
 
 fn dump(doc: &Drawing, id: Id) -> Res<Value> {
-    let mut out = crate::entity_json::dump_entity(&doc.tables.db, id)?;
-    let record = doc.tables.db.alive(id)?;
-    if is_dimension_type(&record.entity.dxftype) {
-        if let Some(geom) = out.get("attribs").and_then(|a| a.get("geometry")).and_then(|v| v.as_str()) {
-            if !geom.is_empty() {
-                if let Some(wanted) = doc.blocks.get(&doc.tables, &PyVal::Str(geom.to_string()))? {
-                    let content = layout_core::entities(&doc.tables.db, wanted);
-                    let mut ents = Vec::new();
-                    for eid in content {
-                        let d = dump(doc, eid)?;
-                        ents.push(d);
+    struct Frame {
+        id: Id,
+        out: Value,
+        content: Vec<Id>,
+        next: usize,
+        parts: Vec<Value>,
+        has_geometry_block: bool,
+    }
+    fn start_frame(doc: &Drawing, id: Id) -> Res<Frame> {
+        let out = crate::entity_json::dump_entity(&doc.tables.db, id)?;
+        let record = doc.tables.db.alive(id)?;
+        let mut content = Vec::new();
+        let mut has_geometry_block = false;
+        if is_dimension_type(&record.entity.dxftype) {
+            if let Some(geom) = out.get("attribs").and_then(|a| a.get("geometry")).and_then(|v| v.as_str()) {
+                if !geom.is_empty() {
+                    if let Some(wanted) = doc.blocks.get(&doc.tables, &PyVal::Str(geom.to_string()))? {
+                        content = layout_core::entities(&doc.tables.db, wanted);
+                        has_geometry_block = true;
                     }
-                    out["geometry_block"] = Value::Array(ents);
                 }
             }
         }
+        Ok(Frame {
+            id,
+            out,
+            content,
+            next: 0,
+            parts: Vec::new(),
+            has_geometry_block,
+        })
     }
-    Ok(out)
+    let mut active: HashSet<Id> = HashSet::new();
+    active.insert(id);
+    let mut stack = vec![start_frame(doc, id)?];
+    loop {
+        let child = {
+            let frame = stack.last_mut().ok_or(PyErr::AssertionError)?;
+            if frame.next < frame.content.len() {
+                let child = frame.content[frame.next];
+                frame.next += 1;
+                Some(child)
+            } else {
+                None
+            }
+        };
+        if let Some(child) = child {
+            if active.contains(&child) {
+                return Err(PyErr::Named("RecursionError"));
+            }
+            active.insert(child);
+            stack.push(start_frame(doc, child)?);
+            continue;
+        }
+        let mut done = stack.pop().ok_or(PyErr::AssertionError)?;
+        active.remove(&done.id);
+        if done.has_geometry_block {
+            done.out["geometry_block"] = Value::Array(done.parts);
+        }
+        if stack.is_empty() {
+            return Ok(done.out);
+        }
+        let parent = stack.last_mut().ok_or(PyErr::AssertionError)?;
+        parent.parts.push(done.out);
+    }
 }
 
 pub(crate) fn materialize_new_entity_from_json(db: &mut crate::entitydb::EntityDb, entity: &Value) -> Res<Id> {
@@ -1441,5 +1550,288 @@ mod dimension_virtual_copy_tests {
             assert_eq!(dump(&doc, inner).unwrap(), before_inner);
             assert_eq!(dump(&doc, source_outer).unwrap(), before_outer);
         }
+    }
+
+    fn build_cyclic_doc() -> (Drawing, Id, Id, Id) {
+        let mut doc = Drawing::new("AC1027").unwrap();
+        let msp = doc.tables.get(BLOCK_RECORD, &PyVal::Str(MODEL_SPACE.to_string())).unwrap()[0];
+        let cyc = new_test_block(&mut doc, "CYC");
+        add_json_entity(
+            &mut doc,
+            cyc,
+            json!({
+                "type": "DIMENSION",
+                "attribs": {
+                    "layer": "0",
+                    "geometry": "CYC",
+                    "dimtype": 32,
+                    "defpoint": [1.0, 0.5, 0.0],
+                    "defpoint2": [0.25, 0.0, 0.0],
+                    "defpoint3": [2.0, 0.0, 0.0],
+                    "text_midpoint": [0.75, 0.75, 0.25],
+                    "extrusion": [0.0, 0.0, 1.0],
+                    "insert": [0.1, 0.2, 0.3]
+                }
+            }),
+        );
+        let host = new_test_block(&mut doc, "CYC_HOST");
+        add_json_entity(
+            &mut doc,
+            host,
+            json!({
+                "type": "DIMENSION",
+                "attribs": {
+                    "layer": "0",
+                    "geometry": "CYC",
+                    "dimtype": 32,
+                    "defpoint": [2.0, -1.0, 0.4],
+                    "defpoint2": [0.7, 0.4, 0.2],
+                    "defpoint3": [4.0, -0.2, 0.6],
+                    "text_midpoint": [1.6, 2.3, 0.5],
+                    "extrusion": [0.0, 0.0, 1.0],
+                    "insert": [0.2, -0.1, 0.05]
+                }
+            }),
+        );
+        let insert = add_json_entity(
+            &mut doc,
+            msp,
+            json!({
+                "type": "INSERT",
+                "attribs": {
+                    "layer": "0",
+                    "name": "CYC_HOST",
+                    "insert": [1.25, -0.75, 0.5],
+                    "rotation": 10.0
+                }
+            }),
+        );
+        (doc, msp, cyc, insert)
+    }
+
+    #[test]
+    fn dimension_virtual_content_rejects_active_ancestor_reentry() {
+        let (doc, _msp, cyc, _insert) = build_cyclic_doc();
+        let origin = layout_core::entities(&doc.tables.db, cyc)[0];
+        let mut tdb = crate::entitydb::EntityDb::new("1").unwrap();
+        let err = crate::xref_more::dimension_virtual_content(
+            &doc.tables.db,
+            &mut tdb,
+            origin,
+            &[origin],
+        )
+        .err()
+        .unwrap();
+        assert_eq!(err, PyErr::Named("RecursionError"));
+    }
+
+    #[test]
+    fn cyclic_dimension_geometry_copy_errors_recursion() {
+        for explode in [false, true] {
+            let (mut doc, msp, cyc, insert) = build_cyclic_doc();
+            let before_msp = layout_core::entities(&doc.tables.db, msp);
+            let before_cyc = layout_core::entities(&doc.tables.db, cyc);
+            let err = if explode {
+                let mut render: RenderDimensionFn<'_> = None;
+                let mut mleader: MLeaderVirtualEntitiesFn<'_> = None;
+                explode_block_reference(&mut doc, insert, None, false, &mut render, &mut mleader)
+                    .err()
+                    .unwrap()
+            } else {
+                let mut mleader: MLeaderVirtualEntitiesFn<'_> = None;
+                run_block_ref_case(&mut doc, insert, "virtual_block_ref", false, &mut mleader)
+                    .err()
+                    .unwrap()
+            };
+            assert_eq!(err, PyErr::Named("RecursionError"));
+            assert_eq!(layout_core::entities(&doc.tables.db, msp), before_msp);
+            assert_eq!(layout_core::entities(&doc.tables.db, cyc), before_cyc);
+        }
+    }
+
+    fn build_deep_doc(depth: usize) -> (Drawing, Id, Id, Id) {
+        let mut doc = Drawing::new("AC1027").unwrap();
+        let msp = doc.tables.get(BLOCK_RECORD, &PyVal::Str(MODEL_SPACE.to_string())).unwrap()[0];
+        let leaf = new_test_block(&mut doc, "DEEP_LEAF");
+        add_json_entity(
+            &mut doc,
+            leaf,
+            json!({
+                "type": "LINE",
+                "attribs": {"layer": "0", "start": [0.0, 0.0, 0.0], "end": [0.5, 0.25, 0.0]}
+            }),
+        );
+        let mut prev = "DEEP_LEAF".to_string();
+        for level in 0..depth {
+            let name = format!("DEEP_{level:03}");
+            let block = new_test_block(&mut doc, &name);
+            add_json_entity(
+                &mut doc,
+                block,
+                json!({
+                    "type": "DIMENSION",
+                    "attribs": {
+                        "layer": "0",
+                        "geometry": prev,
+                        "dimtype": 32,
+                        "defpoint": [1.0, 0.5, 0.0],
+                        "defpoint2": [0.25, 0.0, 0.0],
+                        "defpoint3": [2.0, 0.0, 0.0],
+                        "text_midpoint": [0.75, 0.75, 0.25],
+                        "extrusion": [0.0, 0.0, 1.0]
+                    }
+                }),
+            );
+            prev = name;
+        }
+        let host = new_test_block(&mut doc, "DEEP_HOST");
+        let outer = add_json_entity(
+            &mut doc,
+            host,
+            json!({
+                "type": "DIMENSION",
+                "attribs": {
+                    "layer": "0",
+                    "geometry": prev,
+                    "dimtype": 32,
+                    "defpoint": [2.0, -1.0, 0.4],
+                    "defpoint2": [0.7, 0.4, 0.2],
+                    "defpoint3": [4.0, -0.2, 0.6],
+                    "text_midpoint": [1.6, 2.3, 0.5],
+                    "extrusion": [0.0, 0.0, 1.0]
+                }
+            }),
+        );
+        let insert = add_json_entity(
+            &mut doc,
+            msp,
+            json!({
+                "type": "INSERT",
+                "attribs": {
+                    "layer": "0",
+                    "name": "DEEP_HOST",
+                    "insert": [1.25, -0.75, 0.5],
+                    "rotation": 10.0
+                }
+            }),
+        );
+        (doc, msp, outer, insert)
+    }
+
+    fn count_d_blocks(doc: &Drawing) -> usize {
+        doc.blocks
+            .block_names(&doc.tables)
+            .into_iter()
+            .filter(|n| n.to_ascii_lowercase().starts_with("*d"))
+            .count()
+    }
+
+    #[test]
+    fn deep_finite_dimension_chain_expands_without_depth_cutoff() {
+        const DEPTH: usize = 32;
+        for explode in [false, true] {
+            let (mut doc, _msp, _outer, insert) = build_deep_doc(DEPTH);
+            if explode {
+                let mut render: RenderDimensionFn<'_> = None;
+                let mut mleader: MLeaderVirtualEntitiesFn<'_> = None;
+                let result =
+                    explode_block_reference(&mut doc, insert, None, false, &mut render, &mut mleader)
+                        .unwrap();
+                assert_eq!(result.entity_ids.len(), 1);
+                assert_eq!(count_d_blocks(&doc), DEPTH + 1);
+            } else {
+                let mut mleader: MLeaderVirtualEntitiesFn<'_> = None;
+                let ids = virtual_entities(&mut doc, insert, &mut mleader).unwrap();
+                assert_eq!(ids.len(), 1);
+            }
+        }
+    }
+
+    fn build_shared_sibling_doc() -> (Drawing, Id, Id, Id) {
+        let mut doc = Drawing::new("AC1027").unwrap();
+        let msp = doc.tables.get(BLOCK_RECORD, &PyVal::Str(MODEL_SPACE.to_string())).unwrap()[0];
+        let inner = new_test_block(&mut doc, "SIB_INNER");
+        add_json_entity(
+            &mut doc,
+            inner,
+            json!({
+                "type": "LINE",
+                "attribs": {"layer": "0", "start": [0.0, 0.0, 0.0], "end": [0.75, 0.25, 0.0]}
+            }),
+        );
+        let outer_geom = new_test_block(&mut doc, "SIB_OUTER_GEOM");
+        add_json_entity(
+            &mut doc,
+            outer_geom,
+            json!({
+                "type": "DIMENSION",
+                "attribs": {
+                    "layer": "0",
+                    "geometry": "SIB_INNER",
+                    "dimtype": 32,
+                    "defpoint": [1.0, 0.5, 0.0],
+                    "defpoint2": [0.25, 0.0, 0.0],
+                    "defpoint3": [2.0, 0.0, 0.0],
+                    "text_midpoint": [0.75, 0.75, 0.25],
+                    "extrusion": [0.0, 0.0, 1.0]
+                }
+            }),
+        );
+        let host = new_test_block(&mut doc, "SIB_HOST");
+        for (x, y) in [(0.0, 0.0), (1.5, 0.5)] {
+            add_json_entity(
+                &mut doc,
+                host,
+                json!({
+                    "type": "DIMENSION",
+                    "attribs": {
+                        "layer": "0",
+                        "geometry": "SIB_OUTER_GEOM",
+                        "dimtype": 32,
+                        "defpoint": [x + 2.0, y - 1.0, 0.4],
+                        "defpoint2": [x + 0.7, y + 0.4, 0.2],
+                        "defpoint3": [x + 4.0, y - 0.2, 0.6],
+                        "text_midpoint": [x + 1.6, y + 2.3, 0.5],
+                        "extrusion": [0.0, 0.0, 1.0]
+                    }
+                }),
+            );
+        }
+        let insert = add_json_entity(
+            &mut doc,
+            msp,
+            json!({
+                "type": "INSERT",
+                "attribs": {
+                    "layer": "0",
+                    "name": "SIB_HOST",
+                    "insert": [1.25, -0.75, 0.5],
+                    "rotation": 10.0
+                }
+            }),
+        );
+        (doc, msp, host, insert)
+    }
+
+    #[test]
+    fn shared_sibling_dimension_copies_expand_independently() {
+        let (mut doc, _msp, _host, insert) = build_shared_sibling_doc();
+        let mut render: RenderDimensionFn<'_> = None;
+        let mut mleader: MLeaderVirtualEntitiesFn<'_> = None;
+        let result =
+            explode_block_reference(&mut doc, insert, None, false, &mut render, &mut mleader)
+                .unwrap();
+        assert_eq!(result.entity_ids.len(), 2);
+        for id in result.entity_ids {
+            let dumped = dump(&doc, id).unwrap();
+            let geom = dumped["attribs"]["geometry"].as_str().unwrap();
+            assert!(geom.to_ascii_lowercase().starts_with("*d"));
+            let geom_block = dumped["geometry_block"].as_array().unwrap();
+            assert_eq!(geom_block.len(), 1);
+            let nested = &geom_block[0];
+            assert_eq!(nested["type"], "DIMENSION");
+            assert_eq!(nested["geometry_block"][0]["type"], "LINE");
+        }
+        assert_eq!(count_d_blocks(&doc), 4);
     }
 }

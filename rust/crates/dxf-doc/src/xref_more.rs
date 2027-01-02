@@ -8,7 +8,7 @@ use crate::objects::{dict_add, dict_entries, new_object};
 use crate::pyval::{PyErr, PyVal};
 use crate::xref::{collection_get, ConflictPolicy, ACAD_MLINESTYLE};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 pub(crate) const MORE_GRAPHICS: [&str; 6] = ["IMAGE", "WIPEOUT", "MLINE", "PDFUNDERLAY", "DWFUNDERLAY", "DGNUNDERLAY"];
 pub(crate) const DEFINITIONS: [&str; 4] = ["IMAGEDEF", "PDFDEFINITION", "DWFDEFINITION", "DGNDEFINITION"];
@@ -395,9 +395,15 @@ fn transform_virtual_root_with_children(
         return dim_translate(db, id, m);
     }
     dim_translate(db, id, m)?;
-    for child in children.iter_mut() {
-        match transform_virtual_copy_root(db, child, m) {
-            Ok(()) => {}
+    let mut stack: Vec<&mut VirtualCopy> = children.iter_mut().rev().collect();
+    while let Some(copy) = stack.pop() {
+        let dxftype = db.alive(copy.id)?.entity.dxftype.clone();
+        match dim_translate(db, copy.id, m) {
+            Ok(()) => {
+                if is_dimension_type(&dxftype) {
+                    stack.extend(copy.children.iter_mut().rev());
+                }
+            }
             Err(e) if ignored_virtual_transform_error(&e) => {}
             Err(e) => return Err(e),
         }
@@ -434,49 +440,131 @@ fn dimension_geometry_content(db: &crate::entitydb::EntityDb, dim: Id) -> Res<Ve
 /// `Dimension.virtual_entities()` of the source DIMENSION `dim`: copies of the
 /// geometry block content (not yet bound) located at the DIMENSION location.
 /// Nested DIMENSION copies follow `Dimension.copy()` and carry their own
-/// virtual content.
+/// virtual content. The source traversal uses an explicit work stack; a
+/// DIMENSION already active on the current ancestor path is a geometry cycle
+/// and raises `RecursionError` like the upstream interpreter guard, while
+/// repeated siblings remain independent.
 pub(crate) fn dimension_virtual_content(
     sdb: &crate::entitydb::EntityDb,
     tdb: &mut crate::entitydb::EntityDb,
     dim: Id,
     content: &[Id],
 ) -> Res<Vec<VirtualCopy>> {
-    let extrusion = sdb.alive(dim)?.entity.ns.attr("extrusion").map_err(ns_err)?;
-    let ocs = dxf_math::Ocs::try_new(json_vec3(&extrusion).ok_or(PyErr::TypeError)?)
-        .map_err(|e| crate::tables::py_err(e.name()))?;
-    let midpoint = sdb.alive(dim)?.entity.ns.attr("text_midpoint").map_err(ns_err)?;
-    if midpoint.is_null() {
-        return Err(PyErr::DxfStructureError);
+    struct Frame {
+        dim: Id,
+        ocs: dxf_math::Ocs,
+        elevation: f64,
+        matrix: Option<dxf_math::Matrix44>,
+        content: Vec<Id>,
+        next: usize,
+        out: Vec<VirtualCopy>,
+        pending: Option<Id>,
     }
-    let elevation = json_vec3(&midpoint).ok_or(PyErr::TypeError)?.z;
-    let matrix = match point_attr(sdb, dim, "insert")? {
-        Some(p) if !p.is_null() => {
-            let w = ocs.to_wcs(p);
-            Some(dxf_math::Matrix44::translate(w.x, w.y, w.z))
+    fn frame_params(
+        sdb: &crate::entitydb::EntityDb,
+        dim: Id,
+    ) -> Res<(dxf_math::Ocs, f64, Option<dxf_math::Matrix44>)> {
+        let extrusion = sdb.alive(dim)?.entity.ns.attr("extrusion").map_err(ns_err)?;
+        let ocs = dxf_math::Ocs::try_new(json_vec3(&extrusion).ok_or(PyErr::TypeError)?)
+            .map_err(|e| crate::tables::py_err(e.name()))?;
+        let midpoint = sdb.alive(dim)?.entity.ns.attr("text_midpoint").map_err(ns_err)?;
+        if midpoint.is_null() {
+            return Err(PyErr::DxfStructureError);
         }
-        _ => None,
-    };
-    let mut out = Vec::new();
-    for &entity in content {
-        let dxftype = sdb.alive(entity)?.entity.dxftype.clone();
-        let copy = crate::xref::copy_unbound(sdb, tdb, entity)?;
-        let mut children = Vec::new();
-        if is_dimension_type(&dxftype) {
-            let inner_content = dimension_geometry_content(sdb, entity)?;
-            children = dimension_virtual_content(sdb, tdb, entity, &inner_content)?;
+        let elevation = json_vec3(&midpoint).ok_or(PyErr::TypeError)?.z;
+        let matrix = match point_attr(sdb, dim, "insert")? {
+            Some(p) if !p.is_null() => {
+                let w = ocs.to_wcs(p);
+                Some(dxf_math::Matrix44::translate(w.x, w.y, w.z))
+            }
+            _ => None,
+        };
+        Ok((ocs, elevation, matrix))
+    }
+    fn finalize(
+        tdb: &mut crate::entitydb::EntityDb,
+        frame: &mut Frame,
+        copy: Id,
+        children: Vec<VirtualCopy>,
+        nested: bool,
+    ) -> Res<()> {
+        if nested {
             tdb.alive_mut(copy)?.entity.ns.discard("insert");
             tdb.alive_mut(copy)?.entity.ns.discard("geometry");
         }
         let mut virtual_copy = VirtualCopy { id: copy, children };
-        if ocs.transform {
-            dim_ocs_to_wcs(tdb, virtual_copy.id, &ocs, elevation, &mut virtual_copy.children)?;
+        if frame.ocs.transform {
+            dim_ocs_to_wcs(
+                tdb,
+                virtual_copy.id,
+                &frame.ocs,
+                frame.elevation,
+                &mut virtual_copy.children,
+            )?;
         }
-        if let Some(m) = &matrix {
-            transform_virtual_root_with_children(tdb, virtual_copy.id, &mut virtual_copy.children, m)?;
+        if let Some(m) = &frame.matrix {
+            transform_virtual_root_with_children(
+                tdb,
+                virtual_copy.id,
+                &mut virtual_copy.children,
+                m,
+            )?;
         }
-        out.push(virtual_copy);
+        frame.out.push(virtual_copy);
+        Ok(())
     }
-    Ok(out)
+    let (ocs, elevation, matrix) = frame_params(sdb, dim)?;
+    let mut active: HashSet<Id> = HashSet::new();
+    active.insert(dim);
+    let mut stack = vec![Frame {
+        dim,
+        ocs,
+        elevation,
+        matrix,
+        content: content.to_vec(),
+        next: 0,
+        out: Vec::new(),
+        pending: None,
+    }];
+    loop {
+        let frame = stack.last_mut().ok_or(PyErr::AssertionError)?;
+        if frame.next >= frame.content.len() {
+            let done = stack.pop().ok_or(PyErr::AssertionError)?;
+            active.remove(&done.dim);
+            if stack.is_empty() {
+                return Ok(done.out);
+            }
+            let parent = stack.last_mut().ok_or(PyErr::AssertionError)?;
+            let copy = parent.pending.take().ok_or(PyErr::AssertionError)?;
+            finalize(tdb, parent, copy, done.out, true)?;
+            continue;
+        }
+        let entity = frame.content[frame.next];
+        frame.next += 1;
+        let dxftype = sdb.alive(entity)?.entity.dxftype.clone();
+        let copy = crate::xref::copy_unbound(sdb, tdb, entity)?;
+        if is_dimension_type(&dxftype) {
+            let inner_content = dimension_geometry_content(sdb, entity)?;
+            if active.contains(&entity) {
+                return Err(PyErr::Named("RecursionError"));
+            }
+            let (ocs, elevation, matrix) = frame_params(sdb, entity)?;
+            frame.pending = Some(copy);
+            active.insert(entity);
+            stack.push(Frame {
+                dim: entity,
+                ocs,
+                elevation,
+                matrix,
+                content: inner_content,
+                next: 0,
+                out: Vec::new(),
+                pending: None,
+            });
+        } else {
+            finalize(tdb, frame, copy, Vec::new(), false)?;
+        }
+    }
 }
 
 /// `_wcs_to_ocs_matrix(self.ocs())` of a DIMENSION entity in the target db.
@@ -512,30 +600,54 @@ pub(crate) fn bind_virtual_copies(
 }
 
 fn bind_virtual_copy(doc: &mut Drawing, parent_record: Id, copy: &mut VirtualCopy) -> Res<()> {
-    if doc.tables.db.handle_of(copy.id)?.is_none() {
-        crate::entities::bind(&mut doc.tables.db, copy.id)?;
+    enum Task<'a> {
+        Enter {
+            parent_record: Id,
+            copy: &'a mut VirtualCopy,
+            to_ocs: Option<dxf_math::Matrix44>,
+        },
+        Finish {
+            parent_record: Id,
+            copy_id: Id,
+            block_name: String,
+        },
     }
-    if !copy.children.is_empty() {
-        let to_ocs = dimension_ocs_to_ocs_matrix(&doc.tables.db, copy.id)?;
-        let base = PyVal::List(vec![PyVal::Int(0), PyVal::Int(0)]);
-        let record = doc.blocks.new_anonymous_block(&mut doc.tables, "D", &base)?;
-        let block_name = match doc.tables.db.alive(record)?.entity.ns.attr("name").map_err(ns_err)? {
-            Value::String(name) => name,
-            _ => return Err(PyErr::DxfStructureError),
-        };
-        for child in copy.children.iter_mut() {
-            if let Some(m) = &to_ocs {
-                match transform_virtual_copy_root(&mut doc.tables.db, child, m) {
-                    Ok(()) => {}
-                    Err(e) if ignored_virtual_transform_error(&e) => {}
-                    Err(e) => return Err(e),
+    let mut stack = vec![Task::Enter { parent_record, copy, to_ocs: None }];
+    while let Some(task) = stack.pop() {
+        match task {
+            Task::Enter { parent_record, copy, to_ocs } => {
+                if let Some(m) = &to_ocs {
+                    match transform_virtual_copy_root(&mut doc.tables.db, copy, m) {
+                        Ok(()) => {}
+                        Err(e) if ignored_virtual_transform_error(&e) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+                if doc.tables.db.handle_of(copy.id)?.is_none() {
+                    crate::entities::bind(&mut doc.tables.db, copy.id)?;
+                }
+                if copy.children.is_empty() {
+                    crate::layout_core::add_entity(&mut doc.tables.db, parent_record, copy.id)?;
+                    continue;
+                }
+                let to_ocs = dimension_ocs_to_ocs_matrix(&doc.tables.db, copy.id)?;
+                let base = PyVal::List(vec![PyVal::Int(0), PyVal::Int(0)]);
+                let record = doc.blocks.new_anonymous_block(&mut doc.tables, "D", &base)?;
+                let block_name = match doc.tables.db.alive(record)?.entity.ns.attr("name").map_err(ns_err)? {
+                    Value::String(name) => name,
+                    _ => return Err(PyErr::DxfStructureError),
+                };
+                stack.push(Task::Finish { parent_record, copy_id: copy.id, block_name });
+                for child in copy.children.iter_mut().rev() {
+                    stack.push(Task::Enter { parent_record: record, copy: child, to_ocs });
                 }
             }
-            bind_virtual_copy(doc, record, child)?;
+            Task::Finish { parent_record, copy_id, block_name } => {
+                doc.tables.db.set_ns(copy_id, "geometry", Value::String(block_name))?;
+                crate::layout_core::add_entity(&mut doc.tables.db, parent_record, copy_id)?;
+            }
         }
-        doc.tables.db.set_ns(copy.id, "geometry", Value::String(block_name))?;
     }
-    crate::layout_core::add_entity(&mut doc.tables.db, parent_record, copy.id)?;
     Ok(())
 }
 

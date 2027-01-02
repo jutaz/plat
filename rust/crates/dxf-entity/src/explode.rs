@@ -1088,18 +1088,48 @@ pub fn transform_virtual_entity(e: &mut Value, m: &Matrix44) -> Result<(), Strin
     transform_virtual_entity_with(e, m, &mut mleader_tx)
 }
 
+fn virtual_child_mut<'a>(root: &'a mut Value, path: &[usize]) -> Option<&'a mut Value> {
+    let mut node = root;
+    for &index in path {
+        node = node.get_mut("virtual_entities")?.as_array_mut()?.get_mut(index)?;
+    }
+    Some(node)
+}
+
 fn transform_virtual_entity_with(e: &mut Value, m: &Matrix44, mleader_tx: &mut Option<MLeaderTx<'_>>) -> Result<(), String> {
     transform_entity_with(e, m, mleader_tx)?;
     let ty = type_of(e);
-    if matches!(ty.as_str(), "DIMENSION" | "ARC_DIMENSION" | "LARGE_RADIAL_DIMENSION") {
-        if let Some(children) = e.get_mut("virtual_entities").and_then(|v| v.as_array_mut()) {
-            for child in children.iter_mut() {
-                let mut c = child.clone();
-                match transform_virtual_entity_with(&mut c, m, mleader_tx) {
-                    Ok(()) => *child = c,
-                    Err(e) if e == "NotImplementedError" || e == NON_UNIFORM => {}
-                    Err(e) => return Err(e),
+    if !matches!(ty.as_str(), "DIMENSION" | "ARC_DIMENSION" | "LARGE_RADIAL_DIMENSION") {
+        return Ok(());
+    }
+    let mut stack: Vec<Vec<usize>> = Vec::new();
+    if let Some(children) = e.get("virtual_entities").and_then(Value::as_array) {
+        for i in (0..children.len()).rev() {
+            stack.push(vec![i]);
+        }
+    }
+    while let Some(path) = stack.pop() {
+        let node = virtual_child_mut(e, &path).ok_or_else(|| "DXFStructureError".to_string())?;
+        let snapshot = node.clone();
+        match transform_entity_with(node, m, mleader_tx) {
+            Ok(()) => {
+                let ty = type_of(node);
+                if matches!(ty.as_str(), "DIMENSION" | "ARC_DIMENSION" | "LARGE_RADIAL_DIMENSION") {
+                    if let Some(children) = node.get("virtual_entities").and_then(Value::as_array) {
+                        for i in (0..children.len()).rev() {
+                            let mut child_path = path.clone();
+                            child_path.push(i);
+                            stack.push(child_path);
+                        }
+                    }
                 }
+            }
+            Err(err) if err == "NotImplementedError" || err == NON_UNIFORM => {
+                *node = snapshot;
+            }
+            Err(err) => {
+                *node = snapshot;
+                return Err(err);
             }
         }
     }
