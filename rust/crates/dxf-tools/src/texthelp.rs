@@ -397,13 +397,15 @@ pub fn scale_mtext_inline_commands(content: &str, factor: f64) -> String {
                             out.push_str("\\H");
                             out.push_str(&fmt_g_prec(height, 12));
                         } else {
-                            out.push_str("\\H");
-                            out.push_str(&num_str);
+                            for &c in &chars[i..j] {
+                                out.push(c);
+                            }
                         }
                     }
                     Err(_) => {
-                        out.push_str("\\H");
-                        out.push_str(&num_str);
+                        for &c in &chars[i..j] {
+                            out.push(c);
+                        }
                     }
                 }
                 i = j;
@@ -431,4 +433,30 @@ pub fn valid_text_height(h: f64, default: f64) -> f64 {
 
 pub fn leading(cap_height: f64, line_spacing: f64) -> f64 {
     cap_height * 1.667 * line_spacing
+}
+
+#[cfg(test)]
+mod unicode_digit_height_tests {
+    use super::scale_mtext_inline_commands;
+
+    #[test]
+    fn nonfinite_height_preserves_original_unicode_digits() {
+        // Non-finite results return the original matched text, including
+        // Unicode decimal digits, like upstream re.sub match[0].
+        assert_eq!(
+            scale_mtext_inline_commands("\\H\u{663}e400;", 2.0),
+            "\\H\u{663}e400;"
+        );
+        assert_eq!(
+            scale_mtext_inline_commands("\\H1\u{663}e400;", 2.0),
+            "\\H1\u{663}e400;"
+        );
+        assert_eq!(
+            scale_mtext_inline_commands("\\H\u{663}e400;", 0.0),
+            "\\H\u{663}e400;"
+        );
+        // Finite scaling still maps Unicode decimal digits to the value.
+        assert_eq!(scale_mtext_inline_commands("\\H\u{663};", 2.0), "\\H6;");
+        assert_eq!(scale_mtext_inline_commands("\\H\u{663};", 0.0), "\\H0;");
+    }
 }
