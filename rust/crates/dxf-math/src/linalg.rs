@@ -532,10 +532,27 @@ pub fn compact_banded_matrix(a: &[Vec<f64>], m1: i64, m2: i64) -> Result<Mat, Ge
     Ok((0..nrows).map(|r| cols.iter().map(|c| c[r]).collect()).collect())
 }
 
+const MAX_C_INT: i64 = 2_147_483_647;
+
+/// Mirrors `np_support._as_band_width` and the band-width bounds checks.
+fn validate_band_widths(m1: i64, m2: i64, n: i64) -> Result<(), GeoError> {
+    if m1 < 0 || m1 > MAX_C_INT || m2 < 0 || m2 > MAX_C_INT {
+        return Err(GeoError::Value);
+    }
+    if m1 > n {
+        return Err(GeoError::Value);
+    }
+    if m1 + m2 + 1 > MAX_C_INT {
+        return Err(GeoError::Value);
+    }
+    Ok(())
+}
+
 /// Mirrors `linalg._lu_decompose` (pure-Python version; the Cython
 /// `np_support` twin is op-identical). Compact banded matrix in, upper /
 /// lower / 1-based index out.
 pub fn lu_decompose_band(a: &[Vec<f64>], m1: i64, m2: i64) -> Result<(Mat, Mat, Vec<i64>), GeoError> {
+    validate_band_widths(m1, m2, a.len() as i64)?;
     if a.iter().flatten().any(|v| !v.is_finite()) {
         return Err(GeoError::Value);
     }
@@ -606,6 +623,7 @@ pub fn solve_banded_vector(
     m1: i64,
     m2: i64,
 ) -> Result<Vec<f64>, GeoError> {
+    validate_band_widths(m1, m2, upper.len() as i64)?;
     if upper.iter().flatten().any(|v| !v.is_finite())
         || lower.iter().flatten().any(|v| !v.is_finite())
     {
@@ -1017,5 +1035,44 @@ mod tests {
             ),
             "upper nan precedes zero diagonal back-substitution"
         );
+    }
+
+    #[test]
+    fn lu_decompose_band_invalid_band_widths_raise_value_error() {
+        let cases: [(Vec<Vec<f64>>, i64, i64, &str); 5] = [
+            (vec![vec![5.0]], -1, 0, "negative m1"),
+            (vec![vec![5.0]], 0, -1, "negative m2"),
+            (vec![vec![5.0]], 2, 0, "m1 greater than n"),
+            (vec![vec![5.0]], 0, 2147483648, "m2 above MAX_C_INT"),
+            (vec![vec![5.0]], 0, 2147483647, "band width above MAX_C_INT"),
+        ];
+        for (a, m1, m2, label) in cases {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                lu_decompose_band(&a, m1, m2)
+            }));
+            assert!(matches!(result, Ok(Err(GeoError::Value))), "{label}");
+        }
+    }
+
+    #[test]
+    fn solve_banded_vector_invalid_band_widths_raise_value_error() {
+        let x = [10.0];
+        let upper = [vec![5.0]];
+        let lower: Vec<Vec<f64>> = vec![vec![]];
+        let index = [1];
+        let cases: [(i64, i64, &str); 6] = [
+            (-1, 0, "negative m1"),
+            (0, -1, "negative m2"),
+            (2, 0, "m1 greater than n"),
+            (2147483648, 0, "m1 above MAX_C_INT"),
+            (0, 2147483648, "m2 above MAX_C_INT"),
+            (0, 2147483647, "band width above MAX_C_INT"),
+        ];
+        for (m1, m2, label) in cases {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                solve_banded_vector(&x, &upper, &lower, &index, m1, m2)
+            }));
+            assert!(matches!(result, Ok(Err(GeoError::Value))), "{label}");
+        }
     }
 }
