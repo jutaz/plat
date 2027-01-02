@@ -560,12 +560,14 @@ fn lookup(map: &HashMap<String, String>, name: &str) -> String {
     map.get(name).cloned().unwrap_or_else(|| name.to_string())
 }
 
-/// `DXFEntity.copy` into the target database (bound afterwards). Sub-entities
-/// and SEQEND are copied, a BLOCK_RECORD copy has no BLOCK, ENDBLK and content.
-fn copy_into(sdb: &EntityDb, tdb: &mut EntityDb, id: Id) -> Res<Id> {
-    let new_id = copy_unbound(sdb, tdb, id)?;
-    entities::bind(tdb, new_id)?;
-    Ok(new_id)
+/// `except const.DXFError` of `CopyMachine.copy_entity`: covers the `DXFError`
+/// class family only, not `RecursionError` or plain `ValueError`.
+fn is_dxf_error(e: &PyErr) -> bool {
+    match e {
+        PyErr::DxfStructureError | PyErr::DxfValueError | PyErr::DxfKeyError | PyErr::DxfAttributeError => true,
+        PyErr::Named(name) => name.starts_with("DXF") || *name == "CopyNotSupported",
+        _ => false,
+    }
 }
 
 pub(crate) fn copy_unbound(sdb: &EntityDb, tdb: &mut EntityDb, id: Id) -> Res<Id> {
@@ -637,13 +639,28 @@ impl Transfer {
         for (key, entries) in &reg.blocks {
             let mut copies = Vec::new();
             for (handle, id) in entries {
-                let clone = copy_into(&sdoc.tables.db, &mut tdoc.tables.db, *id)?;
+                let clone = match copy_unbound(&sdoc.tables.db, &mut tdoc.tables.db, *id) {
+                    Ok(clone) => clone,
+                    Err(e) if is_dxf_error(&e) => continue,
+                    Err(e) => return Err(e),
+                };
+                let dxftype = tdoc.tables.db.records[clone].entity.dxftype.clone();
+                let dimension_copies = if dxftype == "DIMENSION" {
+                    match Self::prepare_dimension_virtual_content(sdoc, &mut tdoc.tables.db, *id) {
+                        Ok(copies) => copies,
+                        Err(e) if is_dxf_error(&e) => continue,
+                        Err(e) => return Err(e),
+                    }
+                } else {
+                    None
+                };
+                entities::bind(&mut tdoc.tables.db, clone)?;
                 self.handle_mapping.insert(handle.clone(), handle_str(&tdoc.tables.db, clone)?);
-                if tdoc.tables.db.records[clone].entity.dxftype == "IMAGE" {
+                if dxftype == "IMAGE" {
                     create_image_reactor(tdoc, clone)?;
                 }
-                if tdoc.tables.db.records[clone].entity.dxftype == "DIMENSION" {
-                    Self::bind_virtual_geometry(sdoc, tdoc, *id, clone)?;
+                if dxftype == "DIMENSION" {
+                    Self::bind_virtual_geometry(tdoc, clone, dimension_copies)?;
                 }
                 if tdoc.tables.db.records[clone].kind == Kind::Object {
                     self.copied_objects.push((handle.clone(), clone));
@@ -656,18 +673,33 @@ impl Transfer {
         Ok(())
     }
 
-    /// `Dimension.copy_data` + `post_bind_hook`: the copy gets its own anonymous
-    /// geometry block holding copies of the source block content.
-    fn bind_virtual_geometry(sdoc: &Drawing, tdoc: &mut Drawing, src: Id, clone: Id) -> Res<()> {
+    /// `Dimension.copy_data`: the virtual geometry content is built before the
+    /// copy is bound, so `CopyMachine.copy_entity` can catch `DXFError` there.
+    fn prepare_dimension_virtual_content(
+        sdoc: &Drawing,
+        tdb: &mut EntityDb,
+        src: Id,
+    ) -> Res<Option<Vec<crate::xref_more::VirtualCopy>>> {
         let sdb = &sdoc.tables.db;
-        tdoc.tables.db.alive_mut(clone)?.entity.ns.discard("insert");
         let geometry = opt_str(sdb, src, "geometry")?.unwrap_or_else(|| "*".to_string());
-        let Some(block) = sdoc.blocks.get(&sdoc.tables, &pystr(&geometry))? else { return Ok(()) };
+        let Some(block) = sdoc.blocks.get(&sdoc.tables, &pystr(&geometry))? else { return Ok(None) };
         let content = layout_core::entities(sdb, block);
         if content.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
-        let mut copies = crate::xref_more::dimension_virtual_content(sdb, &mut tdoc.tables.db, src, &content)?;
+        let copies = crate::xref_more::dimension_virtual_content(sdb, tdb, src, &content)?;
+        Ok(Some(copies))
+    }
+
+    /// `Dimension.post_bind_hook`: the copy gets its own anonymous geometry
+    /// block holding copies of the source block content.
+    fn bind_virtual_geometry(
+        tdoc: &mut Drawing,
+        clone: Id,
+        copies: Option<Vec<crate::xref_more::VirtualCopy>>,
+    ) -> Res<()> {
+        tdoc.tables.db.alive_mut(clone)?.entity.ns.discard("insert");
+        let Some(mut copies) = copies else { return Ok(()) };
         let record = tdoc.blocks.new_anonymous_block(&mut tdoc.tables, "D", &PyVal::List(vec![PyVal::Int(0), PyVal::Int(0)]))?;
         let to_ocs = crate::xref_more::dimension_ocs_to_ocs_matrix(&tdoc.tables.db, clone)?;
         crate::xref_more::bind_virtual_copies(tdoc, record, &mut copies, to_ocs.as_ref())?;
@@ -1530,4 +1562,116 @@ pub fn load_modelspace(
     let mut loader = Loader::new(policy, sdoc_filename);
     loader.load_modelspace(sdoc, tdoc)?;
     loader.execute(sdoc, tdoc, "")
+}
+
+#[cfg(test)]
+mod xref_copy_error_tests {
+    use super::*;
+    use serde_json::{json, Map};
+
+    fn model_record(doc: &Drawing) -> Id {
+        doc.tables.get(BLOCK_RECORD, &pystr("*Model_Space")).unwrap()[0]
+    }
+
+    fn new_block(doc: &mut Drawing, name: &str) -> Id {
+        let null = PyVal::List(vec![PyVal::Float(0.0); 3]);
+        let Drawing { tables, blocks, .. } = doc;
+        blocks.new_block(tables, &pystr(name), &null, Vec::new()).unwrap()
+    }
+
+    fn add_entity(doc: &mut Drawing, block: Id, entity: Value) -> Id {
+        let id = crate::explode_doc::materialize_new_entity_from_json(&mut doc.tables.db, &entity).unwrap();
+        layout_core::add_entity(&mut doc.tables.db, block, id).unwrap();
+        id
+    }
+
+    fn dimension_source(with_midpoint: bool, extrusion: [f64; 3]) -> Drawing {
+        let mut doc = Drawing::new("AC1027").unwrap();
+        let msp = model_record(&doc);
+        let geom = new_block(&mut doc, "SRC_GEOM");
+        add_entity(
+            &mut doc,
+            geom,
+            json!({
+                "type": "LINE",
+                "attribs": {"layer": "0", "start": [0.0, 0.0, 0.0], "end": [1.0, 0.5, 0.0]}
+            }),
+        );
+        let mut dim = Map::new();
+        dim.insert("layer".into(), json!("0"));
+        dim.insert("dimtype".into(), json!(32));
+        dim.insert("geometry".into(), json!("SRC_GEOM"));
+        dim.insert("defpoint".into(), json!([1.0, 0.5, 0.0]));
+        dim.insert("defpoint2".into(), json!([0.25, 0.0, 0.0]));
+        dim.insert("defpoint3".into(), json!([2.0, 0.0, 0.0]));
+        dim.insert("extrusion".into(), json!(extrusion));
+        dim.insert("insert".into(), json!([0.25, -0.2, 0.1]));
+        if with_midpoint {
+            dim.insert("text_midpoint".into(), json!([0.75, 0.5, 0.25]));
+        }
+        let dim_id = add_entity(
+            &mut doc,
+            msp,
+            json!({"type": "DIMENSION", "attribs": Value::Object(dim)}),
+        );
+        if extrusion == [0.0, 0.0, 0.0] {
+            doc.tables.db.records[dim_id]
+                .entity
+                .ns
+                .unprotected_set("extrusion", json!([0.0, 0.0, 0.0]));
+        }
+        add_entity(
+            &mut doc,
+            msp,
+            json!({
+                "type": "LINE",
+                "attribs": {"layer": "0", "start": [5.0, 0.0, 0.0], "end": [6.0, 0.5, 0.0]}
+            }),
+        );
+        doc
+    }
+
+    #[test]
+    fn xref_copy_skips_dxf_error_dimension_like_copy_machine() {
+        let mut sdoc = dimension_source(false, [0.0, 0.0, 1.0]);
+        let source_entities = layout_core::entities(&sdoc.tables.db, model_record(&sdoc));
+        let mut tdoc = Drawing::new("AC1027").unwrap();
+        let target_msp = model_record(&tdoc);
+        let result = load_modelspace(&mut sdoc, &mut tdoc, ConflictPolicy::XrefPrefix, Some("src.dxf".into()));
+        assert_eq!(result, Ok(()));
+        let target_entities = layout_core::entities(&tdoc.tables.db, target_msp);
+        assert_eq!(target_entities.len(), 1);
+        assert_eq!(tdoc.tables.db.alive(target_entities[0]).unwrap().entity.dxftype, "LINE");
+        assert_eq!(layout_core::entities(&sdoc.tables.db, model_record(&sdoc)), source_entities);
+    }
+
+    #[test]
+    fn xref_copy_propagates_non_dxf_error_without_binding_clone() {
+        let mut sdoc = dimension_source(true, [0.0, 0.0, 0.0]);
+        let mut tdoc = Drawing::new("AC1027").unwrap();
+        let target_msp = model_record(&tdoc);
+        let result = load_modelspace(&mut sdoc, &mut tdoc, ConflictPolicy::XrefPrefix, Some("src.dxf".into()));
+        assert_eq!(result, Err(PyErr::ValueError));
+        let bound_dims = tdoc
+            .tables
+            .db
+            .items()
+            .filter(|(_, id)| tdoc.tables.db.records[*id].entity.dxftype == "DIMENSION")
+            .count();
+        assert_eq!(bound_dims, 0, "failed DIMENSION copy must not bind a clone");
+        assert!(layout_core::entities(&tdoc.tables.db, target_msp).is_empty());
+    }
+
+    #[test]
+    fn xref_copy_error_family_matches_dxf_error_only() {
+        assert!(is_dxf_error(&PyErr::DxfStructureError));
+        assert!(is_dxf_error(&PyErr::DxfValueError));
+        assert!(is_dxf_error(&PyErr::DxfKeyError));
+        assert!(is_dxf_error(&PyErr::DxfAttributeError));
+        assert!(is_dxf_error(&PyErr::Named("DXFTableEntryError")));
+        assert!(is_dxf_error(&PyErr::Named("DXFTypeError")));
+        assert!(!is_dxf_error(&PyErr::ValueError));
+        assert!(!is_dxf_error(&PyErr::TypeError));
+        assert!(!is_dxf_error(&PyErr::Named("RecursionError")));
+    }
 }
