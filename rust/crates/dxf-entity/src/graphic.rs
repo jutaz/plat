@@ -788,34 +788,10 @@ fn angle_between(a: Vec3, b: Vec3) -> f64 {
     (a.dot(b) / m).clamp(-1.0, 1.0).acos()
 }
 
-/// Mirrors `scale_mtext_inline_commands`: only `\H<value>;` absolute
-/// heights scale, formatted `{:.3g}`; relative `x` factors pass through.
+/// Mirrors `scale_mtext_inline_commands` by delegating to the canonical
+/// `dxf_tools::texthelp::scale_mtext_inline_commands` implementation.
 pub fn scale_mtext_content(content: &str, factor: f64) -> String {
-    if !content.contains("\\H") {
-        return content.to_string();
-    }
-    let factor = factor.abs();
-    let mut out = String::new();
-    let mut parts = content.split("\\H");
-    out.push_str(parts.next().unwrap_or(""));
-    for part in parts {
-        out.push_str("\\H");
-        let mut idx = 0;
-        let bytes = part.as_bytes();
-        while idx < bytes.len() && (bytes[idx].is_ascii_digit() || bytes[idx] == b'.') {
-            idx += 1;
-        }
-        if part[idx..].starts_with('x') {
-            out.push_str(part);
-            continue;
-        }
-        match part[..idx].parse::<f64>() {
-            Ok(v) => out.push_str(&format!("{:.3}", v * factor)),
-            Err(_) => {}
-        }
-        out.push_str(&part[idx..]);
-    }
-    out
+    dxf_tools::texthelp::scale_mtext_inline_commands(content, factor)
 }
 
 /// SPLINE side storage: WCS control/fit points, knots, weights.
@@ -3323,5 +3299,24 @@ mod dimension_transform_nonuniform_tests {
         let m = Matrix44::scale(0.0, Some(1.0), Some(1.0));
         let err = transform_dimension(state, &m).unwrap_err();
         assert_eq!(err, "TransformError");
+    }
+}
+
+#[cfg(test)]
+mod mtext_scale_tests {
+    use super::*;
+
+    #[test]
+    fn mtext_inline_height_uses_canonical_scaling() {
+        assert_eq!(scale_mtext_content("\\H100;", 2.0), "\\H200;");
+        assert_eq!(scale_mtext_content("\\H\u{663};", 2.0), "\\H6;");
+        assert_eq!(
+            scale_mtext_content("\\H1\u{662}e400;", 3.0),
+            "\\H1\u{662}e400;"
+        );
+        assert_eq!(
+            scale_mtext_content("\\\\H123; \\H2.5x \\H0.125;", 4.0),
+            "\\\\H123; \\H2.5x \\H0.5;"
+        );
     }
 }
