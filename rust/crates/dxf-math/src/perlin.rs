@@ -97,18 +97,30 @@ pub struct Noise {
 
 impl Default for Noise {
     fn default() -> Self {
-        Noise::from_table(&PERM.iter().map(|&p| p as usize).collect::<Vec<_>>())
+        Noise::from_table(&PERM.iter().map(|&p| p as i64).collect::<Vec<_>>())
+            .expect("default permutation table is valid")
     }
 }
 
 impl Noise {
-    pub fn from_table(table: &[usize]) -> Noise {
-        let mut permutation = table.to_vec();
-        permutation.extend_from_slice(table);
-        Noise {
-            permutation,
-            period: table.len() as i64,
+    pub fn from_table(table: &[i64]) -> Result<Noise, &'static str> {
+        let period = table.len();
+        if period == 0
+            || table
+                .iter()
+                .any(|&entry| entry < 0 || usize::try_from(entry).map_or(true, |e| e >= period))
+        {
+            return Err("ValueError");
         }
+        let entries: Vec<usize> = table
+            .iter()
+            .map(|&entry| usize::try_from(entry).expect("validated permutation entry"))
+            .collect();
+        let permutation = entries.iter().chain(entries.iter()).copied().collect();
+        Ok(Noise {
+            permutation,
+            period: period as i64,
+        })
     }
 
     pub fn randomized(period: usize, rng: &mut crate::pyrandom::Mt19937) -> Noise {
@@ -118,7 +130,14 @@ impl Noise {
             let j = i + rng.randbelow(width) as usize;
             perm.swap(i, j);
         }
-        Noise::from_table(&perm)
+        if period == 0 {
+            return Noise {
+                permutation: Vec::new(),
+                period: 0,
+            };
+        }
+        let table: Vec<i64> = perm.into_iter().map(|v| v as i64).collect();
+        Noise::from_table(&table).expect("randomized permutation is valid")
     }
 
     fn perm(&self, i: usize) -> usize {
@@ -498,11 +517,11 @@ pub fn snoise3(x: f64, y: f64, z: f64) -> Result<f64, &'static str> {
 mod tests {
     use super::*;
 
-    fn table_a() -> Vec<usize> {
+    fn table_a() -> Vec<i64> {
         vec![5, 2, 7, 0, 3, 6, 1, 4]
     }
 
-    fn table_b() -> Vec<usize> {
+    fn table_b() -> Vec<i64> {
         vec![3, 7, 1, 6, 0, 4, 2, 5]
     }
 
@@ -528,9 +547,9 @@ mod tests {
 
     #[test]
     fn tnoise3_large_coordinate_reduction_matches_upstream() {
-        let na = Noise::from_table(&table_a());
-        let nb = Noise::from_table(&table_b());
-        let na_original = Noise::from_table(&[0, 1, 2, 3, 4, 5, 6, 7]);
+        let na = Noise::from_table(&table_a()).expect("valid table");
+        let nb = Noise::from_table(&table_b()).expect("valid table");
+        let na_original = Noise::from_table(&[0, 1, 2, 3, 4, 5, 6, 7]).expect("valid table");
         check(
             &na,
             "limit_pos_mixed_ordinary",
@@ -655,9 +674,9 @@ mod tests {
 
     #[test]
     fn tnoise3_boundary_neighbors_and_validation_preserved() {
-        let na = Noise::from_table(&table_a());
-        let nb = Noise::from_table(&table_b());
-        let n_orig2 = Noise::from_table(&[3, 1, 0, 2, 7, 5, 6, 4]);
+        let na = Noise::from_table(&table_a()).expect("valid table");
+        let nb = Noise::from_table(&table_b()).expect("valid table");
+        let n_orig2 = Noise::from_table(&[3, 1, 0, 2, 7, 5, 6, 4]).expect("valid table");
         check(
             &na,
             "2p52_signed_mixed",
@@ -719,7 +738,7 @@ mod tests {
 
     #[test]
     fn coordinate_validation_matches_upstream_signed_boundaries() {
-        let noise = Noise::from_table(&[0, 1, 2, 3, 4, 5, 6, 7]);
+        let noise = Noise::from_table(&[0, 1, 2, 3, 4, 5, 6, 7]).expect("valid table");
         let pos_limit = 1e150_f64;
         let neg_limit = -1e150_f64;
         let pos_next = f64::from_bits(pos_limit.to_bits() + 1);
@@ -890,7 +909,7 @@ mod tests {
             0x3fe61bde899bd6a5,
             "signed predecessors noise3"
         );
-        let identity = Noise::from_table(&[0, 1, 2, 3, 4, 5, 6, 7]);
+        let identity = Noise::from_table(&[0, 1, 2, 3, 4, 5, 6, 7]).expect("valid table");
         assert_eq!(
             identity
                 .noise3(neg_limit, 0.25, pos_limit)
@@ -927,5 +946,38 @@ mod tests {
             0x3fcebb98c7e2823f,
             "original floor-sum 1e30 random seed5"
         );
+    }
+
+    #[test]
+    fn permutation_table_validation_matches_upstream() {
+        assert_eq!(
+            Noise::from_table(&[]).err(),
+            Some("ValueError"),
+            "empty table"
+        );
+        assert_eq!(
+            Noise::from_table(&[-1, 0, 1, 2]).err(),
+            Some("ValueError"),
+            "negative entry"
+        );
+        assert_eq!(
+            Noise::from_table(&[0, 1, 2, 4]).err(),
+            Some("ValueError"),
+            "entry equals len"
+        );
+        assert_eq!(
+            Noise::from_table(&[0, 1, 2, 9]).err(),
+            Some("ValueError"),
+            "entry above len"
+        );
+        let single = Noise::from_table(&[0]).expect("single entry valid table");
+        assert_eq!(single.period, 1);
+        assert_eq!(single.permutation, vec![0, 0]);
+        let boundary = Noise::from_table(&[0, 1, 3, 2]).expect("boundary valid table");
+        assert_eq!(boundary.period, 4);
+        assert_eq!(boundary.permutation, vec![0, 1, 3, 2, 0, 1, 3, 2]);
+        let duplicates = Noise::from_table(&[0, 0, 1, 1]).expect("duplicate table allowed");
+        assert_eq!(duplicates.period, 4);
+        assert_eq!(duplicates.permutation, vec![0, 0, 1, 1, 0, 0, 1, 1]);
     }
 }
