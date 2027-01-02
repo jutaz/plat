@@ -536,6 +536,9 @@ pub fn compact_banded_matrix(a: &[Vec<f64>], m1: i64, m2: i64) -> Result<Mat, Ge
 /// `np_support` twin is op-identical). Compact banded matrix in, upper /
 /// lower / 1-based index out.
 pub fn lu_decompose_band(a: &[Vec<f64>], m1: i64, m2: i64) -> Result<(Mat, Mat, Vec<i64>), GeoError> {
+    if a.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(GeoError::Value);
+    }
     let n = a.len() as i64;
     let (m1u, m2u) = (m1.max(0) as usize, m2.max(0) as usize);
     let mm = m1 + m2 + 1;
@@ -603,6 +606,11 @@ pub fn solve_banded_vector(
     m1: i64,
     m2: i64,
 ) -> Result<Vec<f64>, GeoError> {
+    if upper.iter().flatten().any(|v| !v.is_finite())
+        || lower.iter().flatten().any(|v| !v.is_finite())
+    {
+        return Err(GeoError::Value);
+    }
     let n = upper.len() as i64;
     if x.len() as i64 != n {
         return Err(GeoError::Value);
@@ -899,5 +907,115 @@ mod tests {
                 "{label}"
             );
         }
+    }
+
+    #[test]
+    fn lu_decompose_band_nonfinite_inputs_raise_value_error() {
+        let cases: [(Vec<Vec<f64>>, i64, i64, &str); 5] = [
+            (vec![vec![f64::NAN]], 0, 0, "single nan"),
+            (vec![vec![f64::INFINITY]], 0, 0, "single inf"),
+            (vec![vec![f64::NEG_INFINITY]], 0, 0, "single neg inf"),
+            (
+                vec![
+                    vec![0.0, 4.0, 1.0],
+                    vec![f64::NAN, 5.0, 3.0],
+                    vec![1.0, 6.0, 0.0],
+                ],
+                1,
+                1,
+                "band nan m1=1 m2=1",
+            ),
+            (
+                vec![vec![0.0, 5.0], vec![1.0, f64::INFINITY], vec![2.0, 7.0]],
+                1,
+                0,
+                "band inf m1=1 m2=0",
+            ),
+        ];
+        for (a, m1, m2, label) in cases {
+            assert!(
+                matches!(lu_decompose_band(&a, m1, m2), Err(GeoError::Value)),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn solve_banded_vector_nonfinite_inputs_raise_value_error() {
+        let x = [1.0, 2.0, 3.0];
+        let lower: Vec<Vec<f64>> = vec![vec![], vec![], vec![]];
+        let index = [1, 2, 3];
+        let upper_cases: [(Vec<Vec<f64>>, &str); 3] = [
+            (vec![vec![2.0], vec![f64::NAN], vec![6.0]], "upper nan"),
+            (vec![vec![2.0], vec![f64::INFINITY], vec![6.0]], "upper inf"),
+            (
+                vec![vec![2.0], vec![f64::NEG_INFINITY], vec![6.0]],
+                "upper neg inf",
+            ),
+        ];
+        for (upper, label) in upper_cases {
+            assert!(
+                matches!(
+                    solve_banded_vector(&x, &upper, &lower, &index, 0, 0),
+                    Err(GeoError::Value)
+                ),
+                "{label}"
+            );
+        }
+        let x2 = [1.0, 2.0];
+        let index2 = [1, 2];
+        let upper2: [Vec<f64>; 2] = [vec![4.0, 1.0], vec![2.0, 5.0]];
+        let lower_cases: [(Vec<Vec<f64>>, &str); 2] = [
+            (vec![vec![f64::NAN], vec![0.5]], "lower nan"),
+            (vec![vec![f64::INFINITY], vec![0.25]], "lower inf"),
+        ];
+        for (lower, label) in lower_cases {
+            assert!(
+                matches!(
+                    solve_banded_vector(&x2, &upper2, &lower, &index2, 1, 0),
+                    Err(GeoError::Value)
+                ),
+                "{label}"
+            );
+        }
+        let finite_upper = [vec![2.0], vec![4.0], vec![6.0]];
+        assert!(
+            matches!(
+                solve_banded_vector(
+                    &[1.0, f64::INFINITY, 3.0],
+                    &finite_upper,
+                    &lower,
+                    &index,
+                    0,
+                    0
+                ),
+                Err(GeoError::Value)
+            ),
+            "vector inf"
+        );
+        // Finite validation precedes pivot-index access and back-substitution zero division.
+        let nan_pivot = [vec![2.0], vec![f64::NAN]];
+        assert!(
+            matches!(
+                solve_banded_vector(&[1.0, 2.0], &nan_pivot, &[vec![], vec![]], &[0, 2], 0, 0),
+                Err(GeoError::Value)
+            ),
+            "upper nan precedes invalid pivot index"
+        );
+        let nan_and_zero = [vec![0.0], vec![f64::NAN]];
+        assert!(
+            matches!(
+                solve_banded_vector(
+                    &[1.0, 2.0],
+                    &nan_and_zero,
+                    &[vec![], vec![]],
+                    &[1, 2],
+                    0,
+                    0
+                ),
+                Err(GeoError::Value)
+            ),
+            "upper nan precedes zero diagonal back-substitution"
+        );
     }
 }
