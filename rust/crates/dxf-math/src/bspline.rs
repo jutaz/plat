@@ -3479,12 +3479,16 @@ pub fn fit_points_to_cad_cv(
         return Err(GeoError::Value);
     }
     let (local_points, mapping) = localize_points(&points);
-    let (m1, m2) = crate::parametrize::estimate_end_tangent_magnitude(&local_points, "chord")?;
+    let (m1_local, m2_local) =
+        crate::parametrize::estimate_end_tangent_magnitude(&local_points, "chord")?;
+    if m1_local == 0.0 || m2_local == 0.0 {
+        return Err(GeoError::Value);
+    }
+    let m1 = mapping.scalar_to_world(m1_local);
+    let m2 = mapping.scalar_to_world(m2_local);
     if m1 == 0.0 || m2 == 0.0 {
         return Err(GeoError::Value);
     }
-    let m1 = mapping.scalar_to_world(m1);
-    let m2 = mapping.scalar_to_world(m2);
     let start_tangent = start_direction.normalize(m1);
     let end_tangent = end_direction.normalize(m2);
     global_bspline_interpolation(

@@ -8,6 +8,7 @@ pub mod mtext_doc;
 pub mod mline;
 pub mod mtext_columns;
 pub mod mtext_size;
+pub mod render;
 
 use dxf_doc::mleader::{BlockData, Break, Context, LeaderData, LeaderLine, MTextData};
 use dxf_math::ocs::{OcsTransform, WcsTransform};
@@ -191,7 +192,10 @@ pub fn transform_block(block: &mut BlockData, wcs: &WcsTransform) -> Result<(), 
     let ocs = OcsTransform::from_extrusion(v(block.extrusion), m).map_err(|e| e.name())?;
     block.extrusion = a(ocs.new_extrusion());
     block.insert = point(m, block.insert);
-    block.scale = a(ocs.transform_scale_vector(v(block.scale)).map_err(|e| e.name())?);
+    let sx = block.scale[0] * wcs.uniform_scale;
+    let sy = block.scale[1] * wcs.uniform_scale;
+    let sz = ocs.transform_thickness(block.scale[2]);
+    block.scale = [sx, sy, sz];
     block.rotation = Some(ocs.transform_angle(block.rotation.unwrap_or(0.0)));
     let product = block_matrix44(block).mul(*m);
     set_block_matrix44(block, &product);

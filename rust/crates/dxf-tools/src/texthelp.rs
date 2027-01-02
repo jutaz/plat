@@ -345,13 +345,13 @@ pub fn scale_mtext_inline_commands(content: &str, factor: f64) -> String {
                 j += 1;
             }
             let mut has_digit = false;
-            while j < n && chars[j].is_ascii_digit() {
+            while j < n && dxf_lldxf::recover::digit_val(chars[j], false).is_some() {
                 j += 1;
                 has_digit = true;
             }
             if j < n && chars[j] == '.' {
                 j += 1;
-                while j < n && chars[j].is_ascii_digit() {
+                while j < n && dxf_lldxf::recover::digit_val(chars[j], false).is_some() {
                     j += 1;
                     has_digit = true;
                 }
@@ -364,7 +364,7 @@ pub fn scale_mtext_inline_commands(content: &str, factor: f64) -> String {
                         k += 1;
                     }
                     let mut exp_digits = false;
-                    while k < n && chars[k].is_ascii_digit() {
+                    while k < n && dxf_lldxf::recover::digit_val(chars[k], false).is_some() {
                         k += 1;
                         exp_digits = true;
                     }
@@ -374,7 +374,15 @@ pub fn scale_mtext_inline_commands(content: &str, factor: f64) -> String {
                 }
             }
             if has_digit && j > num_start {
-                let num_str: String = chars[num_start..j].iter().collect();
+                let num_str: String = chars[num_start..j]
+                    .iter()
+                    .map(|&c| {
+                        match dxf_lldxf::recover::digit_val(c, false).and_then(|d| char::from_digit(d, 10)) {
+                            Some(d) => d,
+                            None => c,
+                        }
+                    })
+                    .collect();
                 let relative = j < n && chars[j] == 'x';
                 if relative {
                     // copy unchanged
@@ -391,13 +399,15 @@ pub fn scale_mtext_inline_commands(content: &str, factor: f64) -> String {
                             out.push_str("\\H");
                             out.push_str(&fmt_g_prec(height, 12));
                         } else {
-                            out.push_str("\\H");
-                            out.push_str(&num_str);
+                            for &c in &chars[i..j] {
+                                out.push(c);
+                            }
                         }
                     }
                     Err(_) => {
-                        out.push_str("\\H");
-                        out.push_str(&num_str);
+                        for &c in &chars[i..j] {
+                            out.push(c);
+                        }
                     }
                 }
                 i = j;
@@ -453,5 +463,31 @@ mod tests {
         assert_eq!(fast_plain_mtext(r"שלום\:אב", false), vec![r"שלום\:אב"]);
         assert_eq!(fast_plain_mtext("a\\", false), vec!["a"]);
         assert_eq!(fast_plain_mtext("a~b", false), vec!["a~b"]);
+    }
+}
+
+#[cfg(test)]
+mod unicode_digit_height_tests {
+    use super::scale_mtext_inline_commands;
+
+    #[test]
+    fn nonfinite_height_preserves_original_unicode_digits() {
+        // Non-finite results return the original matched text, including
+        // Unicode decimal digits, like upstream re.sub match[0].
+        assert_eq!(
+            scale_mtext_inline_commands("\\H\u{663}e400;", 2.0),
+            "\\H\u{663}e400;"
+        );
+        assert_eq!(
+            scale_mtext_inline_commands("\\H1\u{663}e400;", 2.0),
+            "\\H1\u{663}e400;"
+        );
+        assert_eq!(
+            scale_mtext_inline_commands("\\H\u{663}e400;", 0.0),
+            "\\H\u{663}e400;"
+        );
+        // Finite scaling still maps Unicode decimal digits to the value.
+        assert_eq!(scale_mtext_inline_commands("\\H\u{663};", 2.0), "\\H6;");
+        assert_eq!(scale_mtext_inline_commands("\\H\u{663};", 0.0), "\\H0;");
     }
 }

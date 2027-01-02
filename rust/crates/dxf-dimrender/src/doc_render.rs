@@ -638,9 +638,7 @@ fn ocs_to_wcs(doc: &mut Drawing, copy: Id, ocs: &Ocs, elevation: f64) -> Res<()>
 }
 
 fn translate(doc: &mut Drawing, copy: Id, m: &Matrix44) -> Res<()> {
-    let mut e = dxf_doc::entity_json::dump_entity(&doc.tables.db, copy)?;
-    transform_entity(&mut e, m).map_err(|n| py_err(&n))?;
-    dxf_doc::entity_json::write_back_entity(&mut doc.tables.db, copy, &e)
+    dxf_doc::entity_json::transform_entity(&mut doc.tables.db, copy, m).map_err(|e| e)
 }
 
 /// Render a DIMENSION/ARC_DIMENSION entity in place (creates its geometry block).
@@ -652,9 +650,12 @@ pub fn render_dimension(doc: &mut Drawing, dim: Id) -> Res<()> {
 fn virtual_entities(doc: &mut Drawing, dim: Id) -> Res<Vec<Id>> {
     let extrusion = doc.tables.db.alive(dim)?.entity.ns.attr("extrusion").map_err(ns_err)?;
     let ocs = Ocs::new(jv3(&extrusion).ok_or(PyErr::TypeError)?);
-    let elevation = point(doc, dim, "text_midpoint")?.ok_or(PyErr::DxfValueError)?.z;
+    // `Dimension.__virtual_entities__` calls `_get_text_midpoint()`, which
+    // raises DXFStructureError for an unrendered DIMENSION before touching the
+    // geometry block or insert.
+    let elevation = point(doc, dim, "text_midpoint")?.ok_or(PyErr::DxfStructureError)?.z;
     let m = match point(doc, dim, "insert")? {
-        Some(p) if p.magnitude() > 1e-12 => {
+        Some(p) if !p.is_null() => {
             let w = ocs.to_wcs(p);
             Some(Matrix44::translate(w.x, w.y, w.z))
         }
@@ -1096,4 +1097,107 @@ pub fn run_case(case: &Value) -> Res<Value> {
     }
     let _ = parse_ucs;
     Ok(json!({"ok": out}))
+}
+
+#[cfg(test)]
+mod unrendered_dimension_tests {
+    use super::*;
+
+    fn build_unrendered(attribs: &[(&str, Value)]) -> (Drawing, Id) {
+        let mut doc = Drawing::new("R2000").unwrap();
+        crate::setup::setup_drawing(&mut doc).unwrap();
+        let ov = add_dim(
+            &mut doc,
+            "add_linear_dim",
+            &json!({"base": [3, 2], "p1": [0, 0], "p2": [3, 0]}),
+        )
+        .unwrap();
+        for &(key, ref value) in attribs {
+            set(&mut doc, ov.dim, key, value.clone()).unwrap();
+        }
+        (doc, ov.dim)
+    }
+
+    #[test]
+    fn unrendered_dimension_virtual_and_explode_raise_structure_error() {
+        let variants: [Vec<(&str, Value)>; 3] = [
+            vec![],
+            vec![("geometry", json!("_ARCHTICK"))],
+            vec![("insert", json!([2.0, 3.0, 0.25]))],
+        ];
+        for attribs in variants {
+            let (mut doc, dim) = build_unrendered(&attribs);
+            let before = dump(&doc, dim).unwrap();
+            let msp_before = layout_core::entities(&doc.tables.db, msp_record(&doc).unwrap());
+            assert_eq!(virtual_entities(&mut doc, dim).unwrap_err(), PyErr::DxfStructureError);
+            assert_eq!(dump(&doc, dim).unwrap(), before);
+            assert_eq!(
+                layout_core::entities(&doc.tables.db, msp_record(&doc).unwrap()),
+                msp_before
+            );
+            assert_eq!(explode(&mut doc, dim).unwrap_err(), PyErr::DxfStructureError);
+            assert_eq!(dump(&doc, dim).unwrap(), before);
+            assert_eq!(
+                layout_core::entities(&doc.tables.db, msp_record(&doc).unwrap()),
+                msp_before
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod rendered_insert_threshold_tests {
+    use super::*;
+
+    fn virtual_dump_for_insert(insert: Option<[f64; 3]>) -> Value {
+        let mut doc = Drawing::new("R2000").unwrap();
+        crate::setup::setup_drawing(&mut doc).unwrap();
+        let ov = add_dim(
+            &mut doc,
+            "add_linear_dim",
+            &json!({"base": [3, 2], "p1": [0, 0], "p2": [3, 0]}),
+        )
+        .unwrap();
+        render_dimension(&mut doc, ov.dim).unwrap();
+        if let Some(v) = insert {
+            set(&mut doc, ov.dim, "insert", json!(v)).unwrap();
+        }
+        let ids = virtual_entities(&mut doc, ov.dim).unwrap();
+        dump_all(&doc, &ids).unwrap()
+    }
+
+    #[test]
+    fn rendered_dimension_insert_uses_component_null_check() {
+        let baseline = virtual_dump_for_insert(None);
+        let null_inserts = [
+            [0.0, 0.0, 0.0],
+            [1e-13, 1e-13, 0.0],
+            [1e-12, 0.0, 0.0],
+            [1e-12, 1e-12, 0.0],
+            [-1e-12, -1e-12, 0.0],
+            [1e-12, 1e-12, 1e-12],
+            [8e-13, 8e-13, 0.0],
+        ];
+        for insert in null_inserts {
+            assert_eq!(
+                virtual_dump_for_insert(Some(insert)),
+                baseline,
+                "insert {insert:?} must be null when each component is <= 1e-12"
+            );
+        }
+        let translated_inserts = [
+            [1.0000000000000002e-12, 0.0, 0.0],
+            [0.0, -1.0000000000000002e-12, 0.0],
+            [0.0, 0.0, 1.0000000000000002e-12],
+            [-1e-12, 1.0000000000000002e-12, 0.0],
+            [2e-12, 0.0, 0.0],
+        ];
+        for insert in translated_inserts {
+            assert_ne!(
+                virtual_dump_for_insert(Some(insert)),
+                baseline,
+                "insert {insert:?} must translate when a component exceeds 1e-12"
+            );
+        }
+    }
 }

@@ -316,17 +316,28 @@ impl MLine {
         for v in &mut self.vertices {
             v.transform(m);
         }
-        // `dxf.extrusion` / `dxf.scale_factor` validators (not-null / not-zero)
-        // fall back to the DXF default.
-        self.extrusion = td(m, self.extrusion);
-        if self.extrusion.magnitude() == 0.0 {
-            self.extrusion = Vec3::from_xyz(0.0, 0.0, 1.0);
+        let ocs = dxf_math::ocs::OcsTransform::from_extrusion(self.extrusion, m).map_err(|e| match e {
+            dxf_math::constructions::GeoError::ZeroDivision => "ZeroDivisionError",
+            dxf_math::constructions::GeoError::Value => "ValueError",
+            dxf_math::constructions::GeoError::DxfValue => "DXFValueError",
+            dxf_math::constructions::GeoError::Type => "TypeError",
+            dxf_math::constructions::GeoError::Index => "IndexError",
+            dxf_math::constructions::GeoError::Assertion => "AssertionError",
+            dxf_math::constructions::GeoError::Transform => "TransformError",
+            dxf_math::constructions::GeoError::ParallelRays => "ArithmeticError",
+            dxf_math::constructions::GeoError::Recursion => "RecursionError",
+            dxf_math::constructions::GeoError::Intersection => "IntersectionError",
+            dxf_math::constructions::GeoError::Unsupported => "Unsupported",
+            dxf_math::constructions::GeoError::Overflow => "ArithmeticError",
+            dxf_math::constructions::GeoError::Arithmetic => "ArithmeticError",
+            dxf_math::constructions::GeoError::NotImplemented => "NotImplementedError",
+        })?;
+        self.extrusion = ocs.new_extrusion();
+        if ocs.scale_uniform {
+            self.scale_factor *= ocs.transform_length(Vec3::from_xyz(1.0, 0.0, 0.0), 1.0);
         }
-        let s = self.scale_factor;
-        let sv = td(m, Vec3::from_xyz(s, s, s));
-        if isclose(sv.x, sv.y, 1e-6) && isclose(sv.y, sv.z, 1e-6) {
-            let avg = (0.0 + sv.x + sv.y + sv.z) / 3.0;
-            self.scale_factor = if avg == 0.0 { 1.0 } else { avg };
+        if self.scale_factor == 0.0 {
+            self.scale_factor = 1.0;
         }
         self.update_geometry()
     }

@@ -334,6 +334,81 @@ pub struct TextState {
     pub thickness: Option<f64>,
 }
 
+/// SHAPE state for transform/translate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ShapeState {
+    pub insert: Vec3,
+    pub rotation: f64,
+    pub oblique: f64,
+    pub size: f64,
+    pub xscale: f64,
+    pub extrusion: Vec3,
+    pub thickness: Option<f64>,
+}
+
+/// Mirrors `Shape.transform(m)` in upstream `entities/shape.py`: WCS insert
+/// remap, OCS direction remap for rotation/oblique, size/xscale rescale,
+/// thickness + extrusion update. Typed errors match the Python exception
+/// names.
+pub fn transform_shape(state: ShapeState, m: &Matrix44) -> Result<ShapeState, GeoError> {
+    use dxf_math::OcsTransform;
+    let insert = m.transform(state.insert.x, state.insert.y, state.insert.z);
+    let insert = Vec3::from_xyz(insert[0], insert[1], insert[2]);
+    let ocs = OcsTransform::from_extrusion(state.extrusion, m)?;
+    let x_axis_vec = ocs.transform_direction(Vec3::from_deg_angle(state.rotation, 1.0));
+    let y_axis_vec = ocs.transform_direction(Vec3::from_deg_angle(state.rotation + 90.0, 1.0));
+    let x_axis = (x_axis_vec.x, x_axis_vec.y);
+    let y_axis = (y_axis_vec.x, y_axis_vec.y);
+    let width_factor = dxf_math::Vec2 { x: x_axis.0, y: x_axis.1 }.magnitude();
+    if width_factor == 0.0 {
+        return Err(GeoError::ZeroDivision);
+    }
+    let det = x_axis.0 * y_axis.1 - x_axis.1 * y_axis.0;
+    let height_factor = det / width_factor;
+    if height_factor == 0.0 {
+        return Err(GeoError::ZeroDivision);
+    }
+    let mut oblique = state.oblique;
+    if !ocs.scale_uniform {
+        let slant = ocs.transform_deg_angle(state.rotation + 90.0 - state.oblique);
+        let x_angle = x_axis.1.atan2(x_axis.0).to_degrees();
+        let new_oblique = x_axis.1.atan2(x_axis.0).to_degrees() + 90.0 - slant;
+        // math.remainder(x, 360)
+        oblique = dxf_math::remainder(new_oblique, 360.0)?;
+        let _ = x_angle;
+    }
+    let rotation = x_axis.1.atan2(x_axis.0).to_degrees();
+    let size = state.size * height_factor;
+    let mut xscale = state.xscale * (width_factor / height_factor);
+    // Python DXF attribute assignment validates xscale with is_not_zero,
+    // i.e. `not math.isclose(value, 0.0, abs_tol=1e-12)` with the default
+    // rel_tol=1e-9, and applies RETURN_DEFAULT (1) when the computed value
+    // is (near) zero. Mirror math.isclose exactly (short-circuit equality,
+    // non-finite handling, max(rel_tol * max(|a|, |b|), abs_tol)).
+    let is_close_zero = if xscale == 0.0 {
+        true
+    } else if !xscale.is_finite() {
+        false
+    } else {
+        let diff = xscale.abs();
+        let tol = (1e-9 * xscale.abs()).max(1e-12);
+        diff <= tol
+    };
+    if is_close_zero {
+        xscale = 1.0;
+    }
+    let thickness = state.thickness.map(|t| ocs.transform_thickness(t));
+    Ok(ShapeState {
+        insert,
+        rotation,
+        oblique,
+        size,
+        xscale,
+        extrusion: ocs.new_extrusion(),
+        thickness,
+    })
+}
+
 /// Mirrors `Text.transform(m)`: defaulted align_point, OCS vertex remap,
 /// rotation/oblique/width/height rescale, thickness + extrusion update.
 pub fn transform_text(state: TextState, m: &Matrix44) -> Result<TextState, GeoError> {
@@ -346,15 +421,16 @@ pub fn transform_text(state: TextState, m: &Matrix44) -> Result<TextState, GeoEr
     let new_rotation = ocs.transform_deg_angle(old_rotation);
     let x_scale = ocs.transform_length(Vec3::from_deg_angle(old_rotation, 1.0), 1.0);
     let mut y_scale = ocs.transform_length(Vec3::from_deg_angle(old_rotation + 90.0, 1.0), 1.0);
+    let old_oblique = state.oblique;
     let (mut oblique, mut width, mut height) = (state.oblique, state.width, state.height);
     if !ocs.scale_uniform {
-        let oblique_vec = Vec3::from_deg_angle(old_rotation + 90.0 - state.oblique, 1.0);
+        let oblique_vec = Vec3::from_deg_angle(old_rotation + 90.0 - old_oblique, 1.0);
         let new_oblique_deg = new_rotation + 90.0 - ocs.transform_direction(oblique_vec).angle_deg();
         // The text height is the distance between the baseline and the top of
         // the text, the oblique side is longer: height / cos(oblique).
         y_scale = ocs.transform_length(oblique_vec, 1.0)
             * new_oblique_deg.to_radians().cos()
-            / state.oblique.to_radians().cos();
+            / old_oblique.to_radians().cos();
         oblique = new_oblique_deg;
     }
     width *= x_scale / y_scale;
@@ -654,6 +730,18 @@ pub fn mtext_rotation_deg(direction: Option<Vec3>, rotation: Option<f64>) -> f64
     }
 }
 
+/// Mirrors Python `math.isclose(a, b)` defaults: rel_tol 1e-9, abs_tol 0.
+fn math_isclose(a: f64, b: f64) -> bool {
+    if a == b {
+        return true;
+    }
+    if !a.is_finite() || !b.is_finite() {
+        return false;
+    }
+    let diff = (a - b).abs();
+    diff <= 1e-9 * a.abs() || diff <= 1e-9 * b.abs()
+}
+
 /// Mirrors `MText.transform(m)` without columns: rotation folds into
 /// text_direction, char height remaps through the OCS vertical, width
 /// scales along the old direction, insert/extrusion update.
@@ -683,7 +771,7 @@ pub fn transform_mtext(
     let new_vert = Vec3::from_xyz(ht[0], ht[1], ht[2]);
     let oblique = angle_between(new_dir, new_vert);
     let new_height = new_vert.magnitude() * oblique.sin();
-    let new_content = if (state.char_height - new_height).abs() > 1e-12
+    let new_content = if !math_isclose(state.char_height, new_height)
         && state.char_height.abs() > 1e-12
     {
         scale_mtext_content(&content, new_height / state.char_height)
@@ -712,34 +800,10 @@ fn angle_between(a: Vec3, b: Vec3) -> f64 {
     (a.dot(b) / m).clamp(-1.0, 1.0).acos()
 }
 
-/// Mirrors `scale_mtext_inline_commands`: only `\H<value>;` absolute
-/// heights scale, formatted `{:.3g}`; relative `x` factors pass through.
+/// Mirrors `scale_mtext_inline_commands` by delegating to the canonical
+/// `dxf_tools::texthelp::scale_mtext_inline_commands` implementation.
 pub fn scale_mtext_content(content: &str, factor: f64) -> String {
-    if !content.contains("\\H") {
-        return content.to_string();
-    }
-    let factor = factor.abs();
-    let mut out = String::new();
-    let mut parts = content.split("\\H");
-    out.push_str(parts.next().unwrap_or(""));
-    for part in parts {
-        out.push_str("\\H");
-        let mut idx = 0;
-        let bytes = part.as_bytes();
-        while idx < bytes.len() && (bytes[idx].is_ascii_digit() || bytes[idx] == b'.') {
-            idx += 1;
-        }
-        if part[idx..].starts_with('x') {
-            out.push_str(part);
-            continue;
-        }
-        match part[..idx].parse::<f64>() {
-            Ok(v) => out.push_str(&format!("{:.3}", v * factor)),
-            Err(_) => {}
-        }
-        out.push_str(&part[idx..]);
-    }
-    out
+    dxf_tools::texthelp::scale_mtext_inline_commands(content, factor)
 }
 
 /// SPLINE side storage: WCS control/fit points, knots, weights.
@@ -954,6 +1018,8 @@ pub enum HatchPath {
 pub enum HatchEdge {
     Line { start: (f64, f64), end: (f64, f64) },
     Arc { center: (f64, f64), radius: f64, start: f64, end: f64, ccw: bool },
+    Ellipse { center: (f64, f64), major_axis: (f64, f64), ratio: f64, start: f64, end: f64, ccw: bool },
+    Spline { data: serde_json::Value },
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -1336,6 +1402,7 @@ pub fn hatch_paths_to_tags(data: &HatchData) -> Vec<serde_json::Value> {
                             out.push(tag(51, TagValue::Float(e)));
                             out.push(tag(73, TagValue::Int(*ccw as i64)));
                         }
+                        _ => {}
                     }
                 }
                 out.push(tag(97, TagValue::Int(handles.len() as i64)));
@@ -1400,6 +1467,7 @@ pub fn mpolygon_paths_to_tags(data: &HatchData) -> Vec<serde_json::Value> {
                             out.push(tag(51, TagValue::Float(e)));
                             out.push(tag(73, TagValue::Int(*ccw as i64)));
                         }
+                        _ => {}
                     }
                 }
             }
@@ -1427,100 +1495,288 @@ pub struct HatchTransform {
     pub paths: Vec<HatchPath>,
     pub elevation: f64,
     pub extrusion: Vec3,
+    pub seeds: Vec<(f64, f64)>,
 }
 
 /// Mirrors `DXFPolygon.transform` for solid-fill hatches: OCS path
 /// remap at the stored elevation, elevation/extrusion update. Pattern
 /// scaling is out of scope (no pattern cases).
+fn json_vec(v: &serde_json::Value) -> Vec3 {
+    let arr = v.as_array();
+    let x = arr.and_then(|a| a.first()).and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let y = arr.and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(0.0);
+    let z = arr.and_then(|a| a.get(2)).and_then(|x| x.as_f64()).unwrap_or(0.0);
+    Vec3::from_xyz(x, y, z)
+}
+
 pub fn transform_hatch(
     data: &HatchData,
     elevation: f64,
     extrusion: Vec3,
     m: &Matrix44,
 ) -> Result<HatchTransform, String> {
-    use dxf_math::{Ocs, OcsTransform};
+    use dxf_math::ocs::{arc_angle_span_deg, OcsTransform};
+    use dxf_math::Ocs;
+    // Finite checks: do not mask missing/nonfinite inputs.
+    if !elevation.is_finite() || !extrusion.x.is_finite() || !extrusion.y.is_finite() || !extrusion.z.is_finite() {
+        return Err("ValueError".into());
+    }
     let ocs = OcsTransform::from_extrusion(extrusion, m).map_err(|e| e.name().to_string())?;
-    let vtx = |x: f64, y: f64| {
-        let v = ocs.transform_vertex(Vec3::from_xyz(x, y, elevation));
-        (v.x, v.y)
-    };
-    let v2 = |x: f64, y: f64| {
-        // transform_2d_vertex: z replaced by elevation, back to 2D.
-        let w = ocs.old_ocs.to_wcs(Vec3::from_xyz(x, y, elevation));
-        let t = ocs.m.transform(w.x, w.y, w.z);
-        let b = ocs.new_ocs.from_wcs(Vec3::from_xyz(t[0], t[1], t[2]));
-        (b.x, b.y)
-    };
-    let mut paths = Vec::with_capacity(data.paths.len());
-    for path in &data.paths {
-        match path {
-            HatchPath::Polyline { flags, closed, vertices, handles } => {
-                let vs = vertices
-                    .iter()
-                    .map(|(x, y, b)| {
-                        let (nx, ny) = vtx(*x, *y);
-                        (nx, ny, *b)
-                    })
-                    .collect();
-                paths.push(HatchPath::Polyline {
-                    flags: *flags,
-                    closed: *closed,
-                    vertices: vs,
-                    handles: handles.clone(),
-                });
+    // Convert bulged polylines to edges under non-uniform scaling, matching
+    // explode::tx_hatch.
+    let mut paths = data.paths.clone();
+    if !ocs.scale_uniform {
+        for p in paths.iter_mut() {
+            if let HatchPath::Polyline { vertices, .. } = p {
+                let has_bulge = vertices.iter().any(|v| v.2 != 0.0);
+                if has_bulge {
+                    let (flags, handles) = match p {
+                        HatchPath::Polyline { flags, handles, .. } => (*flags, handles.clone()),
+                        _ => (0, Vec::new()),
+                    };
+                    let j = hatch_path_to_json(p);
+                    let converted = crate::ops::polyline_to_edges(&j)?;
+                    let mut hp = json_to_hatch_path(&converted)?;
+                    if let HatchPath::Edge { flags: f, handles: h, .. } = &mut hp {
+                        *f = flags;
+                        *h = handles;
+                    }
+                    *p = hp;
+                }
             }
-            HatchPath::Edge { flags, edges, handles } => {
-                let mut out = Vec::with_capacity(edges.len());
-                for edge in edges {
-                    match edge {
-                        HatchEdge::Line { start, end } => {
-                            out.push(HatchEdge::Line {
-                                start: v2(start.0, start.1),
-                                end: v2(end.0, end.1),
-                            });
-                        }
-                        HatchEdge::Arc { center, radius, start, end, ccw } => {
-                            let nc = v2(center.0, center.1);
-                            let nr = ocs.transform_length(Vec3::from_xyz(*radius, 0.0, 0.0), 1.0);
-                            let (ns, ne) = if dxf_math::ocs::arc_angle_span_deg(*start, *end) == 360.0 {
-                                let s = ocs.transform_deg_angle(*start);
-                                (s, s + 360.0)
-                            } else {
-                                let old = Ocs::new(extrusion);
-                                let (s, e) = transform_ccw_arc_angles_deg(
-                                    &old,
-                                    &ocs.new_ocs,
-                                    m,
-                                    *start,
-                                    *end,
-                                );
-                                let _ = ccw;
-                                (s, e)
-                            };
-                            out.push(HatchEdge::Arc {
-                                center: nc,
-                                radius: nr,
-                                start: ns,
-                                end: ne,
-                                ccw: *ccw,
-                            });
-                        }
+        }
+        for p in paths.iter_mut() {
+            if let HatchPath::Edge { edges, .. } = p {
+                for edge in edges.iter_mut() {
+                    if let HatchEdge::Arc { center, radius, start, end, ccw } = edge {
+                        *edge = HatchEdge::Ellipse {
+                            center: *center,
+                            major_axis: (*radius, 0.0),
+                            ratio: 1.0,
+                            start: *start,
+                            end: *end,
+                            ccw: *ccw,
+                        };
                     }
                 }
-                paths.push(HatchPath::Edge {
-                    flags: *flags,
-                    edges: out,
-                    handles: handles.clone(),
-                });
             }
         }
     }
-    let ev = ocs.transform_vertex(Vec3::from_xyz(0.0, 0.0, elevation));
+    for p in paths.iter_mut() {
+        match p {
+            HatchPath::Polyline { vertices, .. } => {
+                let mut out = Vec::new();
+                for v in vertices.iter() {
+                    let (x, y, bulge) = *v;
+                    if bulge != 0.0 && !ocs.scale_uniform {
+                        return Err("NonUniformScalingError".into());
+                    }
+                    let t = ocs.transform_vertex(Vec3::from_xyz(x, y, elevation));
+                    out.push((t.x, t.y, bulge));
+                }
+                if !vertices.is_empty() {
+                    *vertices = out;
+                }
+            }
+            HatchPath::Edge { edges, .. } => {
+                for edge in edges.iter_mut() {
+                    match edge {
+                        HatchEdge::Line { start, end } => {
+                            for pt in [start, end] {
+                                let v = ocs.transform_2d_vertex(Vec3::from_xyz(pt.0, pt.1, 0.0), elevation);
+                                *pt = (v.x, v.y);
+                            }
+                        }
+                        HatchEdge::Arc { center, radius, start, end, .. } => {
+                            let c = ocs.transform_2d_vertex(Vec3::from_xyz(center.0, center.1, 0.0), elevation);
+                            *center = (c.x, c.y);
+                            let r = *radius;
+                            *radius = ocs.transform_length(Vec3::from_xyz(r, 0.0, 0.0), 1.0);
+                            let s = *start;
+                            let e = *end;
+                            if (arc_angle_span_deg(s, e) - 360.0).abs() >= 1e-9 {
+                                *start = ocs.transform_deg_angle(s);
+                                *end = ocs.transform_deg_angle(e);
+                            } else {
+                                let ns = ocs.transform_deg_angle(s);
+                                *start = ns;
+                                *end = ns + 360.0;
+                            }
+                        }
+                        HatchEdge::Ellipse { center, major_axis, ratio, start, end, .. } => {
+                            // Mirror tx_edge ellipse transform.
+                            use dxf_math::ellipse::EllipseGeom;
+                            let (cx, cy) = *center;
+                            let (mx, my) = *major_axis;
+                            let r = *ratio;
+                            let sa = *start;
+                            let ea = *end;
+                            let sp = dxf_math::ellipse::angle_to_param(r, sa.to_radians()).unwrap_or(0.0);
+                            let ep = dxf_math::ellipse::angle_to_param(r, ea.to_radians()).unwrap_or(0.0);
+                            let c = ocs.old_ocs.to_wcs(Vec3::from_xyz(cx, cy, elevation));
+                            let major = ocs.old_ocs.to_wcs(Vec3::from_xyz(mx, my, 0.0));
+                            let mut eg = EllipseGeom::new(c, major, ocs.old_ocs.uz(), r, sp, ep, true).map_err(|e| e.name().to_string())?;
+                            eg.transform(&ocs.m).map_err(|e| e.name().to_string())?;
+                            let nc = ocs.new_ocs.from_wcs(eg.center);
+                            let nm = ocs.new_ocs.from_wcs(eg.major_axis);
+                            *center = (nc.x, nc.y);
+                            *major_axis = (nm.x, nm.y);
+                            *ratio = eg.ratio;
+                            let deg = |p: f64| (dxf_math::ellipse::param_to_angle(eg.ratio, p).to_degrees()).rem_euclid(360.0);
+                            let ns = deg(eg.start_param);
+                            let mut ne = deg(eg.end_param);
+                            if ne.abs() < 1e-12 { ne = 360.0; }
+                            *start = ns;
+                            *end = ne;
+                        }
+                        HatchEdge::Spline { data } => {
+                            for k in ["control_points", "fit_points"] {
+                                if let Some(list) = data.get(k).and_then(|v| v.as_array()).cloned() {
+                                    let mut out = Vec::new();
+                                    for pt in &list {
+                                        let arr = pt.as_array().ok_or("TypeError")?;
+                                        let x = arr.get(0).and_then(|v| v.as_f64()).ok_or("TypeError")?;
+                                        let y = arr.get(1).and_then(|v| v.as_f64()).ok_or("TypeError")?;
+                                        let v = ocs.transform_2d_vertex(Vec3::from_xyz(x, y, 0.0), elevation);
+                                        out.push(serde_json::json!([v.x, v.y]));
+                                    }
+                                    data[k] = serde_json::Value::Array(out);
+                                }
+                            }
+                            for k in ["start_tangent", "end_tangent"] {
+                                if data.get(k).map(|v| !v.is_null()).unwrap_or(false) {
+                                    let arr = data[k].as_array().ok_or("TypeError")?;
+                                    let x = arr.get(0).and_then(|v| v.as_f64()).ok_or("TypeError")?;
+                                    let y = arr.get(1).and_then(|v| v.as_f64()).ok_or("TypeError")?;
+                                    let v = ocs.transform_direction(Vec3::from_xyz(x, y, elevation));
+                                    data[k] = serde_json::json!([v.x, v.y]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let el = ocs.transform_vertex(Vec3::from_xyz(0.0, 0.0, elevation));
+    let new_elev = el.z;
+    let new_ext = ocs.new_extrusion();
+    // seeds use old elevation
+    let mut seeds = Vec::new();
+    for (sx, sy) in &data.seeds {
+        let t = ocs.transform_2d_vertex(Vec3::from_xyz(*sx, *sy, 0.0), elevation);
+        seeds.push((t.x, t.y));
+    }
     Ok(HatchTransform {
         paths,
-        elevation: ev.z,
-        extrusion: ocs.new_extrusion(),
+        elevation: new_elev,
+        extrusion: new_ext,
+        seeds,
     })
+}
+
+pub fn hatch_path_to_json(path: &HatchPath) -> serde_json::Value {
+    match path {
+        HatchPath::Polyline { flags, closed, vertices, handles } => serde_json::json!({
+            "type": "polyline",
+            "flags": flags,
+            "closed": closed,
+            "vertices": vertices.iter().map(|(x, y, b)| serde_json::json!([x, y, b])).collect::<Vec<_>>(),
+            "handles": handles,
+        }),
+        HatchPath::Edge { flags, edges, handles } => serde_json::json!({
+            "type": "edge",
+            "flags": flags,
+            "edges": edges.iter().map(|edge| match edge {
+                HatchEdge::Line { start, end } => serde_json::json!({
+                    "type": "line",
+                    "start": [start.0, start.1],
+                    "end": [end.0, end.1],
+                }),
+                HatchEdge::Arc { center, radius, start, end, ccw } => serde_json::json!({
+                    "type": "arc",
+                    "center": [center.0, center.1],
+                    "radius": radius,
+                    "start_angle": start,
+                    "end_angle": end,
+                    "ccw": ccw,
+                }),
+                HatchEdge::Ellipse { center, major_axis, ratio, start, end, ccw } => serde_json::json!({
+                    "type": "ellipse",
+                    "center": [center.0, center.1],
+                    "major_axis": [major_axis.0, major_axis.1],
+                    "ratio": ratio,
+                    "start_angle": start,
+                    "end_angle": end,
+                    "ccw": ccw,
+                }),
+                HatchEdge::Spline { data } => data.clone(),
+            }).collect::<Vec<_>>(),
+            "handles": handles,
+        }),
+    }
+}
+
+pub fn json_to_hatch_path(v: &serde_json::Value) -> Result<HatchPath, String> {
+    match v.get("type").and_then(|t| t.as_str()) {
+        Some("polyline") => {
+            let flags = v.get("flags").and_then(|x| x.as_i64()).unwrap_or(0);
+            let closed = v.get("closed").and_then(|x| x.as_bool()).unwrap_or(true);
+            let handles = v.get("handles").and_then(|x| x.as_array()).cloned().unwrap_or_default()
+                .iter().filter_map(|h| h.as_str().map(|s| s.to_string())).collect();
+            let vertices = v.get("vertices").and_then(|x| x.as_array()).cloned().unwrap_or_default()
+                .iter().filter_map(|vv| {
+                    let a = vv.as_array()?;
+                    Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?, a.get(2).and_then(|b| b.as_f64()).unwrap_or(0.0)))
+                }).collect();
+            Ok(HatchPath::Polyline { flags, closed, vertices, handles })
+        }
+        Some("edge") => {
+            let flags = v.get("flags").and_then(|x| x.as_i64()).unwrap_or(0);
+            let handles = v.get("handles").and_then(|x| x.as_array()).cloned().unwrap_or_default()
+                .iter().filter_map(|h| h.as_str().map(|s| s.to_string())).collect();
+            let edges_json = v.get("edges").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+            let mut edges = Vec::new();
+            for ej in &edges_json {
+                let ty = ej.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                match ty {
+                    "line" => {
+                        let start = (ej.get("start").and_then(|a| a.get(0)).and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                     ej.get("start").and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(0.0));
+                        let end = (ej.get("end").and_then(|a| a.get(0)).and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                   ej.get("end").and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(0.0));
+                        edges.push(HatchEdge::Line { start, end });
+                    }
+                    "arc" => {
+                        let center = (ej.get("center").and_then(|a| a.get(0)).and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                       ej.get("center").and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(0.0));
+                        let radius = ej.get("radius").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let start = ej.get("start_angle").or_else(|| ej.get("start")).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let end = ej.get("end_angle").or_else(|| ej.get("end")).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let ccw = ej.get("ccw").and_then(|x| x.as_bool()).unwrap_or(true);
+                        edges.push(HatchEdge::Arc { center, radius, start, end, ccw });
+                    }
+                    "ellipse" => {
+                        let center = (ej.get("center").and_then(|a| a.get(0)).and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                       ej.get("center").and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(0.0));
+                        let major_axis = (ej.get("major_axis").and_then(|a| a.get(0)).and_then(|x| x.as_f64()).unwrap_or(0.0),
+                                           ej.get("major_axis").and_then(|a| a.get(1)).and_then(|x| x.as_f64()).unwrap_or(0.0));
+                        let ratio = ej.get("ratio").and_then(|x| x.as_f64()).unwrap_or(1.0);
+                        let start = ej.get("start_angle").or_else(|| ej.get("start")).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let end = ej.get("end_angle").or_else(|| ej.get("end")).and_then(|x| x.as_f64()).unwrap_or(0.0);
+                        let ccw = ej.get("ccw").and_then(|x| x.as_bool()).unwrap_or(true);
+                        edges.push(HatchEdge::Ellipse { center, major_axis, ratio, start, end, ccw });
+                    }
+                    "spline" => {
+                        edges.push(HatchEdge::Spline { data: ej.clone() });
+                    }
+                    _ => return Err("TypeError".into()),
+                }
+            }
+            Ok(HatchPath::Edge { flags, edges, handles })
+        }
+        _ => Err("TypeError".into()),
+    }
 }
 
 /// DIMENSION state for the OCS/WCS split transform.
@@ -1545,6 +1801,13 @@ pub struct DimensionState {
 pub fn transform_dimension(state: DimensionState, m: &Matrix44) -> Result<DimensionState, String> {
     use dxf_math::{Ocs, OcsTransform};
     let ocs = OcsTransform::from_extrusion(state.extrusion, m).map_err(|e| e.name().to_string())?;
+    if !ocs.scale_uniform {
+        return Err("NonUniformScalingError".to_string());
+    }
+    // Without `insert`, Dimension.transform requires `text_midpoint`.
+    if state.insert.is_none() && state.text_midpoint.is_none() {
+        return Err("DXFStructureError".to_string());
+    }
     let vtx = |p: Vec3| ocs.transform_vertex(p);
     let wcs = |p: Vec3| {
         let t = m.transform(p.x, p.y, p.z);
@@ -2790,4 +3053,320 @@ pub fn proxy_graphic_len(raw: &[serde_json::Value]) -> Option<usize> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod shape_transform_threshold_tests {
+    use super::*;
+
+    fn base(xscale: f64) -> ShapeState {
+        ShapeState {
+            insert: Vec3::from_xyz(0.0, 0.0, 0.0),
+            rotation: 0.0,
+            oblique: 0.0,
+            size: 1.0,
+            xscale,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            thickness: None,
+        }
+    }
+
+    #[test]
+    fn shape_transform_zero_becomes_one() {
+        let out = transform_shape(base(0.0), &Matrix44::identity()).expect("transform_shape");
+        assert_eq!(out.xscale, 1.0);
+    }
+
+    #[test]
+    fn shape_transform_below_threshold_positive_becomes_one() {
+        let out = transform_shape(base(1e-13), &Matrix44::identity()).expect("transform_shape");
+        assert_eq!(out.xscale, 1.0);
+    }
+
+    #[test]
+    fn shape_transform_at_threshold_positive_becomes_one() {
+        let out = transform_shape(base(1e-12), &Matrix44::identity()).expect("transform_shape");
+        assert_eq!(out.xscale, 1.0);
+    }
+
+    #[test]
+    fn shape_transform_above_threshold_specific_stays() {
+        let v = 1.0000000000000002e-12;
+        let out = transform_shape(base(v), &Matrix44::identity()).expect("transform_shape");
+        assert_eq!(out.xscale, v);
+    }
+
+    #[test]
+    fn shape_transform_above_threshold_stays() {
+        let out = transform_shape(base(2e-12), &Matrix44::identity()).expect("transform_shape");
+        assert_eq!(out.xscale, 2e-12);
+    }
+
+    #[test]
+    fn shape_transform_below_threshold_negative_becomes_one() {
+        let out = transform_shape(base(-1e-13), &Matrix44::identity()).expect("transform_shape");
+        assert_eq!(out.xscale, 1.0);
+    }
+
+    #[test]
+    fn shape_transform_at_threshold_negative_becomes_one() {
+        let out = transform_shape(base(-1e-12), &Matrix44::identity()).expect("transform_shape");
+        assert_eq!(out.xscale, 1.0);
+    }
+
+    #[test]
+    fn shape_transform_above_threshold_negative_specific_stays() {
+        let v = -1.0000000000000002e-12;
+        let out = transform_shape(base(v), &Matrix44::identity()).expect("transform_shape");
+        assert_eq!(out.xscale, v);
+    }
+
+    #[test]
+    fn shape_transform_above_threshold_negative_stays() {
+        let out = transform_shape(base(-2e-12), &Matrix44::identity()).expect("transform_shape");
+        assert_eq!(out.xscale, -2e-12);
+    }
+
+    #[test]
+    fn shape_transform_nonfinite_stays() {
+        for v in [f64::INFINITY, f64::NEG_INFINITY] {
+            let out = transform_shape(base(v), &Matrix44::identity()).expect("transform_shape");
+            assert_eq!(out.xscale, v);
+        }
+        let out = transform_shape(base(f64::NAN), &Matrix44::identity()).expect("transform_shape");
+        assert!(out.xscale.is_nan());
+    }
+
+    #[test]
+    fn shape_transform_computed_scale_below_threshold_becomes_one() {
+        // raw xscale 1e-12 * ratio 0.5 = 5e-13 -> computed below threshold.
+        let out = transform_shape(base(1e-12), &Matrix44::scale(0.5, Some(1.0), Some(1.0))).expect("transform_shape");
+        assert_eq!(out.xscale, 1.0);
+    }
+
+    #[test]
+    fn shape_transform_computed_scale_at_threshold_becomes_one() {
+        // raw xscale 2e-12 * ratio 0.5 = 1e-12 -> computed at threshold.
+        let out = transform_shape(base(2e-12), &Matrix44::scale(0.5, Some(1.0), Some(1.0))).expect("transform_shape");
+        assert_eq!(out.xscale, 1.0);
+    }
+
+    #[test]
+    fn shape_transform_computed_scale_above_threshold_stays() {
+        // raw xscale 4e-12 * ratio 0.5 = 2e-12 -> computed above threshold.
+        let out = transform_shape(base(4e-12), &Matrix44::scale(0.5, Some(1.0), Some(1.0))).expect("transform_shape");
+        assert_eq!(out.xscale, 2e-12);
+    }
+
+    #[test]
+    fn shape_transform_raw_large_computed_small_stays_not_raw_based() {
+        // raw xscale is huge but computed scale is tiny -> must use computed.
+        let out = transform_shape(base(1e12), &Matrix44::scale(1e-24, Some(1.0), Some(1.0))).expect("transform_shape");
+        assert_eq!(out.xscale, 1.0);
+    }
+}
+
+
+#[cfg(test)]
+mod text_raw_zero_extrusion_tests {
+    use super::*;
+
+    fn base_state(extrusion: Vec3) -> TextState {
+        TextState {
+            insert: Vec3::from_xyz(1.0, -2.0, 0.5),
+            align_point: None,
+            rotation: 0.0,
+            oblique: 0.0,
+            width: 1.0,
+            height: 1.0,
+            extrusion,
+            thickness: None,
+        }
+    }
+
+    #[test]
+    fn text_transform_direct_omitted_identity_succeeds() {
+        let st = base_state(Vec3::from_xyz(0.0, 0.0, 1.0));
+        assert!(transform_text(st, &Matrix44::identity()).is_ok());
+    }
+
+    #[test]
+    fn text_transform_direct_zero_identity_errors() {
+        let st = base_state(Vec3::new());
+        assert!(transform_text(st, &Matrix44::identity()).is_err());
+    }
+
+    #[test]
+    fn text_transform_direct_omitted_degenerate_errors() {
+        let st = base_state(Vec3::from_xyz(0.0, 0.0, 1.0));
+        let m = Matrix44::scale(0.0, Some(1.0), Some(1.0));
+        assert!(transform_text(st, &m).is_err());
+    }
+
+    #[test]
+    fn text_transform_direct_zero_degenerate_errors() {
+        let st = base_state(Vec3::new());
+        let m = Matrix44::scale(0.0, Some(1.0), Some(1.0));
+        assert!(transform_text(st, &m).is_err());
+    }
+}
+
+#[cfg(test)]
+mod dimension_transform_nonuniform_tests {
+    use super::*;
+
+    #[test]
+    fn dimension_transform_nonuniform_raises() {
+        let state = DimensionState {
+            text_midpoint: None,
+            defpoint5: None,
+            insert: None,
+            text_rotation: None,
+            horizontal_direction: None,
+            angle: None,
+            defpoint: None,
+            defpoint2: None,
+            defpoint3: None,
+            defpoint4: None,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+        };
+        let m = Matrix44::scale(1.0, Some(2.0), Some(1.0));
+        let err = transform_dimension(state, &m).unwrap_err();
+        assert_eq!(err, "NonUniformScalingError");
+    }
+
+    #[test]
+    fn dimension_transform_uniform_ok() {
+        let state = DimensionState {
+            text_midpoint: Some(Vec3::from_xyz(6.0, 4.0, 1.0)),
+            defpoint5: None,
+            insert: None,
+            text_rotation: None,
+            horizontal_direction: None,
+            angle: None,
+            defpoint: None,
+            defpoint2: None,
+            defpoint3: None,
+            defpoint4: None,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+        };
+        let m = Matrix44::scale(2.0, Some(2.0), Some(2.0));
+        assert!(transform_dimension(state, &m).is_ok());
+    }
+
+    #[test]
+    fn dimension_transform_insert_only_uniform_ok() {
+        let state = DimensionState {
+            text_midpoint: None,
+            defpoint5: None,
+            insert: Some(Vec3::from_xyz(2.0, 3.0, 1.0)),
+            text_rotation: None,
+            horizontal_direction: None,
+            angle: None,
+            defpoint: None,
+            defpoint2: None,
+            defpoint3: None,
+            defpoint4: None,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+        };
+        let m = Matrix44::scale(2.0, Some(2.0), Some(2.0));
+        assert!(transform_dimension(state, &m).is_ok());
+    }
+
+    #[test]
+    fn dimension_transform_unrendered_uniform_raises() {
+        let state = DimensionState {
+            text_midpoint: None,
+            defpoint5: None,
+            insert: None,
+            text_rotation: None,
+            horizontal_direction: None,
+            angle: None,
+            defpoint: None,
+            defpoint2: None,
+            defpoint3: None,
+            defpoint4: None,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+        };
+        let m = Matrix44::scale(2.0, Some(2.0), Some(2.0));
+        let err = transform_dimension(state, &m).unwrap_err();
+        assert_eq!(err, "DXFStructureError");
+    }
+
+    #[test]
+    fn dimension_transform_unrendered_degenerate_raises() {
+        let state = DimensionState {
+            text_midpoint: None,
+            defpoint5: None,
+            insert: None,
+            text_rotation: None,
+            horizontal_direction: None,
+            angle: None,
+            defpoint: None,
+            defpoint2: None,
+            defpoint3: None,
+            defpoint4: None,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+        };
+        let m = Matrix44::scale(0.0, Some(1.0), Some(1.0));
+        let err = transform_dimension(state, &m).unwrap_err();
+        assert_eq!(err, "TransformError");
+    }
+}
+
+#[cfg(test)]
+mod mtext_scale_tests {
+    use super::*;
+
+    #[test]
+    fn mtext_inline_height_uses_canonical_scaling() {
+        assert_eq!(scale_mtext_content("\\H100;", 2.0), "\\H200;");
+        assert_eq!(scale_mtext_content("\\H\u{663};", 2.0), "\\H6;");
+        assert_eq!(
+            scale_mtext_content("\\H1\u{662}e400;", 3.0),
+            "\\H1\u{662}e400;"
+        );
+        assert_eq!(
+            scale_mtext_content("\\\\H123; \\H2.5x \\H0.125;", 4.0),
+            "\\\\H123; \\H2.5x \\H0.5;"
+        );
+    }
+
+    fn near_unit_state(char_height: f64) -> MTextState {
+        MTextState {
+            insert: Vec3::from_xyz(0.0, 0.0, 0.0),
+            char_height,
+            width: None,
+            text_direction: None,
+            rotation: None,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+        }
+    }
+
+    fn near_unit_scale_y(sy: f64) -> Matrix44 {
+        Matrix44::from_slice(&[
+            1.0, 0.0, 0.0, 0.0, 0.0, sy, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ])
+        .expect("valid matrix")
+    }
+
+    #[test]
+    fn mtext_inline_height_near_unit_uses_python_isclose() {
+        let large = transform_mtext(
+            near_unit_state(1.0e6),
+            "\\H100;".to_string(),
+            &near_unit_scale_y(1.0 + 5.0e-10),
+        )
+        .expect("transform succeeds");
+        let small = transform_mtext(
+            near_unit_state(1.0e-4),
+            "\\H100;".to_string(),
+            &near_unit_scale_y(1.0 + 5.0e-9),
+        )
+        .expect("transform succeeds");
+        assert_eq!(
+            (large.content.as_str(), small.content.as_str()),
+            ("\\H100;", "\\H100.0000005;")
+        );
+    }
 }

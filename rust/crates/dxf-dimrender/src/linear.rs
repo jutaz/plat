@@ -42,15 +42,40 @@ fn vec2(v: Vec3) -> V2 {
     V2::new(v.x, v.y)
 }
 
+/// Match `_resolve_oblique_angle`: absent, non-finite and parallel oblique
+/// angles fall back to 90.0 degrees.
+fn resolve_oblique_angle(
+    dim_line_ray: &Ray,
+    dim_line_angle: f64,
+    oblique_angle: Option<f64>,
+) -> R<f64> {
+    let Some(oblique_angle) = oblique_angle else {
+        return Ok(90.0);
+    };
+    if !oblique_angle.is_finite() {
+        return Ok(90.0);
+    }
+    let ext_ray = ray(
+        V2::new(0.0, 0.0),
+        (dim_line_angle + oblique_angle) * DEG2RAD,
+    )?;
+    if dim_line_ray.is_parallel(&ext_ray) {
+        return Ok(90.0);
+    }
+    Ok(oblique_angle)
+}
+
 impl LinearDimension {
     pub fn new(doc: DocInfo, dim: Dim, ucs: Option<Ucs>, style: Style) -> R<LinearDimension> {
         let mut b = Base::new(doc, dim, ucs, style)?;
         if b.measurement.text_movement_rule == 0 {
             b.measurement.text_movement_rule = 2;
         }
-        let oblique_angle = b.dim.oblique_angle.unwrap_or(90.0);
         let dim_line_angle = b.dim.angle;
         let dim_line_angle_rad = dim_line_angle * DEG2RAD;
+        let dim_line_ray = ray(vec2(b.dim.defpoint), dim_line_angle_rad)?;
+        let oblique_angle =
+            resolve_oblique_angle(&dim_line_ray, dim_line_angle, b.dim.oblique_angle)?;
         let ext_line_angle = dim_line_angle + oblique_angle;
         let ext_line_angle_rad = ext_line_angle * DEG2RAD;
 
@@ -63,7 +88,6 @@ impl LinearDimension {
         let ext2_line_start = vec2(b.dim.defpoint3);
         let ext1_ray = ray(ext1_line_start, ext_line_angle_rad)?;
         let ext2_ray = ray(ext2_line_start, ext_line_angle_rad)?;
-        let dim_line_ray = ray(vec2(b.dim.defpoint), dim_line_angle_rad)?;
 
         let dim_line_start = isect(&dim_line_ray, &ext1_ray)?;
         let dim_line_end = isect(&dim_line_ray, &ext2_ray)?;
@@ -412,5 +436,127 @@ impl LinearDimension {
                 "mtext": self.b.compile_mtext(),
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod oblique_angle_tests {
+    use super::*;
+    use crate::base::{Dim, DocInfo, Style, StyleInfo};
+
+    fn doc_info() -> DocInfo {
+        DocInfo {
+            dxfversion: "AC1021".to_string(),
+            styles: vec![StyleInfo {
+                name: "OpenSansCondensed-Light".to_string(),
+                height: Some(0.0),
+                width: Some(1.0),
+            }],
+            blocks: vec!["_ARCHTICK".to_string()],
+        }
+    }
+
+    fn style() -> Style {
+        let base: Map<String, Value> = serde_json::from_value(json!({
+            "dimtxt": 0.25,
+            "dimasz": 0.175,
+            "dimgap": 0.1,
+            "dimlfac": 100.0,
+            "dimtad": 1,
+            "dimtih": 0,
+            "dimtoh": 0,
+            "dimtix": 0,
+            "dimtsz": 0.0,
+            "dimdle": 0.0,
+            "dimdsep": 46,
+            "dimzin": 12,
+            "dimdec": 2,
+            "dimadec": 2,
+            "dimazin": 3,
+            "dimtmove": 2,
+            "dimsah": 0,
+            "dimblk": "ARCHTICK",
+            "dimtxsty": "OpenSansCondensed-Light"
+        }))
+        .unwrap();
+        Style { over: Map::new(), base }
+    }
+
+    fn dim(angle: f64, oblique_angle: Option<f64>) -> Dim {
+        let mut d = Dim::from_json(&json!({
+            "layer": "0",
+            "color": 256,
+            "text": "<>",
+            "defpoint": [0.0, 5.0, 0.0],
+            "defpoint2": [0.0, 0.0, 0.0],
+            "defpoint3": [10.0, 10.0, 0.0],
+            "angle": angle,
+            "oblique_angle": 0.0
+        }));
+        d.oblique_angle = oblique_angle;
+        d
+    }
+
+    fn render(angle: f64, oblique: Option<f64>) -> R<LinearDimension> {
+        LinearDimension::new(doc_info(), dim(angle, oblique), None, style())
+    }
+
+    #[test]
+    fn linear_dimension_parallel_oblique_angle_falls_back_to_90() {
+        // Upstream `_resolve_oblique_angle` falls back to 90.0 for None,
+        // non-finite and any angle parallel to the dimension line.
+        for (angle, oblique) in [
+            (0.0, None),
+            (0.0, Some(0.0)),
+            (30.0, Some(180.0)),
+            (30.0, Some(-180.0)),
+            (30.0, Some(360.0)),
+            (30.0, Some(1e-11)),
+            (30.0, Some(f64::NAN)),
+            (30.0, Some(f64::INFINITY)),
+            (30.0, Some(f64::NEG_INFINITY)),
+        ] {
+            let d = match render(angle, oblique) {
+                Ok(d) => d,
+                Err(e) => panic!("angle {angle} oblique {oblique:?}: {e}"),
+            };
+            assert_eq!(d.oblique_angle, 90.0, "angle {angle} oblique {oblique:?}");
+            assert_eq!(
+                d.ext_line_angle,
+                angle + 90.0,
+                "angle {angle} oblique {oblique:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn linear_dimension_linear477_renders_with_orthogonal_extension_lines() {
+        let mut d = render(0.0, Some(0.0)).expect("oblique_angle 0 must fall back to 90");
+        assert_eq!(d.oblique_angle, 90.0);
+        assert_eq!(d.ext_line_angle, 90.0);
+        assert_eq!(d.dim_line_start, V2::new(0.0, 5.0));
+        assert_eq!(d.dim_line_end, V2::new(10.0, 5.0));
+        assert_eq!(d.b.measurement.text, "1000");
+        d.render().unwrap();
+        d.finalize().unwrap();
+        let r = d.result();
+        assert_eq!(r["measurement"]["value"], json!(1000.0));
+        assert_eq!(r["measurement"]["text"], json!("1000"));
+        assert_eq!(r["entities"].as_array().unwrap().len(), 9);
+    }
+
+    #[test]
+    fn linear_dimension_preserves_valid_oblique_angle() {
+        for (angle, oblique) in [
+            (15.0, 1e-9),
+            (15.0, 0.001),
+            (15.0, 70.0),
+            (15.0, 120.0),
+            (15.0, -45.0),
+        ] {
+            let d = render(angle, Some(oblique)).unwrap();
+            assert_eq!(d.oblique_angle, oblique, "angle {angle} oblique {oblique}");
+            assert_eq!(d.ext_line_angle, angle + oblique);
+        }
     }
 }

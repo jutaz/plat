@@ -16,7 +16,7 @@ use dxf_entity::graphic::{
 };
 use dxf_fonts::fonts::{sideload_ttf, valid_text_height, CachedFont, MonospaceFont, DESCENDER_FACTOR, X_HEIGHT_FACTOR};
 use dxf_math::ucs::Ucs;
-use dxf_math::{Matrix44, Ocs, Vec3};
+use dxf_math::{Matrix44, Ocs, OcsTransform, Vec3};
 use dxf_textlayout::api::GlueKind;
 use dxf_textlayout::estimate::{estimate_mtext_content_extents, estimate_mtext_content_extents_cached};
 use dxf_textlayout::{
@@ -219,7 +219,8 @@ impl ContentRenderer for TextRenderer {
         if self.width.is_some() || transformed {
             dxf.insert("width".into(), json!(state.width));
         }
-        if self.oblique.is_some() || state.oblique != self.oblique.unwrap_or(0.0) {
+        let base_oblique = match self.oblique { Some(v) => v, None => 0.0 };
+        if self.oblique.is_some() || (transformed && state.oblique != base_oblique) {
             dxf.insert("oblique".into(), json!(state.oblique));
         }
         dxf.insert("text".into(), json!(self.text));

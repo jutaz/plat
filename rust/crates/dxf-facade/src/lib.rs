@@ -67,7 +67,10 @@ pub fn explode_block_reference(
         Some(&mut |doc: &mut dxf_doc::drawing::Drawing, dim: dxf_doc::entitydb::Id| -> dxf_doc::entitydb::Res<()> {
             dxf_dimrender::doc_render::render_dimension(doc, dim)
         });
-    let mut mleader_ve: dxf_doc::explode_doc::MLeaderVirtualEntitiesFn<'_> = None;
+    let mut mleader_ve_fn = |doc: &mut dxf_doc::drawing::Drawing, id: dxf_doc::entitydb::Id| {
+        dxf_mleader::doc::virtual_mleader_entities(doc, id)
+    };
+    let mut mleader_ve: dxf_doc::explode_doc::MLeaderVirtualEntitiesFn<'_> = Some(&mut mleader_ve_fn);
     dxf_doc::explode_doc::explode_block_reference(
         doc,
         insert,
@@ -85,7 +88,10 @@ pub fn run_explode_session(case: &serde_json::Value) -> serde_json::Value {
         Some(&mut |doc: &mut dxf_doc::drawing::Drawing, dim: dxf_doc::entitydb::Id| -> dxf_doc::entitydb::Res<()> {
             dxf_dimrender::doc_render::render_dimension(doc, dim)
         });
-    let mut mleader_ve: dxf_doc::explode_doc::MLeaderVirtualEntitiesFn<'_> = None;
+    let mut mleader_ve_fn = |doc: &mut dxf_doc::drawing::Drawing, id: dxf_doc::entitydb::Id| {
+        dxf_mleader::doc::virtual_mleader_entities(doc, id)
+    };
+    let mut mleader_ve: dxf_doc::explode_doc::MLeaderVirtualEntitiesFn<'_> = Some(&mut mleader_ve_fn);
     let mut setup: Option<&mut dyn FnMut(&mut dxf_doc::drawing::Drawing) -> dxf_doc::entitydb::Res<()>> =
         Some(&mut |doc: &mut dxf_doc::drawing::Drawing| dxf_dimrender::setup::setup_drawing(doc));
     if case.get("dxf").is_some() {

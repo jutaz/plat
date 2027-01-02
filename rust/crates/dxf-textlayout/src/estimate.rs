@@ -80,7 +80,7 @@ fn estimate_impl(
                 line_width = line.chars().count() as f64 * space_width;
             }
             if has_column_width {
-                line_count += (line_width / column_width).ceil() as i64;
+                line_count += ((line_width / column_width).ceil() as i64).max(1);
                 line_width = line_width.min(column_width);
             } else {
                 line_count += 1;
@@ -91,4 +91,24 @@ fn estimate_impl(
         height = cap_height * line_count as f64 + spacing * (line_count - 1) as f64;
     }
     Ok((max_width * safety, height))
+}
+
+#[cfg(test)]
+mod estimate_tests {
+    use super::{estimate_mtext_content_extents, estimate_with_safety};
+    use dxf_fonts::fonts::{MonospaceFont, DESCENDER_FACTOR, X_HEIGHT_FACTOR};
+
+    #[test]
+    fn estimate_empty_line_keeps_column_height() {
+        let font = MonospaceFont::new(2.5, 1.0, 0.0, DESCENDER_FACTOR, X_HEIGHT_FACTOR);
+        let expected = (5.05, 10.835);
+        assert_eq!(
+            estimate_with_safety("xy\\P\\Pzw", &font, 5.0, 1.0, 1.01),
+            expected
+        );
+        assert_eq!(
+            estimate_mtext_content_extents("xy\\P\\Pzw", &font, 5.0, 1.0),
+            expected
+        );
+    }
 }

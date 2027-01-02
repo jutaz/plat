@@ -3,7 +3,11 @@
 //! entity dumps `{"type", "attribs", ...}` with vectors as `[x, y, z]`.
 //! Errors are Python exception names.
 
+use crate::graphic;
 use crate::graphic::transform_thickness_and_extrusion;
+use crate::xdata_api;
+use dxf_codec::tag::{cast_tag_value, is_binary_data, is_point_code, DxfBinaryTag, DxfTag, DxfVertex, TagValue};
+use dxf_codec::text::CompiledItem;
 use dxf_math::ellipse::{self, EllipseGeom};
 use dxf_math::ocs::{arc_angle_span_deg, transform_extrusion, InsertSystem, OcsTransform};
 use dxf_math::{Matrix44, Ocs, Vec3};
@@ -24,7 +28,18 @@ fn ge(e: dxf_math::constructions::GeoError) -> String {
 }
 
 fn num(v: &Value) -> Result<f64, String> {
-    v.as_f64().ok_or_else(|| "TypeError".to_string())
+    if let Some(n) = v.as_f64() {
+        return Ok(n);
+    }
+    if let Some(s) = v.as_str() {
+        match s {
+            "inf" => return Ok(f64::INFINITY),
+            "-inf" => return Ok(f64::NEG_INFINITY),
+            "nan" => return Ok(f64::NAN),
+            _ => return Err("TypeError".to_string()),
+        }
+    }
+    Err("TypeError".to_string())
 }
 
 fn vec3(v: &Value) -> Result<Vec3, String> {
@@ -69,7 +84,20 @@ fn sv(a: &mut Attribs, k: &str, v: Vec3) {
 }
 
 fn sf(a: &mut Attribs, k: &str, v: f64) {
-    a.insert(k.into(), json!(v));
+    // Canonical string encoding for nonfinite f64 (wire convention): serde_json
+    // serializes nonfinite f64 as null, so encode them as strings instead.
+    let val = if v.is_infinite() {
+        if v.is_sign_positive() {
+            Value::String("inf".into())
+        } else {
+            Value::String("-inf".into())
+        }
+    } else if v.is_nan() {
+        Value::String("nan".into())
+    } else {
+        json!(v)
+    };
+    a.insert(k.into(), val);
 }
 
 fn has(a: &Attribs, k: &str) -> bool {
@@ -240,31 +268,45 @@ fn write_ellipse(a: &mut Attribs, e: &EllipseGeom) {
 }
 
 fn tx_text(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
+    // Canonical TEXT transform lives in graphic::transform_text (mirrors
+    // upstream Text.transform line by line). This runner only translates
+    // between the JSON attribute map and TextState.
     let insert = gvd(a, "insert", Vec3::new())?;
-    let align = gv(a, "align_point")?.unwrap_or(insert);
-    let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
-    sv(a, "insert", ocs.transform_vertex(insert));
-    sv(a, "align_point", ocs.transform_vertex(align));
-    let old_rot = gfd(a, "rotation", 0.0)?;
-    let new_rot = ocs.transform_deg_angle(old_rot);
-    let x_scale = ocs.transform_length(from_deg(old_rot), 1.0);
-    let mut y_scale = ocs.transform_length(from_deg(old_rot + 90.0), 1.0);
-    if !ocs.scale_uniform {
-        let oblique = gfd(a, "oblique", 0.0)?;
-        let vec = from_deg(old_rot + 90.0 - oblique);
-        let new_oblique = new_rot + 90.0 - ocs.transform_direction(vec).angle_deg();
-        y_scale = ocs.transform_length(vec, 1.0) * new_oblique.to_radians().cos() / oblique.to_radians().cos();
-        sf(a, "oblique", new_oblique);
-    }
+    let align_point = gv(a, "align_point")?;
+    let rotation = gfd(a, "rotation", 0.0)?;
+    let had_oblique = a.contains_key("oblique");
+    let extrusion = gvd(a, "extrusion", Z_AXIS)?;
+    let ocs = ocs_of(extrusion, m)?;
+    let non_uniform = !ocs.scale_uniform;
+    let oblique = gfd(a, "oblique", 0.0)?;
     let width = gfd(a, "width", 1.0)?;
-    sf(a, "width", width * (x_scale / y_scale));
     let height = gfd(a, "height", 2.5)?;
-    sf(a, "height", height * y_scale);
-    sf(a, "rotation", new_rot);
-    if let Some(t) = gf(a, "thickness")? {
-        sf(a, "thickness", ocs.transform_thickness(t));
+    let thickness = gf(a, "thickness")?;
+    let state = graphic::TextState {
+        insert,
+        align_point,
+        rotation,
+        oblique,
+        width,
+        height,
+        extrusion,
+        thickness,
+    };
+    let out = graphic::transform_text(state, m).map_err(|e| e.name().to_string())?;
+    sv(a, "insert", out.insert);
+    if let Some(p) = out.align_point {
+        sv(a, "align_point", p);
     }
-    sv(a, "extrusion", ocs.new_extrusion());
+    sf(a, "rotation", out.rotation);
+    if had_oblique || non_uniform {
+        sf(a, "oblique", out.oblique);
+    }
+    sf(a, "width", out.width);
+    sf(a, "height", out.height);
+    if let Some(t) = out.thickness {
+        sf(a, "thickness", t);
+    }
+    sv(a, "extrusion", out.extrusion);
     Ok(())
 }
 
@@ -531,29 +573,60 @@ fn tx_mtext(a: &mut Attribs, text: &mut String, m: &Matrix44) -> Result<(), Stri
 }
 
 fn tx_dimension(a: &mut Attribs, m: &Matrix44, arc: bool) -> Result<(), String> {
-    let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
+    let extrusion = gvd(a, "extrusion", Z_AXIS)?;
+    let ocs = ocs_of(extrusion, m)?;
     if !ocs.scale_uniform {
         return Err("NonUniformScalingError".into());
     }
     if !has(a, "insert") && !has(a, "text_midpoint") {
         return Err("DXFStructureError".into());
     }
-    for k in ["text_midpoint", "defpoint5", "insert"] {
-        if let Some(v) = gv(a, k)? {
-            sv(a, k, ocs.transform_vertex(v));
-        }
+    // Common base DIMENSION transform shared with graphic::transform_dimension.
+    let state = graphic::DimensionState {
+        text_midpoint: gv(a, "text_midpoint")?,
+        defpoint5: gv(a, "defpoint5")?,
+        insert: gv(a, "insert")?,
+        text_rotation: gf(a, "text_rotation")?,
+        horizontal_direction: gf(a, "horizontal_direction")?,
+        angle: gf(a, "angle")?,
+        defpoint: gv(a, "defpoint")?,
+        defpoint2: gv(a, "defpoint2")?,
+        defpoint3: gv(a, "defpoint3")?,
+        defpoint4: gv(a, "defpoint4")?,
+        extrusion,
+    };
+    let out = graphic::transform_dimension(state, m)?;
+    if let Some(v) = out.text_midpoint {
+        sv(a, "text_midpoint", v);
     }
-    for k in ["text_rotation", "horizontal_direction", "angle"] {
-        if let Some(v) = gf(a, k)? {
-            sf(a, k, ocs.transform_deg_angle(v));
-        }
+    if let Some(v) = out.defpoint5 {
+        sv(a, "defpoint5", v);
     }
-    for k in ["defpoint", "defpoint2", "defpoint3", "defpoint4"] {
-        if let Some(v) = gv(a, k)? {
-            sv(a, k, mt(m, v));
-        }
+    if let Some(v) = out.insert {
+        sv(a, "insert", v);
     }
-    sv(a, "extrusion", ocs.new_extrusion());
+    if let Some(v) = out.text_rotation {
+        sf(a, "text_rotation", v);
+    }
+    if let Some(v) = out.horizontal_direction {
+        sf(a, "horizontal_direction", v);
+    }
+    if let Some(v) = out.angle {
+        sf(a, "angle", v);
+    }
+    if let Some(v) = out.defpoint {
+        sv(a, "defpoint", v);
+    }
+    if let Some(v) = out.defpoint2 {
+        sv(a, "defpoint2", v);
+    }
+    if let Some(v) = out.defpoint3 {
+        sv(a, "defpoint3", v);
+    }
+    if let Some(v) = out.defpoint4 {
+        sv(a, "defpoint4", v);
+    }
+    sv(a, "extrusion", out.extrusion);
     if arc {
         for k in ["leader_point1", "leader_point2"] {
             if let Some(v) = gv(a, k)? {
@@ -565,41 +638,55 @@ fn tx_dimension(a: &mut Attribs, m: &Matrix44, arc: bool) -> Result<(), String> 
 }
 
 pub fn tx_shape(a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
+    // Canonical SHAPE transform lives in graphic::transform_shape (mirrors
+    // upstream Shape.transform line by line). This runner only translates
+    // between the JSON attribute map and ShapeState.
     let insert = gvd(a, "insert", Vec3::new())?;
-    sv(a, "insert", mt(m, insert));
-    let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
-    let rot = gfd(a, "rotation", 0.0)?;
-    let size = gfd(a, "size", 1.0)?;
-    let xs = gfd(a, "xscale", 1.0)?;
+    let rotation = gfd(a, "rotation", 0.0)?;
+    let had_oblique = a.contains_key("oblique");
+    let extrusion_for_ocs = gvd(a, "extrusion", Z_AXIS)?;
+    let ocs = ocs_of(extrusion_for_ocs, m)?;
+    let non_uniform = !ocs.scale_uniform;
     let oblique = gfd(a, "oblique", 0.0)?;
-    let vrot = from_deg(rot);
-    let vrot90 = from_deg(rot + 90.0);
-    let xt = ocs.transform_direction(vrot);
-    let yt = ocs.transform_direction(vrot90);
-    let x_axis = (xt.x, xt.y);
-    let y_axis = (yt.x, yt.y);
-    let width_factor = dxf_math::Vec2 { x: x_axis.0, y: x_axis.1 }.magnitude();
-    if width_factor == 0.0 {
-        return Err("ZeroDivisionError".into());
+    let size = gfd(a, "size", 1.0)?;
+    let xscale = match a.get("xscale") {
+        // Missing attribute: Python uses the default 1.0.
+        None => 1.0,
+        // Explicit null: Python raises TypeError (must be real number).
+        Some(Value::Null) => return Err("TypeError".to_string()),
+        Some(v) => {
+            if let Some(n) = v.as_f64() {
+                n
+            } else if let Some(s) = v.as_str() {
+                dxf_codec::pynum::py_float_parse(s).ok_or_else(|| "ValueError".to_string())?
+            } else {
+                return Err("TypeError".to_string());
+            }
+        }
+    };
+    let extrusion = gvd(a, "extrusion", Z_AXIS)?;
+    let thickness = gf(a, "thickness")?;
+    let state = graphic::ShapeState {
+        insert,
+        rotation,
+        oblique,
+        size,
+        xscale,
+        extrusion,
+        thickness,
+    };
+    let out = graphic::transform_shape(state, m).map_err(|e| e.name().to_string())?;
+    sv(a, "insert", out.insert);
+    sf(a, "rotation", out.rotation);
+    if had_oblique || non_uniform {
+        sf(a, "oblique", out.oblique);
     }
-    let det = x_axis.0 * y_axis.1 - x_axis.1 * y_axis.0;
-    let height_factor = det / width_factor;
-    if height_factor == 0.0 {
-        return Err("ZeroDivisionError".into());
+    sf(a, "size", out.size);
+    sf(a, "xscale", out.xscale);
+    if let Some(t) = out.thickness {
+        sf(a, "thickness", t);
     }
-    if !ocs.scale_uniform {
-        let slant = ocs.transform_deg_angle(rot + 90.0 - oblique);
-        let x_angle = x_axis.1.atan2(x_axis.0).to_degrees();
-        let new_oblique = x_angle + 90.0 - slant;
-        sf(a, "oblique", dxf_math::remainder(new_oblique, 360.0).map_err(|e| e.name().to_string())?);
-    }
-    sf(a, "rotation", x_axis.1.atan2(x_axis.0).to_degrees());
-    sf(a, "size", size * height_factor);
-    sf(a, "xscale", xs * (width_factor / height_factor));
-    if let Some(t) = gf(a, "thickness")? {
-        sf(a, "thickness", ocs.transform_thickness(t));
-    }
-    sv(a, "extrusion", ocs.new_extrusion());
+    sv(a, "extrusion", out.extrusion);
     Ok(())
 }
 
@@ -706,60 +793,58 @@ fn arc_to_ellipse(e: &mut Value) -> Result<(), String> {
 }
 
 fn tx_hatch(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> {
-    let ocs = ocs_of(gvd(a, "extrusion", Z_AXIS)?, m)?;
+    let extrusion = gvd(a, "extrusion", Z_AXIS)?;
     let elevation = gvd(a, "elevation", Vec3::new())?.z;
-    let mut paths = e["paths"].as_array().cloned().unwrap_or_default();
-    if !ocs.scale_uniform {
-        for p in paths.iter_mut() {
-            if p["type"].as_str() != Some("polyline") {
-                continue;
-            }
-            let has_bulge = p["vertices"]
-                .as_array()
-                .map(|vs| vs.iter().any(|v| v.get(2).and_then(|b| b.as_f64()).unwrap_or(0.0) != 0.0))
-                .unwrap_or(false);
-            if has_bulge {
-                *p = crate::ops::polyline_to_edges(p)?;
-            }
-        }
-        for p in paths.iter_mut().filter(|p| p["type"].as_str() == Some("edge")) {
-            for edge in p["edges"].as_array_mut().ok_or("TypeError")? {
-                if let Some(o) = edge.as_object_mut() {
-                    o.remove("tuple");
-                }
-                if edge["type"].as_str() == Some("arc") {
-                    arc_to_ellipse(edge)?;
-                }
-            }
-        }
+    // Shared typed path transform (no JSON roundtrip in transform_hatch).
+    let paths_json = e["paths"].as_array().cloned().unwrap_or_default();
+    let mut paths = Vec::with_capacity(paths_json.len());
+    for p in &paths_json {
+        paths.push(crate::graphic::json_to_hatch_path(p)?);
     }
-    for p in paths.iter_mut() {
-        if p["type"].as_str() == Some("polyline") {
-            let vs = p["vertices"].as_array().cloned().unwrap_or_default();
-            let mut out = Vec::new();
-            for v in &vs {
-                let arr = v.as_array().ok_or("TypeError")?;
-                let (x, y) = v2(v)?;
-                let bulge = arr.get(2).cloned().unwrap_or(json!(0.0));
-                if bulge.as_f64().unwrap_or(0.0) != 0.0 && !ocs.scale_uniform {
-                    return Err(NON_UNIFORM.into());
-                }
-                let t = ocs.transform_vertex(Vec3::from_xyz(x, y, elevation));
-                out.push(json!([t.x, t.y, bulge]));
-            }
-            if !vs.is_empty() {
-                p["vertices"] = Value::Array(out);
-            }
+    let seeds_in = e.get("seeds").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut seeds = Vec::new();
+    for s in &seeds_in {
+        let (sx, sy) = v2(s)?;
+        seeds.push((sx, sy));
+    }
+    let hd = crate::graphic::HatchData { paths, seeds };
+    let out = crate::graphic::transform_hatch(&hd, elevation, extrusion, m)?;
+    // Merge transformed geometry into the original path objects so that
+    // optional keys (flags, handles, closed, ...) keep their presence.
+    let mut merged: Vec<Value> = paths_json.clone();
+    for (orig, tp) in merged.iter_mut().zip(&out.paths) {
+        let mut tj = crate::graphic::hatch_path_to_json(tp);
+        if orig.get("type") == tj.get("type") {
+            if let Some(v) = tj.get("vertices") { orig["vertices"] = v.clone(); }
+            if let Some(v) = tj.get("edges") { orig["edges"] = v.clone(); }
         } else {
-            for edge in p["edges"].as_array_mut().ok_or("TypeError")? {
-                tx_edge(edge, &ocs, elevation)?;
-            }
+            // Preserve absence of optional keys from the original path.
+            if !orig.get("flags").is_some() { tj.as_object_mut().unwrap().remove("flags"); }
+            if !orig.get("handles").is_some() { tj.as_object_mut().unwrap().remove("handles"); }
+            *orig = tj;
         }
     }
-    e["paths"] = Value::Array(paths);
-    let el = ocs.transform_vertex(Vec3::from_xyz(0.0, 0.0, elevation));
-    sv(a, "elevation", Vec3::from_xyz(0.0, 0.0, el.z));
-    sv(a, "extrusion", ocs.new_extrusion());
+    e["paths"] = Value::Array(merged);
+    if e.get("seeds").is_some() {
+        e["seeds"] = Value::Array(out.seeds.iter().map(|(x,y)| json!([x,y])).collect());
+    }
+    sv(a, "elevation", Vec3::from_xyz(0.0, 0.0, out.elevation));
+    sv(a, "extrusion", out.extrusion);
+    let ocs = ocs_of(extrusion, m)?;
+    // MPOLYGON offset vector
+    if let Some(ov) = a.get("offset_vector").cloned() {
+        let (ox, oy) = v2(&ov)?;
+        let toff = ocs.transform_direction(Vec3::from_xyz(ox, oy, 0.0));
+        a.insert("offset_vector".into(), json!([toff.x, toff.y, 0.0]));
+    }
+    // gradient rotation
+    if let Some(g) = e.get_mut("gradient") {
+        if let Some(rot) = g.get("rotation").and_then(|v| v.as_f64()) {
+            let color_line_angle = rot + 90.0;
+            let new_angle = ocs.transform_deg_angle(color_line_angle) - 90.0;
+            g["rotation"] = json!(new_angle.rem_euclid(360.0));
+        }
+    }
     if let Some(lines) = e.get("pattern").and_then(|p| p.as_array()).cloned() {
         let factor = ocs.transform_length(X_AXIS, 1.0);
         let rotation = ocs.transform_deg_angle(0.0);
@@ -791,6 +876,56 @@ fn tx_hatch(e: &mut Value, a: &mut Attribs, m: &Matrix44) -> Result<(), String> 
         sf(a, "pattern_scale", ps * factor);
         let pa = gfd(a, "pattern_angle", 0.0)?;
         sf(a, "pattern_angle", pa + rotation);
+    }
+    Ok(())
+}
+
+/// Transform numeric top-level XDATA tags (1011/1012/1013/1041/1042) in place
+/// through the canonical `xdata_api` implementation.
+fn tx_top_level_xdata(e: &mut Value, m: &Matrix44) -> Result<(), String> {
+    if let Some(xd) = e.get_mut("xdata") {
+        if let Some(arr) = xd.as_array().cloned() {
+            // Parse flat [code, value] pairs into CompiledItem, mirroring
+            // xdata items_from_pairs, so malformed input surfaces real errors.
+            let mut compiled: Vec<CompiledItem> = Vec::with_capacity(arr.len());
+            for pair in &arr {
+                let pair = pair.as_array().ok_or("TypeError")?;
+                if pair.len() < 2 {
+                    return Err("TypeError".into());
+                }
+                let code = pair[0].as_i64().ok_or("TypeError")? as i32;
+                let value = &pair[1];
+                if is_binary_data(code) {
+                    let hex = value.as_str().ok_or("TypeError")?;
+                    compiled.push(CompiledItem::Binary(
+                        DxfBinaryTag::from_hex(code, hex).map_err(|e| e.to_string())?,
+                    ));
+                } else if is_point_code(code) {
+                    let coords: Vec<f64> = value
+                        .as_array()
+                        .ok_or("TypeError")?
+                        .iter()
+                        .map(|x| x.as_f64().ok_or("TypeError".to_string()))
+                        .collect::<Result<_, _>>()?;
+                    compiled.push(CompiledItem::Vertex(DxfVertex::new(code, coords)));
+                } else {
+                    compiled.push(CompiledItem::Tag(DxfTag::new(
+                        code,
+                        cast_tag_value(code, value).map_err(|e| e.to_string())?,
+                    )));
+                }
+            }
+            let transformed = xdata_api::transform_xdata_tags(&compiled, m)?;
+            let mut out = Vec::with_capacity(transformed.len());
+            for item in &transformed {
+                match item {
+                    CompiledItem::Tag(t) => out.push(json!([t.code, t.value.to_json()])),
+                    CompiledItem::Vertex(v) => out.push(json!([v.code, v.coords])),
+                    CompiledItem::Binary(b) => out.push(json!([b.code, b.to_hex_string()])),
+                }
+            }
+            *xd = Value::Array(out);
+        }
     }
     Ok(())
 }
@@ -843,7 +978,7 @@ pub fn transform_entity_with(e: &mut Value, m: &Matrix44, mleader_tx: &mut Optio
                 sv(&mut a, k, mt(m, v));
             }
         }
-        "HATCH" => tx_hatch(e, &mut a, m)?,
+        "HATCH" | "MPOLYGON" => tx_hatch(e, &mut a, m)?,
         "MESH" => tx_point_list(e, "vertices", m)?,
         "LEADER" => {
             tx_point_list(e, "vertices", m)?;
@@ -874,6 +1009,15 @@ pub fn transform_entity_with(e: &mut Value, m: &Matrix44, mleader_tx: &mut Optio
         _ => return Err("NotImplementedError".into()),
     }
     e["attribs"] = Value::Object(a);
+    // post_transform: drop proxy_graphic unless identity matrix, then transform XDATA once.
+    if m != &Matrix44::default() {
+        if let Some(obj) = e.as_object_mut() {
+            if obj.contains_key("proxy_graphic") {
+                obj.insert("proxy_graphic".into(), Value::Null);
+            }
+        }
+    }
+    tx_top_level_xdata(e, m)?;
     Ok(())
 }
 
@@ -944,10 +1088,63 @@ fn ellipse_from_arc(ent: &Value) -> Result<Value, String> {
 
 pub type PartsOf<'a> = &'a mut dyn FnMut(&Value) -> Result<Vec<Value>, String>;
 
+pub fn transform_virtual_entity(e: &mut Value, m: &Matrix44) -> Result<(), String> {
+    let mut mleader_tx: Option<MLeaderTx<'_>> = None;
+    transform_virtual_entity_with(e, m, &mut mleader_tx)
+}
+
+fn virtual_child_mut<'a>(root: &'a mut Value, path: &[usize]) -> Option<&'a mut Value> {
+    let mut node = root;
+    for &index in path {
+        node = node.get_mut("virtual_entities")?.as_array_mut()?.get_mut(index)?;
+    }
+    Some(node)
+}
+
+fn transform_virtual_entity_with(e: &mut Value, m: &Matrix44, mleader_tx: &mut Option<MLeaderTx<'_>>) -> Result<(), String> {
+    transform_entity_with(e, m, mleader_tx)?;
+    let ty = type_of(e);
+    if !matches!(ty.as_str(), "DIMENSION" | "ARC_DIMENSION" | "LARGE_RADIAL_DIMENSION") {
+        return Ok(());
+    }
+    let mut stack: Vec<Vec<usize>> = Vec::new();
+    if let Some(children) = e.get("virtual_entities").and_then(Value::as_array) {
+        for i in (0..children.len()).rev() {
+            stack.push(vec![i]);
+        }
+    }
+    while let Some(path) = stack.pop() {
+        let node = virtual_child_mut(e, &path).ok_or_else(|| "DXFStructureError".to_string())?;
+        let snapshot = node.clone();
+        match transform_entity_with(node, m, mleader_tx) {
+            Ok(()) => {
+                let ty = type_of(node);
+                if matches!(ty.as_str(), "DIMENSION" | "ARC_DIMENSION" | "LARGE_RADIAL_DIMENSION") {
+                    if let Some(children) = node.get("virtual_entities").and_then(Value::as_array) {
+                        for i in (0..children.len()).rev() {
+                            let mut child_path = path.clone();
+                            child_path.push(i);
+                            stack.push(child_path);
+                        }
+                    }
+                }
+            }
+            Err(err) if err == "NotImplementedError" || err == NON_UNIFORM => {
+                *node = snapshot;
+            }
+            Err(err) => {
+                *node = snapshot;
+                return Err(err);
+            }
+        }
+    }
+    Ok(())
+}
+
 fn transform_virtual_parts(parts: &mut [Value], m: &Matrix44, mleader_tx: &mut Option<MLeaderTx<'_>>) -> Result<(), String> {
     for p in parts.iter_mut() {
         let mut c = p.clone();
-        match transform_entity_with(&mut c, m, mleader_tx) {
+        match transform_virtual_entity_with(&mut c, m, mleader_tx) {
             Ok(()) => *p = c,
             Err(e) if e == "NotImplementedError" || e == NON_UNIFORM => {}
             Err(e) => return Err(e),
@@ -987,6 +1184,9 @@ fn transform_into(
                 }
                 if let Some(a) = c.get_mut("attribs").and_then(|v| v.as_object_mut()) {
                     a.remove("geometry");
+                    // `Dimension.copy_data` discards insert on virtual copies:
+                    // the virtual content is already translated to insert.
+                    a.remove("insert");
                 }
             }
             out.push(c);
@@ -1056,13 +1256,14 @@ pub fn json_parts_of(ent: &Value) -> Result<Vec<Value>, String> {
     if ty == "MULTILEADER" {
         return Err("MissingMLeaderVirtualEntitiesHook".into());
     }
-    if ty == "DIMENSION" || ty == "ARC_DIMENSION" {
+    if ty == "DIMENSION" || ty == "ARC_DIMENSION" || ty == "LARGE_RADIAL_DIMENSION" {
         let a = ent.get("attribs").and_then(|v| v.as_object());
-        let has_insert = a.and_then(|m| m.get("insert")).is_some_and(|v| !v.is_null());
         let has_text_midpoint = a
             .and_then(|m| m.get("text_midpoint"))
             .is_some_and(|v| !v.is_null());
-        if !has_insert && !has_text_midpoint {
+        // `Dimension.copy_data` calls `virtual_entities()` on the source, which
+        // reads `text_midpoint` before the geometry block content.
+        if !has_text_midpoint {
             return Err("DXFStructureError".into());
         }
         return Ok(Vec::new());
@@ -1265,4 +1466,478 @@ fn transform_case(case: &Value) -> Res {
 
 pub fn run(case: &Value) -> Value {
     run_with_parts(case, &mut json_parts_of)
+}
+
+#[cfg(test)]
+mod text_raw_zero_extrusion_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn attribs(extrusion: Option<[f64; 3]>) -> Attribs {
+        let mut a = Attribs::new();
+        a.insert("insert".into(), json!([1.0, -2.0, 0.5]));
+        a.insert("text".into(), json!("x"));
+        a.insert("height".into(), json!(1.0));
+        a.insert("tag".into(), json!("T"));
+        if let Some(e) = extrusion {
+            a.insert("extrusion".into(), json!(e));
+        }
+        a
+    }
+
+    #[test]
+    fn tx_text_explode_omitted_identity_succeeds() {
+        let mut a = attribs(None);
+        assert!(tx_text(&mut a, &Matrix44::identity()).is_ok());
+    }
+
+    #[test]
+    fn tx_text_explode_zero_identity_errors() {
+        let mut a = attribs(Some([0.0, 0.0, 0.0]));
+        assert!(tx_text(&mut a, &Matrix44::identity()).is_err());
+    }
+
+    #[test]
+    fn tx_text_explode_omitted_degenerate_errors() {
+        let mut a = attribs(None);
+        let m = Matrix44::scale(0.0, Some(1.0), Some(1.0));
+        assert!(tx_text(&mut a, &m).is_err());
+    }
+
+    #[test]
+    fn tx_text_explode_zero_degenerate_errors() {
+        let mut a = attribs(Some([0.0, 0.0, 0.0]));
+        let m = Matrix44::scale(0.0, Some(1.0), Some(1.0));
+        assert!(tx_text(&mut a, &m).is_err());
+    }
+}
+
+#[cfg(test)]
+mod shape_xscale_none_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn base_attrs() -> Attribs {
+        let mut a = Attribs::new();
+        a.insert("insert".into(), json!([0.0, 0.0, 0.0]));
+        a.insert("size".into(), json!(1.0));
+        a.insert("name".into(), json!("X"));
+        a
+    }
+
+    #[test]
+    fn missing_xscale_defaults() {
+        let mut a = base_attrs();
+        assert!(tx_shape(&mut a, &Matrix44::identity()).is_ok());
+        assert_eq!(a.get("xscale").and_then(|v| v.as_f64()).unwrap_or(f64::NAN), 1.0);
+    }
+
+    #[test]
+    fn null_xscale_errors_typeerror() {
+        let mut a = base_attrs();
+        a.insert("xscale".into(), json!(null));
+        assert_eq!(tx_shape(&mut a, &Matrix44::identity()), Err("TypeError".to_string()));
+    }
+
+    #[test]
+    fn invalid_string_xscale_errors_valueerror() {
+        let mut a = base_attrs();
+        a.insert("xscale".into(), json!("abc"));
+        assert_eq!(tx_shape(&mut a, &Matrix44::identity()), Err("ValueError".to_string()));
+    }
+
+    #[test]
+    fn list_xscale_errors_typeerror() {
+        let mut a = base_attrs();
+        a.insert("xscale".into(), json!([1, 2]));
+        assert_eq!(tx_shape(&mut a, &Matrix44::identity()), Err("TypeError".to_string()));
+    }
+
+    #[test]
+    fn valid_string_xscale_parses() {
+        let mut a = base_attrs();
+        a.insert("xscale".into(), json!("NaN"));
+        assert!(tx_shape(&mut a, &Matrix44::identity()).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod dimension_virtual_copy_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn block_ref_case(ty: &str) -> Value {
+        json!({
+            "ty": ty,
+            "insert": {
+                "type": "INSERT",
+                "attribs": {"layer": "0", "name": "B", "insert": [1.0, 2.0, 0.0]}
+            },
+            "blocks": {
+                "B": {
+                    "base_point": [0.0, 0.0, 0.0],
+                    "entities": [
+                        {
+                            "type": "DIMENSION",
+                            "attribs": {
+                                "layer": "0",
+                                "dimtype": 0,
+                                "defpoint": [5.0, 4.0, 0.0],
+                                "text_midpoint": [3.5, 4.0, 0.0],
+                                "insert": [4.0, 5.0, 6.0],
+                                "extrusion": [0.0, 0.0, 1.0]
+                            }
+                        }
+                    ]
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn virtual_block_ref_dimension_copy_drops_insert_not_source() {
+        let case = block_ref_case("virtual_block_ref");
+        let source_insert = case["blocks"]["B"]["entities"][0]["attribs"]["insert"].clone();
+        let (entities, skipped) = virtual_block_ref_values(&case, &mut json_parts_of).unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0]["type"], "DIMENSION");
+        assert!(
+            entities[0]["attribs"].get("insert").is_none(),
+            "virtual DIMENSION copy must not retain insert"
+        );
+        assert_eq!(case["blocks"]["B"]["entities"][0]["attribs"]["insert"], source_insert);
+    }
+
+    #[test]
+    fn explode_block_ref_dimension_copy_drops_insert_not_source() {
+        let case = block_ref_case("explode_block_ref");
+        let source_insert = case["blocks"]["B"]["entities"][0]["attribs"]["insert"].clone();
+        let (entities, skipped) = explode_block_ref_values(&case, &mut json_parts_of).unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0]["type"], "DIMENSION");
+        assert!(
+            entities[0]["attribs"].get("insert").is_none(),
+            "exploded virtual DIMENSION copy must not retain insert"
+        );
+        assert_eq!(case["blocks"]["B"]["entities"][0]["attribs"]["insert"], source_insert);
+    }
+
+    fn dimension_entity(geometry: &str, with_midpoint: bool, with_insert: bool) -> Value {
+        let mut attribs = Map::new();
+        attribs.insert("layer".into(), json!("0"));
+        attribs.insert("dimtype".into(), json!(0));
+        attribs.insert("defpoint".into(), json!([5.0, 4.0, 0.0]));
+        attribs.insert("defpoint2".into(), json!([1.0, 4.0, 0.0]));
+        attribs.insert("defpoint3".into(), json!([6.0, 4.0, 0.0]));
+        attribs.insert("extrusion".into(), json!([0.0, 0.0, 1.0]));
+        attribs.insert("geometry".into(), json!(geometry));
+        if with_midpoint {
+            attribs.insert("text_midpoint".into(), json!([3.5, 4.0, 0.0]));
+        }
+        if with_insert {
+            attribs.insert("insert".into(), json!([2.0, 3.0, 4.0]));
+        }
+        json!({"type": "DIMENSION", "attribs": attribs})
+    }
+
+    fn block_ref_case_with_dim(ty: &str, dim: Value) -> Value {
+        json!({
+            "ty": ty,
+            "insert": {
+                "type": "INSERT",
+                "attribs": {"layer": "0", "name": "B", "insert": [1.0, 2.0, 0.0]}
+            },
+            "blocks": {
+                "B": {
+                    "base_point": [0.0, 0.0, 0.0],
+                    "entities": [dim]
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn virtual_missing_midpoint_with_insert_errors_structure() {
+        for geometry in ["NO_SUCH_BLOCK", "G"] {
+            let case = block_ref_case_with_dim(
+                "virtual_block_ref",
+                dimension_entity(geometry, false, true),
+            );
+            let before = case.clone();
+            let err = virtual_block_ref_values(&case, &mut json_parts_of).unwrap_err();
+            assert_eq!(err, "DXFStructureError");
+            assert_eq!(case, before);
+        }
+    }
+
+    #[test]
+    fn explode_missing_midpoint_with_insert_errors_structure() {
+        for geometry in ["NO_SUCH_BLOCK", "G"] {
+            let case = block_ref_case_with_dim(
+                "explode_block_ref",
+                dimension_entity(geometry, false, true),
+            );
+            let before = case.clone();
+            let err = explode_block_ref_values(&case, &mut json_parts_of).unwrap_err();
+            assert_eq!(err, "DXFStructureError");
+            assert_eq!(case, before);
+        }
+    }
+
+    #[test]
+    fn ordinary_transform_insert_without_midpoint_still_succeeds() {
+        let mut entity = dimension_entity("NO_SUCH_BLOCK", false, true);
+        let m = Matrix44::translate(1.0, 2.0, 3.0);
+        assert!(transform_entity(&mut entity, &m).is_ok());
+        let insert: Vec<f64> = entity["attribs"]["insert"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect();
+        assert_eq!(insert, vec![3.0, 5.0, 7.0]);
+        assert!(entity["attribs"].get("text_midpoint").is_none());
+    }
+
+    #[test]
+    fn missing_geometry_block_with_midpoint_virtual_copy_is_ok() {
+        let case = block_ref_case_with_dim(
+            "virtual_block_ref",
+            dimension_entity("NO_SUCH_BLOCK", true, false),
+        );
+        let (entities, skipped) = virtual_block_ref_values(&case, &mut json_parts_of).unwrap();
+        assert!(skipped.is_empty());
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0]["type"], "DIMENSION");
+        assert!(entities[0]["attribs"].get("geometry").is_none());
+        assert!(entities[0]["attribs"].get("insert").is_none());
+    }
+}
+
+#[cfg(test)]
+mod direct_dimension_xdata_post_transform_tests {
+    use super::*;
+    use serde_json::{json, Value};
+
+    const UNIFORM: [f64; 16] = [
+        1.25, 0.0, 0.0, 0.0,
+        0.0, 1.25, 0.0, 0.0,
+        0.0, 0.0, 1.25, 0.0,
+        1.5, -2.5, 0.75, 1.0,
+    ];
+    const NONUNIFORM: [f64; 16] = [
+        0.75, 0.0, 0.0, 0.0,
+        0.0, 1.5, 0.0, 0.0,
+        0.0, 0.0, 1.25, 0.0,
+        0.5, -1.25, 2.0, 1.0,
+    ];
+
+    fn uniform() -> Matrix44 {
+        Matrix44::from_slice(&UNIFORM).unwrap()
+    }
+
+    fn nonuniform() -> Matrix44 {
+        Matrix44::from_slice(&NONUNIFORM).unwrap()
+    }
+
+    fn dimension_base() -> Value {
+        json!({
+            "type": "DIMENSION",
+            "attribs": {
+                "layer": "0",
+                "dimtype": 0,
+                "defpoint": [10.5, -7.25, 1.75],
+                "defpoint2": [14.0, -7.25, 1.75],
+                "defpoint3": [14.0, -4.0, 1.75],
+                "text_midpoint": [12.25, -5.625, 1.75],
+                "geometry": "*D8"
+            },
+            "xdata": [
+                [1001, "APP"],
+                [1000, "fresh2"],
+                [1010, [1.25, -2.5, 3.75]],
+                [1011, [2.5, 1.75, -3.25]],
+                [1012, [0.0, 1.5, 0.0]],
+                [1013, [0.0, 0.0, 3.0]],
+                [1041, 2.75],
+                [1042, -1.5],
+                [1004, "cafe01"],
+                [1001, "ALT"],
+                [1070, 9],
+                [1000, "alt-fresh2"]
+            ],
+            "proxy_graphic": "10203040"
+        })
+    }
+
+    fn dimension_identity() -> Value {
+        json!({
+            "type": "DIMENSION",
+            "attribs": {
+                "layer": "0",
+                "dimtype": 0,
+                "defpoint": [7.5, 3.25, -2.5],
+                "defpoint2": [12.0, 3.25, -2.5],
+                "defpoint3": [12.0, 6.5, -2.5],
+                "text_midpoint": [9.75, 4.875, -2.5],
+                "geometry": "*D9"
+            },
+            "xdata": [
+                [1001, "APP"],
+                [1000, "ident2"],
+                [1010, [2.25, -1.5, 0.5]],
+                [1011, [-3.5, 4.25, 2.0]],
+                [1012, [1.0, 0.0, 0.0]],
+                [1013, [1.0, 1.0, 0.0]],
+                [1041, -2.25],
+                [1042, -4.75],
+                [1004, "beef02"],
+                [1001, "ALT"],
+                [1070, 5],
+                [1000, "alt-ident2"]
+            ],
+            "proxy_graphic": "55667788"
+        })
+    }
+
+    fn dimension_order() -> Value {
+        json!({
+            "type": "DIMENSION",
+            "attribs": {
+                "layer": "0",
+                "dimtype": 0,
+                "defpoint": [11.0, -8.0, 2.0],
+                "defpoint2": [15.0, -8.0, 2.0],
+                "defpoint3": [15.0, -5.0, 2.0],
+                "text_midpoint": [13.0, -6.5, 2.0],
+                "geometry": "*D11"
+            },
+            "xdata": [
+                [1001, "APP"],
+                [1000, "order2"],
+                [1011, [2.0, -1.0, 4.0]],
+                [1041, [1, 2]]
+            ],
+            "proxy_graphic": "deadbeef"
+        })
+    }
+
+    fn hatch_entity() -> Value {
+        json!({
+            "type": "HATCH",
+            "attribs": {
+                "layer": "0",
+                "extrusion": [0.0, 0.0, 1.0],
+                "elevation": [0.0, 0.0, 2.5]
+            },
+            "paths": [{
+                "type": "polyline",
+                "vertices": [
+                    [1.0, 2.0, 0.0],
+                    [4.0, 2.0, 0.0],
+                    [4.0, 5.0, 0.0],
+                    [1.0, 5.0, 0.0]
+                ],
+                "closed": true
+            }],
+            "xdata": [
+                [1001, "APP"],
+                [1000, "hatch2"],
+                [1011, [1.5, -2.0, 2.5]],
+                [1012, [0.0, 1.0, 0.0]],
+                [1041, 2.0],
+                [1042, -3.0]
+            ],
+            "proxy_graphic": "0a0b0c0d"
+        })
+    }
+
+    #[test]
+    fn direct_dimension_identity_preserves_proxy_and_transforms_xdata() {
+        let mut e = dimension_identity();
+        assert_eq!(transform_entity(&mut e, &Matrix44::identity()), Ok(()));
+        assert_eq!(e["attribs"]["defpoint"], json!([7.5, 3.25, -2.5]));
+        assert_eq!(e["attribs"]["extrusion"], json!([0.0, 0.0, 1.0]));
+        assert_eq!(e["proxy_graphic"], json!("55667788"));
+        let binary = DxfBinaryTag::from_hex(1004, "beef02").unwrap().to_hex_string();
+        assert_eq!(e["xdata"][3], json!([1011, [-3.5, 4.25, 2.0]]));
+        assert_eq!(e["xdata"][6], json!([1041, 2.25]));
+        assert_eq!(e["xdata"][7], json!([1042, 4.75]));
+        assert_eq!(e["xdata"][8], json!([1004, binary]));
+    }
+
+    #[test]
+    fn direct_dimension_non_identity_transforms_xdata_once() {
+        let mut e = dimension_base();
+        assert_eq!(transform_entity(&mut e, &uniform()), Ok(()));
+        assert_eq!(e["attribs"]["defpoint"], json!([14.625, -11.5625, 2.9375]));
+        assert_eq!(e["attribs"]["extrusion"], json!([0.0, 0.0, 1.0]));
+        assert_eq!(e["proxy_graphic"], Value::Null);
+        let binary = DxfBinaryTag::from_hex(1004, "cafe01").unwrap().to_hex_string();
+        assert_eq!(e["xdata"][3], json!([1011, [4.625, -0.3125, -3.3125]]));
+        assert_eq!(e["xdata"][4], json!([1012, [0.0, 1.875, 0.0]]));
+        assert_eq!(e["xdata"][5], json!([1013, [0.0, 0.0, 3.0]]));
+        assert_eq!(e["xdata"][6], json!([1041, 3.4375]));
+        assert_eq!(e["xdata"][7], json!([1042, 1.875]));
+        assert_eq!(e["xdata"][8], json!([1004, binary]));
+    }
+
+    #[test]
+    fn direct_dimension_non_uniform_fails_before_mutation() {
+        let mut e = dimension_base();
+        let before = e.clone();
+        assert_eq!(
+            transform_entity(&mut e, &nonuniform()),
+            Err("NonUniformScalingError".to_string())
+        );
+        assert_eq!(e, before);
+    }
+
+    #[test]
+    fn direct_dimension_post_transform_failure_keeps_upstream_mutation_order() {
+        let mut e = dimension_order();
+        let xdata_before = e["xdata"].clone();
+        assert_eq!(
+            transform_entity(&mut e, &uniform()),
+            Err("TypeError".to_string())
+        );
+        assert_eq!(e["attribs"]["defpoint"], json!([15.25, -12.5, 3.25]));
+        assert_eq!(e["attribs"]["defpoint2"], json!([20.25, -12.5, 3.25]));
+        assert_eq!(e["attribs"]["defpoint3"], json!([20.25, -8.75, 3.25]));
+        assert_eq!(e["attribs"]["text_midpoint"], json!([17.75, -10.625, 3.25]));
+        assert_eq!(e["attribs"]["extrusion"], json!([0.0, 0.0, 1.0]));
+        assert_eq!(e["proxy_graphic"], Value::Null);
+        assert_eq!(e["xdata"], xdata_before);
+    }
+
+    #[test]
+    fn hatch_xdata_transforms_once() {
+        let mut e = hatch_entity();
+        assert_eq!(transform_entity(&mut e, &uniform()), Ok(()));
+        assert_eq!(e["proxy_graphic"], Value::Null);
+        assert_eq!(e["xdata"][2], json!([1011, [3.375, -5.0, 3.875]]));
+        assert_eq!(e["xdata"][3], json!([1012, [0.0, 1.25, 0.0]]));
+        assert_eq!(e["xdata"][4], json!([1041, 2.5]));
+        assert_eq!(e["xdata"][5], json!([1042, 3.75]));
+    }
+
+    #[test]
+    fn hatch_xdata_failure_keeps_upstream_mutation_order() {
+        let mut e = hatch_entity();
+        e["xdata"] = json!([
+            [1001, "APP"],
+            [1000, "orderh"],
+            [1041, [1, 2]]
+        ]);
+        let xdata_before = e["xdata"].clone();
+        assert_eq!(
+            transform_entity(&mut e, &uniform()),
+            Err("TypeError".to_string())
+        );
+        assert_eq!(e["attribs"]["elevation"], json!([0.0, 0.0, 3.875]));
+        assert_eq!(e["proxy_graphic"], Value::Null);
+        assert_eq!(e["xdata"], xdata_before);
+    }
 }

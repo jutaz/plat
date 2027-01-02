@@ -3,7 +3,7 @@
 //! the `text_bbox_runner` bin. Errors are Python exception names.
 
 use dxf_fonts::fonts::{Measurements, MonospaceFont, DESCENDER_FACTOR, X_HEIGHT_FACTOR};
-use dxf_math::Vec3;
+use dxf_math::{Vec2, Vec3};
 use dxf_textlayout::estimate::estimate_with_safety;
 use serde_json::{json, Value};
 
@@ -106,7 +106,7 @@ pub fn transform_2d(vertices: &[(f64, f64)], insert: Vec3, shift: (f64, f64), ro
             .into_iter()
             .map(|(x, y)| {
                 let a = y.atan2(x) + rotation;
-                let m = x.hypot(y);
+                let m = Vec2::from_xy(x, y).magnitude();
                 (a.cos() * m, a.sin() * m)
             })
             .collect();
@@ -350,4 +350,37 @@ pub fn run(c: &Value) -> Value {
     let id = c.get("id").cloned().unwrap_or(Value::Null);
     let value = run_inner(c).unwrap_or_else(|e| json!({"error": e}));
     json!({"id": id, "value": value})
+}
+
+#[cfg(test)]
+mod textline_tests {
+    use super::{transform_2d, TextLine};
+    use dxf_fonts::fonts::{MonospaceFont, DESCENDER_FACTOR, X_HEIGHT_FACTOR};
+    use dxf_math::Vec3;
+
+    #[test]
+    fn transform_2d_rotation_uses_scaled_hypot() {
+        let vs = transform_2d(
+            &[(11.25, -1.665)],
+            Vec3::from_xyz(3.0, 4.0, 1.0),
+            (0.0, 0.0),
+            0.7,
+            (1.0, 1.0),
+            0.0,
+        );
+        assert_eq!(vs, vec![Vec3::from_xyz(12.67709705620125, 9.97398673959535, 1.0)]);
+
+        let tl = TextLine::new(
+            "abc",
+            MonospaceFont::new(2.5, 1.0, 0.0, DESCENDER_FACTOR, X_HEIGHT_FACTOR),
+        );
+        let base = tl.baseline_vertices(
+            Vec3::from_xyz(3.0, 4.0, 1.0),
+            0,
+            1,
+            0.7,
+            (1.5, -2.0),
+        );
+        assert_eq!(base[1], Vec3::from_xyz(12.67709705620125, 9.97398673959535, 1.0));
+    }
 }

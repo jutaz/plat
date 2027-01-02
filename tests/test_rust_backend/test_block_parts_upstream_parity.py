@@ -983,7 +983,18 @@ def _build_mleader_cases(start_id):
         doc, blk, ml = mk_mtext_block(f"MLNU{nid}", content="NU", leaders=1)
         ins = doc.modelspace().add_blockref(blk.name, (10, 10, 0), dxfattribs=insv)
         case = _make_case_from_doc(doc, ins, group="mleader", function="virtual_block_reference_entities")
-        case["expect_nonuniform_mleader"] = True
+        add(case)
+    # non-uniform explode + block-content mleader
+    for i, insv in enumerate(non_uniform[:3]):
+        for op in ["virtual_full", "explode_full"]:
+            doc, blk, ml = mk_mtext_block(f"MLNUE{nid}", content="NU2", leaders=1)
+            ins = doc.modelspace().add_blockref(blk.name, (3, -2, 0), dxfattribs=insv)
+            case = _make_case_from_doc(doc, ins, group="mleader", function=_func_name(op))
+            add(case)
+    for i, insv in enumerate(non_uniform[:2]):
+        doc, blk, ml = mk_block_mleader(f"MLNUB{nid}")
+        ins = doc.modelspace().add_blockref(blk.name, (5, 5, 0), dxfattribs=insv)
+        case = _make_case_from_doc(doc, ins, group="mleader", function="virtual_block_reference_entities")
         add(case)
 
     return cases
@@ -1521,30 +1532,10 @@ def _build_random_block_cases(start_id, count=120):
 EXTRA_CASES4 = _build_extra_cases4(len(DIM_CASES)+len(PLAIN_CASES)+len(GROUP_CASES)+len(MLEADER_CASES)+len(RANDOM_CASES)+len(EXTRA_CASES)+len(EXTRA_CASES2)+len(EXTRA_CASES3)+1)
 CASES = DIM_CASES + PLAIN_CASES + GROUP_CASES + MLEADER_CASES + RANDOM_CASES + EXTRA_CASES + EXTRA_CASES2 + EXTRA_CASES3 + EXTRA_CASES4
 CASES += _build_random_block_cases(max(c["id"] for c in CASES) + 1)
-for _c in CASES:
-    if _c["id"] in {856, 858, 860, 862, 864, 866, 868, 870}:
-        _c["expect_nonuniform_mleader"] = True
 ALL_SPECS = SPECS + PLAIN_SPECS
 
 
 def expected(case):
-    if case.get("expect_nonuniform_mleader"):
-        from ezdxf.entities.mleader import MultiLeader
-
-        called = []
-        real = MultiLeader.virtual_entities
-
-        def wrapped(self):
-            called.append(True)
-            return real(self)
-
-        MultiLeader.virtual_entities = wrapped
-        try:
-            run_python(case)
-        finally:
-            MultiLeader.virtual_entities = real
-        assert called, "Python did not call virtual_entities() on MULTILEADER"
-        return {"error": "MissingMLeaderVirtualEntitiesHook"}
     try:
         return {"ok": run_python(case)}
     except Exception as ex:
