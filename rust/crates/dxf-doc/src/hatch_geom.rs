@@ -1,9 +1,5 @@
 //! HATCH geometry: `ezdxf.path.from_hatch_boundary_path`, `DXFPolygon.triangulate`
 //! and `DXFPolygon.render_pattern_lines` (`render.hatching.hatch_entity`).
-//!
-//! The oracle jiggles the pattern origin randomly (0.0003 .. 0.0010 of the mean
-//! pattern offset); the port uses the fixed mid value, so line counts match
-//! but coordinates are not bit-comparable.
 
 use crate::drawing::Drawing;
 use crate::entitydb::{ns_err, Id, Res};
@@ -12,7 +8,6 @@ use crate::hatch_doc::hatch_mut;
 use crate::pyval::PyErr;
 use crate::replace::geo_err;
 use dxf_math::bspline::BSpline;
-use dxf_math::constructions::{py_hypot, py_sum};
 use dxf_math::ellipse::{angle_to_param, EllipseGeom};
 use dxf_math::vec2::Vec2;
 use dxf_math::{Matrix44, Ocs, Vec3};
@@ -28,7 +23,6 @@ const BOUNDARY_PATH_TEXTBOX: i64 = 8;
 const BOUNDARY_PATH_OUTERMOST: i64 = 16;
 const HATCH_STYLE_NESTED: i64 = 0;
 const HATCH_STYLE_OUTERMOST: i64 = 1;
-const JIGGLE_FACTOR: f64 = 0.0003 + 0.0007 / 2.0;
 
 fn named(e: &'static str) -> PyErr {
     PyErr::Named(e)
@@ -268,34 +262,94 @@ fn to_hpath(p: &Path) -> HPath {
     HPath { start: p.start(), cmds }
 }
 
-/// `DXFPolygon.render_pattern_lines()`: `(start, end)` pairs, empty for solid fill or a pattern
-/// error (baselines before the failing one are still rendered, like the lazy oracle generator).
+/// `DXFPolygon.render_pattern_lines(max_intersections=sys.maxsize)`: `(start, end)` pairs.
 pub fn render_pattern_lines(doc: &mut Drawing, id: Id) -> Res<Vec<(Vec3, Vec3)>> {
+    render_pattern_lines_with_max_intersections(doc, id, i64::MAX)
+}
+
+/// `DXFPolygon.render_pattern_lines(max_intersections=...)` with an explicit limit.
+pub fn render_pattern_lines_with_max_intersections(
+    doc: &mut Drawing,
+    id: Id,
+    max_intersections: i64,
+) -> Res<Vec<(Vec3, Vec3)>> {
+    let outcome = render_pattern_lines_outcome(doc, id, max_intersections)?;
+    match outcome.failure {
+        None => Ok(outcome.segments),
+        Some(failure) => Err(named(failure.error.name())),
+    }
+}
+
+/// Upstream generator outcome of `DXFPolygon.render_pattern_lines`: lines yielded before
+/// an uncaught exception plus the exception, or no failure. `HatchingError` subclasses
+/// (`HatchLineDirectionError`, `DenseHatchingLinesError`) are swallowed by
+/// `except hatching.HatchingError: return`, so they leave the partial lines with no failure.
+pub fn render_pattern_lines_outcome(
+    doc: &mut Drawing,
+    id: Id,
+    max_intersections: i64,
+) -> Res<hatching::HatchEntityOutcome> {
+    let empty = || hatching::HatchEntityOutcome { segments: Vec::new(), failure: None };
     if ns_int(doc, id, "solid_fill")? != 0 {
-        return Ok(Vec::new());
+        return Ok(empty());
     }
     let hatch: Hatch = hatch_mut(doc, id)?.clone();
     let lines = match &hatch.pattern {
         Some(l) if !l.is_empty() => l,
-        _ => return Ok(Vec::new()),
+        _ => return Ok(empty()),
     };
-    let ocs = Ocs::new(ns_vec(doc, id, "extrusion")?);
+    let dxftype = doc.tables.db.alive(id)?.entity.dxftype.clone();
+    let handle = doc.tables.db.handle_of(id)?;
     let elevation = ns_vec(doc, id, "elevation")?.z;
+    let extrusion = ns_vec(doc, id, "extrusion")?;
+    let offset = if doc.tables.db.alive(id)?.entity.ns.hasattr("offset_vector") {
+        let value = ns_vec(doc, id, "offset_vector")?;
+        Some(Vec2::from_xy(value.x, value.y))
+    } else {
+        None
+    };
+    let pattern_lines: Vec<hatching::PatternLine> = lines
+        .iter()
+        .map(|l| hatching::PatternLine {
+            angle: l.angle,
+            base_point: vec2(l.base_point),
+            offset: vec2(l.offset),
+            dash_length_items: l.dashes.clone(),
+        })
+        .collect();
     let paths = hatch_boundary_paths(&hatch, ns_int(doc, id, "hatch_style")?)?;
-
-    let offsets: Vec<f64> = lines.iter().map(|l| py_hypot(&[l.offset[0], l.offset[1]])).collect();
-    let mean = py_sum(&offsets) / offsets.len() as f64;
-    let jiggle = Vec2::from_xy(JIGGLE_FACTOR * mean, JIGGLE_FACTOR * mean);
-
-    let mut out = Vec::new();
-    for l in lines {
-        let line = hatching::PatternLine { angle: l.angle, base_point: vec2(l.base_point), offset: vec2(l.offset), dash_length_items: l.dashes.clone() };
-        let Ok(baselines) = hatching::pattern_baselines(&[line], hatching::MIN_HATCH_LINE_DISTANCE, jiggle) else {
-            break;
-        };
-        out.extend(hatching::hatch_entity_lines_simple(&baselines, &paths, &ocs, elevation).map_err(|e| named(e.name()))?);
+    let boundary_paths: Vec<hatching::BoundaryPathSpec> =
+        paths.into_iter().map(hatching::BoundaryPathSpec::Prebuilt).collect();
+    let entity_kind = if dxftype == "MPOLYGON" {
+        hatching::HatchEntityKind::MPolygon
+    } else {
+        hatching::HatchEntityKind::Hatch
+    };
+    let outcome = hatching::hatch_entity(&hatching::HatchEntitySpec {
+        pattern_lines: &pattern_lines,
+        elevation,
+        extrusion,
+        solid_fill: false,
+        has_pattern: true,
+        jiggle_origin: true,
+        handle: handle.as_deref(),
+        entity_kind,
+        offset,
+        boundary_paths: &boundary_paths,
+        max_intersections,
+    });
+    match outcome.failure {
+        Some(failure)
+            if matches!(
+                failure.error,
+                hatching::HatchError::HatchLineDirectionError
+                    | hatching::HatchError::DenseHatchingLinesError
+            ) =>
+        {
+            Ok(hatching::HatchEntityOutcome { segments: outcome.segments, failure: None })
+        }
+        _ => Ok(outcome),
     }
-    Ok(out)
 }
 
 #[cfg(test)]
@@ -562,5 +616,159 @@ mod tests {
         let default_knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
         let default = control_edge_path(control_points, default_knots);
         assert_eq!(path_bits(&default), expected);
+    }
+
+    fn render_line(angle: f64, offset: [f64; 2], dashes: Vec<f64>) -> crate::hatch::PatternLine {
+        crate::hatch::PatternLine {
+            angle,
+            base_point: [0.0, 0.0],
+            offset,
+            dashes,
+        }
+    }
+
+    fn square_hatch(doc: &mut Drawing, bound: bool, definition: Vec<crate::hatch::PatternLine>) -> Id {
+        let square = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]];
+        let vertices: Vec<Vec<f64>> = square.iter().map(|p| p.to_vec()).collect();
+        let id = if bound {
+            let layout = doc.tables.get(crate::tables::BLOCK_RECORD, &crate::pyval::PyVal::Str("*Model_Space".to_string())).unwrap()[0];
+            crate::hatch_doc::add_hatch(doc, layout, 7, Vec::new()).unwrap()
+        } else {
+            crate::hatch_doc::new_docless(doc).unwrap()
+        };
+        crate::hatch_doc::hatch_mut(doc, id).unwrap().add_polyline_path(&vertices, true, Some(1)).unwrap();
+        crate::hatch_doc::set_pattern_fill(
+            doc,
+            id,
+            !bound,
+            crate::hatch_doc::PatternFill {
+                name: "X".to_string(),
+                color: 7,
+                angle: 0.0,
+                scale: 1.0,
+                double: 0,
+                style: 1,
+                pattern_type: 1,
+                definition: Some(definition),
+            },
+        )
+        .unwrap();
+        id
+    }
+
+    fn line_bits(lines: &[(Vec3, Vec3)]) -> Vec<[Vec<u64>; 2]> {
+        lines
+            .iter()
+            .map(|(a, b)| [vec_bits(*a).to_vec(), vec_bits(*b).to_vec()])
+            .collect()
+    }
+
+    fn flat_expected(handle_seed_jiggle: (u64, u64)) -> Vec<[Vec<u64>; 2]> {
+        let (x, y) = handle_seed_jiggle;
+        let xy = |px: u64, py: u64| vec![px, py, 0];
+        vec![
+            [xy(x, y), xy(0x3fe005d3a83f121d, y)],
+            [xy(0x3ff002e9d41f890f, y), xy(0x3ff802e9d41f890f, y)],
+            [xy(x, 0x3ff002a5e281dcfc), xy(0x3fe005d3a83f121d, 0x3ff002a5e281dcfc)],
+            [xy(0x3ff002e9d41f890f, 0x3ff002a5e281dcfc), xy(0x3ff802e9d41f890f, 0x3ff002a5e281dcfc)],
+        ]
+    }
+
+    #[test]
+    fn render_pattern_lines_uses_seeded_jiggle() {
+        let mut doc = Drawing::new("AC1027").unwrap();
+        let id = square_hatch(&mut doc, false, vec![render_line(0.0, [0.0, 1.0], vec![0.5, -0.5])]);
+        let bits = line_bits(&render_pattern_lines(&mut doc, id).unwrap());
+        let expected = vec![
+            [
+                vec![0x3f44b1ec32de5510, 0x3f485aa9ad9c35f4, 0],
+                vec![0x3fe0052c7b0cb795, 0x3f485aa9ad9c35f4, 0],
+            ],
+            [
+                vec![0x3ff002963d865bcb, 0x3f485aa9ad9c35f4, 0],
+                vec![0x3ff802963d865bcb, 0x3f485aa9ad9c35f4, 0],
+            ],
+            [
+                vec![0x3f44b1ec32de5510, 0x3ff0030b5535b387, 0],
+                vec![0x3fe0052c7b0cb795, 0x3ff0030b5535b387, 0],
+            ],
+            [
+                vec![0x3ff002963d865bcb, 0x3ff0030b5535b387, 0],
+                vec![0x3ff802963d865bcb, 0x3ff0030b5535b387, 0],
+            ],
+        ];
+        assert_eq!(bits, expected);
+
+        let bound_id = square_hatch(&mut doc, true, vec![render_line(0.0, [0.0, 1.0], vec![0.5, -0.5])]);
+        assert_eq!(doc.tables.db.handle_of(bound_id).unwrap().as_deref(), Some("2F"));
+        let bound_bits = line_bits(&render_pattern_lines(&mut doc, bound_id).unwrap());
+        assert_eq!(bound_bits, flat_expected((0x3f474ea0fc4874d2, 0x3f452f140ee7dc02)));
+    }
+
+    #[test]
+    fn render_pattern_lines_applies_max_intersections() {
+        let mut doc = Drawing::new("AC1027").unwrap();
+        let id = square_hatch(&mut doc, true, vec![render_line(0.0, [0.0, 1.0], vec![0.5, -0.5])]);
+        let outcome = render_pattern_lines_outcome(&mut doc, id, 4).unwrap();
+        assert_eq!(outcome.failure, None);
+        assert_eq!(outcome.segments.len(), 4);
+        let outcome = render_pattern_lines_outcome(&mut doc, id, 3).unwrap();
+        assert_eq!(outcome.failure, None);
+        assert!(outcome.segments.is_empty());
+        let outcome = render_pattern_lines_outcome(&mut doc, id, 0).unwrap();
+        assert_eq!(outcome.failure, None);
+        assert!(outcome.segments.is_empty());
+    }
+
+    #[test]
+    fn render_pattern_lines_swallows_dense_error_with_partial_lines() {
+        let mut doc = Drawing::new("AC1027").unwrap();
+        let id = square_hatch(
+            &mut doc,
+            true,
+            vec![
+                render_line(0.0, [0.0, 1.0], vec![0.5, -0.5]),
+                render_line(0.0, [0.0, 0.0], vec![0.5, -0.5]),
+            ],
+        );
+        let outcome = render_pattern_lines_outcome(&mut doc, id, i64::MAX).unwrap();
+        assert_eq!(outcome.failure, None);
+        assert_eq!(outcome.segments.len(), 4);
+    }
+
+    #[test]
+    fn render_pattern_lines_propagates_overflow_with_partial_lines() {
+        let mut doc = Drawing::new("AC1027").unwrap();
+        let id = square_hatch(
+            &mut doc,
+            true,
+            vec![
+                render_line(0.0, [0.0, 1.0], vec![0.5, -0.5]),
+                render_line(0.0, [0.0, 1.0], vec![1e308, 1e308]),
+            ],
+        );
+        let outcome = render_pattern_lines_outcome(&mut doc, id, i64::MAX).unwrap();
+        let failure = outcome.failure.expect("overflow is not a HatchingError");
+        assert_eq!(failure.error.name(), "OverflowError");
+        assert_eq!(line_bits(&outcome.segments), flat_expected((0x3f474ea0fc4874d2, 0x3f452f140ee7dc02)));
+        let err = render_pattern_lines(&mut doc, id).unwrap_err();
+        assert_eq!(err, PyErr::Named("OverflowError"));
+    }
+
+    #[test]
+    fn render_pattern_lines_applies_ocs_and_elevation() {
+        let mut doc = Drawing::new("AC1027").unwrap();
+        let id = square_hatch(&mut doc, true, vec![render_line(0.0, [0.0, 1.0], vec![0.5, -0.5])]);
+        doc.tables.db.set_ns(id, "extrusion", serde_json::json!([0.3, 0.2, 1.0])).unwrap();
+        doc.tables.db.set_ns(id, "elevation", serde_json::json!([0.0, 0.0, 1.5])).unwrap();
+        let bits = line_bits(&render_pattern_lines(&mut doc, id).unwrap());
+        let p = |x: u64, y: u64, z: u64| vec![x, y, z];
+        let expected = vec![
+            [p(0x3fdb08fdf1fe7629, 0x3fd2140020be3731, 0x3ff694afea00616f), p(0x3fc291c6a3851b24, 0x3fe65a14088c0a08, 0x3ff694afea00616f)],
+            [p(0xbfc0ee6e9cf2b60e, 0x3ff1d514005c7c3d, 0x3ff694afea00616f), p(0xbfda3751eeb5439d, 0x3ff87d1dfc72f376, 0x3ff694afea00616f)],
+            [p(0xbfd70f355babacaf, 0xbfcea2eed0bbc018, 0x3ffc01f9bd14f202), p(0xbfe467a7fdf3caa4, 0x3fc69d610ff7f9a8, 0x3ffc01f9bd14f202)],
+            [p(0xbfed47b54e11bef0, 0x3fe2f76c3c2aecdc, 0x3ffc01f9bd14f202), p(0xbff313e14f17d99e, 0x3ff023c01a2beda6, 0x3ffc01f9bd14f202)],
+        ];
+        assert_eq!(bits, expected);
     }
 }
