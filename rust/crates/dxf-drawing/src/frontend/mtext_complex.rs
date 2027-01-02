@@ -732,6 +732,10 @@ impl<'a> Frontend<'a> {
             }
         }
 
+        // A paragraph with only controls still needs the empty line height.
+        if !cells.iter().any(|c| w.is_content_cell(*c)) {
+            cells.clear();
+        }
         new_paragraph(w, &cells, ctx, initial_cap_height, line_spacing, width, default_stops, base_level)
     }
 
