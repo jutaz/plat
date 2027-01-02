@@ -653,7 +653,12 @@ pub fn solve_banded_vector(
     let mut l = m1;
     for k in 0..n {
         let ku = k as usize;
-        let j = index[ku] - 1;
+        let pivot_index = index[ku];
+        // Mirrors linalg._solve_banded_vector_data pivot-index validation.
+        if pivot_index <= k || pivot_index > n || pivot_index - k - 1 > m1 {
+            return Err(GeoError::Value);
+        }
+        let j = pivot_index - 1;
         if j != k {
             x.swap(ku, j as usize);
         }
@@ -1132,5 +1137,111 @@ mod tests {
             }));
             assert!(matches!(result, Ok(Err(GeoError::Value))), "{label}");
         }
+    }
+
+    #[test]
+    fn solve_banded_vector_pivot_index_validation_and_boundaries() {
+        let invalid_cases: [(
+            Vec<f64>,
+            Vec<Vec<f64>>,
+            Vec<Vec<f64>>,
+            Vec<i64>,
+            i64,
+            i64,
+            &str,
+        ); 7] = [
+            (
+                vec![1.0],
+                vec![vec![2.0]],
+                vec![vec![]],
+                vec![2],
+                0,
+                0,
+                "pivot greater than n",
+            ),
+            (
+                vec![1.0],
+                vec![vec![2.0]],
+                vec![vec![]],
+                vec![0],
+                0,
+                0,
+                "pivot at or before row",
+            ),
+            (
+                vec![1.0],
+                vec![vec![0.0]],
+                vec![vec![]],
+                vec![0],
+                0,
+                0,
+                "pivot validation precedes zero pivot",
+            ),
+            (
+                vec![1.0],
+                vec![vec![2.0]],
+                vec![vec![]],
+                vec![-1],
+                0,
+                0,
+                "negative pivot",
+            ),
+            (
+                vec![1.0, 2.0, 3.0],
+                vec![vec![2.0, 0.0], vec![4.0, 0.0], vec![5.0, 0.0]],
+                vec![vec![0.0], vec![0.25], vec![0.0]],
+                vec![1, 1, 3],
+                1,
+                0,
+                "pivot at or before row one",
+            ),
+            (
+                vec![4.0, 5.0],
+                vec![vec![2.0, 0.0], vec![1.0, 0.0]],
+                vec![vec![0.0], vec![0.5]],
+                vec![1, 3],
+                1,
+                0,
+                "pivot above n at row one",
+            ),
+            (
+                vec![1.0, 2.0, 3.0, 4.0],
+                vec![
+                    vec![2.0, 1.0, 0.0],
+                    vec![4.0, 3.0, 0.0],
+                    vec![5.0, 1.0, 0.0],
+                    vec![6.0, 0.0, 0.0],
+                ],
+                vec![vec![0.0], vec![0.25], vec![0.5], vec![0.0]],
+                vec![1, 4, 3, 4],
+                1,
+                1,
+                "pivot outside lower band at row one",
+            ),
+        ];
+        for (x, upper, lower, index, m1, m2, label) in invalid_cases {
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                solve_banded_vector(&x, &upper, &lower, &index, m1, m2)
+            }));
+            assert!(matches!(result, Ok(Err(GeoError::Value))), "{label}");
+        }
+
+        // Valid pivot boundaries: pivot at k + m1 + 1 and pivot equal to n.
+        let x = vec![1.0, 2.0, 3.0];
+        let upper = vec![vec![2.0, 0.0], vec![4.0, 0.0], vec![4.0, 0.0]];
+        let lower = vec![vec![0.0], vec![0.25], vec![0.0]];
+        let index = [2, 3, 3];
+        assert_eq!(
+            solve_banded_vector(&x, &upper, &lower, &index, 1, 0).expect("band edge pivots"),
+            vec![1.0, 0.75, 0.0625]
+        );
+        let x = vec![2.0, 4.0];
+        let upper = vec![vec![2.0, 1.0, 0.0], vec![4.0, 0.0, 0.0]];
+        let lower = vec![vec![0.0, 0.0], vec![0.5, 0.0]];
+        let index = [2, 2];
+        assert_eq!(
+            solve_banded_vector(&x, &upper, &lower, &index, 2, 0).expect("pivot equal n"),
+            vec![1.75, 0.5]
+        );
     }
 }
