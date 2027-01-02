@@ -730,6 +730,18 @@ pub fn mtext_rotation_deg(direction: Option<Vec3>, rotation: Option<f64>) -> f64
     }
 }
 
+/// Mirrors Python `math.isclose(a, b)` defaults: rel_tol 1e-9, abs_tol 0.
+fn math_isclose(a: f64, b: f64) -> bool {
+    if a == b {
+        return true;
+    }
+    if !a.is_finite() || !b.is_finite() {
+        return false;
+    }
+    let diff = (a - b).abs();
+    diff <= 1e-9 * a.abs() || diff <= 1e-9 * b.abs()
+}
+
 /// Mirrors `MText.transform(m)` without columns: rotation folds into
 /// text_direction, char height remaps through the OCS vertical, width
 /// scales along the old direction, insert/extrusion update.
@@ -759,7 +771,7 @@ pub fn transform_mtext(
     let new_vert = Vec3::from_xyz(ht[0], ht[1], ht[2]);
     let oblique = angle_between(new_dir, new_vert);
     let new_height = new_vert.magnitude() * oblique.sin();
-    let new_content = if (state.char_height - new_height).abs() > 1e-12
+    let new_content = if !math_isclose(state.char_height, new_height)
         && state.char_height.abs() > 1e-12
     {
         scale_mtext_content(&content, new_height / state.char_height)
@@ -3317,6 +3329,44 @@ mod mtext_scale_tests {
         assert_eq!(
             scale_mtext_content("\\\\H123; \\H2.5x \\H0.125;", 4.0),
             "\\\\H123; \\H2.5x \\H0.5;"
+        );
+    }
+
+    fn near_unit_state(char_height: f64) -> MTextState {
+        MTextState {
+            insert: Vec3::from_xyz(0.0, 0.0, 0.0),
+            char_height,
+            width: None,
+            text_direction: None,
+            rotation: None,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+        }
+    }
+
+    fn near_unit_scale_y(sy: f64) -> Matrix44 {
+        Matrix44::from_slice(&[
+            1.0, 0.0, 0.0, 0.0, 0.0, sy, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ])
+        .expect("valid matrix")
+    }
+
+    #[test]
+    fn mtext_inline_height_near_unit_uses_python_isclose() {
+        let large = transform_mtext(
+            near_unit_state(1.0e6),
+            "\\H100;".to_string(),
+            &near_unit_scale_y(1.0 + 5.0e-10),
+        )
+        .expect("transform succeeds");
+        let small = transform_mtext(
+            near_unit_state(1.0e-4),
+            "\\H100;".to_string(),
+            &near_unit_scale_y(1.0 + 5.0e-9),
+        )
+        .expect("transform succeeds");
+        assert_eq!(
+            (large.content.as_str(), small.content.as_str()),
+            ("\\H100;", "\\H100.0000005;")
         );
     }
 }
