@@ -403,12 +403,6 @@ impl Registry {
                     }
                 }
                 "MLINE" => self.add_handle(sdoc, opt_str(db, id, "style_handle")?)?,
-                "VIEWPORT" => {
-                    // the clipping boundary is a graphic entity and must not be registered here
-                    for key in VIEWPORT_REGISTERED_HANDLES {
-                        self.add_handle(sdoc, opt_str(db, id, key)?)?;
-                    }
-                }
                 t if is_underlay(t) => {
                     let def = opt_str(db, id, "underlay_def_handle")?;
                     if def.as_deref().and_then(|h| db.get(h)).is_some_and(|d| DEFINITIONS.contains(&db.records[d].entity.dxftype.as_str())) {
@@ -423,6 +417,15 @@ impl Registry {
             self.add_layer(sdoc, &attr_str(db, id, "layer")?)?;
             self.add_linetype(sdoc, &attr_str(db, id, "linetype")?)?;
             self.add_handle(sdoc, opt_str(db, id, "material_handle")?)?;
+            if dxftype == "VIEWPORT" {
+                for layer_name in &record.extra.frozen {
+                    self.add_layer(sdoc, layer_name)?;
+                }
+                // the clipping boundary is a graphic entity and must not be registered here
+                for key in VIEWPORT_REGISTERED_HANDLES {
+                    self.add_handle(sdoc, opt_str(db, id, key)?)?;
+                }
+            }
             if dimension {
                 self.add_table_entry(sdoc, DIMSTYLE, &attr_str(db, id, "dimstyle")?)?;
                 let geometry = attr_str(db, id, "geometry")?;
@@ -1743,6 +1746,76 @@ mod xref_copy_error_tests {
             layer_handle < dimstyle_handle && dimstyle_handle < geometry_handle,
             "DIMENSION must register a new layer before dimstyle and geometry block: \
              layer={layer_handle:X} dimstyle={dimstyle_handle:X} geometry={geometry_handle:X}"
+        );
+    }
+
+    #[test]
+    fn xref_viewport_registers_frozen_layer_before_sun_handle() {
+        let mut sdoc = Drawing::new("AC1027").unwrap();
+        sdoc.tables
+            .add_layer(
+                &pystr("VPF_T"),
+                Some(PyVal::Int(3)),
+                None,
+                None,
+                None,
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+        sdoc.new_layout("VP_REG").unwrap();
+        let vp =
+            crate::layer_ovr::add_viewport(&mut sdoc, "VP_REG", &[5.0, 5.0], [4.0, 3.0], &[0.0, 0.0], 10.0, 2)
+                .unwrap();
+        sdoc.tables.db.records[vp].extra.frozen = vec!["VPF_T".to_string()];
+        let owner = handle_str(&sdoc.tables.db, sdoc.rootdict).unwrap();
+        let sun = crate::layer_ovr::objects_new_entity(
+            &mut sdoc,
+            "SUN",
+            &[("owner".to_string(), json!(owner))],
+        )
+        .unwrap();
+        let sun_handle = handle_str(&sdoc.tables.db, sun).unwrap();
+        sdoc.tables.db.set_ns(vp, "sun_handle", json!(sun_handle)).unwrap();
+
+        let mut tdoc = Drawing::new("AC1027").unwrap();
+        let mut loader = Loader::new(ConflictPolicy::Keep, Some("vpb2_test.dxf".into()));
+        loader.load_paperspace_layout(&sdoc, "VP_REG").unwrap();
+        loader.execute(&mut sdoc, &mut tdoc, "").unwrap();
+
+        let layer = tdoc
+            .tables
+            .get(LAYER, &pystr("VPF_T"))
+            .expect("VIEWPORT frozen layer VPF_T must be registered and copied")[0];
+        let copied_sun = tdoc
+            .tables
+            .db
+            .items()
+            .find(|(_, id)| tdoc.tables.db.records[*id].entity.dxftype == "SUN")
+            .map(|(_, id)| id)
+            .expect("SUN object must be copied");
+        let handle_num = |id: Id| {
+            u64::from_str_radix(&handle_str(&tdoc.tables.db, id).unwrap(), 16).unwrap()
+        };
+        let (layer_handle, sun_handle) = (handle_num(layer), handle_num(copied_sun));
+        assert!(
+            layer_handle < sun_handle,
+            "VIEWPORT frozen layer must register before viewport handle resources: \
+             layer={layer_handle:X} sun={sun_handle:X}"
+        );
+        let mut frozen_viewport = None;
+        for id in tdoc.layout_viewports("VP_REG").unwrap() {
+            let record = &tdoc.tables.db.records[id];
+            if record.entity.dxftype == "VIEWPORT"
+                && record.extra.frozen.iter().any(|name| name == "VPF_T")
+            {
+                frozen_viewport = Some(id);
+            }
+        }
+        let copied_vp = frozen_viewport.expect("copied VIEWPORT must freeze VPF_T");
+        assert_eq!(
+            tdoc.tables.db.records[copied_vp].extra.frozen,
+            vec!["VPF_T".to_string()]
         );
     }
 }
