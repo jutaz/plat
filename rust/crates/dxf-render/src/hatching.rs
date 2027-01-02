@@ -3475,4 +3475,407 @@ mod tests {
         ];
         check("m2060", &outcome, expected);
     }
+
+    fn pairs_bits(segments: &[(Vec3, Vec3)]) -> Vec<SegmentBits> {
+        segments
+            .iter()
+            .map(|(s, e)| {
+                [
+                    s.x.to_bits(),
+                    s.y.to_bits(),
+                    s.z.to_bits(),
+                    e.x.to_bits(),
+                    e.y.to_bits(),
+                    e.z.to_bits(),
+                ]
+            })
+            .collect()
+    }
+
+    #[test]
+    fn hatch_baseline_zero_direction_maps_to_hatch_line_direction_error() {
+        let origin = Vec2::from_xy(0.125, -0.375);
+        let offset = Vec2::from_xy(-1.25, 0.75);
+        let pattern = [0.5, -0.25];
+        let err = HatchBaseLine::new(
+            origin,
+            Vec2::from_xy(0.0, 0.0),
+            offset,
+            &pattern,
+            0.01,
+        )
+        .expect_err("zero direction must raise HatchLineDirectionError");
+        assert_eq!(err, HatchError::HatchLineDirectionError);
+
+        let baseline = HatchBaseLine::new(
+            origin,
+            Vec2::from_xy(0.6, 0.8),
+            offset,
+            &pattern,
+            0.01,
+        )
+        .expect("unit direction baseline must be accepted");
+        assert_eq!(baseline.origin.x.to_bits(), 0.125_f64.to_bits());
+        assert_eq!(baseline.origin.y.to_bits(), (-0.375_f64).to_bits());
+        assert_eq!(baseline.direction.x.to_bits(), 0.6_f64.to_bits());
+        assert_eq!(baseline.direction.y.to_bits(), 0.8_f64.to_bits());
+        assert_eq!(baseline.offset.x.to_bits(), (-1.25_f64).to_bits());
+        assert_eq!(baseline.offset.y.to_bits(), 0.75_f64.to_bits());
+        assert_eq!(baseline.normal_distance.to_bits(), 1.45_f64.to_bits());
+        assert_eq!(baseline.line_pattern.len(), pattern.len());
+        assert_eq!(baseline.line_pattern[0].to_bits(), 0.5_f64.to_bits());
+        assert_eq!(baseline.line_pattern[1].to_bits(), (-0.25_f64).to_bits());
+    }
+
+    #[test]
+    fn ellipse_edge_ratio_zero_end_zero_fails_in_start_param() {
+        // end_angle=0.0 would take the end_param conversion branch, but
+        // start_param fails first for ratio=0.0; the end_param error arm is
+        // not executed or claimed here.
+        let err = ellipse_edge_to_hpath(
+            Vec2::from_xy(0.25, -0.5),
+            Vec2::from_xy(1.5, 0.0),
+            0.0,
+            30.0,
+            0.0,
+            true,
+        )
+        .expect_err("ratio=0.0 ellipse must raise ZeroDivisionError");
+        assert_eq!(err, HatchError::ZeroDivisionError);
+
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &[PatternLine {
+                angle: 0.0,
+                base_point: Vec2::from_xy(0.125, 0.0),
+                offset: Vec2::from_xy(0.0, 0.5),
+                dash_length_items: vec![6.0, -6.0],
+            }],
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A63101"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Ellipse {
+                    center: Vec2::from_xy(0.25, -0.5),
+                    major_axis: Vec2::from_xy(1.5, 0.0),
+                    ratio: 0.625,
+                    start_deg: 90.0,
+                    end_deg: 270.0,
+                    ccw: true,
+                }],
+            }],
+            max_intersections: 12,
+        });
+        assert!(outcome.failure.is_none(), "failure {:?}", outcome.failure);
+        let expected = [
+            (
+                Vec3::from_xyz(0.125, 0.0, 0.0),
+                Vec3::from_xyz(0.25, 0.0, 0.0),
+            ),
+            (
+                Vec3::from_xyz(0.125, -1.0, 0.0),
+                Vec3::from_xyz(0.2499999999999998, -1.0, 0.0),
+            ),
+            (
+                Vec3::from_xyz(0.125, -0.5, 0.0),
+                Vec3::from_xyz(0.24999999999999992, -0.5, 0.0),
+            ),
+        ];
+        assert_eq!(outcome_segment_bits(&outcome), pairs_bits(&expected));
+    }
+
+    #[test]
+    fn pattern_baselines_partial_preserves_prior_baselines_on_dense_error() {
+        let lines = vec![
+            PatternLine {
+                angle: 0.0,
+                base_point: Vec2::from_xy(0.25, -0.125),
+                offset: Vec2::from_xy(0.0, 1.5),
+                dash_length_items: vec![2.0, -1.0],
+            },
+            PatternLine {
+                angle: 0.0,
+                base_point: Vec2::from_xy(-0.5, 0.75),
+                offset: Vec2::from_xy(0.0, 0.0002),
+                dash_length_items: vec![0.75, -0.5],
+            },
+        ];
+        let (out, result) = pattern_baselines_partial(&lines, 0.001, Vec2::new());
+        assert_eq!(result, Err(HatchError::DenseHatchingLinesError));
+        assert_eq!(out.len(), 1);
+        let baseline = &out[0];
+        assert_eq!(baseline.origin.x.to_bits(), 0.25_f64.to_bits());
+        assert_eq!(baseline.origin.y.to_bits(), (-0.125_f64).to_bits());
+        assert_eq!(baseline.direction.x.to_bits(), 1.0_f64.to_bits());
+        assert_eq!(baseline.direction.y.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(baseline.offset.x.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(baseline.offset.y.to_bits(), 1.5_f64.to_bits());
+        assert_eq!(baseline.normal_distance.to_bits(), 1.5_f64.to_bits());
+        assert_eq!(baseline.line_pattern.len(), 2);
+        assert_eq!(baseline.line_pattern[0].to_bits(), 2.0_f64.to_bits());
+        assert_eq!(baseline.line_pattern[1].to_bits(), (-1.0_f64).to_bits());
+    }
+
+    #[test]
+    fn hatch_entity_preserves_partial_baseline_segments_on_dense_error() {
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &[
+                PatternLine {
+                    angle: 0.0,
+                    base_point: Vec2::from_xy(0.125, 0.0),
+                    offset: Vec2::from_xy(0.0, 0.375),
+                    dash_length_items: vec![4.0, -4.0],
+                },
+                PatternLine {
+                    angle: 0.0,
+                    base_point: Vec2::from_xy(0.125, 0.0),
+                    offset: Vec2::from_xy(0.0, 0.00002),
+                    dash_length_items: vec![4.0, -4.0],
+                },
+            ],
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A1097C"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::Polyline {
+                points: vec![
+                    Vec3::from_xyz(0.0, 0.0, 0.0),
+                    Vec3::from_xyz(1.5, 0.0, 0.0),
+                    Vec3::from_xyz(1.5, 1.0, 0.0),
+                    Vec3::from_xyz(0.0, 1.0, 0.0),
+                ],
+                closed: true,
+            }],
+            max_intersections: 16,
+        });
+        let failure = outcome.failure.as_ref().expect("dense baseline must fail");
+        assert_eq!(failure.phase, HatchPhase::Iteration);
+        assert_eq!(failure.error, HatchError::DenseHatchingLinesError);
+        let expected = [
+            (
+                Vec3::from_xyz(0.125, 0.0, 0.0),
+                Vec3::from_xyz(1.5, 0.0, 0.0),
+            ),
+            (
+                Vec3::from_xyz(0.125, 0.375, 0.0),
+                Vec3::from_xyz(1.5, 0.375, 0.0),
+            ),
+            (
+                Vec3::from_xyz(0.125, 0.75, 0.0),
+                Vec3::from_xyz(1.5, 0.75, 0.0),
+            ),
+        ];
+        assert_eq!(outcome_segment_bits(&outcome), pairs_bits(&expected));
+    }
+
+    #[test]
+    fn clamped_cubic_repeated_interior_knot_bezier_decomposition_succeeds() {
+        let control_points = vec![
+            Vec3::from_xyz(0.15, 0.1, 0.0),
+            Vec3::from_xyz(0.7, 1.35, 0.0),
+            Vec3::from_xyz(1.35, 0.25, 0.0),
+            Vec3::from_xyz(1.95, 1.45, 0.0),
+            Vec3::from_xyz(2.55, 0.35, 0.0),
+            Vec3::from_xyz(3.15, 1.2, 0.0),
+            Vec3::from_xyz(3.65, 0.15, 0.0),
+        ];
+        let knots = vec![
+            0.0, 0.0, 0.0, 0.0, 0.25, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0,
+        ];
+        let spline = dxf_math::bspline::BSpline::new(
+            control_points.clone(),
+            4,
+            Some(knots.clone()),
+            None,
+        )
+        .expect("clamped repeated-knot cubic spline must validate");
+        assert_eq!(spline.degree(), 3);
+        assert!(!spline.is_rational());
+        assert!(spline.is_clamped());
+        let curves = spline
+            .bezier_decomposition()
+            .expect("clamped cubic bezier decomposition must succeed");
+        assert!(!curves.is_empty());
+
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &[PatternLine {
+                angle: 0.0,
+                base_point: Vec2::from_xy(0.0, 0.0),
+                offset: Vec2::from_xy(0.0, 0.5),
+                dash_length_items: vec![8.0, -8.0],
+            }],
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A13221"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Spline {
+                    control_points,
+                    degree: 3,
+                    knots,
+                    weights: None,
+                    fit_points: vec![],
+                    start_tangent: None,
+                    end_tangent: None,
+                }],
+            }],
+            max_intersections: 16,
+        });
+        assert!(outcome.failure.is_none(), "failure {:?}", outcome.failure);
+        let expected = [
+            (
+                Vec3::from_xyz(0.3526821631745624, 0.5, 0.0),
+                Vec3::from_xyz(3.4248397559735224, 0.5, 0.0),
+            ),
+            (
+                Vec3::from_xyz(1.661615961277699, 1.0, 0.0),
+                Vec3::from_xyz(2.2007879916086224, 1.0, 0.0),
+            ),
+        ];
+        assert_eq!(outcome_segment_bits(&outcome), pairs_bits(&expected));
+    }
+
+    #[test]
+    fn clamped_cubic_near_tolerance_knots_bezier_decomposition_succeeds() {
+        let control_points = vec![
+            Vec3::from_xyz(0.2, 0.15, 0.0),
+            Vec3::from_xyz(0.85, 1.25, 0.0),
+            Vec3::from_xyz(1.5, 0.3, 0.0),
+            Vec3::from_xyz(2.1, 1.35, 0.0),
+            Vec3::from_xyz(2.75, 0.4, 0.0),
+            Vec3::from_xyz(3.3, 1.15, 0.0),
+        ];
+        let knots = vec![
+            0.0, 0.0, 0.0, 0.0, 0.5, 0.5000000000001, 1.0, 1.0, 1.0, 1.0,
+        ];
+        let spline = dxf_math::bspline::BSpline::new(
+            control_points.clone(),
+            4,
+            Some(knots.clone()),
+            None,
+        )
+        .expect("clamped near-tolerance cubic spline must validate");
+        assert_eq!(spline.degree(), 3);
+        assert!(!spline.is_rational());
+        assert!(spline.is_clamped());
+        let curves = spline
+            .bezier_decomposition()
+            .expect("clamped cubic bezier decomposition must succeed");
+        assert!(!curves.is_empty());
+
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &[PatternLine {
+                angle: 0.0,
+                base_point: Vec2::from_xy(0.0, 0.0),
+                offset: Vec2::from_xy(0.0, 0.5),
+                dash_length_items: vec![8.0, -8.0],
+            }],
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A13222"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Spline {
+                    control_points,
+                    degree: 3,
+                    knots,
+                    weights: None,
+                    fit_points: vec![],
+                    start_tangent: None,
+                    end_tangent: None,
+                }],
+            }],
+            max_intersections: 16,
+        });
+        assert!(outcome.failure.is_none(), "failure {:?}", outcome.failure);
+        let expected = [
+            (
+                Vec3::from_xyz(0.4708175157502117, 0.5, 0.0),
+                Vec3::from_xyz(1.2850000000000001, 0.5, 0.0),
+            ),
+            (
+                Vec3::from_xyz(2.835, 1.0, 0.0),
+                Vec3::from_xyz(3.1651617370824443, 1.0, 0.0),
+            ),
+        ];
+        assert_eq!(outcome_segment_bits(&outcome), pairs_bits(&expected));
+    }
+
+    #[test]
+    fn clamped_cubic_knot_multiplicity_above_order_rejected_by_basis_validation() {
+        // The guarded bezier_decomposition error arm is not reached or
+        // claimed here: Basis validation rejects the interior run of five
+        // 0.5 knots (order 4) when constructing the BSpline.
+        let control_points = vec![
+            Vec3::from_xyz(0.1, 0.1, 0.0),
+            Vec3::from_xyz(0.6, 1.1, 0.0),
+            Vec3::from_xyz(1.1, 0.2, 0.0),
+            Vec3::from_xyz(1.6, 1.2, 0.0),
+            Vec3::from_xyz(2.1, 0.3, 0.0),
+            Vec3::from_xyz(2.6, 1.3, 0.0),
+            Vec3::from_xyz(3.1, 0.4, 0.0),
+            Vec3::from_xyz(3.6, 1.2, 0.0),
+            Vec3::from_xyz(4.1, 0.2, 0.0),
+        ];
+        let knots = vec![
+            0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.5, 0.5, 0.5, 1.0, 1.0, 1.0, 1.0,
+        ];
+        let err = dxf_math::bspline::BSpline::new(
+            control_points.clone(),
+            4,
+            Some(knots.clone()),
+            None,
+        )
+        .expect_err("knot multiplicity above order must be rejected by Basis validation");
+        assert_eq!(err, dxf_math::constructions::GeoError::Value);
+
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &[PatternLine {
+                angle: 0.0,
+                base_point: Vec2::from_xy(0.0, 0.0),
+                offset: Vec2::from_xy(0.0, 0.5),
+                dash_length_items: vec![8.0, -8.0],
+            }],
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A13223"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Spline {
+                    control_points,
+                    degree: 3,
+                    knots,
+                    weights: None,
+                    fit_points: vec![],
+                    start_tangent: None,
+                    end_tangent: None,
+                }],
+            }],
+            max_intersections: 16,
+        });
+        let failure = outcome.failure.expect("invalid knot multiplicity must fail");
+        assert_eq!(failure.phase, HatchPhase::Iteration);
+        assert_eq!(failure.error, HatchError::ValueError);
+        assert!(outcome.segments.is_empty());
+    }
 }
