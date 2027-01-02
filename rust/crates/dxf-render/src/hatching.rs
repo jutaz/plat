@@ -1308,7 +1308,11 @@ fn boundary_path_to_hpath(spec: &BoundaryPathSpec) -> Result<Vec<HPath>, HatchEr
                         } else {
                             continue;
                         };
-                        let p0 = spline.point(0.0).map_err(|_| HatchError::ValueError)?;
+                        let p0 = spline.point(0.0).map_err(|e| match e.name() {
+                            "ZeroDivisionError" => HatchError::ZeroDivisionError,
+                            "OverflowError" => HatchError::OverflowError,
+                            _ => HatchError::ValueError,
+                        })?;
                         let mut curves: Vec<Vec<Vec3>> = if spline.degree() == 3
                             && !spline.is_rational()
                             && spline.is_clamped()
@@ -2302,6 +2306,53 @@ mod tests {
         assert!(isclose3_pub(outcome.segments[1].1, Vec3::from_xyz(0.6004050518189121, 0.5004671130720917, 0.0)));
         assert!(isclose3_pub(outcome.segments[2].0, Vec3::from_xyz(0.8004050518189122, 0.5004671130720917, 0.0)));
         assert!(isclose3_pub(outcome.segments[2].1, Vec3::from_xyz(1.0004050518189123, 0.5004671130720917, 0.0)));
+    }
+
+    #[test]
+    fn unclamped_repeated_knot_spline_point0_returns_zero_division_error() {
+        let pattern = vec![PatternLine {
+            angle: 0.0,
+            base_point: Vec2::new(),
+            offset: Vec2::from_xy(0.0, 0.5),
+            dash_length_items: vec![0.2, -0.2],
+        }];
+        let outcome = hatch_entity(&HatchEntitySpec {
+            pattern_lines: &pattern,
+            elevation: 0.0,
+            extrusion: Vec3::from_xyz(0.0, 0.0, 1.0),
+            solid_fill: false,
+            has_pattern: true,
+            jiggle_origin: false,
+            handle: Some("A1"),
+            entity_kind: HatchEntityKind::Hatch,
+            offset: None,
+            boundary_paths: &[BoundaryPathSpec::EdgePath {
+                edges: vec![EdgeSpec::Spline {
+                    control_points: vec![
+                        Vec3::from_xyz(0.0, 0.0, 0.0),
+                        Vec3::from_xyz(1.5, 2.25, 0.0),
+                        Vec3::from_xyz(2.75, 0.75, 0.0),
+                        Vec3::from_xyz(3.5, -0.25, 0.0),
+                        Vec3::from_xyz(4.0, 0.5, 0.0),
+                    ],
+                    degree: 3,
+                    knots: vec![
+                        0.0, 0.0, 1.0, 2.0, 2.0, 4.0, 4.0, 4.0, 4.0,
+                    ],
+                    weights: None,
+                    fit_points: vec![],
+                    start_tangent: None,
+                    end_tangent: None,
+                }],
+            }],
+            max_intersections: 0,
+        });
+        assert!(outcome.segments.is_empty());
+        let failure = outcome
+            .failure
+            .expect("expected ZeroDivisionError failure");
+        assert_eq!(failure.phase, HatchPhase::Iteration);
+        assert_eq!(failure.error, HatchError::ZeroDivisionError);
     }
 
     #[test]
